@@ -1,31 +1,23 @@
-//! The Workbench's Commands tab: Active and History, a search over both, one row per command, and the keyboard.
+//! The Workbench's Commands tab: Active, Background and History (`tabs.rs`), a search over them, one row per command,
+//! and the keyboard.
 //! The tray above the composer (`inline.rs`) draws the same commands while the tab is closed.
 use super::list;
 use super::rows::RowState;
 use super::*;
+use crate::ui::i18n::tr;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 impl SharedTerminals {
-    fn show_history(&self) -> bool {
-        self.history_allowed && self.show_history
-    }
-
-    /// Active holds what runs or waits, and an accepted command for the 5 seconds after it ends (`finished.rs`);
-    /// History holds the rest.
-    fn in_tab(&self, entry: &Entry, history: bool) -> bool {
-        self.read_only || (entry.active() || self.lingering(&entry.id)) != history
-    }
-
     /// The rows the pane shows now, newest first: the open tab's commands that match the search, as their places in
     /// `entries`.
     fn visible(&self) -> Vec<usize> {
         let words = list::words(&self.query);
-        let history = self.show_history();
+        let tab = self.tab();
         newest_first_places(&self.entries)
             .into_iter()
             .filter(|&at| {
                 let entry = &self.entries[at];
-                self.in_tab(entry, history) && list::matches(entry, &words)
+                self.in_tab(entry, tab) && list::matches(entry, &words)
             })
             .collect()
     }
@@ -43,7 +35,7 @@ impl SharedTerminals {
     /// its row heights (`PaneList::sync`).
     fn sync_pane(&mut self, cx: &App) -> bool {
         use std::hash::{Hash, Hasher};
-        let history = self.show_history();
+        let history = self.tab() == Tab::History;
         let rows = self
             .visible()
             .into_iter()
@@ -126,8 +118,8 @@ impl SharedTerminals {
         cx.notify();
     }
 
-    fn switch_tab(&mut self, history: bool, cx: &mut Context<Self>) {
-        self.show_history = history;
+    fn switch_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.tab = tab;
         self.pane_list.to_top();
         let ids = self.visible_ids();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
@@ -218,13 +210,12 @@ impl SharedTerminals {
     pub(super) fn render_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = cx.global::<crate::pages::Theme>().0;
         let motion = !cx.reduce_motion();
-        // Drop the finished rows whose time is up before the tabs are counted, so a row leaves Active and arrives
-        // in History on the same frame.
+        // Drop the finished rows whose time is up before the tabs are counted, so a row leaves its tab and
+        // arrives in History on the same frame.
         self.advance_finished(cx);
         let search = self.ensure_search(window, cx);
-        let history = self.show_history();
+        let tab = self.tab();
         let words = list::words(&self.query);
-        let active_count = self.entries.iter().filter(|entry| self.in_tab(entry, false)).count();
         if self.sync_pane(cx) {
             window.request_animation_frame();
         }
@@ -238,7 +229,7 @@ impl SharedTerminals {
 
         let mut header: Vec<AnyElement> = Vec::new();
         if !self.read_only {
-            header.push(self.render_toolbar(active_count, history, palette, cx));
+            header.push(self.render_toolbar(tab, palette, cx));
         }
         if !self.read_only && !self.undo_ids.is_empty() {
             let ids = self.undo_ids.clone();
@@ -253,7 +244,7 @@ impl SharedTerminals {
             header.push(ui::error_line(error.clone(), palette).into_any_element());
         }
         let attention = self.entries.iter().filter(|entry| entry.needs_attention()).count();
-        if !self.read_only && !history && attention > 0 {
+        if !self.read_only && tab == Tab::Active && attention > 0 {
             header.push(self.render_attention(attention, palette, cx));
         }
         if self.history_allowed
@@ -276,7 +267,7 @@ impl SharedTerminals {
                 .id("commands-pane-empty")
                 .size_full()
                 .overflow_y_scroll()
-                .child(self.render_empty(history, &words, palette, cx))
+                .child(self.render_empty(tab, &words, palette, cx))
                 .into_any_element()
         } else if let Some(ix) = maximized {
             let row = self.render_pane_item(ix, window, cx);
@@ -340,7 +331,7 @@ impl SharedTerminals {
         };
         let palette = cx.global::<crate::pages::Theme>().0;
         let motion = !cx.reduce_motion();
-        let history = self.show_history();
+        let history = self.tab() == Tab::History;
         let words = list::words(&self.query);
         let keyboard = self.list_focus.is_focused(window) || self.search_focused(window, cx);
         let open = !self.collapsed.contains(&entry.id);
@@ -366,30 +357,27 @@ impl SharedTerminals {
         pane::item(group)
     }
 
-    fn render_toolbar(&self, active: usize, history: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// The tabs, each with its count and a tooltip that says what it holds, then the pane's actions.
+    fn render_toolbar(&self, open: Tab, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let tabs = Tab::ALL
+            .into_iter()
+            .filter(|tab| *tab == Tab::Active || self.history_allowed)
+            .map(|tab| {
+                let count = self.entries.iter().filter(|entry| self.in_tab(entry, tab)).count();
+                ui::tab(tab.id(), format!("{} {count}", tab.name()), tab == open, palette)
+                    .debug_selector(move || tab.id().into())
+                    .flex_none()
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tab.tip()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx)))
+            });
         h_flex()
             .gap(px(8.))
-            .child(
-                ui::tabs(palette)
-                    .child(
-                        ui::tab("commands-active", format!("Active {active}"), !history, palette)
-                            .on_click(cx.listener(|this, _, _, cx| this.switch_tab(false, cx))),
-                    )
-                    .when(self.history_allowed, |tabs| {
-                        tabs.child(
-                            ui::tab(
-                                "commands-history",
-                                format!("History {}", self.entries.len() - active),
-                                history,
-                                palette,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.switch_tab(true, cx))),
-                        )
-                    }),
-            )
+            // A narrow pane puts the actions under the tabs instead of cutting them.
+            .flex_wrap()
+            .child(ui::tabs(palette).flex_none().children(tabs))
             .child(div().flex_1())
             .when(
-                history && self.entries.iter().any(|e| e.status == "declined"),
+                open == Tab::History && self.entries.iter().any(|e| e.status == "declined"),
                 |toolbar| {
                     toolbar.child(
                         ui::ghost_button("commands-delete-declined", "Delete declined", palette).when(
@@ -411,7 +399,7 @@ impl SharedTerminals {
                 },
             )
             .child(
-                ui::ghost_button("commands-native-shell", "New shell", palette).when(!self.busy, |button| {
+                ui::ghost_button("commands-native-shell", tr("New shell"), palette).when(!self.busy, |button| {
                     button.on_click(cx.listener(|this, _, _, cx| this.open_shell(cx)))
                 }),
             )
@@ -429,8 +417,8 @@ impl SharedTerminals {
         let total = if self.read_only {
             self.entries.len()
         } else {
-            let history = self.show_history();
-            self.entries.iter().filter(|entry| self.in_tab(entry, history)).count()
+            let tab = self.tab();
+            self.entries.iter().filter(|entry| self.in_tab(entry, tab)).count()
         };
         h_flex()
             .debug_selector(|| "commands-search".into())
@@ -550,25 +538,29 @@ impl SharedTerminals {
     }
 
     /// Nothing to show: no command yet, no history, or no match for the search (and where the matches are).
-    fn render_empty(&self, history: bool, words: &[String], palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_empty(&self, tab: Tab, words: &[String], palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if !words.is_empty() {
-            let elsewhere = if self.read_only || !self.history_allowed {
-                0
-            } else {
-                self.entries
-                    .iter()
-                    .filter(|entry| self.in_tab(entry, !history) && list::matches(entry, words))
-                    .count()
-            };
-            let detail = if elsewhere > 0 {
-                format!(
+            // The first other tab that has a match.
+            let elsewhere = (!self.read_only && self.history_allowed)
+                .then(|| {
+                    Tab::ALL.into_iter().filter(|other| *other != tab).find_map(|other| {
+                        let count = self
+                            .entries
+                            .iter()
+                            .filter(|entry| self.in_tab(entry, other) && list::matches(entry, words))
+                            .count();
+                        (count > 0).then_some((other, count))
+                    })
+                })
+                .flatten();
+            let detail = match elsewhere {
+                Some((other, count)) => format!(
                     "{} in {} match{}.",
-                    list::commands(elsewhere),
-                    if history { "Active" } else { "History" },
-                    if elsewhere == 1 { "es" } else { "" }
-                )
-            } else {
-                "Search looks in names, commands, folders and states.".into()
+                    list::commands(count),
+                    other.name(),
+                    if count == 1 { "es" } else { "" }
+                ),
+                None => "Search looks in names, commands, folders and states.".into(),
             };
             return ui::empty_state(
                 Lucide::Search,
@@ -583,20 +575,23 @@ impl SharedTerminals {
                         ui::ghost_button("commands-empty-clear", "Clear search", palette)
                             .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx))),
                     )
-                    .when(elsewhere > 0, |actions| {
-                        actions.child(
-                            ui::button(
-                                "commands-empty-other",
-                                if history { "Show in Active" } else { "Show in History" },
-                                palette,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(!history, cx))),
-                        )
-                    }),
+                    .children(elsewhere.map(|(other, _)| {
+                        ui::button("commands-empty-other", format!("Show in {}", other.name()), palette)
+                            .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(other, cx)))
+                    })),
             )
             .into_any_element();
         }
-        if history {
+        if tab == Tab::Background {
+            return ui::empty_state(
+                Lucide::SquareTerminal,
+                "No background commands",
+                "Commands that keep running while the agent moves on, such as a dev server, show here.",
+                palette,
+            )
+            .into_any_element();
+        }
+        if tab == Tab::History {
             return ui::empty_state(
                 Lucide::RotateCcwClock,
                 "No command history",
@@ -607,11 +602,11 @@ impl SharedTerminals {
         }
         let state = ui::empty_state(
             Lucide::SquareTerminal,
-            "No commands running",
+            tr("No commands running"),
             if self.read_only {
-                "Commands the agent runs show here."
+                tr("Commands the agent runs show here.")
             } else {
-                "Commands the agent runs show here. Open a shell of your own with New shell."
+                tr("Commands the agent runs show here. Open a shell of your own with New shell.")
             },
             palette,
         );
@@ -620,7 +615,7 @@ impl SharedTerminals {
         }
         state
             .child(
-                ui::button("commands-empty-shell", "New shell", palette).when(!self.busy, |button| {
+                ui::button("commands-empty-shell", tr("New shell"), palette).when(!self.busy, |button| {
                     button.on_click(cx.listener(|this, _, _, cx| this.open_shell(cx)))
                 }),
             )
@@ -629,7 +624,7 @@ impl SharedTerminals {
 }
 
 /// Now, in the milliseconds the registry writes `created_at` in.
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)

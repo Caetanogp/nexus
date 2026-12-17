@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::{App, KeyBinding, Keystroke, Unbind};
+use gpui_kit::{App, KeyBinding, KeyContext, Keystroke, Unbind, Window};
 use nexus_desktop_core::key_bindings::{self as rules, Bindings, KeyBinding as Key, KeyLike, Recorded};
 
 use crate::workspace::code_nav::{NextPrompt, PreviousPrompt, SessionLatest, SessionTop};
@@ -372,6 +372,18 @@ pub fn key_of(id: &str, from: &Bindings) -> Option<Key> {
         Some(binding) => binding.clone(),
         None => rebindable(id).and_then(Rebindable::default_key),
     }
+}
+
+/// Whether the keys go to something the person types into: a text field or a terminal. A plain key such as "/" is
+/// theirs there, never an app shortcut.
+pub(super) fn typing(window: &Window) -> bool {
+    typing_in(&window.context_stack())
+}
+
+fn typing_in(stack: &[KeyContext]) -> bool {
+    stack
+        .iter()
+        .any(|context| context.contains("Input") || context.contains("Terminal"))
 }
 
 /// Whether `id` runs while typing in a text box, as the Nexus app's `global` after `forPlatform` and `withBindings`:
@@ -865,6 +877,16 @@ mod tests {
     }
 
     const MOD: &str = if MAC { "cmd" } else { "ctrl" };
+
+    #[test]
+    fn a_terminal_takes_keys_as_a_text_field_does() {
+        let stack =
+            |names: &[&str]| -> Vec<KeyContext> { names.iter().map(|name| KeyContext::parse(name).unwrap()).collect() };
+        assert!(!typing_in(&stack(&["Workspace"])));
+        assert!(typing_in(&stack(&["Workspace", "Input"])));
+        // A shell of the Commands tab or the Terminal tool: "/" there is the shell's, not the sidebar filter's.
+        assert!(typing_in(&stack(&["Workspace", "Terminal"])));
+    }
 
     #[test]
     fn the_defaults_are_the_keys_main_rs_bound() {

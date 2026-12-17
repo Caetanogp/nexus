@@ -26,6 +26,8 @@ nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
+nexus-desktop-composer = { path = "../nexus-desktop-composer" }
+nexus-desktop-code-view = { path = "../nexus-desktop-code-view" }
 nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 nexus-desktop-voice = { path = "../nexus-desktop-voice" }
 nexus-desktop-keep-awake = { path = "../nexus-desktop-keep-awake" }
@@ -55,6 +57,7 @@ regex = "=1.13.1"
 unicode-normalization = "=0.1.26"
 url = "=2.5.9"
 tempfile = "=3.27.0"
+iana-time-zone = "=0.1.65"
 
 [dev-dependencies]
 nexus-desktop-sessions = { path = "../nexus-desktop-sessions", features = ["test-support"] }

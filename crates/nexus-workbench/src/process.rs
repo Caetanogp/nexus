@@ -161,9 +161,13 @@ pub(crate) fn prepare(spec: &Spawn) -> std::io::Result<std::process::Command> {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, why));
     }
     let (program, before) = below_the_app(&spec.program);
-    let mut command = self::command(&program);
+    Ok(pipe_command(spec, &program, &before))
+}
+
+fn pipe_command(spec: &Spawn, program: &Path, before: &[OsString]) -> std::process::Command {
+    let mut command = self::command(program);
     command
-        .args(&before)
+        .args(before)
         .args(&spec.args)
         .env_clear()
         .envs(&spec.env)
@@ -173,7 +177,7 @@ pub(crate) fn prepare(spec: &Spawn) -> std::io::Result<std::process::Command> {
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    Ok(command)
+    command
 }
 
 /// Starts `command`, which [`prepare`] built for `spec`.

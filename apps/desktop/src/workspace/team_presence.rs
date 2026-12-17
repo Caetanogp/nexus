@@ -532,8 +532,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The online teammates on the New session row (`OnlineStack`): up to `STACK_SHOWN` discs, each laid over the one
-    /// before it, then +N. Under the pointer the discs spread apart, so each one shows whole.
+    /// The online teammates in the Team section's head (`OnlineStack`), beside its count: up to `STACK_SHOWN` discs,
+    /// each laid over the one before it, then +N. Under the pointer the discs spread apart, so each one shows whole.
     pub(super) fn render_online_stack(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.team_scope(cx).is_none() || self.org_scope.team_presence.disabled {
             return None;
@@ -568,7 +568,7 @@ impl Workspace {
         Some(
             h_flex()
                 .id("presence-online-stack")
-                .ml_auto()
+                .debug_selector(|| "presence-online-stack".into())
                 .pl(px(6.))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     if this.org_scope.team_presence.stack_hovered != *hovered {
@@ -590,6 +590,7 @@ impl Workspace {
         let online = own.iter().chain(team.members.iter()).filter(|m| m.online).count();
         let head = h_flex()
             .id("sidebar-team-toggle")
+            .debug_selector(|| "sidebar-team-toggle".into())
             .mt(px(16.))
             .h(px(28.))
             .pl(px(8.))
@@ -604,6 +605,8 @@ impl Workspace {
             .child("Team")
             .when(online > 0, |head| head.child(format!("{online} online")))
             .child(div().flex_1())
+            // Who is online, beside the count, while the section is shut: open, its rows name them.
+            .when(!team.open, |head| head.children(self.render_online_stack(palette, cx)))
             .when(!team.disabled && team.loaded, |head| {
                 head.child(self.render_team_sharing(palette, cx))
             })

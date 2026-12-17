@@ -12,7 +12,7 @@ use gpui_kit::*;
 use nexus_desktop_core::chat_width::{CH_PX, ChatWidth, STANDARD_PX, Widths, widths};
 
 /// The body font, as `workspace::FONT`.
-const FONT: &str = "DM Sans";
+const FONT: &str = crate::tokens::UI_FONT;
 /// The body text's size, at 100%.
 const BODY: f32 = 14.;
 /// How often `settings.json` is read again for a change made in the Nexus app.

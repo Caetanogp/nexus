@@ -7,7 +7,7 @@
   </a>
 </p>
 
-<p align="center"><strong>The open-source AI IDE for ambitious teams.</strong></p>
+<p align="center"><strong>The open-source coding agent for ambitious teams.</strong></p>
 
 <p align="center">
   <picture>
@@ -110,6 +110,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 
 **Also in the box:**
 
+- **[Share secrets with coding agents](docs/guides/secrets.md).** Provide a credential outside chat and revoke access to its file.
 - **Follow from your phone.** The phone app lists the same sessions as the desktop, so you can answer an agent or allow a command from anywhere.
 - **Sign in once.** A browser-approved device flow, with the token kept in the operating system's credential store.
 - **Chat with models.** Answers stream as Markdown with code highlighting. Pick a model, or leave it on Auto.

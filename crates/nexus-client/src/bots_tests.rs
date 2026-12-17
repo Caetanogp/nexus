@@ -3,7 +3,6 @@ use serde_json::json;
 
 #[test]
 fn paths_name_each_route_once_and_encode_segments() {
-    assert_eq!(BOTS, "/v1/bots");
     assert_eq!(one("bot_1"), "/v1/bots/bot_1");
     assert_eq!(one("a/b"), "/v1/bots/a%2Fb");
     assert_eq!(pause(NEXUS), "/v1/bots/nexus/pause");

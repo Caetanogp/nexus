@@ -19,6 +19,11 @@ use nexus_workbench::work_folds::{self, Card, Segment, Step};
 use crate::code::Block;
 use crate::ui::palette::Palette;
 
+/// A card's or a fold's header in the interface's language ("Used 2 tools").
+fn summary(steps: &[Step]) -> String {
+    work_folds::fold_summary_in(steps, &|text| nexus_desktop_ui::i18n::tr(text).to_string())
+}
+
 /// Cards and nested folds can start on the same block, but keep separate disclosure states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Key {
@@ -151,8 +156,9 @@ pub fn layout(blocks: &[Block], keys: &[i64], open: &HashMap<Key, bool>, all: &H
             let failed = work_folds::fold_failures(run);
             places[first].header = Some(Head {
                 key: Key::Card(card_key),
-                label: work_folds::fold_summary(run),
-                facts: (failed > 0).then(|| format!("{failed} failed")),
+                label: summary(run),
+                facts: (failed > 0)
+                    .then(|| nexus_desktop_ui::i18n::tr("{failed} failed").replace("{failed}", &failed.to_string())),
                 open: is_open,
             });
             let rows: Vec<usize> = range.clone().map(|step| members[step]).collect();
@@ -193,7 +199,7 @@ pub fn layout(blocks: &[Block], keys: &[i64], open: &HashMap<Key, bool>, all: &H
                 let fold_open = open.get(&Key::Fold(fold_key)).copied().unwrap_or(false);
                 places[fold_first].fold = Some(Head {
                     key: Key::Fold(fold_key),
-                    label: work_folds::fold_summary(&steps[fold.clone()]),
+                    label: summary(&steps[fold.clone()]),
                     facts: Some(work_folds::fold_facts(&steps[fold.clone()])),
                     open: fold_open,
                 });

@@ -1,14 +1,13 @@
 //! an agent's command runs without a pager, and a read says how long a running command has been silent.
 //! it also runs below the app's priority. These start real processes in `/bin/sh`.
-use crate::event::{ThreadSummary, Usage};
+use crate::event::Usage;
 use crate::process::Shell;
-use crate::store::{Store, ThreadRecord};
 use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use super::process;
+use super::{process, tests::terminal_test_store};
 
 const THREAD: &str = "pager";
 /// Prints the three pager variables, `-` for an unset one.
@@ -37,29 +36,7 @@ fn workbench(mode: &str) -> Workbench {
 }
 
 fn workbench_with_threads(mode: &str, threads: &[&str]) -> Workbench {
-    let store = Store::in_memory().expect("fixture store");
-    let project = store.add_project(&std::env::temp_dir(), 100).expect("fixture project");
-    for thread in threads {
-        let summary: ThreadSummary = serde_json::from_value(json!({
-            "id":thread, "projectId":project.id, "title":"Pager fixture", "agent":"claude",
-            "model":null, "permissionMode":mode, "via":"nexus", "status":"idle", "costUsd":0.,
-            "nexusSessions":[], "createdAt":100, "updatedAt":100, "archived":false
-        }))
-        .expect("fixture thread summary");
-        store
-            .insert_thread(&ThreadRecord {
-                summary,
-                native_id: "native".into(),
-                native_started: false,
-                scope: "scope".into(),
-                fork_from: None,
-                seed: None,
-                automatic_title: false,
-                delivered_seq: 0,
-                halt: None,
-            })
-            .expect("fixture thread");
-    }
+    let store = terminal_test_store("scope", mode, threads);
     Workbench::new(
         store,
         Arc::new(NoHost),

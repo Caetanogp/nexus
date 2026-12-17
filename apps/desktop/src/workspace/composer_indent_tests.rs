@@ -1,7 +1,6 @@
 //! Tab and Shift+Tab in the Code composer (`Workspace::indent_list_item`): a list item nests and lifts, the caret
 //! and selection follow, and a line that is not a list item, or a view that is not Code, keeps the key's default.
 
-use super::super::code_view::CodeView;
 use super::super::machine_source::MachineSource;
 use super::super::{Auth, View, Workspace};
 use core::prelude::v1::test;
@@ -38,7 +37,7 @@ fn fixture(
 }
 
 fn code_view(window: &mut Window, cx: &mut Context<Workspace>) -> View {
-    let mut view = CodeView::new("composer-indent-test".into(), window, cx);
+    let mut view = crate::workspace::code_view::new_code_view("composer-indent-test".into(), window, cx);
     view.loaded = true;
     View::Code(view)
 }

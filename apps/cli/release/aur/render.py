@@ -83,7 +83,7 @@ def fields(doc, pkgrel, license_text):
         "pkgname": "nexus-inc-cli-bin",
         "pkgver": version,
         "pkgrel": str(pkgrel),
-        "pkgdesc": "Command-line client for Nexus, the open-source AI IDE",
+        "pkgdesc": "Command-line client for Nexus, the open-source multi-model coding agent",
         "arch": [arch for arch, _ in TARGETS],
         "url": "https://nexus.inc/",
         "license": [cargo_license()],

@@ -4,6 +4,9 @@
 //! owns the store hands the workbench a [`Source`] that reads them ([`Workbench::set_hooks`]). A workbench with no
 //! source runs none: a remote machine's host, session sync and Gateway never set one.
 //!
+//! The events of a cloud or server session run the same hooks, on this computer, in the app that is connected to the
+//! machine ([`remote`]).
+//!
 //! Each hook runs once per event. Before it runs, it claims a row in the store (the hook, the session, the event's key).
 //! A second claim of the same row fails, so a second owner or a repeated call runs nothing. It runs off the caller's
 //! thread, in `/bin/sh -c` (Windows: `cmd /C`) with the agents' `PATH`, in the session's worktree (else its project's
@@ -138,8 +141,9 @@ impl Hooks {
 /// What the app that owns the store supplies: the hooks, read at each event, and where a failed run is said.
 pub trait Source: Send + Sync + 'static {
     fn hooks(&self) -> Hooks;
-    /// A run failed (`body` says how), for the session `thread_id` titled `title`. The default says nothing.
-    fn failed(&self, _thread_id: &str, _title: &str, _body: &str) {}
+    /// A run failed (`body` says how), for the session `thread_id` titled `title`, on `machine` (None: this computer).
+    /// The default says nothing.
+    fn failed(&self, _machine: Option<&str>, _thread_id: &str, _title: &str, _body: &str) {}
 }
 
 /// One event a hook may run on.
@@ -164,6 +168,33 @@ impl Fire {
             key,
             turn_result: None,
             check: None,
+        }
+    }
+
+    /// The session settled at `at`: a settle seen again has the same key.
+    pub fn settled(thread_id: &str, at: i64) -> Fire {
+        Fire::plain(HookEvent::Settled, thread_id, at.to_string())
+    }
+
+    /// The session was snoozed until `until`.
+    pub fn snoozed(thread_id: &str, until: i64) -> Fire {
+        Fire::plain(HookEvent::Snoozed, thread_id, until.to_string())
+    }
+
+    /// The session `summary`, as it is once archived.
+    pub fn archived(summary: &ThreadSummary) -> Fire {
+        Fire::plain(HookEvent::Archived, &summary.id, summary.updated_at.to_string())
+    }
+
+    /// A check on the session's pull request failed: keyed by the check's run.
+    pub fn check_failed(thread_id: &str, name: &str, url: Option<&str>) -> Fire {
+        Fire {
+            check: Some((name.to_string(), url.map(String::from))),
+            ..Fire::plain(
+                HookEvent::CheckFailed,
+                thread_id,
+                format!("{name}\n{}", url.unwrap_or_default()),
+            )
         }
     }
 }
@@ -194,6 +225,7 @@ pub struct HookRun {
     /// [`Hook::id`].
     pub hook: String,
     pub event: String,
+    /// The session; `<machine>/<session>` for one on a machine ([`remote::claim_id`]).
     pub thread_id: String,
     pub started_at: i64,
     /// None when it timed out or did not start.
@@ -206,6 +238,11 @@ pub struct HookRun {
 impl HookRun {
     pub fn failed(&self) -> bool {
         self.timed_out || self.exit_code != Some(0)
+    }
+
+    /// Whether its session is on a cloud machine or a server.
+    pub fn on_machine(&self) -> bool {
+        self.thread_id.contains('/')
     }
 
     /// How it ended, in a few words.
@@ -246,6 +283,8 @@ pub fn env(fire: &Fire, session: &ThreadSummary, project: Option<&Project>) -> V
         ("NEXUS_TURN_RESULT", fire.turn_result.unwrap_or_default().to_string()),
         ("NEXUS_CHECK_NAME", check_name),
         ("NEXUS_CHECK_URL", check_url.unwrap_or_default()),
+        // The machine's name for a cloud or server session ([`remote::ready`]); empty for this computer's.
+        ("NEXUS_MACHINE", String::new()),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_string(), value))
@@ -297,6 +336,82 @@ pub async fn run_command(
     (outcome.exit_code, timed_out, last_lines(&held, KEEP_LINES))
 }
 
+/// An event ready to run: what its hooks get, and where they run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ready {
+    /// Its `thread_id` is what the claim and the kept run name.
+    pub fire: Fire,
+    /// The session's own id and title, and its machine (None: this computer), for a failed run's notification.
+    pub session_id: String,
+    pub title: String,
+    pub machine: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub cwd: PathBuf,
+}
+
+/// Where a run is claimed and kept: the store.
+pub trait Ledger: Send + Sync {
+    fn claim(&self, hook: &str, fire: &Fire) -> crate::Result<bool>;
+    fn keep(&self, run: &HookRun) -> crate::Result<()>;
+}
+
+impl Ledger for Workbench {
+    fn claim(&self, hook: &str, fire: &Fire) -> crate::Result<bool> {
+        self.store()
+            .claim_hook(hook, &fire.thread_id, fire.event.as_str(), &fire.key)
+    }
+
+    fn keep(&self, run: &HookRun) -> crate::Result<()> {
+        self.store().add_hook_run(run)
+    }
+}
+
+/// Runs each of `hooks` on `ready` that claims it, all at once, keeps the runs and says the failed ones to `source`.
+pub async fn run_claimed(source: &dyn Source, ledger: &dyn Ledger, hooks: Vec<Hook>, ready: &Ready, login: &Shell) {
+    let event = ready.fire.event;
+    let claimed: Vec<(Hook, String)> = hooks
+        .into_iter()
+        .filter_map(|hook| {
+            let id = hook.id();
+            match ledger.claim(&id, &ready.fire) {
+                Ok(true) => Some((hook, id)),
+                Ok(false) => None,
+                Err(error) => {
+                    eprintln!("nexus-workbench: hooks: {error}");
+                    None
+                }
+            }
+        })
+        .collect();
+    let all = claimed.into_iter().map(|(hook, id)| async move {
+        let started_at = now_ms();
+        let (exit_code, timed_out, output) =
+            run_command(&hook.command, &ready.cwd, &ready.env, hook.timeout(), login).await;
+        let run = HookRun {
+            hook: id,
+            event: event.as_str().into(),
+            thread_id: ready.fire.thread_id.clone(),
+            started_at,
+            exit_code,
+            timed_out,
+            output,
+        };
+        if let Err(error) = ledger.keep(&run) {
+            eprintln!("nexus-workbench: hooks: {error}");
+        }
+        if run.failed() {
+            let body = format!(
+                "The {} hook \u{201c}{}\u{201d} failed: {}.",
+                event.label(),
+                hook.command.trim(),
+                run.outcome()
+            );
+            source.failed(ready.machine.as_deref(), &ready.session_id, &ready.title, &body);
+        }
+    });
+    futures::future::join_all(all).await;
+}
+
 impl Workbench {
     /// Where hooks come from. Only the app that owns the store calls this; without it, no hook runs.
     pub fn set_hooks(&self, source: Arc<dyn Source>) {
@@ -341,68 +456,20 @@ impl Workbench {
         };
         let session = record.summary;
         let project = self.store().project(&session.project_id).ok().flatten();
-        let env = env(&fire, &session, project.as_ref());
-        let cwd = folder(&session, project.as_ref());
-        let login = self.config().shell;
-        let runs = matching.into_iter().filter_map(|hook| {
-            let id = hook.id();
-            match self
-                .store()
-                .claim_hook(&id, &fire.thread_id, fire.event.as_str(), &fire.key)
-            {
-                Ok(true) => Some((hook, id)),
-                Ok(false) => None,
-                Err(error) => {
-                    eprintln!("nexus-workbench: hooks: {error}");
-                    None
-                }
-            }
-        });
-        let runs: Vec<(Hook, String)> = runs.collect();
-        let all = runs.into_iter().map(|(hook, id)| {
-            let (source, env, cwd, session, login) =
-                (source.clone(), env.clone(), cwd.clone(), session.clone(), login.clone());
-            let event = fire.event;
-            async move {
-                let started_at = now_ms();
-                let (exit_code, timed_out, output) =
-                    run_command(&hook.command, &cwd, &env, hook.timeout(), &login).await;
-                let run = HookRun {
-                    hook: id,
-                    event: event.as_str().into(),
-                    thread_id: session.id.clone(),
-                    started_at,
-                    exit_code,
-                    timed_out,
-                    output,
-                };
-                if let Err(error) = self.store().add_hook_run(&run) {
-                    eprintln!("nexus-workbench: hooks: {error}");
-                }
-                if run.failed() {
-                    let body = format!(
-                        "The {} hook \u{201c}{}\u{201d} failed: {}.",
-                        event.label(),
-                        hook.command.trim(),
-                        run.outcome()
-                    );
-                    source.failed(&session.id, &session.title, &body);
-                }
-            }
-        });
-        futures::future::join_all(all).await;
+        let ready = Ready {
+            env: env(&fire, &session, project.as_ref()),
+            cwd: folder(&session, project.as_ref()),
+            session_id: session.id,
+            title: session.title,
+            machine: None,
+            fire,
+        };
+        run_claimed(source.as_ref(), self, matching, &ready, &self.config().shell).await;
     }
 
     /// A check on the session's pull request failed (the pull request watch): keyed by the check's run.
     pub fn check_failed(&self, thread_id: &str, name: &str, url: Option<&str>) {
-        self.fire_hooks(Fire {
-            check: Some((name.to_string(), url.map(String::from))),
-            ..Fire::plain(
-                HookEvent::CheckFailed,
-                thread_id,
-                format!("{name}\n{}", url.unwrap_or_default()),
-            )
-        });
+        self.fire_hooks(Fire::check_failed(thread_id, name, url));
     }
 
     /// Every hook's last runs, newest first.
@@ -410,6 +477,8 @@ impl Workbench {
         self.store().hook_runs()
     }
 }
+
+pub mod remote;
 
 #[cfg(test)]
 #[path = "hooks/tests.rs"]

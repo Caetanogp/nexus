@@ -282,6 +282,8 @@ pub enum StopMark {
 /// - The stop call failed: `Stopping` goes to no mark, and the strip says that it did not go through.
 /// - A list in which the session is not open, or is missing: any mark goes away. The card shows Gateway's state.
 /// - A list at or after [`STOP_CONFIRM`] in which the session is still open: `Stopping` goes to `Unconfirmed`.
+/// - The press's own deadline passed ([`Stops::expired`]) with the session still marked: `Stopping` goes to
+///   `Unconfirmed`.
 #[derive(Debug, Clone, Default)]
 pub struct Stops(HashMap<String, StopMark>);
 
@@ -302,11 +304,14 @@ impl Stops {
 
     /// Gateway's list as the cards show it at `now`: the last list read, also after a failed read.
     pub fn read(&mut self, list: &[Child], now: Instant) {
+        self.read_with(now, |id| list.iter().any(|child| child.id == id && child.open()));
+    }
+
+    /// Any list of sessions at `now`, by whether each session is `open`: still working or waiting. A Code session's
+    /// list reads it as running. A session missing from the list is not open.
+    pub fn read_with(&mut self, now: Instant, open: impl Fn(&str) -> bool) {
         self.0.retain(|id, mark| {
-            let Some(child) = list.iter().find(|child| child.id == *id) else {
-                return false;
-            };
-            if !child.open() {
+            if !open(id) {
                 return false;
             }
             if let StopMark::Stopping { since } = *mark
@@ -316,6 +321,16 @@ impl Stops {
             }
             true
         });
+    }
+
+    /// The deadline of the stop of `id` pressed at `since` passed with no list that ended the session: that stop is
+    /// not confirmed. A later press keeps its own deadline. For a surface whose list may not come again in time.
+    pub fn expired(&mut self, id: &str, since: Instant) {
+        if let Some(mark) = self.0.get_mut(id)
+            && *mark == (StopMark::Stopping { since })
+        {
+            *mark = StopMark::Unconfirmed;
+        }
     }
 
     pub fn mark(&self, id: &str) -> Option<StopMark> {
@@ -739,6 +754,24 @@ mod tests {
         assert!(stops.press(ID, later), "Stop works again");
         stops.read(std::slice::from_ref(&running), later + Duration::from_secs(5));
         assert!(stops.stopping(ID), "a new press waits again from its own start");
+    }
+
+    #[test]
+    fn a_stop_whose_deadline_passes_with_no_new_list_is_not_confirmed() {
+        let start = Instant::now();
+        let mut stops = Stops::default();
+        stops.press(ID, start);
+        stops.expired(ID, start);
+        assert_eq!(stops.mark(ID), Some(StopMark::Unconfirmed));
+        let later = start + Duration::from_secs(1);
+        assert!(stops.press(ID, later), "Stop works again");
+        stops.expired(ID, start);
+        assert!(
+            stops.stopping(ID),
+            "the first press's deadline does not end the second press"
+        );
+        stops.read_with(later, |id| id != ID);
+        assert_eq!(stops.mark(ID), None, "a session that no longer runs keeps no mark");
     }
 
     #[test]

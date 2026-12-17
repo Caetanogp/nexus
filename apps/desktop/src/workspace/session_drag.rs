@@ -20,9 +20,9 @@ use super::folder_motion::Transition;
 use super::sidebar::Sidebar;
 use crate::code::CodeSession;
 use crate::palette::Palette;
-pub(super) use nexus_desktop_sidebar::session_drag::{
-    Event, Facts, Phase, Place, Plan, Put, RowSlot, SessionDrag, Target,
-};
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::session_drag::Phase;
+pub(super) use nexus_desktop_sidebar::session_drag::{Event, Facts, Place, Plan, Put, RowSlot, SessionDrag, Target};
 use nexus_desktop_sidebar::session_drag::{LIFTED, drop_fill, drop_line};
 
 impl Workspace {
@@ -41,6 +41,10 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // A session not read yet has no place of its own to save: its row does not lift.
+        if self.row_kind(session) != super::sidebar_machines::RowKind::Listed {
+            return row;
+        }
         let id = session.id.clone();
         let drag = SessionDrag {
             facts: Facts {

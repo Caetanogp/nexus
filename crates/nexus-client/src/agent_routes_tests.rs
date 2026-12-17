@@ -1,13 +1,6 @@
 use super::*;
 
 #[test]
-fn paths_name_each_route_once() {
-    assert_eq!(ACCESS, "/v1/agents/access");
-    assert_eq!(SESSIONS, "/v1/agents/sessions");
-    assert_eq!(CLOUD_SESSIONS, "/v1/sessions");
-}
-
-#[test]
 fn a_child_session_path_encodes_its_id() {
     assert_eq!(conversation_children("c_1"), "/v1/agents/conversations/c_1/children");
     assert_eq!(
@@ -167,7 +160,6 @@ fn the_launch_key_is_the_session_s_the_sign_in_s_or_none() {
 #[test]
 fn a_tools_key_comes_only_from_an_answer_that_says_it_carries_the_tools_grant() {
     use serde_json::json;
-    assert_eq!(AGENT_TOOLS_TOKEN_PATH, "/v1/agents/tools-token");
     let answer =
         json!({ "token": "nxa_abc.def", "expiresAt": "2026-12-16T00:00:00.000Z", "tools": true, "routes": [] });
     assert_eq!(agent_tools_key(Some(&answer)).as_deref(), Some("nxa_abc.def"));

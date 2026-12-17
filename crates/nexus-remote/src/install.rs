@@ -15,7 +15,10 @@
 //!   bytes over the same SSH. A private downloads host may require a credential, and a server
 //!   never receives one, so there the copy over SSH is the usual path.
 //!   Only a keyless build (a local or branch build, with no updater key) skips the signature.
-//! - **A local build** (development, `NEXUS_HOST_BINARY`): copied over as is, into `dev-<its sha256>`.
+//! - **A local build** (development, `NEXUS_HOST_BINARY`, or the static host beside a keyless build's executable,
+//!   [`own_host`]): copied over as is, into `dev-<its sha256>`. A host already running there keeps serving until the
+//!   connection's version check replaces it (`machine::replaces`): at once when idle, else once nothing runs on it or
+//!   on "Update now".
 //!
 //! When the app's own version is not published (a local build of the next release, before it ships) or its manifest
 //! cannot be read, a host already on the machine serves instead: the running one, else the
@@ -49,6 +52,8 @@ use crate::Result;
 use crate::ssh::{Output, Target, ssh_error};
 
 mod cloud_host;
+pub mod host_version;
+pub mod own_host;
 use cloud_host::CloudHost;
 
 /// Downloads a URL on this computer (the app's own HTTP client), refusing a body above the given size: the manifest,
@@ -114,7 +119,7 @@ pub enum Source {
         manifest: String,
         pubkey: Option<String>,
     },
-    /// A build on this computer (`NEXUS_HOST_BINARY`), for development before releases are published.
+    /// A build on this computer (`NEXUS_HOST_BINARY`, or [`own_host`]), for development before releases are published.
     Local { path: PathBuf },
 }
 
@@ -122,16 +127,22 @@ pub enum Source {
 pub const DOWNLOADS: &str = "https://downloads.nexus.inc";
 
 impl Source {
+    /// Whether the host is this build's own, not a published one.
+    pub fn is_own_host(&self) -> bool {
+        matches!(self, Source::Local { .. })
+    }
+
     /// Where an app of `version` takes its host from: `NEXUS_HOST_BINARY` (a local build, for development before
-    /// releases are published), else the release of `version` on the downloads host. `NEXUS_DOWNLOADS_URL`
-    /// moves the downloads host, as scripts/install.sh reads it. Both are read in debug builds only
-    /// ([`development_setting`](crate::development_setting)): a release build ignores them. `pubkey` is the app's
-    /// updater key, `None` in a keyless build.
+    /// releases are published), else, in a keyless build, a static `nexus-host` beside the app's executable
+    /// ([`own_host`]: the gpui-dev build ships its own), else the release of `version` on the downloads host.
+    /// `NEXUS_DOWNLOADS_URL` moves the downloads host, as scripts/install.sh reads it. Both settings are read in
+    /// debug builds only ([`development_setting`](crate::development_setting)): a release build ignores them.
+    /// `pubkey` is the app's updater key, `None` in a keyless build.
     pub fn app(version: &str, pubkey: Option<&str>) -> Source {
-        match crate::development_setting("NEXUS_HOST_BINARY") {
-            Some(path) => Source::Local {
-                path: PathBuf::from(path),
-            },
+        let development = crate::development_setting("NEXUS_HOST_BINARY").map(PathBuf::from);
+        let beside = || own_host::own_dir().and_then(|dir| own_host::beside(&dir));
+        match own_host::local_host(development, pubkey, beside) {
+            Some(path) => Source::Local { path },
             None => {
                 let downloads = crate::development_setting("NEXUS_DOWNLOADS_URL")
                     .map(|url| url.to_string_lossy().into_owned())
@@ -411,6 +422,16 @@ rm -f "$part"
 /// `update <dir>`: stop the running host, copy its database aside, start `<dir>`'s; roll back when it does not start;
 /// keep the two newest versions.
 const UPDATE: &str = r#"
+# Waits up to 5 s for the process `$1` of the binary `$2` to exit, then ends it. Its unit is stopped first: systemd
+# would start a killed host again.
+end_old_host() {
+  gone() { [ "$(readlink "/proc/$1/exe" 2>/dev/null)" != "$2" ]; }
+  end=$(($(date +%s) + 6))
+  while [ "$(date +%s)" -lt "$end" ]; do gone "$1" "$2" && return 0; nap; done
+  unit="$(sed -n 's|^.*/\(nexus-host[^/]*\.service\)$|\1|p' "/proc/$1/cgroup" 2>/dev/null | head -n 1)"
+  [ -z "$unit" ] || systemctl --user stop --no-block "$unit" >/dev/null 2>&1
+  gone "$1" "$2" || kill -9 "$1" 2>/dev/null
+}
 claim_cloud_change "${2:-}"
 dir="$1"
 bin="$root/$dir/nexus-host"
@@ -419,6 +440,10 @@ pid="$(cat "$root/run/host.lock" 2>/dev/null)"
 old=""
 [ -n "$pid" ] && old="$(readlink "/proc/$pid/exe" 2>/dev/null)"
 "$bin" stop >/dev/null 2>&1 || { echo "error=Could not stop the running Nexus host."; exit 0; }
+# One host per machine: an older host can let go of its lock and stay, waiting for a thread that never ends.
+[ -z "$old" ] || end_old_host "$pid" "$old"
+# A cloud image's unit starts the newest binary at boot, so the one that serves must be the newest file.
+touch "$bin"
 rm -f "$root"/workbench.sqlite3*.before-*
 for f in workbench.sqlite3 workbench.sqlite3-wal workbench.sqlite3-shm; do
   if [ -f "$root/$f" ]; then cp -p "$root/$f" "$root/$f.before-$dir"; fi
@@ -429,7 +454,7 @@ else
   for f in workbench.sqlite3 workbench.sqlite3-wal workbench.sqlite3-shm; do
     if [ -f "$root/$f.before-$dir" ]; then cp -p "$root/$f.before-$dir" "$root/$f"; else rm -f "$root/$f"; fi
   done
-  if [ -n "$old" ] && [ -x "$old" ]; then start "$old" 9>&- >/dev/null; fi
+  if [ -n "$old" ] && [ -x "$old" ]; then touch "$old"; start "$old" 9>&- >/dev/null; fi
   echo "updated=rolled-back"
   exit 0
 fi
@@ -1602,6 +1627,49 @@ mod tests {
             let _ = std::fs::remove_dir_all(&home);
         }
 
+        /// An older host let go of its lock and stayed: the update ends it, so one host serves the machine.
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn an_update_leaves_no_older_host_behind() {
+            let home = home("lingers");
+            let old = home.join(".nexus/host").join(BAKED).join("nexus-host");
+            assert!(std::fs::create_dir_all(old.parent().unwrap_or(&home)).is_ok());
+            // A real program at the host's path, so `/proc/<pid>/exe` names it. Copied by a child (ETXTBSY).
+            let copied = nexus_workbench::process::command("sh")
+                .args(["-c", "cp -L \"$(command -v sh)\" \"$1\"", "sh"])
+                .arg(&old)
+                .status();
+            assert!(copied.is_ok_and(|status| status.success()));
+            let mut lingering = nexus_workbench::process::command("sh")
+                .args(["-c", "exec \"$1\" -c 'read -r line'", "sh"])
+                .arg(&old)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap_or_else(|e| panic!("{e}"));
+            let pid = lingering.id();
+            assert!(std::fs::write(home.join(".nexus/host/run/host.lock"), format!("{pid}\n")).is_ok());
+            let local = home.join("nexus-host-local");
+            write_script(&local, &fake("0.15.2+hst-1234abcd"), "700");
+            let installer = Installer {
+                target: Target::Local {
+                    env: vec![("HOME".into(), home.to_string_lossy().into_owned())],
+                },
+                source: Source::Local { path: local },
+                fetch: None,
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::fs::read_link(format!("/proc/{pid}/exe")).ok().as_ref() != Some(&old) {
+                assert!(std::time::Instant::now() < deadline, "the old host never ran");
+                std::thread::yield_now();
+            }
+            installer.update().await.unwrap_or_else(|e| panic!("{e}"));
+            assert!(
+                lingering.try_wait().is_ok_and(|ended| ended.is_some()),
+                "the old host still runs"
+            );
+            let _ = std::fs::remove_dir_all(&home);
+        }
+
         #[tokio::test]
         async fn a_local_build_never_stands_in_for_a_release() {
             let home = home("dev");
@@ -1609,6 +1677,52 @@ mod tests {
             let (installer, _) = app(&home, vec![]);
             let error = installer.ensure().await.err().unwrap_or_default();
             assert!(error.contains("has no other Nexus host"), "{error}");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+
+        /// A dev build's own host on a machine whose older host runs (a cloud image's): it is copied into `dev-…`, and
+        /// the connection is told its version, so the version check replaces the running host rather than keep it.
+        #[tokio::test]
+        async fn a_local_host_is_installed_and_asks_to_replace_the_running_one() {
+            let home = home("local-over-running");
+            install(&home, BAKED, BAKED);
+            let local = home.join("nexus-host-local");
+            write_script(&local, &fake("0.15.2+hst-1234abcd"), "700");
+            for target in [
+                Target::Local {
+                    env: vec![("HOME".into(), home.to_string_lossy().into_owned())],
+                },
+                Target::Direct {
+                    host: "cloud.test".into(),
+                    port: 22,
+                    user: "nexus".into(),
+                    identity: home.join("key"),
+                    known_hosts: home.join("known_hosts"),
+                    alias: "nexus-cloud-test".into(),
+                },
+            ] {
+                let installer = Installer {
+                    target,
+                    source: Source::Local { path: local.clone() },
+                    fetch: None,
+                };
+                // A cloud machine's running host is only kept for a release: a local build always replaces it.
+                assert!(!installer.protects_running_version());
+            }
+            let installer = Installer {
+                target: Target::Local {
+                    env: vec![("HOME".into(), home.to_string_lossy().into_owned())],
+                },
+                source: Source::Local { path: local.clone() },
+                fetch: None,
+            };
+            let ready = installer.ensure().await.unwrap_or_else(|e| panic!("{e}"));
+            assert!(ready.dir.starts_with("dev-"), "{}", ready.dir);
+            assert!(home.join(".nexus/host").join(&ready.dir).join("nexus-host").exists());
+            assert_eq!(ready.version, "0.15.2+hst-1234abcd");
+            assert!(ready.exact, "the connection learns the version it wants");
+            assert_eq!(ready.started, "already", "the older host still runs until the update");
+            assert!(crate::machine::replaces(&ready.version, BAKED));
             let _ = std::fs::remove_dir_all(&home);
         }
 

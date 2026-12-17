@@ -78,6 +78,9 @@ pub fn setup(manifest: &Value, from: &str, existing: &Existing) -> Contents {
     }
     for entry in list(manifest, "mcpServers") {
         let Some(name) = mcp::server_name(&text(entry, "name")) else {
+            out.plan
+                .skipped
+                .push(("MCP server".into(), "Each server needs a valid name.".into()));
             continue;
         };
         let strings = |key: &str| -> Vec<String> {
@@ -89,6 +92,9 @@ pub fn setup(manifest: &Value, from: &str, existing: &Existing) -> Contents {
         let url = entry.get("url").and_then(Value::as_str).map(str::to_string);
         let command = entry.get("command").and_then(Value::as_str).map(str::to_string);
         let Some((draft, notes)) = mcp::finish(&name, command, strings("args"), url, strings("env"), Vec::new()) else {
+            out.plan
+                .skipped
+                .push(("MCP server".into(), "Each server needs a command or URL.".into()));
             continue;
         };
         let adds = servers.insert(draft.name.to_lowercase());

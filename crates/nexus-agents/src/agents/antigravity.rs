@@ -27,8 +27,6 @@ static ANTIGRAVITY: AgentEntry = AgentEntry {
     },
     install: Install {
         command: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-        // Its installer replaces an older copy with the latest release.
-        update: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
         // Its installer puts it in `~/.local/bin`, which `local_agents` already searches.
         dirs: &[],
     },

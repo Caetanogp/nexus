@@ -1,6 +1,6 @@
 //! Delivery to a real workbench and stand-in agent. Transport authenticity is tested by gateway/control.rs.
 
-mod support;
+use crate::support;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};

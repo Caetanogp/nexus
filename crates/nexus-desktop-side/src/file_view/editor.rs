@@ -126,7 +126,8 @@ impl LocalDocument {
         window: &Window,
         cx: &mut Context<FileView>,
     ) -> Self {
-        let git = (cx.is_test() || crate::services::config::ide_beta_enabled())
+        // The gutter's git marks read the file's repository on this computer.
+        let git = ((cx.is_test() || crate::services::config::ide_beta_enabled()) && file.on_disk())
             .then(|| GitView::open(editor, file.target.clone(), permit.clone(), window, cx));
         // Each sender has one reserved slot. The watcher can coalesce changes without blocking a save.
         let (requests, pending) = mpsc::channel(0);
@@ -172,13 +173,25 @@ impl LocalDocument {
     }
 }
 
+/// Where the open file is kept: the session's folder on this computer, or its server or cloud machine, read and saved
+/// through the host (`wb_file_preview`, `wb_file_write`). A machine's file has no watch: Check disk reads it again,
+/// and a save never overwrites a change made since the read.
+enum Keeper {
+    Disk { root: PathBuf },
+    Machine(crate::server::ServerPlace),
+}
+
 struct DiskFile {
-    root: PathBuf,
+    keeper: Keeper,
     path: String,
     target: PathBuf,
 }
 
 impl DiskFile {
+    fn on_disk(&self) -> bool {
+        matches!(self.keeper, Keeper::Disk { .. })
+    }
+
     async fn run(
         self,
         mut pending: mpsc::Receiver<Request>,
@@ -189,23 +202,32 @@ impl DiskFile {
         if !valid() {
             return;
         }
-        let _watcher = watcher_requests.and_then(|requests| match self.watch(requests) {
-            Ok(watcher) => Some(watcher),
-            Err(error) => {
-                eprintln!("could not watch the open file: {error}");
-                None
-            }
-        });
-        // Read once after the directory watch starts to catch a change during the initial open.
-        let mut next = Some(Request::Read);
+        let _watcher = match &self.keeper {
+            Keeper::Disk { root } => watcher_requests.and_then(|requests| match self.watch(root, requests) {
+                Ok(watcher) => Some(watcher),
+                Err(error) => {
+                    eprintln!("could not watch the open file: {error}");
+                    None
+                }
+            }),
+            Keeper::Machine(_) => None,
+        };
+        // Read once after the directory watch starts to catch a change during the initial open. A machine out of reach
+        // is read when it is back (`FileView::recover`): until then a save goes out with the text last read, and the
+        // host refuses it when the file changed.
+        let mut next = if self.reachable() {
+            Some(Request::Read)
+        } else {
+            pending.next().await
+        };
         while let Some(request) = next {
             if !valid() {
                 break;
             }
             let (reply, saved) = match request {
-                Request::Read => (Reply::Read(self.read()), false),
+                Request::Read => (Reply::Read(self.read().await), false),
                 Request::Save { expected, text } => {
-                    let result = self.save(&expected, &text);
+                    let result = self.save(&expected, &text).await;
                     (Reply::Save { result, text }, true)
                 }
             };
@@ -221,22 +243,38 @@ impl DiskFile {
         }
     }
 
-    fn read(&self) -> DiskRead {
-        let disk = output_files::read(&self.root, &self.path)?;
-        if Path::new(&disk.path) != self.target || !can_save(false, &disk) {
+    fn reachable(&self) -> bool {
+        match &self.keeper {
+            Keeper::Disk { .. } => true,
+            Keeper::Machine(server) => server.machines.connected_as(&server.machine).is_some(),
+        }
+    }
+
+    async fn read(&self) -> DiskRead {
+        let disk = match &self.keeper {
+            Keeper::Disk { root } => output_files::read(root, &self.path)?,
+            Keeper::Machine(server) => server.preview(&self.path).await?.0,
+        };
+        if Path::new(&disk.path) != self.target || !can_save(&disk) {
             return Err("The file on disk can no longer be edited here.".into());
         }
         Ok(disk)
     }
 
-    fn save(&self, expected: &str, text: &str) -> Result<(), String> {
-        if output_files::resolve(&self.root, &self.path)? != self.target {
-            return Err("The path now points to a different file. Use Read again to open it.".into());
+    async fn save(&self, expected: &str, text: &str) -> Result<(), String> {
+        match &self.keeper {
+            Keeper::Disk { root } => {
+                if output_files::resolve(root, &self.path)? != self.target {
+                    return Err("The path now points to a different file. Use Read again to open it.".into());
+                }
+                output_files::write(root, &self.path, expected, text)
+            }
+            // The host resolves the path in the session's folder and checks the text read is still there.
+            Keeper::Machine(server) => server.write(&self.path, expected, text).await,
         }
-        output_files::write(&self.root, &self.path, expected, text)
     }
 
-    fn watch(&self, mut requests: Sender<Request>) -> file_watch::Result<RecommendedWatcher> {
+    fn watch(&self, root: &Path, mut requests: Sender<Request>) -> file_watch::Result<RecommendedWatcher> {
         let target = self.target.clone();
         let dir = target.parent().expect("resolved file has a parent").to_path_buf();
         // Also watch the selected name if it points through a symlink to the resolved file.
@@ -244,7 +282,7 @@ impl DiskFile {
             .path
             .strip_prefix("~/")
             .and_then(|tail| dirs::home_dir().map(|home| home.join(tail)))
-            .unwrap_or_else(|| self.root.join(&self.path));
+            .unwrap_or_else(|| root.join(&self.path));
         let alias = selected
             .parent()
             .and_then(|parent| parent.canonicalize().ok())
@@ -340,7 +378,8 @@ impl FileView {
             preview: draft.preview,
             body: Body::Code { editor, local: None },
         };
-        self.watch_source(window, cx);
+        // The file was open for editing, so its machine saves it, even when it sleeps and cannot say so now.
+        self.attach_source(window, cx);
         if let State::Ready {
             body: Body::Code { local: Some(local), .. },
             ..
@@ -361,19 +400,29 @@ impl FileView {
     }
 
     pub(super) fn watch_source(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let (
-            Place::Here(Ok(folder)),
-            State::Ready {
-                preview,
-                body: Body::Code { editor, local },
+        if self.saves() {
+            self.attach_source(window, cx);
+        }
+    }
+
+    fn attach_source(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let keeper = match &self.place {
+            Place::Here(Ok(folder)) => Keeper::Disk {
+                root: folder.path.clone(),
             },
-        ) = (&self.place, &mut self.state)
+            Place::Server(server) => Keeper::Machine(server.clone()),
+            _ => return,
+        };
+        let State::Ready {
+            preview,
+            body: Body::Code { editor, local },
+        } = &mut self.state
         else {
             return;
         };
-        if can_save(false, preview) {
+        if can_save(preview) {
             let file = DiskFile {
-                root: folder.path.clone(),
+                keeper,
                 path: self.path.clone(),
                 target: PathBuf::from(&preview.path),
             };

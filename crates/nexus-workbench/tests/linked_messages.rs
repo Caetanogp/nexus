@@ -1,5 +1,5 @@
 //! Cross-provider peer messages and subscriptions use two unrelated, explicitly enabled local sessions.
-mod support;
+use crate::support;
 use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, WbEvent};
 use nexus_workbench::{Limits, MessageStatus, NewThread, OrchCode, ThreadPatch};
 use support::*;

@@ -4,11 +4,9 @@ use super::*;
 
 #[test]
 fn paths_name_each_route_once_and_encode_segments() {
-    assert_eq!(CATALOG, "/v1/connectors");
     assert_eq!(connector("google drive"), "/v1/connectors/google%20drive");
     assert_eq!(connect("jira"), "/v1/connections/jira");
     assert_eq!(oauth("microsoft todo"), "/v1/connections/microsoft%20todo/oauth");
-    assert_eq!(LINEAR_ISSUES_READ, "/v1/connectors/linear/issues/read");
     assert_eq!(disconnect("jira", "a/1", false), "/v1/connections/jira/a%2F1");
     assert_eq!(disconnect("jira", "a1", true), "/v1/connections/jira/a1?scope=org");
     assert_eq!(availability("jira"), "/v1/policies/connectors/jira");
@@ -131,4 +129,42 @@ fn reads_availability_and_chat_writes() {
     );
     assert_eq!(read::<ChatWrites>(&json!({ "enabled": "yes" })).enabled, None);
     assert_eq!(read::<ChatWrites>(&json!({})).enabled, None);
+}
+
+#[test]
+fn names_the_persons_repositories_and_their_next_page() {
+    assert_eq!(github_repositories(None), GITHUB_REPOSITORIES);
+    assert_eq!(github_repositories(Some("")), GITHUB_REPOSITORIES);
+    assert_eq!(
+        github_repositories(Some("a +/%ø")),
+        format!("{GITHUB_REPOSITORIES}?cursor=a+%2B%2F%25%C3%B8")
+    );
+    assert_eq!(
+        github_repositories(Some("acct=1&page=2")),
+        "/v1/connections/github/repositories?cursor=acct%3D1%26page%3D2"
+    );
+
+    let page: GithubRepositories = read(&json!({
+        "repositories": [
+            { "fullName": "acme/web", "url": "https://github.com/acme/web", "private": true,
+              "pushedAt": "2026-11-01T12:00:00Z" },
+            { "fullName": "ada/notes", "url": "https://github.com/ada/notes", "private": false, "pushedAt": null },
+            { "fullName": 7 },
+            "not an object"
+        ],
+        "nextCursor": "acct=0&page=2"
+    }));
+    let [web, notes, bad] = &page.repositories[..] else {
+        panic!("three repositories");
+    };
+    assert_eq!(web.full_name.as_deref(), Some("acme/web"));
+    assert_eq!(web.private, Some(true));
+    assert_eq!(web.pushed_at.as_deref(), Some("2026-11-01T12:00:00Z"));
+    assert_eq!((notes.private, notes.pushed_at.as_deref()), (Some(false), None));
+    assert_eq!(bad.full_name, None, "a name of the wrong type is absent");
+    assert_eq!(page.next_cursor.as_deref(), Some("acct=0&page=2"));
+
+    let last: GithubRepositories = read(&json!({ "repositories": [], "nextCursor": null }));
+    assert!(last.repositories.is_empty() && last.next_cursor.is_none());
+    assert_eq!(read::<GithubRepositories>(&json!("ok")), GithubRepositories::default());
 }

@@ -131,7 +131,13 @@ struct ProjectRow {
     branch: Option<String>,
     pinned: bool,
     archived: bool,
+    /// Its setup: its own script, or the Nexus default (`setup_default`). A Gateway project's own copy runs it in its
+    /// folder (`folder_setup`), a plain project in each new worktree.
     setup: Option<String>,
+    /// A Gateway project's own copy with no script of its own: the Nexus default runs (`LocalSetup`).
+    setup_default: bool,
+    /// A Gateway project's own copy here: with no script, it runs the Nexus default.
+    linked: bool,
     /// Its commands (`project_scripts`).
     scripts: Vec<ProjectScript>,
     /// The server it is on, by id and name; None: this computer.
@@ -145,10 +151,13 @@ fn read_projects() -> Result<Option<Vec<ProjectRow>>, String> {
     };
     let mut rows = Vec::new();
     for project in store.projects().map_err(|error| error.to_string())? {
-        let setup = store.project_setup(&project.id).map_err(|error| error.to_string())?;
+        // The same setup the workbench runs: its own script, else the Nexus default for a Gateway project's copy.
+        let setup = store.local_setup(&project.id).map_err(|error| error.to_string())?;
         let scripts = store.project_scripts(&project.id).map_err(|error| error.to_string())?;
         rows.push(ProjectRow {
-            setup: setup.filter(|script| !script.trim().is_empty()),
+            linked: store.own_copy(&project.id).map_err(|error| error.to_string())?,
+            setup_default: setup.is_default(),
+            setup: setup.script().map(str::to_string),
             scripts: read_scripts(scripts.as_deref()),
             id: project.id,
             name: project.name,
@@ -181,6 +190,8 @@ async fn read_server_projects(machines: std::sync::Arc<crate::machines::Machines
             let (setup, scripts) = futures::join!(setup, scripts);
             on_this.push(ProjectRow {
                 setup: setup.ok().flatten().filter(|script| !script.trim().is_empty()),
+                setup_default: false,
+                linked: false,
                 scripts: scripts.unwrap_or_default(),
                 id: project.id,
                 name: project.name,
@@ -208,10 +219,10 @@ fn project_detail(project: &ProjectRow) -> String {
         parts.push(branch.clone());
     }
     parts.push(
-        if project.setup.is_some() {
-            "setup script"
-        } else {
-            "no setup script"
+        match (project.setup_default, project.setup.is_some()) {
+            (true, _) => "Nexus default setup",
+            (false, true) => "setup script",
+            (false, false) => "no setup script",
         }
         .to_string(),
     );
@@ -421,6 +432,8 @@ impl WorktreesPage {
             archived: project.archived,
             git: project.branch.is_some(),
             setup: project.setup.clone(),
+            setup_default: project.setup_default,
+            linked: project.linked,
             scripts: project.scripts.clone(),
         };
         let page = cx.entity().downgrade();
@@ -1240,6 +1253,31 @@ mod tests {
         // A server that leaves lists nothing.
         machines.sync(&settings(&[]));
         assert!(read_server_projects(machines).await.is_empty());
+    }
+
+    #[test]
+    fn a_gateway_copy_with_no_script_says_the_nexus_default_runs() {
+        let row = ProjectRow {
+            id: "p1".into(),
+            name: "Shop".into(),
+            path: "/srv/shop".into(),
+            branch: None,
+            pinned: false,
+            archived: false,
+            setup: Some(nexus_workbench::default_setup::SCRIPT.into()),
+            setup_default: true,
+            linked: true,
+            scripts: Vec::new(),
+            server: None,
+        };
+        assert_eq!(project_detail(&row), "/srv/shop · Nexus default setup");
+        let plain = ProjectRow {
+            setup: None,
+            setup_default: false,
+            linked: false,
+            ..row
+        };
+        assert_eq!(project_detail(&plain), "/srv/shop · no setup script");
     }
 
     #[test]

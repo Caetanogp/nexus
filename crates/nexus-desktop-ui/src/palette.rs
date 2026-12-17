@@ -450,6 +450,33 @@ mod tests {
         assert_eq!((hex(l.near_limit()), hex(d.near_limit())), (0xC79A00, 0xFFD60A));
     }
 
+    /// `background` turns see-through with the Transparency setting ([`Palette::frosted`]), so text in it fades out.
+    /// Ink on a filled button is `primary_foreground`, which never changes.
+    #[test]
+    fn no_text_is_drawn_in_the_page_fill() {
+        // Split, so this file does not match itself.
+        let fill_as_ink = concat!(".text_color(palette.", "background)");
+        let repo = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let mut dirs = vec![repo.join("apps/desktop/src"), repo.join("crates")];
+        let (mut read, mut found) = (0, Vec::new());
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("a source folder reads") {
+                let path = entry.expect("an entry reads").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    read += 1;
+                    let source = std::fs::read_to_string(&path).expect("a source file reads");
+                    if source.contains(fill_as_ink) {
+                        found.push(path);
+                    }
+                }
+            }
+        }
+        assert!(read > 0, "the scan reads nothing");
+        assert!(found.is_empty(), "text in the page fill: {found:#?}");
+    }
+
     #[test]
     fn focus_ring_is_two_px_and_unblurred() {
         let ring = Palette::light().focus_ring();

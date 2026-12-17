@@ -1,5 +1,5 @@
 //! Each scenario runs through both fake agents.
-mod support;
+use crate::support;
 use nexus_workbench::event::{Sender, SessionAgent, TurnStatus, WbEvent};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Limits, NewThread, OrchCode};

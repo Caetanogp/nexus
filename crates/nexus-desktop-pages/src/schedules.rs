@@ -7,6 +7,11 @@
 //! (`code_run.rs`). Otherwise the list is read from the store and nothing changes here: the Nexus app runs them.
 //!
 //! [`Draft`] is the form as data, so the edit flow is tested without a window.
+//!
+//! Each connected server's and cloud machine's own schedules list below, under the machine's name. The person turns
+//! them on or off, or deletes them, on that machine's host ([`on_machines`]).
+
+mod on_machines;
 
 use std::time::Duration;
 
@@ -336,6 +341,9 @@ pub(super) struct SchedulesSection {
     started: Option<String>,
     /// Delete was pressed once on this schedule.
     confirm: Option<String>,
+    /// The servers' and cloud machines' schedules, read on their hosts. Their busy state, problem and confirmation use
+    /// [`on_machines::key`].
+    on_machines: Vec<on_machines::OnMachine>,
     _refresh: Task<()>,
 }
 
@@ -374,6 +382,7 @@ impl SchedulesSection {
             secret: None,
             started: None,
             confirm: None,
+            on_machines: Vec::new(),
             _refresh: refresh,
         }
     }
@@ -426,6 +435,52 @@ impl SchedulesSection {
                 };
             });
         }
+        self.read_machines(cx);
+    }
+
+    /// The servers' and cloud machines' schedules, read on their hosts; the list on screen stays meanwhile. Servers and
+    /// cloud machines need the signed-in account.
+    fn read_machines(&mut self, cx: &mut Context<Self>) {
+        if self.account.is_none() {
+            self.on_machines.clear();
+            return;
+        }
+        let read = on_machines::read(crate::machines::get());
+        cx.spawn(async move |this, cx| {
+            let found = read.await;
+            this.update(cx, |this, cx| {
+                this.on_machines = found;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Turn a machine's schedule on or off, or delete it, on its host; then read the list again.
+    fn act_on_machine<T: Send + 'static>(
+        &mut self,
+        key: String,
+        command: crate::project_host::Reply<T>,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = Some(Some(key.clone()));
+        self.problem = None;
+        self.started = None;
+        cx.spawn(async move |this, cx| {
+            let result = command.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                if let Err(problem) = result {
+                    this.problem = Some((Some(key), problem));
+                }
+                this.read_machines(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     fn open_form(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
@@ -743,6 +798,69 @@ impl SchedulesSection {
             .when_some(problem, |row, problem| row.child(ui::error_line(problem, palette)))
     }
 
+    /// A server's or cloud machine's schedule: Turn on or off and Delete, on its host. The rest is changed there.
+    fn render_machine_row(&self, on: &on_machines::OnMachine, view: &ScheduleView, cx: &mut Context<Self>) -> Div {
+        let palette = palette(cx);
+        let schedule = &view.schedule;
+        let key = on_machines::key(&on.machine, &schedule.id);
+        let busy = self.busy.is_some();
+        let toggle_text = if schedule.enabled { "Turn off" } else { "Turn on" };
+        let toggle = if busy {
+            ui::disabled_button(id(&["machine-toggle", &key]), toggle_text, palette)
+        } else {
+            let (machine, sid, key) = (on.machine.clone(), schedule.id.clone(), key.clone());
+            ui::button(id(&["machine-toggle", &key]), toggle_text, palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let command = on_machines::toggle(crate::machines::get(), machine.clone(), sid.clone());
+                    this.act_on_machine(key.clone(), command, cx);
+                },
+            ))
+        };
+        let confirming = self.confirm.as_deref() == Some(key.as_str());
+        let delete = if busy {
+            ui::disabled_button(id(&["machine-delete", &key]), "Delete", palette)
+        } else {
+            let (machine, sid, key) = (on.machine.clone(), schedule.id.clone(), key.clone());
+            ui::danger_button(
+                id(&["machine-delete", &key]),
+                if confirming { "Delete it" } else { "Delete" },
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.confirm.as_deref() != Some(key.as_str()) {
+                    this.confirm = Some(key.clone());
+                    cx.notify();
+                    return;
+                }
+                this.confirm = None;
+                let command = on_machines::delete(crate::machines::get(), machine.clone(), sid.clone());
+                this.act_on_machine(key.clone(), command, cx);
+            }))
+        };
+        let problem = self
+            .problem
+            .as_ref()
+            .filter(|(at, _)| at.as_deref() == Some(key.as_str()))
+            .map(|(_, problem)| problem.clone());
+        v_flex()
+            .gap(px(6.))
+            .py(px(12.))
+            .child(ui::two_lines(
+                schedule.title.clone(),
+                on_machines::detail(on, schedule),
+                palette,
+            ))
+            .child(h_flex().flex_wrap().gap(px(6.)).child(toggle).child(delete))
+            .children(
+                schedule
+                    .runs
+                    .iter()
+                    .take(3)
+                    .map(|run| ui::note(format!("{}: {}", at(run.at), describe_run(run)), palette).text_size(px(12.))),
+            )
+            .when_some(problem, |row, problem| row.child(ui::error_line(problem, palette)))
+    }
+
     /// A click that changes the form (`change`, given `at`), keeping what is typed in its fields.
     fn edit(
         cx: &mut Context<Self>,
@@ -1010,7 +1128,7 @@ impl Render for SchedulesSection {
                 }
             }
         }
-        match &draft {
+        section = match &draft {
             Some(draft) if draft.id.is_none() => section.child(self.render_form(draft, cx)),
             _ if self.owned && !self.projects.is_empty() => section.child(h_flex().mt(px(10.)).child(
                 ui::button("schedule-add", "Add a schedule", palette).on_click(cx.listener(|this, _, window, cx| {
@@ -1019,7 +1137,16 @@ impl Render for SchedulesSection {
                 })),
             )),
             _ => section,
+        };
+        // Each machine's own, under this computer's. They run on that machine while it is awake.
+        let machines = self.on_machines.clone();
+        for on in &machines {
+            section = section.child(div().mt(px(16.)).child(ui::label(format!("On {}", on.name), palette)));
+            for view in &on.schedules {
+                section = section.child(self.render_machine_row(on, view, cx));
+            }
         }
+        section
     }
 }
 

@@ -1,29 +1,25 @@
-//! The Code top bar's where-it-runs chip and its Move menu. Each part of the bar's place is its own menu: where the
-//! session runs opens Move, the branch opens the git panel ([`super::git_panel`]). The project is not one of them: it is
-//! fixed once the session has its first message, so nothing here changes it.
+//! Where an open Code session runs, and its Move page. The top bar draws no chip for it: the title's menu has "Move to…"
+//! with where it runs as its hint, and a cloud session's Cloud panel has Move too. Both open the session menu's Move
+//! page (`MenuPage::MoveMachine`).
 //!
 //! Move lists this computer, the person's servers and Cloud, with a check on where the session runs now. A running
 //! session cannot change machine, so each other row is "New session on …": the new session form, with that machine
 //! picked as its own "Runs on" menu picks it, on the same repository when that machine has a copy of it.
 //!
-//! The rows, where a session runs and the copy to open are plain functions here; the top bar draws and acts on them
-//! (`code_title.rs`).
+//! The rows, where a session runs and the copy to open are plain functions here; the session menu draws them and the
+//! top bar acts on them (`code_title.rs`).
 
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::git_panel::popover;
-use super::title_fit::{MACHINE_MAX, Step};
 use crate::code::{CodeProject, THIS_COMPUTER};
 use crate::i18n::tr;
 use crate::palette::Palette;
-use crate::workspace::code_dock::{menu_box, menu_label, menu_row, menu_row_still};
+use crate::workspace::Workspace;
+use crate::workspace::code_dock::{menu_row, menu_row_still};
 use crate::workspace::repo_groups::repo_key;
-use crate::workspace::{Workspace, glyph};
 
 /// Where a session runs, or where a new one would.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,8 +40,8 @@ impl RunsOn {
     }
 }
 
-/// Where a session on `machine` runs: a cloud machine, a known server, else this computer, as the top bar's place
-/// reads it (`code_place`).
+/// Where a session on `machine` runs: a cloud machine, a known server, else this computer, as the title menu
+/// reads it (`code_title::runs_on`).
 pub(in crate::workspace) fn runs_on(
     machine: Option<&str>,
     is_cloud: impl Fn(&str) -> bool,
@@ -96,7 +92,7 @@ pub(in crate::workspace) fn move_rows(runs_on: &RunsOn, servers: &[ServerPlace])
             RunsOn::Server(server.id.to_string()),
         )
     });
-    let cloud = row("cloud".into(), "Cloud", None, RunsOn::Cloud);
+    let cloud = row("cloud".into(), crate::machines::CLOUD, None, RunsOn::Cloud);
     std::iter::once(here)
         .chain(servers)
         .chain(std::iter::once(cloud))
@@ -117,75 +113,43 @@ pub(in crate::workspace) fn copy_on(
         .map(|project| project.id.clone())
 }
 
-/// The where-it-runs chip, with no action: the top bar adds its menu trigger. This computer shows its icon alone; a
-/// server or the cloud adds its name until the bar is tight (`title_fit::Step::machine_name`).
-pub(in crate::workspace) fn machine_chip(
-    icon: Lucide,
-    name: Option<String>,
-    open: bool,
-    step: Step,
-    palette: Palette,
-) -> Stateful<Div> {
-    h_flex()
-        .id("code-machine")
-        .debug_selector(|| "code-machine".into())
-        .flex_none()
-        .h(px(28.))
-        .px(px(8.))
-        .gap(px(6.))
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .text_color(palette.muted)
-        .cursor_pointer()
-        .when(open, |chip| chip.bg(palette.selected).text_color(palette.foreground))
-        .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-        .child(glyph(icon, palette.icon))
-        .when_some(name.filter(|_| step.machine_name()), |chip, name| {
-            chip.child(div().max_w(px(MACHINE_MAX)).truncate().child(name))
-        })
+/// Where the session runs now, as the Move rows name it: the title menu's "Move to…" row says it as its hint.
+pub(in crate::workspace) fn current_place(rows: &[MoveRow]) -> Option<&str> {
+    rows.iter().find(|row| row.current).map(|row| row.name.as_str())
 }
 
-/// What the Move menu does: `pick` starts a new session on a row's machine, `close` closes the menu.
-pub(in crate::workspace) struct MoveActions {
-    pub pick: Rc<dyn Fn(&mut Workspace, RunsOn, &mut Window, &mut Context<Workspace>)>,
-    pub close: fn(&mut Workspace, &mut Context<Workspace>),
-}
-
-/// The Move menu under its chip: where the session runs now, checked; each other machine as "New session on …".
-pub(in crate::workspace) fn move_menu(
+/// The Move rows in the session menu's Move page: where the session runs now, checked; each other machine as "New
+/// session on …". `pick` starts a new session on a row's machine.
+pub(in crate::workspace) fn move_row_views(
     rows: Vec<MoveRow>,
-    actions: MoveActions,
+    pick: Rc<dyn Fn(&mut Workspace, RunsOn, &mut Window, &mut Context<Workspace>)>,
     palette: Palette,
     cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let close = actions.close;
-    let mut body = menu_box("move-menu", 256., palette)
-        .text_size(px(13.))
-        .on_mouse_down_out(cx.listener(move |this, _: &MouseDownEvent, _, cx| close(this, cx)))
-        .child(menu_label("Move", palette));
-    for row in rows {
-        let id = SharedString::from(format!("move-{}", row.key));
-        let hint = row.hint.map(SharedString::from);
-        body = body.child(if row.current {
-            menu_row_still(id, row.name.into(), hint, true, palette)
-        } else {
+) -> Vec<AnyElement> {
+    rows.into_iter()
+        .map(|row| {
+            let id = SharedString::from(format!("move-{}", row.key));
+            let hint = row.hint.map(SharedString::from);
+            if row.current {
+                return menu_row_still(id, row.name.into(), hint, true, palette).into_any_element();
+            }
             let label: SharedString = tr("New session on {machine}").replace("{machine}", &row.name).into();
-            let pick = actions.pick.clone();
+            let pick = pick.clone();
             let target = row.target;
-            menu_row(id, label, hint, false, palette).on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                pick(this, target.clone(), window, cx);
-            }))
-        });
-    }
-    popover(body, palette)
+            menu_row(id, label, hint, false, palette)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    pick(this, target.clone(), window, cx);
+                }))
+                .into_any_element()
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MoveRow, RunsOn, ServerPlace, copy_on, move_rows, runs_on};
-    use crate::code::CodeProject;
+    use super::{MoveRow, RunsOn, ServerPlace, copy_on, current_place, move_rows, runs_on};
+    use crate::code::{CodeProject, THIS_COMPUTER};
 
     fn servers() -> Vec<ServerPlace<'static>> {
         vec![
@@ -240,6 +204,19 @@ mod tests {
             ["server-m_gpu"]
         );
         assert_eq!(current(&move_rows(&RunsOn::Cloud, &servers())), ["cloud"]);
+    }
+
+    #[test]
+    fn the_title_menu_names_where_it_runs_now() {
+        assert_eq!(
+            current_place(&move_rows(&RunsOn::Here, &servers())),
+            Some(THIS_COMPUTER)
+        );
+        assert_eq!(
+            current_place(&move_rows(&RunsOn::Server("m_gpu".into()), &servers())),
+            Some("gpu")
+        );
+        assert_eq!(current_place(&move_rows(&RunsOn::Cloud, &[])), Some("Cloud"));
     }
 
     #[test]

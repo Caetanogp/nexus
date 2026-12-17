@@ -55,6 +55,115 @@ async fn listed(client: &Client) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn github_repositories_require_a_live_personal_connection() {
+    use nexus_cloud::desktop::gateway::{GatewayCloud, no_github_connection, own_github, own_github_account_ids};
+
+    let (_boat, gateway, client) = rig().await;
+    let cloud = GatewayCloud::new(client).expect("signed in");
+    gateway.set_own_repositories(vec![vec![
+        json!({"fullName":"ada/web", "url":"https://github.com/ada/web"}),
+    ]]);
+    for rows in [
+        vec![],
+        vec![json!({"connector":"github", "scope":"org", "status":"active"})],
+        vec![json!({"connector":"github", "scope":"user", "status":"needs_reconnect"})],
+        vec![json!({"connector":"github", "scope":"user", "status":"active", "suspended":true})],
+    ] {
+        gateway.set_connections(rows);
+        assert!(own_github(&cloud.connections().await.expect("connections")).is_none());
+        let error = cloud.own_repos(None).await.expect_err("no personal connection");
+        assert!(matches!(&error, nexus_cloud::Error::Api { status: 409, .. }));
+        assert!(no_github_connection(&error));
+    }
+    gateway.set_connections(vec![
+        json!({"connector":"github", "scope":"user", "status":"active", "account":"a"}),
+    ]);
+    let rows = cloud.connections().await.expect("personal connection");
+    assert_eq!(own_github_account_ids(&rows), [String::from("a")].into());
+    assert_eq!(cloud.own_repos(None).await.expect("list").repos.len(), 1);
+    gateway.add_stranger(TOKEN);
+    assert!(matches!(
+        cloud.own_repos(None).await,
+        Err(nexus_cloud::Error::Api { status: 409, .. })
+    ));
+}
+
+#[test]
+fn only_stable_personal_account_ids_identify_new_connections() {
+    use nexus_client::connectors::read;
+    use nexus_cloud::desktop::gateway::own_github_account_ids;
+
+    let rows = read(&json!({"connections": [
+        {"connector":"github", "scope":"user", "status":"active", "account":"a"},
+        {"connector":"github", "scope":"user", "status":"active", "account":"a", "name":"renamed"},
+        {"connector":"github", "scope":"user", "status":"active", "identity":"display"},
+        {"connector":"github", "scope":"user", "status":"active", "account":" "},
+        {"connector":"github", "scope":"user", "status":"active", "name":"no id"},
+        {"connector":"github", "scope":"org", "status":"active", "account":"org"},
+        {"connector":"github", "scope":"user", "status":"active", "account":"b", "suspended":true}
+    ]}));
+    assert_eq!(own_github_account_ids(&rows), [String::from("a")].into());
+}
+
+#[tokio::test]
+async fn github_pages_match_the_displayed_repository_and_keep_the_cursor_opaque() {
+    use nexus_cloud::desktop::gateway::GatewayCloud;
+
+    let (_boat, gateway, client) = rig().await;
+    let cloud = GatewayCloud::new(client).expect("signed in");
+    gateway.set_connections(vec![
+        json!({"connector":"github", "scope":"user", "status":"active", "account":"a"}),
+    ]);
+    gateway.set_own_repositories(vec![
+        vec![
+            json!({"fullName":"ada/web", "url":"https://github.com/ada/other"}),
+            json!({"fullName":"ada/web", "url":"https://notgithub.com/ada/web"}),
+            json!({"fullName":"ada/web", "url":"https://github.com/Ada/web", "private":true}),
+        ],
+        vec![json!({"fullName":"ada/api", "url":"https://github.com/ada/api"})],
+    ]);
+    let first = cloud.own_repos(None).await.expect("page one");
+    assert_eq!(first.repos.len(), 1);
+    assert!(first.repos[0].private);
+    let second = cloud.own_repos(first.next.as_deref()).await.expect("page two");
+    assert_eq!(second.repos[0].name, "ada/api");
+    assert!(second.next.is_none());
+    assert!(matches!(
+        cloud.own_repos(Some("bad")).await,
+        Err(nexus_cloud::Error::Api { status: 400, .. })
+    ));
+    assert!(gateway.calls().iter().all(|call| !call.github_token));
+    gateway.set_own_repositories(vec![]);
+    assert!(cloud.own_repos(None).await.expect("empty list").repos.is_empty());
+}
+
+#[tokio::test]
+async fn github_route_errors_do_not_report_a_machine_outage() {
+    use nexus_cloud::desktop::gateway::{GatewayCloud, no_github_connection};
+
+    let (_boat, gateway, client) = rig().await;
+    let cloud = GatewayCloud::new(client).expect("signed in");
+    gateway.refuse_path("/connections", Some((404, "not_found")));
+    assert!(no_github_connection(
+        &cloud.connections().await.expect_err("old server")
+    ));
+    for status in [401, 403, 409, 502, 503] {
+        gateway.refuse_path("/connections/github/repositories", Some((status, "github_unavailable")));
+        let error = cloud.own_repos(None).await.expect_err("GitHub refused the request");
+        assert_eq!(error.to_string(), "GitHub did not answer.");
+        assert!(!no_github_connection(&error));
+        assert!(
+            cloud
+                .list()
+                .await
+                .expect("machines still available")
+                .machines
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_machine_create_through_cloud_machines_is_gone() {
     let (_boat, _gateway, client) = rig().await;
     assert_eq!(listed(&client).await, Vec::<String>::new(), "no machine before a start");

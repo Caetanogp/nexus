@@ -58,6 +58,9 @@ fn flag_on(value: Option<&str>) -> bool {
 /// (`__agent --session <id>`), and its conversation is carried into `dir` first. A launch without a folder (no data
 /// folder on this computer, or one that cannot be made), or whose conversation cannot be carried, keeps `env` as it is.
 pub fn apply(env: &mut HashMap<String, String>, args: &[String], agent: SessionAgent, dir: Option<&Path>) {
+    if crate::local_acp::require_builtin(agent).is_err() {
+        return;
+    }
     let Some(dir) = dir else { return };
     if let Err(error) = std::fs::create_dir_all(dir) {
         eprintln!(
@@ -66,7 +69,7 @@ pub fn apply(env: &mut HashMap<String, String>, args: &[String], agent: SessionA
         );
         return;
     }
-    if agent.coding().is_none() {
+    if agent == SessionAgent::Nexus {
         let cli_config = nexus_client::config::default_config_path(&|name| var(env, name));
         let cli_dir = cli_config.parent().unwrap_or(Path::new("."));
         if let Err(error) = carry_conversation(args, cli_dir, dir) {
@@ -341,6 +344,17 @@ mod tests {
         assert_eq!(env, before);
         let staged = std::fs::read_dir(f.app.join(SESSIONS)).map_or(0, |entries| entries.count());
         assert_eq!(staged, 0, "no partial copy is left");
+    }
+
+    #[test]
+    fn custom_acp_never_touches_builtin_cli_config() {
+        let f = Folders::new("custom-acp");
+        std::fs::write(f.cli_conversation("thread-1"), "[]").expect("written");
+        let before = f.env();
+        let mut env = before.clone();
+        apply(&mut env, &args("thread-1"), SessionAgent::Acp, Some(&f.app));
+        assert_eq!(env, before);
+        assert!(!f.app.exists());
     }
 
     #[test]

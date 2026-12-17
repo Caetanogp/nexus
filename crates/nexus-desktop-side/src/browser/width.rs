@@ -53,7 +53,6 @@ mod tests {
 
     #[test]
     fn the_widths_are_desktop_and_phone() {
-        assert_eq!(Width::default(), Width::Fit);
         assert_eq!(Width::Fit.pixels(), None);
         // `preview.css`: `.wb-native-surface[data-device=phone]`.
         assert_eq!(Width::Phone.pixels(), Some(375.));

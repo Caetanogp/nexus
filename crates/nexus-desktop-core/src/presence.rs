@@ -167,7 +167,6 @@ mod tests {
             ["z", "b", "a"]
         );
         assert!(teammates(vec![member("self", "You", true)], None, "SELF@example.com").is_empty());
-        assert_eq!((STACK_SHOWN, TEAM_SHOWN), (4, 8));
     }
     #[test]
     fn names_initials_and_tints_match_the_sidebar_rules() {

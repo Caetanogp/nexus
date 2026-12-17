@@ -8,9 +8,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::bots::{BotAudience, BotGrants, BotLimits, BotRunsOn, BotTone, BotTrustLevel, one};
+use crate::bots::{BotAudience, BotGrants, BotLimits, BotPays, BotRunsOn, BotTone, BotTrustLevel, one};
 use crate::lenient::objects;
-use crate::url::search;
+use crate::url::{search, segment};
 
 /// Whether an answer's status means the route is not there for this sign-in: not mounted (404 as an unknown path,
 /// or 405 where a neighbour's route catches it) or mounted but not built yet (501). The caller asks only routes under
@@ -23,6 +23,11 @@ pub fn not_served(status: u16) -> bool {
 /// (409, 429) while the bot is paused, off by policy, or out of runs for the hour.
 pub fn start_run(bot_id: &str) -> String {
     format!("{}/runs", one(bot_id))
+}
+
+/// `POST`: take back a run that still waits, answered with the run. Refused (409) once it started.
+pub fn cancel_run(bot_id: &str, run_id: &str) -> String {
+    format!("{}/{}/cancel", start_run(bot_id), segment(run_id))
 }
 
 /// `POST /v1/bots/{id}/runs`. No prompt runs the bot's job as it is.
@@ -153,6 +158,9 @@ pub struct UpdateBotRequest {
     pub language: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
+    /// Who pays for the bot's next runs. Gateway refuses `Plan` for a company bot (400).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pays: Option<BotPays>,
 }
 
 /// Read `GET /v1/bots/{id}/workers`. A worker without a session id is dropped.

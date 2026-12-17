@@ -1,7 +1,7 @@
 //! The sidebar's session filter, as the Nexus app's (`desktop/src/workbench/sidebar.tsx`, `sidebar-logic.ts`'s
-//! `matchesQuery`, `message-search.tsx`): `/` (with no text field focused) or Ctrl+Shift+F (Cmd+Shift+F on macOS) opens
-//! a field above the lists. Typing narrows chats, Code sessions and projects by title, project or branch as you type,
-//! every word having to match. From 3 letters on an "In messages" section adds the sessions whose prompts or answers
+//! `matchesQuery`, `message-search.tsx`): `/` (with no text field or terminal focused) or Ctrl+Shift+F (Cmd+Shift+F
+//! on macOS) opens a field above the lists. Typing narrows chats, Code sessions and projects by title, project or
+//! branch as you type, every word having to match. From 3 letters on an "In messages" section adds the sessions whose prompts or answers
 //! hold the words: Code sessions from the local store (`wb_search`), chats from Gateway's search (`GET /v1/search`).
 //! The Projects magnifier opens a project-only input in that header, without searching chats or messages.
 //! Down and Up walk the rows, Enter opens one, Esc empties the field and then closes it.
@@ -370,7 +370,7 @@ impl Workspace {
                 self.open_filter(window, cx);
                 return true;
             }
-            let typing = window.context_stack().iter().any(|context| context.contains("Input"));
+            let typing = super::key_bindings::typing(window);
             // Select mode's Ctrl+A (Cmd+A) picks every row shown; in a text field it stays the field's.
             if keystroke.key == "a"
                 && chord

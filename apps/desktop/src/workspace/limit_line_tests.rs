@@ -73,6 +73,7 @@ fn a_send_held_for_a_used_up_budget_goes_once_another_payer_is_picked(cx: &mut g
             installed: true,
             path: Some("/fixture/claude".into()),
             version: None,
+            installation: None,
             login: Some(Login::Plan),
             plan: None,
         }]));

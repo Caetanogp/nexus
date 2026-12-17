@@ -101,6 +101,7 @@ impl Workspace {
     /// Fork's page in session `id`'s menu: read its points.
     pub(super) fn open_fork_points(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.set_menu_page(MenuPage::Fork, cx);
+        self.read_cloud_accounts(&id, cx);
         let Some(runs) = self.runs(&id) else {
             self.code_state.fork_points = Some(ForkPoints {
                 id,
@@ -132,13 +133,47 @@ impl Workspace {
         .detach();
     }
 
+    /// The machine of session `id`, when it is a cloud session.
+    pub(super) fn cloud_machine_id(&self, id: &str) -> Option<String> {
+        let machine = self.session_by_id(id)?.machine.clone()?;
+        self.machine_source.is_cloud(&machine).then_some(machine)
+    }
+
+    /// Reads the saved accounts again for session `id`'s menu, when it runs on a cloud machine. The answer comes as
+    /// Settings › Cloud's does.
+    pub(super) fn read_cloud_accounts(&self, id: &str, cx: &mut Context<Self>) {
+        let Some(cloud) = self.cloud_machine_id(id).and_then(|_| crate::cloud::get()) else {
+            return;
+        };
+        let Some(owner) = self.cloud_identity(cx) else { return };
+        let revision = crate::pages::CloudRevision::next();
+        let read = crate::code_run::runtime().spawn(async move { cloud.account().await });
+        cx.spawn(async move |_, cx| {
+            if let Ok(account) = read.await {
+                cx.update(|cx| revision.publish(owner, account, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// What a fork onto `subscription` needs before session `id`'s machine can make it: the account on the machine.
+    pub(super) fn before_fork(
+        &self,
+        id: &str,
+        subscription: Option<&nexus_workbench::ForkSubscription>,
+    ) -> Option<futures::future::BoxFuture<'static, Result<(), String>>> {
+        let account = subscription?.account.clone()?;
+        Some(super::cloud_accounts::send(self.cloud_machine_id(id)?, account))
+    }
+
     /// Whether session `id` is being forked: its Fork waits, so a second click makes no second fork.
     pub(super) fn fork_in_progress(&self, id: &str) -> bool {
         self.code_state.forking.as_ref().is_some_and(|forking| forking.id == id)
     }
 
     /// Fork the session from turn `turn` (the latest when None) and open the fork. The notice says it is being made,
-    /// then why it failed.
+    /// then why it failed. A cloud session's fork onto another account puts that account on its machine first
+    /// (`cloud_accounts.rs`).
     pub(super) fn fork_session(
         &mut self,
         id: String,
@@ -164,9 +199,16 @@ impl Workspace {
         };
         let notice = self.show_notice(FORKING, None, FORKING_STAY, cx);
         self.code_state.forking = Some(Forking { id: id.clone(), notice });
-        let forked = runs.fork(id, turn, subscription);
+        let before = self.before_fork(&id, subscription.as_ref());
         cx.spawn_in(window, async move |this, cx| {
-            let answer = forked.await;
+            let ready = match before {
+                Some(before) => before.await,
+                None => Ok(()),
+            };
+            let answer = match ready {
+                Ok(()) => runs.fork(id, turn, subscription).await,
+                Err(error) => Err(error),
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 if let View::Code(view) = &mut this.view {
                     view.forking = None;

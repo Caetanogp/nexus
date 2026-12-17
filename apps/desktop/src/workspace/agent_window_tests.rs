@@ -4,7 +4,6 @@
 use nexus_workbench::app_actions::WindowCommand;
 use serde_json::json;
 
-use super::code_view::CodeView;
 use super::gateway_chat::tests::{Probe, fixture};
 use super::{SettingsSection, View, Workspace};
 use crate::pages::PageId;
@@ -27,7 +26,7 @@ fn register(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, probe: &P
 
 fn show_session(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str) {
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.view = View::Code(CodeView::new(id.into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(id.into(), window, cx));
     });
 }
 
@@ -268,6 +267,12 @@ fn each_key_sets_through_its_own_store(cx: &mut TestAppContext) {
         assert_eq!(logos["changed"], true);
         assert!(!crate::paths::agent_logos());
         run(&set("agent-logos", json!(true))).expect("undone");
+
+        let pin = run(&set("pin-prompt", json!(true))).expect("set");
+        assert_eq!(pin["was"], false, "off until turned on");
+        assert!(crate::paths::pin_prompt());
+        run(&set("pin-prompt", json!(false))).expect("undone");
+        assert!(!crate::paths::pin_prompt());
 
         // The Nexus app owns the shared file: nothing changes, and the answer says why.
         let refused = run(&set("follow-edits", json!(false))).expect_err("refused");

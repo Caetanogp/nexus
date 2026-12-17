@@ -1229,7 +1229,9 @@ fn focus_for(view: &View) -> PageFocus {
         | View::Issues
         | View::Settings(_)
         | View::Page(_)
-        | View::Pull(_) => PageFocus::Workspace,
+        | View::Bot(_)
+        | View::Pull(_)
+        | View::Resources(_) => PageFocus::Workspace,
     }
 }
 

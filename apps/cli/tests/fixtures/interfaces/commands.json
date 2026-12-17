@@ -1966,8 +1966,8 @@
         },
         {
           "name": "members invite",
-          "usage": "nexus members invite <email…> [--role admin] [--dry-run] [--yes]",
-          "description": "Invite people by email; the sign-in provider sends each one (owners and admins)",
+          "usage": "nexus members invite <email…> [--role admin] [--dry-run] [--yes] [--add-seats]",
+          "description": "Invite people by email; the sign-in provider sends each one (owners and admins); --add-seats buys missing seats",
           "flags": [
             {
               "name": "--role",
@@ -1983,6 +1983,10 @@
               "description": "Confirm a change that deletes or sends more than one thing"
             },
             {
+              "name": "--add-seats",
+              "description": "Buy the seats the invitations need without asking (owners and billing managers)"
+            },
+            {
               "name": "--pending",
               "description": "Everyone added to a team by email who has not joined yet"
             }
@@ -1990,7 +1994,7 @@
           "examples": [],
           "variants": [
             {
-              "usage": "nexus members invite --pending [--dry-run] [--yes]",
+              "usage": "nexus members invite --pending [--dry-run] [--yes] [--add-seats]",
               "description": "Invite everyone in a team by email who has not joined yet"
             }
           ]
@@ -3038,6 +3042,32 @@
       ]
     },
     {
+      "name": "publish",
+      "usage": "nexus publish <path> [--public] [--slug <slug>] [--title <title>]",
+      "description": "Publish skills and rules to the Nexus catalog from any folder, as one setup: a SKILL.md, a skill folder, or a folder of skill folders (also skills/, .claude/skills/, .agents/skills/ and .cursor/skills/), with its CLAUDE.md or AGENTS.md as rules. Each skill is saved to your skills first. Unlisted unless --public; publishing again updates it. Anything that looks like a secret is refused. Prints the link and the lines that install it in Claude Code, Codex and Cursor",
+      "examples": [
+        "nexus publish ./release-notes",
+        "nexus publish ~/.claude/skills/release-notes --public",
+        "nexus publish . --slug my-setup --title \"My setup\""
+      ],
+      "flags": [
+        {
+          "name": "--public",
+          "description": "List it on your profile and in the catalog (default: unlisted, so only the link opens it)"
+        },
+        {
+          "name": "--slug",
+          "value": "<slug>",
+          "description": "The setup's name in its link (default: the skill's name, or the folder's)"
+        },
+        {
+          "name": "--title",
+          "value": "<title>",
+          "description": "The title its page shows (default: the slug)"
+        }
+      ]
+    },
+    {
       "name": "routines",
       "usage": "nexus routines <command> [options]",
       "description": "Routines: work Nexus does for you without being asked, such as a morning brief on a schedule. A routine runs as you only, reads and notifies only, and reports to your Slack direct messages. You manage your own; your organization's owners and admins may read, pause and delete them",
@@ -3773,6 +3803,26 @@
           "name": "--url",
           "value": "<U>",
           "description": "Nexus's address (default: NEXUS_GATEWAY, else the one you logged in to)"
+        },
+        {
+          "name": "--json",
+          "description": "Print only JSON on stdout"
+        }
+      ]
+    },
+    {
+      "name": "usage",
+      "usage": "nexus usage [agent] [--model M] [--json]",
+      "description": "Show quota for local agent subscriptions without a Nexus sign-in. Antigravity needs a launcher that runs without PATH lookup.",
+      "examples": [
+        "nexus usage",
+        "nexus usage agy --model 'Gemini 4 Neon' --json"
+      ],
+      "flags": [
+        {
+          "name": "--model",
+          "value": "<M>",
+          "description": "Show quota for this model"
         },
         {
           "name": "--json",

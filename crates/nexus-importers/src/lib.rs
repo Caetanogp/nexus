@@ -14,6 +14,7 @@ mod codex;
 mod cursor;
 mod files;
 mod mcp;
+pub mod mcp_preview;
 pub mod plan;
 mod rows;
 mod skill;

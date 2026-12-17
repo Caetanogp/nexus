@@ -1,6 +1,6 @@
 //! Discovery reports the same project eligibility as a subsession start.
 
-mod support;
+use crate::support;
 
 use nexus_workbench::{Config, Limits, OrchCode, Subsessions};
 use serde_json::{Value, json};

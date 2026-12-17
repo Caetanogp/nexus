@@ -17,10 +17,8 @@
 //! A pass that would read more than `BACKGROUND_BYTES` of text not counted before counts on the background executor;
 //! a result for an older query is dropped.
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::ops::Range;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
@@ -38,46 +36,11 @@ use crate::code::Block;
 use crate::palette::Palette;
 
 pub(super) use nexus_desktop_code_view::find::{
-    BACKGROUND_BYTES, CacheKey, CodeFind, FieldKey, FindMatch, Kept, Part, Scope, breakdown, count_label, field_key,
-    find_parts, focused_parts, focused_text, matches_by, other_scopes, part_counts, place_of,
+    BACKGROUND_BYTES, CacheKey, FieldKey, Kept, Part, Scope, breakdown, count_label, field_key, other_scopes, place_of,
 };
-
-impl CodeView {
-    /// Show `found`: open what hides it, close what find opened for the match before, and scroll to it.
-    fn show_match(&mut self, found: FindMatch) {
-        self.reveal_match(found);
-        self.find.show(found, self.shifted);
-    }
-
-    /// The marks in your message at block `ix`, as its text draws them.
-    pub(super) fn find_marks(&self, ix: usize, text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
-        self.find_marks_in(ix, Part::Prompt, text)
-    }
-
-    /// The marks in part `part` of block `ix`, drawn as `text`.
-    pub(super) fn find_marks_in(&self, ix: usize, part: Part, text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
-        let find = &self.find;
-        if !find.active() || !find.holds(ix, part) {
-            return Vec::new();
-        }
-        let (plain, strong) = mark_colors();
-        let drawn = find.compiled.ranges(text);
-        let shown = find
-            .shown_in(ix, part, self.shifted)
-            .and_then(|occurrence| place_of(&drawn, occurrence));
-        drawn
-            .into_iter()
-            .map(|range| {
-                let color = if shown.as_ref() == Some(&range) { strong } else { plain };
-                let style = HighlightStyle {
-                    background_color: Some(color),
-                    ..Default::default()
-                };
-                (range, style)
-            })
-            .collect()
-    }
-}
+#[cfg(test)]
+pub(super) use nexus_desktop_code_view::find::{focused_parts, focused_text};
+pub(super) use nexus_desktop_code_view::find_count::{Counted, count_matches};
 
 impl Workspace {
     pub(super) fn open_code_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -523,12 +486,6 @@ impl Workspace {
     }
 }
 
-/// What a pass over the transcript did: counted every part, or left texts to count on the background executor.
-enum Counted {
-    Done,
-    Later(Vec<(CacheKey, String)>),
-}
-
 impl Workspace {
     /// Count `texts` with the query as it is now on the background executor, then count the transcript again from the
     /// cache. A result for an older query is dropped.
@@ -563,80 +520,6 @@ impl Workspace {
         });
         find.counting = Some((version, task));
     }
-}
-
-/// Count the matches again, reusing each part's count while its text and the query are as they were.
-pub(super) fn update_matches(view: &mut CodeView) {
-    count_matches(view, usize::MAX);
-}
-
-/// Count the matches again, reusing each part's count while its text and the query are as they were. When the texts not
-/// counted before pass `limit` bytes, nothing changes and they are returned to count elsewhere.
-fn count_matches(view: &mut CodeView, limit: usize) -> Counted {
-    let shifted = view.shifted as isize;
-    // In a sub-agent's view, find reads only what shows there.
-    let open = &view.open_agents;
-    let focus = view.focus.as_deref();
-    let mut parts: Vec<(usize, Part, &str, CacheKey)> = Vec::new();
-    for (ix, block) in view.blocks.iter().enumerate() {
-        let found = match focus {
-            Some(focus) => focused_parts(
-                block,
-                super::code_view::place_in_focus(block, Some(focus), |call| open.get(call).copied().unwrap_or(false)),
-            ),
-            None => find_parts(block),
-        };
-        let mut nth: HashMap<Part, u8> = HashMap::new();
-        for (part, text) in found {
-            let which = nth.entry(part).or_insert(0);
-            parts.push((ix, part, text, (ix as isize - shifted, part, *which)));
-            *which = which.saturating_add(1);
-        }
-    }
-    let find = &mut view.find;
-    let cached = |key: &CacheKey, text: &str| {
-        find.cache
-            .get(key)
-            .filter(|(length, _)| *length == text.len())
-            .map(|(_, count)| *count)
-    };
-    let unread: usize = parts
-        .iter()
-        .filter(|(_, _, text, key)| cached(key, text).is_none())
-        .map(|(_, _, text, _)| text.len())
-        .sum();
-    if unread > limit {
-        let texts = parts
-            .iter()
-            .filter(|(_, _, text, key)| cached(key, text).is_none())
-            .map(|(_, _, text, key)| (*key, text.to_string()))
-            .collect();
-        return Counted::Later(texts);
-    }
-    let mut cache = HashMap::new();
-    let mut counted = Vec::with_capacity(parts.len());
-    for (_, _, text, key) in &parts {
-        let count = cached(key, text).unwrap_or_else(|| find.compiled.ranges(text).len());
-        cache.insert(*key, (text.len(), count));
-        counted.push(count);
-    }
-    // `matches_by` asks for each part's count once, in order.
-    let mut counted = counted.into_iter();
-    let all = matches_by(
-        parts.iter().map(|(ix, part, text, _)| (*ix, *part, *text)),
-        |_, _, _| counted.next().unwrap_or(0),
-    );
-    find.counts = part_counts(&all);
-    let scope = find.scope;
-    let matches: Vec<FindMatch> = all.into_iter().filter(|found| scope.holds(found.part)).collect();
-    let mut per_block = HashMap::new();
-    for found in &matches {
-        *per_block.entry((found.block, found.part)).or_insert(0) += 1;
-    }
-    find.matches = matches;
-    find.per_block = per_block;
-    find.cache = cache;
-    Counted::Done
 }
 
 /// Scroll the match shown into view. False while its answer's text view is not made or laid out yet.

@@ -16,10 +16,11 @@ use crate::workspace::Workspace;
 pub(super) type ServerShells = fn(&str) -> Option<Arc<dyn ShellHost>>;
 pub(super) type ServerSetFactory = fn(PathBuf, ServerTarget, &mut Context<TerminalSet>) -> TerminalSet;
 
-/// The app's servers: a connected host that names the feature in its hello.
+/// The app's servers: a connected host that names the feature in its hello, or a sleeping cloud machine whose host
+/// named it at its last connect.
 pub(super) fn machine_shells(machine: &str) -> Option<Arc<dyn ShellHost>> {
     let machines = crate::machines::get();
-    if !machines.has_feature(machine, nexus_workbench::shell_pty::FEATURE) {
+    if !machines.offers(machine, nexus_workbench::shell_pty::FEATURE) {
         return None;
     }
     Some(Arc::new(MachineShells {
@@ -45,7 +46,7 @@ impl SidePane {
 
 impl Workspace {
     /// The server session's terminals, made with one shell there when there are none yet; None when its host opens
-    /// no shells.
+    /// no shells, or while its machine sleeps: a shell would have to wake it.
     pub(super) fn ensure_server_terminal(
         &mut self,
         window: &mut Window,
@@ -53,6 +54,9 @@ impl Workspace {
     ) -> Option<Entity<TerminalSet>> {
         if let Some(set) = self.side.terminal() {
             return Some(set.clone());
+        }
+        if self.open_session_asleep() {
+            return None;
         }
         let machine = self.side.server.clone()?;
         let (thread, project) = match &self.side.scope {

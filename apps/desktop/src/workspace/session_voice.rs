@@ -461,7 +461,14 @@ fn relay(
     });
     ws.submit_now(false, window, cx);
     let left = ws.composer.text.read(cx).value().trim() == words;
-    let note = ws.composer.state(cx).note.clone();
+    // A send held until its session is ready goes later, as one held for a limit: its note is no refusal
+    // (`held_send.rs`).
+    let note = ws
+        .composer
+        .state(cx)
+        .note
+        .clone()
+        .filter(|_| !ws.code_state.held_send.is_held());
     let Some(call) = ws.code_state.voice.call.as_mut().filter(|call| &call.pane == pane) else {
         return;
     };

@@ -121,3 +121,42 @@ fn an_account_without_instructions_still_imports_the_rest() {
         );
     }
 }
+
+#[test]
+fn claude_and_cursor_plan_the_same_command_with_only_its_environment_name() {
+    let found = found();
+    for source in [Source::ClaudeCode, Source::Cursor] {
+        let picked = BTreeSet::from([key(&found, source, "github")]);
+        let plan = plan(&found, &picked, &Existing::default());
+        assert_eq!(
+            plan.mcp_servers,
+            [McpDraft {
+                name: "github".into(),
+                command: Some("npx".into()),
+                args: vec!["-y".into(), "@modelcontextprotocol/server-github".into()],
+                secrets: vec!["GITHUB_TOKEN".into()],
+                ..Default::default()
+            }]
+        );
+    }
+}
+
+#[test]
+fn codex_plans_header_names_for_literal_environment_and_bearer_credentials() {
+    let found = found();
+    let tracker = key(&found, Source::Codex, "tracker");
+    let row = found.iter().find(|row| row.key == tracker).expect("tracker row");
+    assert!(row.notes.iter().any(|note| note.contains("TRACKER_TOKEN")));
+    let picked = BTreeSet::from([tracker]);
+    let plan = plan(&found, &picked, &Existing::default());
+    let [server] = plan.mcp_servers.as_slice() else {
+        panic!("expected one tracker server");
+    };
+    assert_eq!(server.name, "tracker");
+    assert!(server.args.is_empty());
+    assert_eq!(server.url.as_deref(), Some("https://tracker.example/mcp"));
+    assert_eq!(server.command, None);
+    let mut names = server.secrets.clone();
+    names.sort();
+    assert_eq!(names, ["Authorization", "X-Client", "X-Team"]);
+}

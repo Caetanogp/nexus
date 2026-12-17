@@ -14,7 +14,7 @@ pub struct AgentRow {
     pub title: String,
     /// Its type ("Explore").
     pub role: Option<String>,
-    /// What it was asked: the row's tooltip.
+    /// What it was asked: its view shows it, and Find searches it.
     pub prompt: Option<String>,
     pub status: AgentStatus,
     pub policy: Option<String>,

@@ -28,6 +28,9 @@ pub enum ContentPolicy {
 pub const KEY_ROTATED: &str = "session sync: the thread's content key rotated";
 /// One person's synced threads in the organization hold Gateway's limit (413 `session_store_full`).
 pub const STORE_FULL: &str = "session sync: synced sessions are full in this organization; delete some";
+/// An older Gateway rejected the ACP agent id before accepting events.
+pub(super) const ACP_AGENT_UNSUPPORTED: &str = "session sync: Gateway does not support this ACP agent";
+
 /// Gateway no longer has the thread (410 `thread_deleted`, 404 `thread_not_found`). Its phone control ends.
 pub const THREAD_GONE: &str = "session sync: Gateway no longer has the thread";
 
@@ -212,6 +215,20 @@ pub trait Backend: Send + Sync {
     fn link_sign(&self, _message: &[u8]) -> Option<[u8; 64]> {
         None
     }
+    /// Records the person's answer to "Enable Remote control on this computer?" with Gateway (`PUT` or `DELETE
+    /// /v1/computers/consent`), idempotently. Gateway's answer never changes the answer kept here.
+    fn remote_control_consent(&self, _accept: bool) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Err("this backend has no session server".to_string()) })
+    }
+    /// Deletes this computer's session `session_id` from the session server (`DELETE
+    /// /v1/computers/{computerId}/sessions/{sessionId}`). A session the server does not hold counts as deleted.
+    fn delete_served_session<'a>(&'a self, _computer_id: &'a str, _session_id: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err("this backend has no session server".to_string()) })
+    }
+    /// Gateway's record of this device's answer (`GET /v1/computers/consent`).
+    fn remote_control_record(&self) -> BoxFuture<'_, Result<ConsentRecord>> {
+        Box::pin(async { Err("this backend has no session server".to_string()) })
+    }
     /// This device's id, from the cached directory.
     fn link_device(&self) -> BoxFuture<'_, Result<String>> {
         Box::pin(async { Err("device link: this backend has no link".to_string()) })
@@ -225,6 +242,59 @@ pub trait Backend: Send + Sync {
     /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
     /// elsewhere is dropped within a minute.
     fn link_peers(&self, _linked: bool) {}
+    /// Forwarding's plan (README, Forwarding): the synced threads (ids) whose keys this device holds only as its copies
+    /// in Gateway, and that a device it trusts lacks, the newest first. Empty while forwarding is off.
+    fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Seals the planned copies of `threads` for the trusted devices that lack them. Answers the threads to try again:
+    /// a Gateway call failed for them.
+    fn forward_keys<'a>(&'a self, _threads: &'a [String]) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// The copies of the approval of `device` (`POST /v1/devices/{id}/approve`'s `keys`): every version of `order`'s
+    /// threads in this device's key store, in that order, then forwarded copies when forwarding is on, at most
+    /// [`APPROVAL_KEYS`]. The rest goes through the backfill once the device is trusted.
+    fn approval_keys<'a>(
+        &'a self,
+        _device: &'a ApprovalDevice,
+        _order: &'a [String],
+    ) -> BoxFuture<'a, Result<SealedApproval>> {
+        Box::pin(async { Ok(SealedApproval::default()) })
+    }
+    /// The approval that carried `sent` stood: `device` holds those versions, and the next directory read counts as a
+    /// trust change ([`Backend::holders_gained`]).
+    fn approved(&self, _device: &str, _sent: &[(String, u64)]) {}
+}
+
+/// At most this many copies go in an approval: the most one `PUT /v1/threads/{threadId}/keys` takes.
+pub const APPROVAL_KEYS: usize = 100;
+
+/// A device being approved, with the keys the person checked by its code (base64url).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalDevice {
+    pub id: String,
+    pub encryption_key: String,
+    pub signing_key: String,
+}
+
+/// [`Backend::approval_keys`]: the copies, and the versions of this device's own threads among them.
+#[derive(Debug, Clone, Default)]
+pub struct SealedApproval {
+    pub keys: Vec<serde_json::Value>,
+    pub sent: Vec<(String, u64)>,
+}
+
+/// Gateway's record of this device's Remote control answer, for [`Backend::remote_control_record`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsentRecord {
+    /// When Gateway recorded a yes, in Unix ms. Never an answer here: only the person's answer here is.
+    #[serde(default)]
+    pub accepted_at: Option<i64>,
+    /// The organization keeps end-to-end encrypted sessions: sealed sync only, and the question is not asked.
+    #[serde(default)]
+    pub end_to_end: bool,
 }
 
 /// Who this computer is on the device link, for [`Backend::link_access`].

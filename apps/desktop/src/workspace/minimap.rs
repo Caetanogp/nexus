@@ -438,28 +438,21 @@ fn render_rail(
                 palette,
             ))
         })
-        .children(windowed.then(|| position_bar(rail.shown, count, bottom, palette)))
-        // What is on screen, as a pill behind its dots.
-        .children({
-            let on: Vec<f32> = ticks
-                .iter()
-                .filter(|tick| tick_shown(tick, rail.shown))
-                .map(|tick| tick.y)
-                .collect();
-            let first = on.iter().copied().reduce(f32::min);
-            let last = on.iter().copied().reduce(f32::max);
-            first.zip(last).map(|(first, last)| {
-                let top = (first - 12.).max(-6.);
-                div()
-                    .absolute()
-                    .right_0()
-                    .top(px(top))
-                    .w(px(TRACK))
-                    .h(px((last + 12.).min(rail.height + 6.) - top))
-                    .rounded_full()
-                    .bg(palette.hover)
-            })
-        })
+        .children(windowed.then(|| position_bar(rail.span, count, bottom, palette)))
+        // What is on screen, as a pill behind its dots. It follows the scroll continuously (`minimap_span.rs`), as a
+        // web page's scrollbar does, instead of stepping a message at a time.
+        .children(rail.span.map(|span| {
+            let (top, height) = nexus_desktop_ui::minimap_span::pill(&ticks, span, rail.height);
+            div()
+                .debug_selector(|| "minimap-pill".into())
+                .absolute()
+                .right_0()
+                .top(px(top))
+                .w(px(TRACK))
+                .h(px(height))
+                .rounded_full()
+                .bg(palette.hover)
+        }))
         // One 6 dot per message you sent: brighter on screen, the strongest ink under the pointer.
         .children(ticks.iter().enumerate().filter(|(_, tick)| tick.user).map(|(i, tick)| {
             let color = if hover == Some(i) {
@@ -490,45 +483,50 @@ fn render_rail(
         }))
         .when_some(tip, |rail, (y, who, text)| {
             // The first line of the row under the pointer, left of the rail, centred on its tick.
+            // Deferred, so it paints over the panes and the dock beside the chat instead of under them.
             rail.child(
-                h_flex_tip()
-                    .absolute()
-                    .right(px(RAIL + 12.))
-                    .top(px(y - 15.))
-                    .h(px(30.))
-                    .max_w(px(320.))
-                    .px(px(10.))
-                    .rounded(px(12.))
-                    .floating_ground(12.0, palette.menu, false, &palette)
-                    .shadow(palette.pop_shadow(palette.pop_ring()))
-                    .text_size(px(13.))
-                    .line_height(px(18.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(palette.faint)
-                            .child(who),
-                    )
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_color(palette.foreground)
-                            .child(text),
-                    ),
+                deferred(
+                    h_flex_tip()
+                        .absolute()
+                        .right(px(RAIL + 12.))
+                        .top(px(y - 15.))
+                        .h(px(30.))
+                        .max_w(px(320.))
+                        .px(px(10.))
+                        .rounded(px(12.))
+                        .floating_ground(12.0, palette.menu, false, &palette)
+                        .shadow(palette.pop_shadow(palette.pop_ring()))
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(palette.faint)
+                                .child(who),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_color(palette.foreground)
+                                .child(text),
+                        ),
+                )
+                .with_priority(1),
             )
         })
         .into_any_element()
 }
 
-/// A windowed rail's bar beside the stops, `span` px tall: where the rows on screen sit among all `count` rows.
-fn position_bar(shown: Option<(usize, usize)>, count: usize, span: f32, palette: Palette) -> Div {
-    let end = count.saturating_sub(1);
-    let (first, last) = shown.unwrap_or((end, end));
+/// A windowed rail's bar beside the stops, `span` px tall: where the screen sits among all `count` rows, as the
+/// fractional rows of [`Rail::span`], so it slides with the scroll.
+fn position_bar(screen: Option<(f32, f32)>, count: usize, span: f32, palette: Palette) -> Div {
+    let rows = count.max(1) as f32;
+    let (first, last) = screen.unwrap_or((rows, rows));
     let span = span.max(1.);
-    let top = first as f32 / count.max(1) as f32 * span;
-    let height = ((last + 1) as f32 / count.max(1) as f32 * span - top).max(4.);
+    let top = (first / rows * span).min(span - 4.);
+    let height = (last / rows * span - top).max(4.);
     div()
         .absolute()
         .right(px(TRACK + 3.))

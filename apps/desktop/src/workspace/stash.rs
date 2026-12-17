@@ -344,7 +344,7 @@ impl Workspace {
                 let id = entry.id.clone();
                 let delete_id = entry.id.clone();
                 let images = entry.draft.images.len();
-                let full: SharedString = entry.draft.text.clone().into();
+                // No tooltip: a draft can be a whole prompt, and a click brings it back to read.
                 menu = menu.child(
                     h_flex()
                         .id(("stash-entry", ix))
@@ -357,9 +357,6 @@ impl Workspace {
                         .when(on, |row| row.bg(palette.menu_hover))
                         .cursor_pointer()
                         .hover(|style| menu_item_hover(style, palette))
-                        .when(!full.trim().is_empty(), |row| {
-                            row.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-                        })
                         .on_click(cx.listener(move |this, _, window, cx| this.bring_back(&id, window, cx)))
                         .child(
                             div()

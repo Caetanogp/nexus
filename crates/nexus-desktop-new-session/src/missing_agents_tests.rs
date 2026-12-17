@@ -141,20 +141,20 @@ fn the_button_updates_an_installed_agent_and_names_a_server() {
 fn a_terminal_on_this_computer_reaches_the_server_over_ssh_and_one_on_it_runs_bare() {
     let server = Some(("box", "dev@example"));
     assert_eq!(
-        terminal_command(SessionAgent::Codex, "https://gateway", server, None),
+        terminal_command(SessionAgent::Codex, "https://gateway", server, None).expect("Codex installer"),
         "ssh -t 'dev@example' 'npm install -g @openai/codex'"
     );
     assert_eq!(
-        terminal_command(SessionAgent::Codex, "https://gateway", server, Some("box")),
+        terminal_command(SessionAgent::Codex, "https://gateway", server, Some("box")).expect("Codex installer"),
         "npm install -g @openai/codex"
     );
     assert_eq!(
-        terminal_command(SessionAgent::Codex, "https://gateway", server, Some("another")),
+        terminal_command(SessionAgent::Codex, "https://gateway", server, Some("another")).expect("Codex installer"),
         "ssh -t 'dev@example' 'npm install -g @openai/codex'",
         "a Terminal on another server still reaches this one over ssh"
     );
     assert_eq!(
-        terminal_command(SessionAgent::Codex, "https://gateway", None, None),
+        terminal_command(SessionAgent::Codex, "https://gateway", None, None).expect("Codex installer"),
         "npm install -g @openai/codex"
     );
 }

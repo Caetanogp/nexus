@@ -104,6 +104,9 @@ impl Workspace {
             return Err("The session is still opening. Try the terminal again in a moment.".into());
         }
         let remote = self.side.server.is_some();
+        if remote && self.open_session_asleep() {
+            return Err(crate::i18n::tr(super::super::cloud_asleep::NO_SHELL).to_string());
+        }
         let key = if remote {
             self.side.terminal_key()
         } else {
@@ -157,6 +160,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let set = self.ide_terminal()?.clone();
+        // Its shells went when the machine slept.
+        let asleep = super::super::cloud_asleep::tab(self, Tool::Terminal, palette, cx);
+        let set = asleep.unwrap_or_else(|| set.into_any_element());
         let preferred = self.side.ide_terminal.height;
         let grip = resize_handle("ide-terminal-resize", Axis::Vertical)
             .inside(HandleEdge::Leading)

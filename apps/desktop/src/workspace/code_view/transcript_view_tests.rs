@@ -29,7 +29,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace.auth = crate::workspace::Auth::SignedIn;
         // No store read: the test lands the transcript reads itself.
         workspace._code_poll = Task::ready(());
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(SESSION);

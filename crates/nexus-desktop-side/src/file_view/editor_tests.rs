@@ -641,3 +641,78 @@ fn missing_file_can_recover_the_draft_and_save_when_the_file_returns(cx: &mut Te
     cx.run_until_parked();
     assert_eq!(fs::read_to_string(path).unwrap(), unsaved);
 }
+
+fn themed(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+            crate::palette::ThemeChoice::Light,
+            WindowAppearance::Light,
+        )));
+    });
+}
+
+/// A file on a machine that does not answer.
+fn away() -> Place {
+    Place::Server(crate::server::ServerPlace {
+        machines: nexus_desktop_sessions::machine_source::MachineSource::isolated().machines,
+        machine: "m1".into(),
+        thread: Some("t1".into()),
+        project: None,
+    })
+}
+
+fn text_file(text: &str) -> Preview {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(PATH), text).unwrap();
+    output_files::read(dir.path(), PATH).unwrap()
+}
+
+/// Files moves between windows while its machine sleeps: the unsaved edits move too, and still save.
+#[gpui_kit::test]
+fn unsaved_edits_move_while_their_machine_is_away(cx: &mut TestAppContext) {
+    themed(cx);
+    let saved = super::super::SavedFile {
+        view: super::super::FileViewState {
+            path: PATH.into(),
+            ..Default::default()
+        },
+        draft: Some(Box::new(Draft {
+            preview: text_file(ORIGINAL),
+            text: "// mine\n".into(),
+            selection: 0..0,
+            reversed: false,
+            scroll: Point::default(),
+            pending_write: None,
+        })),
+    };
+    let (view, cx) =
+        cx.add_window_view(|window, cx| FileView::resume(away(), saved, std::sync::Arc::new(|| true), window, cx));
+    cx.run_until_parked();
+    let editor = editor(&view, cx);
+    assert_eq!(buffer(&editor, cx), "// mine\n");
+    view.read_with(cx, |view, _| {
+        let document = view.local_document().expect("still open for editing");
+        assert!(document.can_save_now(), "a save wakes the machine");
+    });
+    view.update_in(cx, |view, window, cx| view.recover(window, cx));
+    cx.run_until_parked();
+    assert_eq!(buffer(&editor, cx), "// mine\n");
+}
+
+/// A file that could not be read while its machine was away is read once the machine is back.
+#[gpui_kit::test]
+fn a_file_that_failed_is_read_when_its_machine_is_back(cx: &mut TestAppContext) {
+    themed(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| FileView::new(away(), PATH.into(), window, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert!(matches!(view.state, State::Failed(_))));
+    let (send, read) = futures::channel::oneshot::channel();
+    assert!(send.send(Ok((text_file(LINES), true))).is_ok());
+    view.update_in(cx, |view, window, cx| {
+        view.pending_preview = Some(read);
+        view.recover(window, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert_eq!(view.fixture_preview_text(), Some(LINES)));
+}

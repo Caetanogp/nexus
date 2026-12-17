@@ -24,8 +24,15 @@
 //!   answers the session as Gateway does; `GET /v1/sessions/{id}` names the thread on its machine at the first read
 //!   ([`FakeGateway::thread`]), and `POST /v1/sessions/{id}/stop` stops it. A start with no `prompt`, or with a
 //!   project (the fake has none), is refused as Gateway refuses it.
+//! - [`FakeGateway::host_online`] brings a machine's host online: the machine says `hostOnline`, and `GET …/{id}/connect`
+//!   upgrades to a host that takes every call ([`FakeGateway::host_calls`]). Before it, the machine has no
+//!   `hostOnline`, as a Gateway without the relay.
+//! - The connector routes: `GET /v1/connections` lists the person's connected accounts
+//!   ([`FakeGateway::set_connections`]), and `GET /v1/connections/github/repositories` pages their own repositories
+//!   ([`FakeGateway::set_own_repositories`]). Without a connection the route is 409 `github_connection_required`, as
+//!   a sign-in with none gets.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,17 +40,26 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::{SinkExt as _, StreamExt as _};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use nexus_workbench::api::{HostInfo, PROTOCOL};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::boat::Boat;
 use crate::{Error, Provider, Size, Spec, State};
+
+/// Where the app asks for the next bot run on the person's plan.
+const PLAN_CLAIM: &str = "/v1/bots/plan/claim";
 
 /// How the fake Gateway behaves.
 #[derive(Debug, Clone)]
@@ -61,8 +77,9 @@ pub struct GatewayConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GatewayCall {
     pub method: String,
-    /// The path after `/v1/cloud/machines` (`""`, `/cm_1/access`), or `/sessions` for `/v1/sessions`
-    /// (`/sessions`, `/sessions/{id}`).
+    /// The path after `/v1/cloud/machines` (`""`, `/cm_1/access`), `/sessions` for `/v1/sessions` (`/sessions`,
+    /// `/sessions/{id}`), or `/connections` for `/v1/connections` (`/connections`,
+    /// `/connections/github/repositories`).
     pub path: String,
     /// The query, without its `?` (`before=41&limit=100`); empty when none.
     pub query: String,
@@ -70,6 +87,9 @@ pub struct GatewayCall {
     /// The bearer token it came with.
     pub token: Option<String>,
     pub idempotency_key: Option<String>,
+    /// Whether the call carried the person's own GitHub token header
+    /// ([`nexus_credentials::person_github::TOKEN_HEADER`]); the token itself is never recorded.
+    pub github_token: bool,
 }
 
 struct Record {
@@ -89,6 +109,9 @@ struct Shared {
     machines: Mutex<BTreeMap<String, Record>>,
     calls: Mutex<Vec<GatewayCall>>,
     refusal: Mutex<Option<(u16, String)>>,
+    path_refusals: Mutex<HashMap<String, (u16, String)>>,
+    /// What the machine list says in `unavailable`, if anything.
+    unavailable: Mutex<Option<String>>,
     wake_refusal: Mutex<Option<(u16, String)>>,
     /// Other people's tokens: accepted, and they see none of the person's machines.
     strangers: Mutex<HashSet<String>>,
@@ -103,6 +126,18 @@ struct Shared {
     sessions: Mutex<BTreeMap<String, SessionRecord>>,
     /// A start's idempotency key, and its session.
     session_keys: Mutex<HashMap<String, String>>,
+    /// The person's connected accounts, as `GET /v1/connections` lists them.
+    connections: Mutex<Vec<Value>>,
+    /// What `GET /v1/connections/github/repositories` answers.
+    own_repos: Mutex<Vec<Vec<Value>>>,
+    /// The machines whose host is online here.
+    hosts_online: Mutex<HashSet<String>>,
+    /// Each call a host took through `/connect`: the machine, the call and its arguments.
+    host_calls: Mutex<Vec<(String, String, Value)>>,
+    /// What a host answers to every call.
+    host_answer: Mutex<Value>,
+    /// The bots whose runs wait for the person's plan, in order. None: a Gateway without the claim route.
+    plan_runs: Mutex<Option<VecDeque<String>>>,
 }
 
 /// One session the fake started: its machine, what it was started from, and its thread.
@@ -170,6 +205,8 @@ impl FakeGateway {
             machines: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
             refusal: Mutex::new(None),
+            path_refusals: Mutex::new(HashMap::new()),
+            unavailable: Mutex::new(None),
             wake_refusal: Mutex::new(None),
             strangers: Mutex::new(HashSet::new()),
             delay: Mutex::new(None),
@@ -178,6 +215,12 @@ impl FakeGateway {
             history_off: AtomicBool::new(false),
             sessions: Mutex::new(BTreeMap::new()),
             session_keys: Mutex::new(HashMap::new()),
+            connections: Mutex::new(Vec::new()),
+            own_repos: Mutex::new(Vec::new()),
+            hosts_online: Mutex::new(HashSet::new()),
+            host_calls: Mutex::new(Vec::new()),
+            host_answer: Mutex::new(json!({})),
+            plan_runs: Mutex::new(None),
         });
         let serving = shared.clone();
         let task = tokio::spawn(async move {
@@ -189,10 +232,17 @@ impl FakeGateway {
                 tokio::spawn(async move {
                     let service = service_fn(move |request| {
                         let shared = shared.clone();
-                        async move { Ok::<_, Infallible>(handle(&shared, request).await) }
+                        async move {
+                            let connects = request.uri().path().ends_with("/connect");
+                            Ok::<_, Infallible>(match connects {
+                                true => connect(&shared, request),
+                                false => handle(&shared, request).await,
+                            })
+                        }
                     });
                     let _ = http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
+                        .with_upgrades()
                         .await;
                 });
             }
@@ -219,6 +269,28 @@ impl FakeGateway {
     pub fn refuse(&self, refusal: Option<(u16, &str)>) {
         if let Ok(mut slot) = self.shared.refusal.lock() {
             *slot = refusal.map(|(status, code)| (status, code.to_string()));
+        }
+    }
+
+    /// From now on the machine list says why no new machine can start (`cloud_not_enabled`); None says nothing.
+    pub fn say_unavailable(&self, code: Option<&str>) {
+        if let Ok(mut slot) = self.shared.unavailable.lock() {
+            *slot = code.map(str::to_string);
+        }
+    }
+
+    /// From now on calls recorded under `path` (`/connections`, `/connections/github/repositories`, `""` for the
+    /// machine list) are refused with `status` and `code`; None answers again.
+    pub fn refuse_path(&self, path: &str, refusal: Option<(u16, &str)>) {
+        if let Ok(mut slots) = self.shared.path_refusals.lock() {
+            match refusal {
+                Some((status, code)) => {
+                    slots.insert(path.to_string(), (status, code.to_string()));
+                }
+                None => {
+                    slots.remove(path);
+                }
+            }
         }
     }
 
@@ -287,6 +359,50 @@ impl FakeGateway {
             .get(session)
             .and_then(|record| record.thread.clone())
     }
+
+    /// Machine `id`'s host is online: the machine says so, and `/connect` reaches it.
+    pub fn host_online(&self, id: &str) {
+        if let Ok(mut online) = self.shared.hosts_online.lock() {
+            online.insert(id.to_string());
+        }
+    }
+
+    /// A run of each bot in `bots` waits for the person's plan (`POST /v1/bots/plan/claim`).
+    pub fn wait_for_plan(&self, bots: &[&str]) {
+        if let Ok(mut runs) = self.shared.plan_runs.lock() {
+            *runs = Some(bots.iter().map(|bot| bot.to_string()).collect());
+        }
+    }
+
+    /// What every host answers to a call from now on (`{}` before).
+    pub fn set_host_answer(&self, answer: Value) {
+        if let Ok(mut kept) = self.shared.host_answer.lock() {
+            *kept = answer;
+        }
+    }
+
+    /// The calls machine `id`'s host took through `/connect`, in order.
+    pub fn host_calls(&self, id: &str) -> Vec<(String, Value)> {
+        let calls = self.shared.host_calls.lock();
+        let calls = calls.unwrap_or_else(std::sync::PoisonError::into_inner);
+        let of = calls.iter().filter(|(machine, ..)| machine == id);
+        of.map(|(_, call, args)| (call.clone(), args.clone())).collect()
+    }
+
+    /// The person's connected accounts, as `GET /v1/connections` lists them (`{connector, scope, status, name, …}`).
+    pub fn set_connections(&self, rows: Vec<Value>) {
+        if let Ok(mut connections) = self.shared.connections.lock() {
+            *connections = rows;
+        }
+    }
+
+    /// The person's own GitHub repositories, page by page, as the `github` connection reaches them: each page's rows
+    /// are `{fullName, url, private, pushedAt}`, and the route's cursor names the next page.
+    pub fn set_own_repositories(&self, pages: Vec<Vec<Value>>) {
+        if let Ok(mut own) = self.shared.own_repos.lock() {
+            *own = pages;
+        }
+    }
 }
 
 fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {
@@ -294,6 +410,73 @@ fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     if let Ok(value) = "application/json".parse() {
         response.headers_mut().insert(hyper::header::CONTENT_TYPE, value);
+    }
+    response
+}
+
+/// `GET /v1/cloud/machines/{id}/connect`: a WebSocket to the machine's host, which answers the hello and takes every
+/// call. 409 `host_offline` while the host is not online.
+fn connect(shared: &Arc<Shared>, mut request: Request<Incoming>) -> Response<Full<Bytes>> {
+    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok());
+    let token = header("authorization").and_then(|value| value.strip_prefix("Bearer "));
+    if !token.is_some_and(|token| shared.config.tokens.iter().any(|known| known == token)) {
+        return reply(401, refusal(401, "unauthorized", "Sign in again.").1);
+    }
+    let path = request.uri().path();
+    let id = path
+        .strip_prefix("/v1/cloud/machines/")
+        .and_then(|rest| rest.strip_suffix("/connect"))
+        .unwrap_or_default()
+        .to_string();
+    if !shared.hosts_online.lock().is_ok_and(|online| online.contains(&id)) {
+        return reply(409, refusal(409, "host_offline", "The host is offline.").1);
+    }
+    let accept = derive_accept_key(header("sec-websocket-key").unwrap_or_default().as_bytes());
+    let upgrade = hyper::upgrade::on(&mut request);
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        let Ok(upgraded) = upgrade.await else { return };
+        let mut ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
+        let mut greeted = false;
+        while let Some(Ok(message)) = ws.next().await {
+            let Message::Text(text) = message else { continue };
+            let asked: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+            let answer = if greeted {
+                let call = asked["call"].as_str().unwrap_or_default().to_string();
+                if let Ok(mut calls) = shared.host_calls.lock() {
+                    calls.push((id.clone(), call, asked["args"].clone()));
+                }
+                let ok = shared
+                    .host_answer
+                    .lock()
+                    .map(|answer| answer.clone())
+                    .unwrap_or_default();
+                json!({ "id": asked["id"], "ok": ok })
+            } else {
+                greeted = true;
+                json!({ "hello": HostInfo {
+                    version: "0.0.1".into(),
+                    protocol: PROTOCOL,
+                    machine: "box".into(),
+                    org: None,
+                    features: Vec::new(),
+                } })
+            };
+            if ws.send(Message::text(answer.to_string())).await.is_err() {
+                return;
+            }
+        }
+    });
+    let mut response = Response::new(Full::new(Bytes::new()));
+    *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+    for (name, value) in [
+        ("connection", "upgrade"),
+        ("upgrade", "websocket"),
+        ("sec-websocket-accept", &accept),
+    ] {
+        if let Ok(value) = value.parse() {
+            response.headers_mut().insert(name, value);
+        }
     }
     response
 }
@@ -311,6 +494,9 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     };
     let token = header("authorization").and_then(|a| a.strip_prefix("Bearer ").map(str::to_string));
     let idempotency_key = header("idempotency-key");
+    let github_token = request
+        .headers()
+        .contains_key(nexus_credentials::person_github::TOKEN_HEADER);
     let body = match Limited::new(request.into_body(), 1 << 20).collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(_) => return reply(413, refusal(413, "body_too_large", "Too large.").1),
@@ -318,23 +504,28 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let machines = path.strip_prefix("/v1/cloud/machines");
     let sessions = path.strip_prefix("/v1/sessions");
-    let Some(route) = machines.or(sessions) else {
+    let connections = path.strip_prefix(nexus_client::connectors::CONNECTIONS);
+    let plan_claim = path.strip_prefix(PLAN_CLAIM);
+    let Some(route) = machines.or(sessions).or(connections).or(plan_claim) else {
         return reply(404, refusal(404, "not_found", "No such route.").1);
     };
-    // A session's calls are recorded under `/sessions`, so they are told apart from a machine's (`""`, `/{id}`).
-    let recorded = if sessions.is_some() {
-        format!("/sessions{route}")
-    } else {
-        route.to_string()
+    // A session's calls are recorded under `/sessions` and a connector's under `/connections`, so they are told
+    // apart from a machine's (`""`, `/{id}`).
+    let recorded = match (sessions.is_some(), connections.is_some()) {
+        (true, _) => format!("/sessions{route}"),
+        (false, true) => format!("/connections{route}"),
+        _ if plan_claim.is_some() => "/bots/plan/claim".to_string(),
+        _ => route.to_string(),
     };
     if let Ok(mut calls) = shared.calls.lock() {
         calls.push(GatewayCall {
             method: method.clone(),
-            path: recorded,
+            path: recorded.clone(),
             query: query.clone(),
             body: body.clone(),
             token: token.clone(),
             idempotency_key: idempotency_key.clone(),
+            github_token,
         });
     }
     let delay = shared.delay.lock().ok().and_then(|d| *d);
@@ -347,12 +538,24 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     if !stranger && !token.as_ref().is_some_and(|t| shared.config.tokens.contains(t)) {
         return reply(401, refusal(401, "unauthorized", "Sign in again.").1);
     }
+    if let Some((status, code)) = shared.path_refusals.lock().ok().and_then(|r| r.get(&recorded).cloned()) {
+        let message = match code.as_str() {
+            "github_unavailable" => "GitHub did not answer.",
+            "cloud_unavailable" => "Cloud machines are not available on this Gateway.",
+            _ => "The connector refused the call.",
+        };
+        return reply(status, refusal(status, &code, message).1);
+    }
     if let Some((status, code)) = shared.refusal.lock().ok().and_then(|r| r.clone()) {
         let message = match code.as_str() {
             "cloud_unavailable" => "Cloud machines are not available on this Gateway.",
             _ => "You may not use cloud machines in this organization.",
         };
         return reply(status, refusal(status, &code, message).1);
+    }
+    if connections.is_some() {
+        let (status, body) = connections_call(shared, &method, &path, &query, stranger);
+        return reply(status, body);
     }
     if stranger {
         // Another person: none of the machines or sessions here are theirs.
@@ -365,6 +568,7 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     let segments: Vec<&str> = route.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     let (status, body) = match (method.as_str(), segments.as_slice()) {
         ("GET", [id, "history", thread, "events"]) => history_page(shared, id, thread, &query),
+        _ if plan_claim.is_some() => claim_plan_run(shared, &body).await,
         _ if sessions.is_some() => session_call(shared, &method, &segments, &body, idempotency_key).await,
         _ => route_call(shared, &method, &segments, body).await,
     };
@@ -374,6 +578,56 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
         return response;
     }
     reply(status, body)
+}
+
+/// Gateway's connector routes: the person's connected accounts (`GET /v1/connections`), and their own GitHub
+/// repositories through the `github` connection (`GET /v1/connections/github/repositories`).
+fn connections_call(shared: &Shared, method: &str, path: &str, query: &str, stranger: bool) -> (u16, Value) {
+    use nexus_client::connectors::{CONNECTIONS, GITHUB_REPOSITORIES};
+
+    let rows = shared
+        .connections
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let rows = if stranger { &[] } else { rows.as_slice() };
+    match (method, path) {
+        ("GET", CONNECTIONS) => (200, json!({ "connections": rows })),
+        ("GET", GITHUB_REPOSITORIES) => {
+            let connected = rows.iter().any(|row| {
+                row["connector"] == "github"
+                    && row["scope"] == "user"
+                    && row["status"] == "active"
+                    && row["suspended"] != true
+            });
+            if !connected {
+                return refusal(
+                    409,
+                    "github_connection_required",
+                    "Connect your GitHub account in Nexus.",
+                );
+            }
+            own_repositories_page(shared, query)
+        }
+        _ => refusal(404, "not_found", "No such route."),
+    }
+}
+
+/// Use a cursor that the client must encode. A missing cursor always starts at the first page.
+fn own_repositories_page(shared: &Shared, query: &str) -> (u16, Value) {
+    let pages = shared
+        .own_repos
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let page = if query.is_empty() {
+        0
+    } else if let Some(page) = (1..pages.len()).find(|i| query == format!("cursor=page%3D{i}")) {
+        page
+    } else {
+        return refusal(400, "invalid_cursor", "Invalid cursor.");
+    };
+    let rows = pages.get(page).map(Vec::as_slice).unwrap_or_default();
+    let next = (page + 1 < pages.len()).then(|| format!("page={}", page + 1));
+    (200, json!({ "repositories": rows, "nextCursor": next }))
 }
 
 /// Gateway's machine: `{id, name, sessionId, title, provider, size, state, error, createdAt, sleepingSince,
@@ -422,12 +676,13 @@ async fn machine_json(shared: &Shared, id: &str) -> (u16, Value) {
         _ => None,
     };
     let stop_reason = stop_reason.filter(|_| matches!(machine.state, State::Sleeping | State::Stopping));
-    (
-        200,
-        json!({ "id": id, "name": name, "sessionId": session_id, "title": title, "provider": "boat", "size": size,
-            "state": state, "error": error, "createdAt": created_at, "sleepingSince": sleeping_since,
-            "queuedUntil": null, "stopReason": stop_reason }),
-    )
+    let mut answer = json!({ "id": id, "name": name, "sessionId": session_id, "title": title, "provider": "boat",
+        "size": size, "state": state, "error": error, "createdAt": created_at, "sleepingSince": sleeping_since,
+        "queuedUntil": null, "stopReason": stop_reason });
+    if shared.hosts_online.lock().is_ok_and(|online| online.contains(id)) {
+        answer["hostOnline"] = json!(true);
+    }
+    (200, answer)
 }
 
 /// Makes the queued machines boat has room for now, oldest first.
@@ -476,7 +731,11 @@ async fn route_call(shared: &Shared, method: &str, segments: &[&str], body: Valu
                     machines.push(machine);
                 }
             }
-            (200, json!({ "machines": machines }))
+            let mut list = json!({ "machines": machines });
+            if let Some(code) = shared.unavailable.lock().ok().and_then(|slot| slot.clone()) {
+                list["unavailable"] = json!(code);
+            }
+            (200, list)
         }
         ("GET", [id]) => machine_json(shared, id).await,
         ("DELETE", [id]) => {
@@ -674,6 +933,31 @@ async fn make_machine(shared: &Shared, body: &Value) -> (u16, Value) {
     }
     let queued = machine.get("state").and_then(Value::as_str) == Some("queued");
     (if queued { 202 } else { 201 }, machine)
+}
+
+/// `POST /v1/bots/plan/claim`: the next waiting run on a machine of its own, or 204.
+async fn claim_plan_run(shared: &Shared, body: &Value) -> (u16, Value) {
+    let can_pay = body["agents"].as_array().is_some_and(|agents| !agents.is_empty())
+        && body["usedUpUntilMs"].as_i64().is_none_or(|until| until <= now_ms());
+    let bot = match shared.plan_runs.lock().ok().as_deref_mut() {
+        Some(Some(runs)) if can_pay => runs.pop_front(),
+        Some(Some(_)) => None,
+        _ => return refusal(404, "not_found", "No such route."),
+    };
+    let Some(bot) = bot else {
+        return (204, Value::Null);
+    };
+    let n = shared.next.fetch_add(1, Ordering::SeqCst);
+    let session = format!("cs_{n:040x}");
+    let (status, machine) = make_machine(shared, &json!({ "sessionId": session, "title": null })).await;
+    if status != 201 && status != 202 {
+        return (status, machine);
+    }
+    let run = json!({ "id": format!("brun_{n}"), "botId": bot });
+    (
+        200,
+        json!({ "run": run, "sessionId": session, "machineId": machine["id"] }),
+    )
 }
 
 /// `/v1/sessions`: a start, a session read and a stop.

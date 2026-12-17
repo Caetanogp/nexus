@@ -415,11 +415,12 @@ pub fn moving(id: &str, status: Status, palette: Palette) -> AnyElement {
 /// The box a session's mark is drawn in.
 pub const MARK: f32 = 16.;
 
-/// A Code session's state as a shape in a 16px box (canon "Every row state, by shape"): a blue dot when it needs the
-/// person or holds a reply they have not read (`--nx-status-info`, the same dot on every surface), a turning arc while
-/// it runs, a grey dot at rest, a red cross when it failed. Waiting is a still dot: nothing moves while the app waits on
-/// the person. A finished session has no mark ([`row_mark`]). Work left in the background keeps the app's ring with a
-/// dot going round it, which the canon does not draw. The moving shapes are `sidebar_marks::moving`.
+/// A Code session's state as a shape in a 16px box (canon "Every row state, by shape"): an amber dot when it needs the
+/// person ([`Palette::waiting`]: the same colour as the sidebar's moving mark, so the hover card matches the row), a
+/// turning arc while it runs, a grey dot at rest, a red cross when it failed. Waiting is a still dot here: nothing
+/// moves while the app waits on the person. A finished session has no mark ([`row_mark`]). Work left in the background
+/// keeps the app's ring with a dot going round it, which the canon does not draw. The moving shapes are
+/// `sidebar_marks::moving`.
 pub fn status_mark(id: &str, status: Status, palette: Palette) -> AnyElement {
     let frame = div()
         .relative()
@@ -435,7 +436,7 @@ pub fn status_mark(id: &str, status: Status, palette: Palette) -> AnyElement {
             .child(still(id, status, palette).unwrap_or_else(|| moving(id, status, palette)))
             .into_any_element(),
         Status::NeedsYou => frame
-            .child(still(id, status, palette).unwrap_or_else(|| dot(palette.status_info).into_any_element()))
+            .child(still(id, status, palette).unwrap_or_else(|| dot(palette.waiting()).into_any_element()))
             .into_any_element(),
         // A faint ring in the working colour with a dot going round it; an unread reply adds a dot in its middle. The
         // ring, both dots and the turn are one shape (`sidebar_marks::moving`), drawn from one centre. Drawn apart, the

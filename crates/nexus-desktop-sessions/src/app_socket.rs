@@ -154,7 +154,8 @@ impl AppSocket {
         if self.stop.swap(true, Ordering::SeqCst) {
             return;
         }
-        for run in lock(&self.grants).clear() {
+        let runs = lock(&self.grants).clear();
+        for run in runs {
             self.secrets.end_run(&run);
         }
         crate::services::browser_calls::prune_invalid();
@@ -186,6 +187,25 @@ fn answer(context: &Context, mut stream: TcpStream) -> Result<(), String> {
 /// A granted call on this build's socket, by the tools it names: the session's browser when it names none.
 fn answer_call(context: &Context, grant: &Grant, token: &str, input: &Value) -> Value {
     match input["tools"].as_str() {
+        Some(nexus_workbench::secret_files::OWNER_TOOLS) => {
+            use nexus_desktop_mcp::secret_request::{Shell, emit};
+            nexus_workbench::secret_files::owner_reply(
+                context.secrets.secrets().map(|s| s.grants()),
+                grant,
+                &input["message"],
+                || emit(&context.secrets),
+            )
+        }
+        Some(nexus_desktop_mcp::secret_request::TOOLS) => {
+            let (grants, current, token) = (context.grants.clone(), context.current.clone(), token.to_owned());
+            let valid = Box::new(move || {
+                let (scope, identity) = current();
+                lock(&grants).authorize(&token, &scope, &identity).is_some()
+            });
+            context
+                .runtime
+                .block_on(context.secrets.answer(grant, &input["message"], valid))
+        }
         None => browser_call(context, grant, token, &input["message"]),
         Some(_) => call(grant, input, &context.runtime, &context.secrets),
     }
@@ -202,7 +222,7 @@ pub fn call(grant: &Grant, input: &Value, runtime: &tokio::runtime::Handle, secr
             message,
         )),
         Some(nexus_desktop_mcp::secret_request::TOOLS) => {
-            runtime.block_on(secrets.answer(&grant.thread, &grant.run, message))
+            runtime.block_on(secrets.answer(grant, message, Box::new(|| true)))
         }
         // The browser's calls go to [`browser`]: on this socket by `answer_call`, from the service by `code_run.rs`.
         None => json!({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000,

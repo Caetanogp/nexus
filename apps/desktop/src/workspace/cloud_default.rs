@@ -1,12 +1,12 @@
-//! Cloud by default (M7). In Gateway mode, a new session in a Gateway project whose setup is checked (Cloud ready)
-//! runs in the cloud with no choice made: Gateway starts it with every repository of the project and its setup
-//! (`cloud/project_start.rs`). Anything else runs on this computer, as before. The machine chip names the project's
-//! default (board N-READY-B) and opens Runs on, where the person can pick another place. A pick is kept for the project
-//! on this computer only when it differs from the default; picking the cloud again clears it.
+//! Cloud by default (M7). In Gateway mode, a new session in a Gateway project runs in the cloud with no choice made:
+//! Gateway starts it with every repository of the project and its setup (`cloud/project_start.rs`). Setup never
+//! blocks this: a project with no script of its own runs the Nexus default, and a failed check still starts. Only three
+//! things keep a new session on this computer: the person kept "this computer" for the project, Nexus can't be
+//! reached, or the person can start no cloud machine here. The machine chip names the project's default (board
+//! N-READY-B) and opens Runs on, where the person can pick another place. A pick is kept for the project on this
+//! computer only when it differs from the default; picking
+//! the cloud again clears it.
 //!
-//! The setup status is the projects model's (`ProjectsMode::setup_of`), read again when New session opens in the
-//! project. While the person has not picked, the default follows the status as it arrives, and the project's row in
-//! Runs on says that new sessions run on this computer until its setup is checked, with the button to its Setup page.
 //! Local mode has no Gateway projects, so nothing here runs there: no project start, no `/v1/projects` call, no write.
 //!
 //! The state is New session's cloud parts ([`CloudUi`]): the project it is in and whether the person picked. What the
@@ -19,7 +19,6 @@ use super::cloud_view::CloudUi;
 use super::new_code::CodeForm;
 use crate::cloud::{CloudRepo, CloudStart};
 use crate::code::CodeProject;
-use crate::models::project_store::SetupStatus;
 use crate::models::projects_mode::ProjectsMode;
 use crate::project_groups::Groups;
 
@@ -45,53 +44,33 @@ pub(super) enum RunDefault {
 /// Why it runs on this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Why {
-    /// The setup is not checked: needs setup, verifying, failed, or not read yet.
-    NotReady,
     /// The Gateway could not be reached: nothing starts in the cloud, and nothing waits to.
     Offline,
     /// The person set this project's new sessions to run here.
     Kept,
+    /// The person can start no cloud machine in this organization. The greyed Cloud row in Runs on says why.
+    CloudOff,
 }
 
-/// The default, from what is known.
-pub(super) fn default_for(offline: bool, status: Option<SetupStatus>, kept_here: bool) -> RunDefault {
+/// The default, from what is known. The project's setup plays no part.
+pub(super) fn default_for(offline: bool, kept_here: bool, cloud_off: bool) -> RunDefault {
     if kept_here {
         RunDefault::Here(Why::Kept)
     } else if offline {
         RunDefault::Here(Why::Offline)
-    } else if status == Some(SetupStatus::Ok) {
-        RunDefault::Cloud
+    } else if cloud_off {
+        RunDefault::Here(Why::CloudOff)
     } else {
-        RunDefault::Here(Why::NotReady)
+        RunDefault::Cloud
     }
-}
-
-/// Where a new session in `project` runs when the person has not picked: its setup status as the projects model has
-/// it (read again, else listed), and the pick this computer keeps for it.
-pub(super) fn run_default(project: &InProject, mode: &ProjectsMode, groups: &Groups) -> RunDefault {
-    let status = mode.setup_of(&project.id).and_then(|setup| setup.status).or_else(|| {
-        mode.gateway_projects()
-            .and_then(|listed| listed.projects.iter().find(|summary| summary.id == project.id))
-            .and_then(|summary| summary.setup)
-    });
-    default_for(mode.offline(), status, groups.runs_here(&project.id))
 }
 
 /// The one line under the project's row in Runs on while its default is this computer.
 pub(super) fn why_line(why: Why) -> &'static str {
     match why {
-        Why::NotReady => "New sessions run on this computer until its setup is checked",
         Why::Offline => "Nexus can't be reached, so new sessions run here",
         Why::Kept => "You set new sessions here to run on this computer",
-    }
-}
-
-/// The button beside [`why_line`]'s line: it opens the project's page on Setup, where the setup is checked. None for a
-/// line with nothing to open: the page does not load offline, and a kept pick is the person's own.
-pub(super) fn why_action(why: Why) -> Option<&'static str> {
-    match why {
-        Why::NotReady => Some("Open Setup"),
-        Why::Offline | Why::Kept => None,
+        Why::CloudOff => "Cloud isn't available, so new sessions run here",
     }
 }
 
@@ -123,6 +102,22 @@ pub(super) fn place_project_start(groups: &mut Groups, start: &CloudStart) -> bo
 }
 
 impl CloudUi {
+    /// Whether the cloud account says the person can start no cloud machine in this organization. A passing trouble, a
+    /// sign-in to renew or an account not read yet does not count: the default stays the cloud.
+    pub(super) fn cloud_off(&self) -> bool {
+        let Some(Ok(account)) = &self.account else {
+            return false;
+        };
+        let reason = account.availability.reason.as_deref();
+        !account.availability.available && matches!(reason, Some("not_enabled" | "not_allowed" | "unconfigured"))
+    }
+
+    /// Where a new session in `project` runs when the person has not picked: whether Nexus can be reached, the pick
+    /// this computer keeps for it, and whether the person can start a cloud machine.
+    pub(super) fn run_default(&self, project: &InProject, mode: &ProjectsMode, groups: &Groups) -> RunDefault {
+        default_for(mode.offline(), groups.runs_here(&project.id), self.cloud_off())
+    }
+
     /// New session opened in Gateway project `project` (None: in none): the session runs where the project's default
     /// says until the person picks.
     pub(super) fn enter_project(&mut self, project: Option<InProject>) {
@@ -137,7 +132,7 @@ impl CloudUi {
             return None;
         }
         let project = self.project.clone()?;
-        let cloud = run_default(&project, mode, groups) == RunDefault::Cloud && project.repo.is_some();
+        let cloud = self.run_default(&project, mode, groups) == RunDefault::Cloud && project.repo.is_some();
         (cloud != self.on).then_some((project, cloud))
     }
 
@@ -158,7 +153,7 @@ impl CloudUi {
         let project = self.project.as_ref()?;
         let picked = self.repo.as_ref().and_then(super::repo_groups::cloud_repo_key);
         let in_project = picked.is_some_and(|key| project.keys.contains(&key));
-        (self.on && in_project && run_default(project, mode, groups) == RunDefault::Cloud).then(|| project.clone())
+        (self.on && in_project && self.run_default(project, mode, groups) == RunDefault::Cloud).then(|| project.clone())
     }
 
     /// The machine chip while the session follows the project's cloud default (board N-READY-B).
@@ -169,11 +164,14 @@ impl CloudUi {
     }
 
     /// The project's row in Runs on, as drawn: whether it is checked, and why it is greyed. None outside a Gateway
-    /// project.
+    /// project, and where Cloud is off: its own greyed row says why once.
     pub(super) fn default_row(&self, mode: &ProjectsMode, groups: &Groups) -> Option<(bool, Option<Why>)> {
         let project = self.project.as_ref()?;
-        let blocked = match run_default(project, mode, groups) {
-            RunDefault::Here(why @ (Why::NotReady | Why::Offline)) => Some(why),
+        if self.cloud_off() {
+            return None;
+        }
+        let blocked = match self.run_default(project, mode, groups) {
+            RunDefault::Here(why @ Why::Offline) => Some(why),
             _ => None,
         };
         Some((self.default_chip(mode, groups).is_some(), blocked))
@@ -189,7 +187,7 @@ impl CloudUi {
         if cloud {
             groups.set_runs_here(&project.id, false)
         } else {
-            run_default(project, mode, groups) == RunDefault::Cloud && groups.set_runs_here(&project.id, true)
+            self.run_default(project, mode, groups) == RunDefault::Cloud && groups.set_runs_here(&project.id, true)
         }
     }
 

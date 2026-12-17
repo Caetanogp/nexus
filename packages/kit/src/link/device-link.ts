@@ -154,7 +154,7 @@ export interface LinkTransport {
 }
 
 /** An HTTP status in a platform's upgrade error text (iOS: "bad response code 409"; Android: "was '409 Conflict'"). */
-function statusIn(text: unknown): number | undefined {
+export function statusIn(text: unknown): number | undefined {
   if (typeof text !== "string") return undefined;
   const match = /\b([45]\d\d)\b/.exec(text);
   return match ? Number(match[1]) : undefined;
@@ -419,7 +419,7 @@ type Waiter = { resolve: (value: unknown) => void; reject: (error: Error) => voi
 type Watch = { listeners: Set<WatchListener>; control?: LinkControl; after: number; delivered: number };
 type Sent = { n: number; message: Record<string, unknown>; bytes: number };
 
-function uuid(): string {
+export function uuid(): string {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6]! & 15) | 64;
   bytes[8] = (bytes[8]! & 63) | 128;

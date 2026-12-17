@@ -1,5 +1,22 @@
-import type { CurrentTenantResponse, InvitationsResponse, MemberSummary, PendingPerson } from "@nexus/kit";
+import type { CurrentTenantResponse, InvitationsResponse, InviteSeats, MemberSummary, PendingPerson } from "@nexus/kit";
+import {
+  BILLING_PERMISSION,
+  CARD_DECLINED,
+  PAYMENT_FAILED,
+  SEATS_NEED_BILLING,
+  blockedText,
+  buyAction,
+  buyBody,
+  buyTitle,
+  inviteeText,
+  seatShortfall,
+  seatStep,
+  seatsAddedText,
+  wouldInvite,
+} from "@nexus/kit";
+import { router } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
+import { Alert } from "react-native";
 import { useCore } from "@/auth";
 import { Empty, Footnote, Loading, Page, Row, Section, Segmented } from "@/list";
 import { AdminHead, SheetField, SheetForm } from "@/people-controls";
@@ -87,13 +104,17 @@ export default function Members() {
         ))}
       </Section>
 
-      <Invite visible={inviting} onClose={() => setInviting(false)} onInvited={load} />
+      <Invite visible={inviting} onClose={() => setInviting(false)} onInvited={load} canBill={!!me?.permissions?.includes(BILLING_PERMISSION)} />
     </Page>
   );
 }
 
-/** Invite by email, as a member or an admin, in a sheet; they join when they accept. */
-function Invite({ visible, onClose, onInvited }: { visible: boolean; onClose: () => void; onInvited: () => void }) {
+/**
+ * Invite by email, as a member or an admin, in a sheet; they join when they accept. Where seats have a limit, a dry run
+ * first says whether the invitation needs a seat: someone who may buy seats confirms the purchase in a dialog, and
+ * anyone else is told who can add them. Nothing is sent without that.
+ */
+function Invite({ visible, onClose, onInvited, canBill }: { visible: boolean; onClose: () => void; onInvited: () => void; canBill: boolean }) {
   const core = useCore();
   const toast = useToast();
   const [email, setEmail] = useState("");
@@ -101,20 +122,75 @@ function Invite({ visible, onClose, onInvited }: { visible: boolean; onClose: ()
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const typed = email.trim().toLowerCase();
+  const role = admin ? "admin" : "member";
+
+  /** Whether Nexus sets the seats, for the words when none can be bought here. */
+  const grant = () => core.orgSeats().then((s) => s.source === "grant", () => false);
+
+  const sent = (r: InvitationsResponse) => {
+    const result = r.results[0];
+    onInvited();
+    if (!result || result.status === "failed") return setError(result ? `${result.email}: ${STATUS.failed}.` : "Nothing was sent.");
+    const added = seatsAddedText(r.seatsAdded);
+    toast({ text: `${added ? `${added}. ` : ""}${result.email}: ${STATUS[result.status]}`, icon: "mail" });
+    setEmail("");
+    onClose();
+  };
+
+  /** The dialog for invitations that need seats; resolves once it is answered. */
+  const askSeats = async (seats: InviteSeats, who: string): Promise<void> => {
+    const step = seatStep(seats, canBill, canBill && seats.canBuy ? false : await grant());
+    if (step.kind === "send") return deliver(false);
+    if (step.kind === "blocked") return Alert.alert("No free seat", step.text, [{ text: "OK" }]);
+    const needed = Math.max(1, seats.needed);
+    Alert.alert(buyTitle(needed), buyBody(who, seats), [
+      { text: "Cancel", style: "cancel" },
+      { text: buyAction(needed), onPress: () => void deliver(true) },
+    ]);
+  };
+
+  const refused = async (e: Error, who: string) => {
+    const short = seatShortfall(e);
+    if (short) {
+      // The refusal has no prices: a fresh dry run gives them. If it fails, the dialog says the amount is prorated.
+      const fresh = await core.invite({ emails: [typed], role, dryRun: true }).then(
+        (check) => check.seats,
+        () => undefined,
+      );
+      return askSeats(fresh && fresh.needed > 0 ? fresh : short, who);
+    }
+    const code = (e as { code?: string }).code;
+    if (code === SEATS_NEED_BILLING) return Alert.alert("No free seat", blockedText(false, await grant()), [{ text: "OK" }]);
+    if (code === PAYMENT_FAILED) {
+      return Alert.alert("Card declined", CARD_DECLINED, [
+        { text: "OK", style: "cancel" },
+        { text: "Open billing", onPress: () => router.push("/billing") },
+      ]);
+    }
+    setError(e.message);
+  };
+
+  const deliver = (addSeats: boolean): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    return core
+      .invite({ emails: [typed], role, ...(addSeats ? { addSeats: true } : {}) })
+      .then(sent)
+      .catch((e: Error) => refused(e, typed))
+      .finally(() => setBusy(false));
+  };
 
   const send = () => {
     if (!typed.includes("@")) return setError("Enter the person's email.");
     setBusy(true);
     setError(null);
     core
-      .invite({ emails: [typed], role: admin ? "admin" : "member" })
-      .then((r) => {
-        const result = r.results[0];
-        onInvited();
-        if (!result || result.status === "failed") return setError(result ? `${result.email}: ${STATUS.failed}.` : "Nothing was sent.");
-        toast({ text: `${result.email}: ${STATUS[result.status]}`, icon: "mail" });
-        setEmail("");
-        onClose();
+      .invite({ emails: [typed], role, dryRun: true })
+      .then((check) => {
+        if (check.toSend === 0) return sent(check);
+        const seats = check.seats;
+        if (seats && seats.needed > 0) return askSeats(seats, inviteeText(wouldInvite(check)));
+        return deliver(false);
       })
       .catch((e: Error) => setError(e.message))
       .finally(() => setBusy(false));

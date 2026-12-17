@@ -94,7 +94,7 @@ def fields(doc, pkgrel, license_text):
         "pkgname": "nexus-desktop-bin",
         "pkgver": version,
         "pkgrel": str(pkgrel),
-        "pkgdesc": "Nexus, the open-source AI IDE: run coding agents side by side",
+        "pkgdesc": "Nexus, the open-source multi-model coding agent",
         "arch": ["x86_64"],
         "url": "https://nexus.inc/",
         "license": [cargo_license()],

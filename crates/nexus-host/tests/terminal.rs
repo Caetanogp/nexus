@@ -1,5 +1,5 @@
-//! `host_terminal` on a server: a host whose sessions have the shared terminal takes the person's actions
-//! from a client that passed the hello's token, and refuses them from a client Gateway relays.
+//! `host_terminal` on a server or a cloud machine: a host whose sessions have the shared terminal takes the person's
+//! actions from a client that passed the hello's token, and from a client Gateway relays.
 
 mod common;
 
@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use common::{start, start_with};
 use futures::{SinkExt, StreamExt};
-use nexus_host::server::{PROTOCOL, Peer, RELAYED_TERMINAL, serve_socket};
+use nexus_host::server::{NOT_THE_PERSON_TERMINAL, PROTOCOL, Peer, serve_socket};
 use nexus_workbench::api::{Answer, Request};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -61,7 +61,18 @@ async fn a_server_with_the_shared_terminal_takes_terminal_actions() {
 }
 
 #[tokio::test]
-async fn a_relayed_client_takes_no_terminal_actions() {
+async fn a_relayed_client_takes_no_terminal_actions_where_the_host_has_none() {
+    let running = start("term-relay-off");
+    let reply = running.server.answer(list(1), Peer::Relayed).await;
+    assert!(
+        error(&reply.answer).is_some_and(|e| e.contains(UNAVAILABLE)),
+        "{reply:?}"
+    );
+}
+
+/// A cloud machine: Gateway's relay joins only the machine owner's app, so the person's terminal actions pass.
+#[tokio::test]
+async fn a_relayed_client_takes_terminal_actions() {
     let running = start_with("term-relay", true);
     let (app, host) = tokio::io::duplex(64 * 1024);
     let (_stop, stopped) = watch::channel(false);
@@ -92,9 +103,10 @@ async fn a_relayed_client_takes_no_terminal_actions() {
             continue;
         }
         if value.get("id") == Some(&json!(7)) {
-            assert_eq!(
-                value.get("error").and_then(Value::as_str),
-                Some(RELAYED_TERMINAL),
+            // The session does not exist, so the workbench may refuse it, but the host passed the action on.
+            let error = value.get("error").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                !error.contains(UNAVAILABLE) && error != NOT_THE_PERSON_TERMINAL,
                 "{value}"
             );
             return;

@@ -1,7 +1,7 @@
 //! Headless: the docked Workbench closes from its own head without hiding chat. The maximized head keeps both its
 //! restore and close buttons inside the title bar.
 use super::*;
-use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, VisualTestContext};
 
@@ -28,7 +28,7 @@ fn workbench(cx: &mut TestAppContext, maximized: bool) -> (Entity<Workspace>, &m
         workspace.runner = None;
         workspace.auth = crate::workspace::Auth::SignedIn;
         workspace.sidebar.open = true;
-        let mut view = CodeView::new(ID.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(ID);

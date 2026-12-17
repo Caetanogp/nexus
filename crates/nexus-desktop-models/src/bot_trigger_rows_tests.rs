@@ -1,0 +1,53 @@
+use chrono::FixedOffset;
+use nexus_client::bot_triggers::TriggerSchedule;
+
+use super::*;
+
+fn schedule(cron: &str, zone: &str) -> BotTrigger {
+    BotTrigger {
+        id: "trg_1".into(),
+        kind: TriggerKind::Time,
+        prompt: "Check CI".into(),
+        schedule: Some(TriggerSchedule {
+            cron: Some(cron.into()),
+            timezone: zone.into(),
+            ..Default::default()
+        }),
+        enabled: true,
+        ..Default::default()
+    }
+}
+
+/// Tuesday, December 15 2026, 10:00 in Paris (09:00 UTC).
+fn now() -> DateTime<FixedOffset> {
+    DateTime::parse_from_rfc3339("2026-12-15T10:00:00+01:00").expect("a time")
+}
+
+#[test]
+fn a_schedule_reads_in_plain_words_and_another_trigger_by_its_kind() {
+    assert_eq!(title(&schedule("0 9 * * 1-5", "UTC")), "Weekdays at 09:00");
+    let github = BotTrigger {
+        kind: TriggerKind::Github,
+        ..Default::default()
+    };
+    assert_eq!(title(&github), "A GitHub event");
+}
+
+#[test]
+fn gateways_next_run_shows_on_this_computers_clock() {
+    let mut trigger = schedule("0 9 * * 1-5", "America/New_York");
+    trigger.next_run_at = Some("2026-12-15T14:00:00Z".into());
+    assert_eq!(when(&trigger, &now(), "Europe/Paris"), "Next: Today 15:00");
+    trigger.enabled = false;
+    assert_eq!(when(&trigger, &now(), "Europe/Paris"), "Off");
+}
+
+#[test]
+fn without_gateways_time_the_line_gives_it_where_the_clock_is_known() {
+    let local = schedule("0 9 * * 1-5", "Europe/Paris");
+    assert_eq!(when(&local, &now(), "Europe/Paris"), "Next: Wed, Dec 16, 09:00");
+    let utc = schedule("30 9 * * *", "UTC");
+    assert_eq!(when(&utc, &now(), "Europe/Paris"), "Next: Today 09:30 UTC");
+    let elsewhere = schedule("0 9 * * *", "Asia/Tokyo");
+    assert_eq!(when(&elsewhere, &now(), "Europe/Paris"), "");
+}

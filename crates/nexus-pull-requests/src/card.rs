@@ -1,11 +1,10 @@
 //! The words a window shows for a session's pull request watch ([`crate::watch::PullWatch`]): whether something waits
-//! to be sent to the agent, the Overview's one-word summary, and the notes beside the switch and the agent's own watch.
+//! to be sent to the agent, the Overview's one-word summary, and the note beside the agent's own watch.
 //! Nexus GPUI says them from here.
 
 use nexus_workbench::source_host::Host;
 
 use crate::pull_request::PullRequestStatus;
-use crate::watch::MAX_WAKES;
 
 /// An open pull request with a failed check, a review that asks for changes, or a conflict: something to send.
 pub fn needs_fix(pull: Option<&PullRequestStatus>) -> bool {
@@ -17,29 +16,9 @@ pub fn needs_fix(pull: Option<&PullRequestStatus>) -> bool {
         || pull.mergeable == "CONFLICTING"
 }
 
-fn left(wakes: u32) -> u32 {
-    MAX_WAKES.saturating_sub(wakes)
-}
-
-/// The switch's note: how many of its wakes are left.
-pub fn wakes_left(wakes: u32) -> String {
-    match left(wakes) {
-        0 => format!("(used all {MAX_WAKES} times)"),
-        left => format!("({left} of {MAX_WAKES} left)"),
-    }
-}
-
 /// The line under the checks while the agent watches its own pull request.
-pub fn agent_watch_note(wakes: u32, host: Host) -> String {
-    let request = host.request();
-    match left(wakes) {
-        0 => format!(
-            "The agent asked to be told when this {request} changes. It was told {MAX_WAKES} times, the most per session."
-        ),
-        left => {
-            format!("The agent asked to be told when this {request} changes ({left} of {MAX_WAKES} messages left).")
-        }
-    }
+pub fn agent_watch_note(host: Host) -> String {
+    format!("The agent asked to be told when this {} changes.", host.request())
 }
 
 /// The Overview section's one-word summary: what the pull request needs, else how its checks stand.
@@ -193,26 +172,17 @@ mod tests {
         assert_eq!(pull_summary(None), None);
     }
 
+    /// The note counts no messages: the agent's watch has no cap.
     #[test]
-    fn the_agent_watch_note_counts_the_messages_left_from_the_same_cap_as_the_switch() {
-        assert_eq!(
-            agent_watch_note(0, Host::GitHub),
-            "The agent asked to be told when this pull request changes (3 of 3 messages left)."
-        );
-        assert!(agent_watch_note(3, Host::GitHub).contains("the most per session"));
-    }
-
-    #[test]
-    fn the_switch_counts_down_from_three() {
-        assert_eq!(wakes_left(0), "(3 of 3 left)");
-        assert_eq!(wakes_left(2), "(1 of 3 left)");
-        assert_eq!(wakes_left(3), "(used all 3 times)");
-        assert_eq!(wakes_left(5), "(used all 3 times)");
+    fn the_agent_watch_note_counts_nothing() {
+        let note = agent_watch_note(Host::GitHub);
+        assert_eq!(note, "The agent asked to be told when this pull request changes.");
+        assert!(!note.contains("left") && !note.contains("most"), "{note}");
     }
 
     #[test]
     fn the_agent_watch_note_names_a_merge_request_on_gitlab() {
-        assert!(agent_watch_note(1, Host::GitLab).contains("this merge request changes"));
-        assert!(agent_watch_note(1, Host::GitHub).contains("this pull request changes"));
+        assert!(agent_watch_note(Host::GitLab).contains("this merge request changes"));
+        assert!(agent_watch_note(Host::GitHub).contains("this pull request changes"));
     }
 }

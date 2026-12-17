@@ -2,7 +2,7 @@
 //! project, checked again at that hop. Depth counts from the tree's root across projects, and the halt cascade and
 //! results reach across every hop.
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::{Halt, Limits, OrchCode, StartChild, Subsessions};

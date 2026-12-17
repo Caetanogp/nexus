@@ -4,7 +4,7 @@
 use super::*;
 use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
-use nexus_workbench::event::{TaskStatus, WbEvent};
+use nexus_workbench::event::{TaskStatus, TurnStatus, WbEvent};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace.auth = crate::workspace::Auth::SignedIn;
         // No store read: the test sets the transcript itself.
         workspace._code_poll = Task::ready(());
-        let mut view = CodeView::new(SESSION.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(SESSION.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(SESSION);
@@ -634,5 +634,78 @@ fn scroll_anchor_between_two_updating_subagents_stays_pinned(cx: &mut TestAppCon
             );
             assert_eq!(top.offset_in_item, px(32.));
         });
+    }
+}
+
+/// Six questions, each with a long answer.
+fn conversation() -> Transcript {
+    let mut events = Vec::new();
+    for turn in 0..6 {
+        events.push(WbEvent::User {
+            text: format!("Question {turn}"),
+            images: Vec::new(),
+            from: None,
+            inbox_ids: vec![],
+        });
+        events.push(WbEvent::TurnStart {
+            turn_id: format!("turn-{turn}"),
+        });
+        events.push(WbEvent::Text {
+            id: format!("answer-{turn}"),
+            text: format!("Answer {turn}.\n\n{}", "A paragraph the reader is reading. ".repeat(60)),
+            parent: None,
+        });
+        events.push(WbEvent::TurnEnd {
+            turn_id: format!("turn-{turn}"),
+            status: TurnStatus::Completed,
+            cost_usd: None,
+            duration_ms: 1000,
+            error: None,
+            cursor: None,
+        });
+    }
+    Transcript::of(
+        events
+            .into_iter()
+            .enumerate()
+            .map(|(ix, event)| (ix as i64 + 1, ix as i64 + 1, event))
+            .collect(),
+    )
+}
+
+/// The minimap's in-view pill follows the scroll as a web page's scrollbar does: each small scroll moves it a little,
+/// not only a scroll that takes a whole message off the screen.
+#[gpui_kit::test]
+fn the_minimap_pill_follows_each_small_scroll(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
+    show(&workspace, cx, conversation());
+    workspace.update(cx, |workspace, _| {
+        view(workspace).list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+    });
+    let pill_top = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        cx.debug_bounds("minimap-pill").expect("the pill is drawn").origin.y
+    };
+    let mut last = pill_top(cx);
+    for _ in 0..4 {
+        // As a wheel scroll does: the list moves and the view draws again.
+        workspace.update(cx, |workspace, cx| {
+            view(workspace).list.scroll_by(px(40.));
+            cx.notify();
+        });
+        let top = pill_top(cx);
+        assert!(top > last, "a 40px scroll moves the pill: {last:?} then {top:?}");
+        assert!(
+            top - last < px(6.),
+            "by a small step, not a message: {last:?} then {top:?}"
+        );
+        last = top;
     }
 }

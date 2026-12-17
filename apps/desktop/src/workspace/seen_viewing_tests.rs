@@ -2,7 +2,7 @@
 //! never drawn: its window's root is an empty view.
 
 use crate::notify::TOLD;
-use crate::workspace::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::{View, Workspace, machine_source::MachineSource};
 use gpui_kit::{AnyWindowHandle, AppContext, Context, Entity, IntoElement, Render, Task, TestAppContext, Window, div};
 use std::sync::Arc;
 
@@ -50,7 +50,7 @@ fn a_view_change_tells_the_notifier_without_a_frame(cx: &mut TestAppContext) {
     TOLD.with(|told| told.borrow_mut().clear());
     cx.update_window(window, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
-            let view = CodeView::new("s1".into(), window, cx);
+            let view = crate::workspace::code_view::new_code_view("s1".into(), window, cx);
             workspace.set_view(View::Code(view), cx);
         });
     })

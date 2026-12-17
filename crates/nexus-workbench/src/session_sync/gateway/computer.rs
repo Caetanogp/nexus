@@ -197,7 +197,14 @@ impl GatewayBackend {
         ))
     }
 
-    fn pairing_approval(&self, recipient: &Holder, trusted: &Trusted) -> Result<Value> {
+    /// The approval of `recipient`, with the keys of `order`'s threads ([`GatewayBackend::seal_approval`]), and the
+    /// versions of this device's own threads among them.
+    pub(super) async fn pairing_approval(
+        &self,
+        recipient: &Holder,
+        trusted: &Trusted,
+        order: &[String],
+    ) -> Result<(Value, Vec<(String, u64)>)> {
         let encryption = &recipient.keys.encryption;
         let signing = &recipient.keys.signing.ok_or(INVALID)?;
         let message = e2e::approval_message(&recipient.id, encryption, signing).map_err(|_| INVALID)?;
@@ -205,7 +212,18 @@ impl GatewayBackend {
         if revoked.contains(&recipient.id) {
             return Err(INVALID.into());
         }
-        let mut body = json!({"approverDeviceId":trusted.me.id,"signature":e2e::b64u(&self.device.sign(&message))});
+        // Keys that cannot be sealed now go through the backfill once the approval stands (`approval_stood`).
+        let sealed = match self.seal_approval(recipient, trusted, order).await {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                eprintln!(
+                    "nexus-workbench: the approval of {} goes without keys, they could not be sealed ({error}); the backfill sends them",
+                    recipient.id
+                );
+                crate::session_sync::SealedApproval::default()
+            }
+        };
+        let mut body = json!({"approverDeviceId":trusted.me.id,"signature":e2e::b64u(&self.device.sign(&message)),"keys":sealed.keys});
         // A handover that exceeds the size limit just leaves the recipient with its approver and descendants.
         if let Ok(handover) = self.device.seal_handover(
             &recipient.id,
@@ -215,7 +233,7 @@ impl GatewayBackend {
         ) {
             body["handover"] = json!(e2e::b64u(&handover));
         }
-        Ok(body)
+        Ok((body, sealed.sent))
     }
 }
 impl Transport for GatewayBackend {
@@ -491,6 +509,7 @@ impl Transport for GatewayBackend {
                 && approver.keys.signing.map(|key| e2e::b64u(&key)).as_deref() == Some(p.signing_key.as_str())
             {
                 self.keys.confirm_approver(&self.owner, &mine.id, &approver)?;
+                self.trust_changed();
             }
             let trusted = self.directory_now().await?;
             if !admission.current() {
@@ -526,7 +545,8 @@ impl Transport for GatewayBackend {
                     signing: Some(signing),
                 },
             };
-            let body = self.pairing_approval(&recipient, &trusted)?;
+            let order = admission.workbench.approval_order(&admission.identity);
+            let (body, sent) = self.pairing_approval(&recipient, &trusted, &order).await?;
             if !admission.current() {
                 return Err("The connection invitation was cancelled or expired.".into());
             }
@@ -534,7 +554,7 @@ impl Transport for GatewayBackend {
                 .post(&format!("/v1/devices/{}/approve", p.sender), body)
                 .await
                 .map_err(|e| refusal(&e))?;
-            self.directory_changed();
+            self.approval_stood(&p.sender, &sent);
             Ok(())
         })
     }

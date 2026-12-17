@@ -6,9 +6,10 @@
 //! computer. Nothing goes while shared memory, or the project's Memory, is off.
 //!
 //! The machine's host keeps the copy in this store's own layout ([`Store::install_copy`]) and marks it read-only. So a
-//! session there reads it as a local session reads its store: in the startup index and with `recall`. `remember`,
-//! `edit` and `forget` refuse ([`tools::CLOUD_REFUSAL`]), and nothing is written back. The copy is bounded
-//! ([`COPY_NOTES`], [`COPY_BYTES`]) and says how many notes it left out.
+//! session there reads it as a local session reads its store: in the startup index and with `recall`. Nothing writes
+//! the copy. `remember`, `edit` and `forget` go to the person's app, which writes the person's own store
+//! ([`tools::Session::for_cloud_write`]) and sends a fresh copy. With no app connected the machine keeps them for the next connect (`queue.rs`).
+//! The copy is bounded ([`COPY_NOTES`], [`COPY_BYTES`]) and says how many notes it left out.
 
 use std::io;
 

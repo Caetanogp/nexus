@@ -112,7 +112,7 @@ pub fn agent_of(id: &str) -> Option<SessionAgent> {
         #[cfg(feature = "grok")]
         SessionAgent::Grok,
     ];
-    agents.into_iter().find(|agent| agent_id(*agent) == id)
+    agents.into_iter().find(|agent| agent_id(*agent) == Some(id))
 }
 
 /// The session a claimed run starts, from the claim (`bot`, `trigger`, `prompt`); an error names what is missing.
@@ -389,7 +389,7 @@ mod tests {
             SessionAgent::Nexus,
             SessionAgent::Antigravity,
         ] {
-            assert_eq!(agent_of(agent_id(agent)), Some(agent));
+            assert_eq!(agent_of(agent_id(agent).expect("built-in agent")), Some(agent));
         }
         assert_eq!(agent_of("nope"), None);
     }

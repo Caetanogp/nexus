@@ -4,7 +4,7 @@
 //! socket token uses too.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
@@ -55,7 +55,7 @@ pub struct Toolsets {
     pub bots: bool,
 }
 
-/// One run's grant. Clones share its calls in flight and its open waits.
+/// One run's grant. Clones share its open waits.
 #[derive(Clone)]
 pub struct Grant {
     /// 32 random hex digits: the last part of the server's URL for this run.
@@ -68,7 +68,6 @@ pub struct Grant {
     /// Bind session choices to the sign-in that started this run. Never copied into agent arguments.
     pub(crate) choice_identity: Option<String>,
     pub(crate) tools_discovered: Arc<AtomicBool>,
-    in_flight: Arc<AtomicUsize>,
     waits: Arc<Mutex<Waits>>,
 }
 
@@ -111,7 +110,6 @@ impl Grant {
             toolsets: Toolsets::default(),
             choice_identity: None,
             tools_discovered: Arc::default(),
-            in_flight: Arc::default(),
             waits: Arc::default(),
         }
     }
@@ -126,15 +124,6 @@ impl Grant {
     /// alone, as the session id names the run. The full [`Grant::token`] does not pass.
     pub fn send_token_is(&self, token: &str) -> bool {
         same_token(token, &self.send_token)
-    }
-
-    /// A call in flight from now until the guard drops.
-    pub(crate) fn flight(&self) -> Flight {
-        let at = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-        Flight {
-            in_flight: self.in_flight.clone(),
-            at,
-        }
     }
 
     /// An open wait under `request`: the receiver resolves when a `notifications/cancelled` names it. A wait already
@@ -172,27 +161,6 @@ impl Grant {
 
 fn lock(waits: &Mutex<Waits>) -> std::sync::MutexGuard<'_, Waits> {
     waits.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// A call in flight on a grant ([`Grant::flight`]).
-#[derive(Debug)]
-pub(crate) struct Flight {
-    in_flight: Arc<AtomicUsize>,
-    at: usize,
-}
-
-impl Flight {
-    /// The grant's calls in flight when this one was admitted, this one included. Two calls admitted at once each
-    /// see their own count, so a burst admits exactly up to a cap.
-    pub(crate) fn at(&self) -> usize {
-        self.at
-    }
-}
-
-impl Drop for Flight {
-    fn drop(&mut self) {
-        self.in_flight.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 /// An open wait's place in its grant ([`Grant::open_wait`]): it leaves when the wait ends, and takes only its own
@@ -240,17 +208,6 @@ mod tests {
         assert!(grant.send_token_is(&grant.send_token));
         assert!(!grant.send_token_is(&grant.token));
         assert!(!grant.send_token_is(""));
-    }
-
-    #[test]
-    fn calls_in_flight_count_until_they_drop() {
-        let grant = Grant::new();
-        let one = grant.flight();
-        let two = grant.clone().flight();
-        assert_eq!((one.at(), two.at()), (1, 2));
-        drop(one);
-        assert_eq!(grant.flight().at(), 2);
-        assert_eq!(grant.flight().at(), 2);
     }
 
     #[test]

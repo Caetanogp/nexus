@@ -105,17 +105,6 @@ impl Workspace {
         true
     }
 
-    /// A message written in a sub-agent's view, as the lead reads it; any other message as written.
-    pub(in crate::workspace) fn about_open_agent(&self, prompt: String) -> String {
-        match self.viewed_agent() {
-            Some(node) if self.agent_view_open() && node.kind == AgentKind::Subagent => {
-                let about = view_model::about(&node.title, &prompt);
-                if about.is_empty() { prompt } else { about }
-            }
-            _ => prompt,
-        }
-    }
-
     pub(in crate::workspace) fn render_agent_view(
         &self,
         view: &CodeView,
@@ -320,7 +309,7 @@ impl Workspace {
                                 .text_color(p.muted)
                                 .child(
                                     [
-                                        Some(view_model::facts(node, status(node), now)),
+                                        Some(view_model::facts(node, status(node), now, self.shows_usd())),
                                         self.crew_project_note(node),
                                     ]
                                     .into_iter()

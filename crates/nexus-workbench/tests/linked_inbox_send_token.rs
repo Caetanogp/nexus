@@ -1,7 +1,7 @@
 //! `nexus sessions send` through the shared terminal, the agent's only shell: a command the agent wrote gets its run's
 //! send token, so the CLI can send as the session. The person's own command does not, and no command ever gets the
 //! run's full grant token.
-mod support;
+use crate::support;
 use nexus_workbench::event::{PermissionMode, Sender};
 use nexus_workbench::orchestra::{SEND_TOKEN_VAR, TOKEN_VAR};
 use nexus_workbench::{Config, MessageStatus, OrchCode, Workbench};

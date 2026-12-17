@@ -24,6 +24,10 @@ impl CloudAgent for Nexus {
         None
     }
 
+    fn device_sign_in(&self) -> bool {
+        false
+    }
+
     /// None: Claude Code's marks come with Claude Code's own file.
     fn first_run(&self) -> Option<FirstRun> {
         None

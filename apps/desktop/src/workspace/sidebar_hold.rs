@@ -40,6 +40,12 @@ impl Workspace {
     ) -> Vec<&'a CodeSession> {
         let tree = super::session_tree::tree(&sessions);
         let current: Vec<&str> = tree.iter().map(|(session, _)| session.id.as_str()).collect();
+        // A cloud session read from its machine takes its id there: it is the row that was here, not a new one.
+        for session in sessions.iter().filter(|session| session.machine.is_some()) {
+            for id in self.other_ids(session) {
+                sb.hold.renamed(project, &id, &session.id);
+            }
+        }
         let now = cx.background_executor().now();
         let dragged = self.groups.groups.session_order(project);
         let held = self.sidebar_held(sb, cx);

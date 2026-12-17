@@ -13,23 +13,22 @@
 //! - Otherwise the composer, with the messages queued behind the running turn above it (`queued-chips.tsx`), and the
 //!   session's model, effort and permission mode as chips in its toolbar (`effort-menu.tsx`).
 
-use crate::workspace::glass::FloatingGround;
-
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
-use nexus_workbench::event::{Decision, Effort, LimitStop, PermissionMode, PermissionSuggestion, SessionAgent};
+use nexus_workbench::event::{Decision, Effort, LimitStop, PermissionMode, SessionAgent};
 use nexus_workbench::limit_stop;
 use serde_json::{Map, Value};
 
 use super::code_view::CodeView;
 use super::queue_drag::{QueuedDrag, grip};
 use super::{View, Workspace, transcript};
+#[cfg(test)]
 use crate::agents::modes::{MODES, mode_words};
-use crate::code::{Block, CodeSession, Todo, TodoStatus};
+use crate::code::{Block, CodeSession};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
@@ -37,59 +36,42 @@ pub(super) use crate::ui::buttons::small_icon_button as icon_button;
 pub(super) use crate::ui::menu::menu_layer;
 
 pub(super) use crate::agents::agent_name;
-pub(crate) use crate::agents::modes::permission_copy;
 pub(super) use crate::models::agent_questions::{
     PLAN_TOOL, QUESTION_TOOL, Question, next_step, plan_of, question_answers, question_receipt, question_values,
     questions_of,
 };
 pub(super) use crate::models::permission_rules::describe_all;
-pub(super) use crate::ui::card_buttons::{
-    answer_button, answer_button_with, card, card_head, reason_field, text_button,
-};
-pub(super) use crate::ui::dock_pieces::{action_button, effort_chip, queue_line, queued_chip, queued_header};
+pub(super) use crate::ui::card_buttons::{answer_button, card, card_head, reason_field, text_button};
+#[cfg(test)]
+use crate::ui::dock_pieces::QUEUE_LINE;
+use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, queue_actions, queue_opens};
+pub(super) use crate::ui::dock_pieces::{action_button, queue_line};
 
-use crate::models::effort::raw_id;
 pub(super) use crate::models::effort::{self, EFFORTS};
-pub(super) use nexus_desktop_code_view::dock::{Dock, Menu, QUESTIONS, plan_title};
+pub(super) use nexus_desktop_code_view::dock::{Dock, Menu, QUESTIONS, QueueRow, plan_title};
+pub(super) use nexus_desktop_code_view::dock_parts::{
+    KEEP_PLANNING, ON_QUEUE_CAP, ON_QUEUE_LINE, PLAN_ANSWERS, SKIPPED, enter_hint, fast_hint, interrupt_title, keycap,
+    mode_note, mode_restart_hint, next_prompt_mode, on_queue_row, on_queue_words, session_model_label, step_mark,
+    todo_bar, todo_row,
+};
+#[cfg(test)]
+pub(super) use nexus_desktop_code_view::dock_parts::{mode_chip_names, mode_tip_with_shift_tab, unavailable_mode_hint};
 pub(super) use nexus_desktop_composer::marks::chip;
 
-/// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
-/// is the primary one.
-pub(super) const PLAN_ANSWERS: [(&str, PermissionMode); 3] = [
-    ("Yes, and use auto mode", PermissionMode::Auto),
-    ("Yes, auto-accept edits", PermissionMode::AcceptEdits),
-    ("Yes, manually approve edits", PermissionMode::Default),
-];
-/// The plan's last answer: deny it, with what to change.
-pub(super) const KEEP_PLANNING: &str = "No, keep planning";
-/// What a skipped question tells the agent (`question.tsx`).
-const SKIPPED: &str = "The person skipped the question.";
-
-/// The hint for a visible Auto row that the agent cannot run.
-pub(crate) fn unavailable_mode_hint(agent: SessionAgent, mode: PermissionMode) -> Option<&'static str> {
-    if mode == PermissionMode::Auto {
-        nexus_workbench::harness::harness(agent).no_auto_reason()
-    } else {
-        None
-    }
+/// What a queue row says while its message waits for the session's machine.
+fn waits_for_machine(palette: Palette) -> Div {
+    div()
+        .text_size(px(12.))
+        .text_color(palette.muted)
+        .whitespace_nowrap()
+        .child(tr("Waiting for the machine"))
 }
 
-pub(super) fn mode_restart_hint(
-    agent: SessionAgent,
-    started: Option<PermissionMode>,
-    mode: PermissionMode,
-) -> Option<String> {
-    let started = started?;
-    nexus_workbench::harness::harness(agent)
-        .mode_change_requires_restart(started, mode)
-        .then(|| format!("Stop the session to use {}.", mode_words(agent, mode).0))
-}
-
-/// The mode ⇧Tab moves to at the start of the prompt: the next the agent offers, in the menu's order, round to the
-/// first. Bypass permissions is left out, as the cycle key leaves it out: it is picked from its menu, on purpose.
-pub(super) fn next_prompt_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<PermissionMode> {
-    // The shared cycle wraps back to `current` when it is the only mode offered: then there is nowhere to move.
-    nexus_workbench::cycle::next_mode(current, offered).filter(|next| *next != current)
+fn waits_tooltip(window: &mut Window, cx: &mut App) -> AnyView {
+    gpui_kit::component::tooltip::Tooltip::new(tr(
+        "The machine is starting. The message goes to the session once it is up.",
+    ))
+    .build(window, cx)
 }
 
 /// The dock for an opened session: its fields, and what the window does when they change.
@@ -140,37 +122,6 @@ pub(super) fn new_dock(window: &mut Window, cx: &mut Context<Workspace>) -> Dock
         super::approval_keys::ApprovalKeys::new(cx),
         subscriptions,
     )
-}
-
-/// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
-pub(super) fn interrupt_title(agent: SessionAgent) -> &'static str {
-    crate::agents::ui(agent).interrupt_title()
-}
-
-/// The chip label for a session's model: match the agent's catalog by id or resolved id so a routed provider id like
-/// `claude-opus-5-5` reads "Opus 5.5" even when the catalog entry's id is the alias `opus`.
-fn session_model_label(catalog: &[nexus_workbench::agent_models::Model], id: &str) -> String {
-    let target = raw_id(id);
-    let matches = |model: &&nexus_workbench::agent_models::Model| {
-        raw_id(&model.id) == target
-            || model
-                .resolved_id
-                .as_deref()
-                .is_some_and(|resolved| raw_id(resolved) == target)
-    };
-    catalog
-        .iter()
-        .filter(|model| !crate::code::is_default_entry(model))
-        .find(matches)
-        .map(|model| model.name.clone())
-        .or_else(|| {
-            catalog
-                .iter()
-                .filter(|model| crate::code::is_default_entry(model))
-                .find(matches)
-                .and_then(|_| crate::code::default_model_name(catalog))
-        })
-        .unwrap_or_else(|| crate::code::model_label(target))
 }
 
 impl Workspace {
@@ -238,6 +189,25 @@ impl Workspace {
         match &mut self.view {
             View::Code(view) => Some(&mut view.dock),
             _ => None,
+        }
+    }
+
+    /// The pointer came onto a queue row, or left it: the row under it opens to its whole message. A drag opens none.
+    fn queue_row_hovered(&mut self, row: QueueRow, hovered: bool, cx: &mut Context<Self>) {
+        let dragging = cx.has_active_drag();
+        let Some(dock) = self.dock_mut() else {
+            return;
+        };
+        let next = if hovered && !dragging {
+            Some(row)
+        } else if dock.hovered == Some(row) {
+            None
+        } else {
+            return;
+        };
+        if dock.hovered != next {
+            dock.hovered = next;
+            cx.notify();
         }
     }
 
@@ -648,7 +618,7 @@ impl Workspace {
                             Err(error) => {
                                 let note: SharedString = crate::machine_view::plain_error(error).into();
                                 view.dock.update_refusal = Some(note.clone());
-                                this.composer.set_note(Some(note), cx);
+                                this.composer.pass_note(note, cx);
                             }
                         }
                     }
@@ -761,14 +731,23 @@ impl Workspace {
             .w_full()
             .gap(px(8.))
             .when_some(plan, |dock, todos| {
-                dock.child(render_todo_bar(todos, view.dock.todos_open, palette, cx))
+                dock.child(todo_bar(
+                    todos,
+                    view.dock.todos_open,
+                    palette,
+                    cx.listener(|this, _, _, cx| {
+                        if let View::Code(view) = &mut this.view {
+                            view.dock.todos_open = !view.dock.todos_open;
+                            cx.notify();
+                        }
+                    }),
+                ))
             })
             .children(self.render_crew_line(&view.id, palette, cx))
             .when_some(self.code_session().and_then(|session| session.limited), |dock, stop| {
                 dock.child(self.render_limit_stop(view, stop, palette, cx))
             })
             .children(self.render_continue_bar(view, palette, cx))
-            .children(self.render_waiting_messages(palette, cx))
             .children(self.render_usage_warning(palette, cx))
             // Cached on a frame where it did not change, as in the chat's dock (`composer_cache.rs`): the session's
             // output draws its transcript and not the composer. Its looping marks paint over it from their own view
@@ -859,14 +838,51 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        if sent.is_empty() && queued.is_empty() && view.dock.commands.is_empty() {
+        // Messages on their way to the session's machine while it is asleep, starting or reconnecting
+        // (`cloud_outgoing.rs`): first, as the oldest of what waits.
+        let outgoing: Vec<&str> = if self.cloud_delivering(&view.id) {
+            self.cloud_ui.outgoing.unseen(&view.id, &view.blocks)
+        } else {
+            Vec::new()
+        };
+        let waiting_rows = self.waiting_rows(palette, cx);
+        if sent.is_empty()
+            && queued.is_empty()
+            && outgoing.is_empty()
+            && waiting_rows.is_empty()
+            && view.dock.commands.is_empty()
+        {
             return None;
         }
-        // Nexus commands typed during the turn: they run when it ends, after the messages above. Only X applies.
+        let outgoing_rows: Vec<AnyElement> = outgoing
+            .iter()
+            .enumerate()
+            .map(|(ix, text)| {
+                on_queue_row(
+                    ("on-queue-outgoing", ix),
+                    on_queue_words(queue_line(text), text, false, palette),
+                    None,
+                    palette,
+                )
+                .debug_selector(move || format!("on-queue-outgoing-{ix}"))
+                .child(queue_actions(ON_QUEUE_LINE).child(waits_for_machine(palette)))
+                .tooltip(waits_tooltip)
+                .into_any_element()
+            })
+            .collect();
+        // Nexus commands typed during the turn: they run when it ends, after the messages above. Only X applies. A
+        // command is one short line: it never opens.
         let command_rows = view.dock.commands.iter().map(|command| {
             let id = command.id;
-            on_queue_row(("queued-command", id), &command.line(), None, palette)
-                .child(
+            let line = command.line();
+            on_queue_row(
+                ("queued-command", id),
+                on_queue_words(queue_line(&line), &line, false, palette),
+                None,
+                palette,
+            )
+            .child(
+                queue_actions(ON_QUEUE_LINE).child(
                     icon_button(("queued-command-take-back", id), Lucide::X, palette)
                         .tooltip(|window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(tr("Take back")).build(window, cx)
@@ -875,9 +891,16 @@ impl Workspace {
                             this.take_back_command(id, cx);
                             this.focus_composer(window, cx);
                         })),
-                )
-                .into_any_element()
+                ),
+            )
+            .into_any_element()
         });
+        // The row under the pointer opens to its whole message, as a stacked reply does; none opens while a rewrite
+        // holds the queue or a row is dragged.
+        let rewriting = view.dock.rewriting();
+        let still = rewriting.is_none() && !cx.has_active_drag();
+        let open = |row: QueueRow, text: &str| still && view.dock.hovered == Some(row) && queue_opens(text);
+        let mut any_open = false;
         let agent: SharedString = self
             .code_session()
             .map(|session| nexus_workbench::driver::label(session.agent).into())
@@ -885,117 +908,161 @@ impl Workspace {
         let next_step: SharedString = tr("Sent: {agent} reads it at its next step")
             .replace("{agent}", &agent)
             .into();
-        let sent_rows = sent.iter().map(|message| {
-            let tip = next_step.clone();
-            on_queue_row(
-                ("on-queue-sent", message.seq as u64),
-                &message.chip_text(),
-                None,
-                palette,
-            )
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .into_any_element()
-        });
+        let sent_rows: Vec<AnyElement> = sent
+            .iter()
+            .map(|message| {
+                let tip = next_step.clone();
+                let row = QueueRow::Sent(message.seq);
+                let opened = open(row, &message.text);
+                any_open |= opened;
+                on_queue_row(
+                    ("on-queue-sent", message.seq as u64),
+                    on_queue_words(message.chip_text(), &message.text, opened, palette),
+                    None,
+                    palette,
+                )
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.queue_row_hovered(row, *hovered, cx)))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element()
+            })
+            .collect();
         let thread = view.id.clone();
         // While one is rewritten in the composer (`queued_edit.rs`), it says so in its place and the others rest: dimmed,
         // their actions off, until Save or Cancel.
-        let rewriting = view.dock.rewriting();
         let classic = !crate::paths::minimal_composer();
-        let queued_rows = queued.iter().enumerate().map(|(ix, &(seq, text))| {
-            if rewriting == Some(seq) {
-                return super::queued_edit::editing_row(("queued", ix), classic, palette)
-                    .child(
-                        icon_button(("queued-edit-cancel", ix), Lucide::X, palette)
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tr("Cancel the edit")).build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.cancel_queued_edit(window, cx);
-                            })),
+        let queued_rows: Vec<AnyElement> = queued
+            .iter()
+            .enumerate()
+            .map(|(ix, &(seq, text))| {
+                if rewriting == Some(seq) {
+                    return super::queued_edit::editing_row(("queued", ix), classic, palette)
+                        .child(
+                            icon_button(("queued-edit-cancel", ix), Lucide::X, palette)
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tr("Cancel the edit")).build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cancel_queued_edit(window, cx);
+                                })),
+                        )
+                        .into_any_element();
+                }
+                if rewriting.is_some() {
+                    // The row's words, at rest, faded with its neighbours over `motion::HOVER` (`motion::fade_to`).
+                    let resting = on_queue_row(
+                        ("queued", ix),
+                        on_queue_words(queue_line(text), text, false, palette),
+                        None,
+                        palette,
                     )
-                    .into_any_element();
-            }
-            if rewriting.is_some() {
-                // The row's words, at rest, faded with its neighbours over `motion::HOVER` (`motion::fade_to`).
-                let resting = on_queue_row(("queued", ix), text, None, palette)
-                    .child(text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default())
-                    .child(icon_button(("queued-edit", ix), Lucide::Pencil, palette).cursor_default())
-                    .child(icon_button(("queued-take-back", ix), Lucide::X, palette).cursor_default());
-                return motion::fade_to(resting, ("queued-resting", ix), super::queued_edit::RESTING_OPACITY)
-                    .into_any_element();
-            }
-            let (steer, cancel, edit) = (thread.clone(), thread.clone(), text.to_string());
-            let acting = view.dock.acting.contains(&seq);
-            let send_now: SharedString = tr("Send now: {agent} reads it at its next step")
-                .replace("{agent}", &agent)
-                .into();
-            // A queue of two or more reorders: drag a row's grip onto another row.
-            let drag = (queued.len() > 1 && !acting).then(|| {
-                let drag = QueuedDrag::new(thread.clone(), seq, queue_line(text).into(), palette);
-                grip(("queued-grip", ix), drag, palette).tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tr("Drag to reorder")).build(window, cx)
-                })
-            });
-            let target = palette.hover;
-            let fresh = view.dock.fresh == Some(seq);
-            let row = on_queue_row(("queued", ix), text, drag, palette)
-                .when(acting, |row| row.opacity(0.5))
-                // The row a drop would land on lights up; the dragged row itself does not.
-                .drag_over::<QueuedDrag>(move |style, drag, _, _| {
-                    if drag.seq() == seq {
-                        style
-                    } else {
-                        style.rounded(px(8.)).bg(target)
-                    }
-                })
-                .on_drop(cx.listener(move |this, drag: &QueuedDrag, _, cx| this.drop_queued(drag, seq, cx)))
-                .child(
-                    text_button(("queued-steer", ix), tr("Send now"), false, palette)
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(send_now.clone()).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.begin_queue_action(seq) {
-                                return;
-                            }
-                            if let Some(runs) = this.runs(&steer) {
-                                runs.queue_steer(steer.clone(), seq);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    icon_button(("queued-edit", ix), Lucide::Pencil, palette)
-                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("Edit")).build(window, cx))
-                        .on_click(cx.listener(move |this, _, window, cx| this.edit_queued(seq, &edit, window, cx))),
-                )
-                .child(
-                    icon_button(("queued-take-back", ix), Lucide::X, palette)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tr("Take back")).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if !this.begin_queue_action(seq) {
-                                return;
-                            }
-                            if let Some(runs) = this.runs(&cancel) {
-                                runs.queue_cancel(cancel.clone(), seq);
-                            }
-                            this.focus_composer(window, cx);
-                            cx.notify();
-                        })),
-                );
-            // A rewrite just saved: the row's new words fade in once (`motion::fade_in`, `motion::UI`).
-            if fresh {
-                motion::fade_in(row, ("queued-fresh", seq as u64)).into_any_element()
-            } else {
-                row.into_any_element()
-            }
-        });
+                    .child(
+                        queue_actions(ON_QUEUE_LINE)
+                            .child(text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default())
+                            .child(icon_button(("queued-edit", ix), Lucide::Pencil, palette).cursor_default())
+                            .child(icon_button(("queued-take-back", ix), Lucide::X, palette).cursor_default()),
+                    );
+                    return motion::fade_to(resting, ("queued-resting", ix), super::queued_edit::RESTING_OPACITY)
+                        .into_any_element();
+                }
+                let (steer, cancel, edit) = (thread.clone(), thread.clone(), text.to_string());
+                let acting = view.dock.acting.contains(&seq);
+                let send_now: SharedString = tr("Send now: {agent} reads it at its next step")
+                    .replace("{agent}", &agent)
+                    .into();
+                // A queue of two or more reorders: drag a row's grip onto another row.
+                let drag = (queued.len() > 1 && !acting).then(|| {
+                    let drag = QueuedDrag::new(thread.clone(), seq, queue_line(text).into(), palette);
+                    grip(("queued-grip", ix), drag, palette).tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tr("Drag to reorder")).build(window, cx)
+                    })
+                });
+                let target = palette.hover;
+                let fresh = view.dock.fresh == Some(seq);
+                let hover = QueueRow::Queued(seq);
+                let opened = !acting && open(hover, text);
+                any_open |= opened;
+                // The whole message, open: a click on it rewrites it, as a stacked reply's text does.
+                let rewrite = text.to_string();
+                let words = on_queue_words(queue_line(text), text, opened, palette).when(opened, |words| {
+                    words
+                        .debug_selector(move || format!("queued-words-{seq}"))
+                        .cursor_text()
+                        .on_click(cx.listener(move |this, _, window, cx| this.edit_queued(seq, &rewrite, window, cx)))
+                });
+                let row = on_queue_row(("queued", ix), words, drag, palette)
+                    .debug_selector(move || format!("queued-row-{seq}"))
+                    .on_hover(
+                        cx.listener(move |this, hovered: &bool, _, cx| this.queue_row_hovered(hover, *hovered, cx)),
+                    )
+                    .when(acting, |row| row.opacity(0.5))
+                    // The row a drop would land on lights up; the dragged row itself does not.
+                    .drag_over::<QueuedDrag>(move |style, drag, _, _| {
+                        if drag.seq() == seq {
+                            style
+                        } else {
+                            style.rounded(px(8.)).bg(target)
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, drag: &QueuedDrag, _, cx| this.drop_queued(drag, seq, cx)))
+                    .child(
+                        queue_actions(ON_QUEUE_LINE)
+                            .child(
+                                text_button(("queued-steer", ix), tr("Send now"), false, palette)
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(send_now.clone()).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.begin_queue_action(seq) {
+                                            return;
+                                        }
+                                        if let Some(runs) = this.runs(&steer) {
+                                            runs.queue_steer(steer.clone(), seq);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                icon_button(("queued-edit", ix), Lucide::Pencil, palette)
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tr("Edit")).build(window, cx)
+                                    })
+                                    .on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.edit_queued(seq, &edit, window, cx)
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                icon_button(("queued-take-back", ix), Lucide::X, palette)
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tr("Take back")).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if !this.begin_queue_action(seq) {
+                                            return;
+                                        }
+                                        if let Some(runs) = this.runs(&cancel) {
+                                            runs.queue_cancel(cancel.clone(), seq);
+                                        }
+                                        this.focus_composer(window, cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                // A rewrite just saved: the row's new words fade in once (`motion::fade_in`, `motion::UI`).
+                if fresh {
+                    motion::fade_in(row, ("queued-fresh", seq as u64)).into_any_element()
+                } else {
+                    row.into_any_element()
+                }
+            })
+            .collect();
         // In a classic box a hairline under the rows parts them from the text; in the minimal composer's tray nothing
-        // is under them. A long queue scrolls (about five rows show), as chat's. In the tray, a rewrite adds a note that
-        // the queue waits; the classic box says it in the composer's head instead.
+        // is under them. A long queue scrolls (about five rows show), as chat's; while a row is open the cap grows by as
+        // much as it can open, so the list never clips it. In the tray, a rewrite adds a note that the queue waits; the
+        // classic box says it in the composer's head instead.
         let held = (rewriting.is_some() && !classic).then(|| super::queued_edit::hold_note(palette));
+        let cap = ON_QUEUE_CAP + if any_open { QUEUE_OPEN_EXTRA } else { 0. };
         Some(
             v_flex()
                 .id("code-on-queue")
@@ -1007,8 +1074,10 @@ impl Workspace {
                     v_flex()
                         .id("code-on-queue-rows")
                         .w_full()
-                        .max_h(px(168.))
+                        .max_h(px(cap))
                         .overflow_y_scroll()
+                        .children(outgoing_rows)
+                        .children(waiting_rows)
                         .children(sent_rows)
                         .children(queued_rows)
                         .children(command_rows),
@@ -1018,32 +1087,56 @@ impl Workspace {
         )
     }
 
-    /// The messages sent while a cloud session starts, as Queued chips: each waits behind the first message, and can
-    /// be taken back until the session is made.
-    fn render_waiting_messages(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let texts = self.starting_cloud()?.waiting.texts();
-        if texts.is_empty() {
-            return None;
-        }
-        let rows = texts.iter().enumerate().map(|(ix, (id, text))| {
-            let id = *id;
-            queued_chip(("waiting", id as usize), ix, text, palette).child(
-                icon_button(("waiting-take-back", id as usize), Lucide::X, palette)
-                    .on_click(cx.listener(move |this, _, window, cx| this.take_back_waiting(id, window, cx))),
+    /// The messages sent while the open cloud session starts: each waits behind the first one, until its machine is
+    /// ready (`cloud/waiting.rs`).
+    fn waiting_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(start) = self.starting_cloud() else {
+            return Vec::new();
+        };
+        let row = |message: crate::cloud::waiting::Message| {
+            let id = message.id;
+            let words = match message.text.trim() {
+                "" => tr("Attached files").to_string(),
+                text => text.to_string(),
+            };
+            on_queue_row(
+                ("on-queue-waiting", id),
+                on_queue_words(queue_line(&words), &words, false, palette),
+                None,
+                palette,
             )
-        });
-        Some(
-            v_flex()
-                .w_full()
-                .gap(px(4.))
-                .child(queued_header(
-                    texts.len(),
-                    "sent in order when the machine is ready",
-                    palette,
-                ))
-                .children(rows)
-                .into_any_element(),
-        )
+            .debug_selector(move || format!("on-queue-waiting-{id}"))
+            .child(
+                queue_actions(ON_QUEUE_LINE)
+                    .child(waits_for_machine(palette))
+                    .when(message.queued, |actions| {
+                        actions.child(
+                            text_button(("waiting-send-now", id), tr("Send now"), false, palette)
+                                .debug_selector(move || format!("waiting-send-now-{id}"))
+                                .on_click(cx.listener(move |this, _, _, cx| this.send_waiting_now(id, cx))),
+                        )
+                    })
+                    .child(
+                        icon_button(("waiting-edit", id), Lucide::Pencil, palette)
+                            .debug_selector(move || format!("waiting-edit-{id}"))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tr("Edit")).build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| this.edit_waiting(id, window, cx))),
+                    )
+                    .child(
+                        icon_button(("waiting-remove", id), Lucide::X, palette)
+                            .debug_selector(move || format!("waiting-remove-{id}"))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tr("Remove")).build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| this.drop_waiting(id, window, cx))),
+                    ),
+            )
+            .tooltip(waits_tooltip)
+            .into_any_element()
+        };
+        start.waiting.messages().into_iter().map(row).collect()
     }
 
     /// The session's model and effort chips, in the composer's toolbar (`effort-menu.tsx`, the model chip beside it).
@@ -1076,10 +1169,14 @@ impl Workspace {
         } else {
             effort_label
         };
-        // The effort chip is hidden for a model without effort, unless Fast still lives in its menu.
+        // The effort shows for a model that takes one, or while Fast lives in the panel.
         let show_effort = !efforts.is_empty() || fast;
+        let mode_note = mode_note(session.agent, shown.mode);
         let open = view.dock.menu;
-        // As a new session's: "Opus 5.5 High", the model bright and the effort faint, no chevrons.
+        // One chip, as a new session's: "[mark] Opus 5.5 High", the model bright and the effort quieter. It opens the
+        // model panel, which holds the model, the reasoning, the speed and the permissions. A mode other than the
+        // agent's default adds its shield, so a session that runs freer says so.
+        let tip_effort = show_effort.then(|| effort_label.clone());
         h_flex()
             .min_w_0()
             .flex_shrink(1.)
@@ -1098,13 +1195,38 @@ impl Workspace {
                         )
                         .min_w_0()
                         .flex_shrink(1.)
-                        .when(shown.waiting_model, |chip| chip.opacity(0.6))
+                        .when(show_effort, |chip| {
+                            chip.child(
+                                div()
+                                    .flex_none()
+                                    .debug_selector(|| "code-model-chip-effort".into())
+                                    .text_color(palette.muted)
+                                    .child(effort_label.clone()),
+                            )
+                        })
+                        .when_some(mode_note.clone(), |chip, note| {
+                            chip.child(
+                                gpui_kit::component::Icon::new(note.icon)
+                                    .size(px(13.))
+                                    .flex_none()
+                                    .text_color(if note.risky { palette.destructive } else { palette.muted }),
+                            )
+                        })
+                        .when(
+                            shown.waiting_model || shown.waiting_effort || shown.waiting_mode,
+                            |chip| chip.opacity(0.6),
+                        )
                         .tooltip(move |window, cx| {
-                            let text = if shown.waiting_model {
-                                format!("{model_label}. {}", nexus_workbench::picker_values::APPLIES_LATER)
-                            } else {
-                                model_label.to_string()
-                            };
+                            let mut text = model_label.to_string();
+                            if let Some(effort) = &tip_effort {
+                                text = format!("{text} · Effort {effort}");
+                            }
+                            if let Some(note) = &mode_note {
+                                text = format!("{text} · {}", note.name);
+                            }
+                            if shown.waiting_model || shown.waiting_effort || shown.waiting_mode {
+                                text = format!("{text}. {}", nexus_workbench::picker_values::APPLIES_LATER);
+                            }
                             gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
                         })
                         .menu_trigger(
@@ -1127,90 +1249,6 @@ impl Workspace {
                             // The same menu as a new session's, its rail narrowed to this session's agent.
                             let menu = phase.menu("dock-model-menu", 4., self.render_launch_model_menu(palette, cx));
                             frame.child(menu_layer(menu, Anchor::BottomLeft))
-                        },
-                    ),
-            )
-            .when(show_effort, |chips| {
-                chips.child(
-                    div()
-                        .relative()
-                        .child(
-                            effort_chip(
-                                "code-effort-chip",
-                                effort_label.clone(),
-                                open == Some(Menu::Effort),
-                                self.composer.state(cx).layout.control_icons,
-                                Lucide::Brain,
-                                palette,
-                            )
-                            .when(shown.waiting_effort, |chip| chip.opacity(0.6))
-                            .tooltip({
-                                let text = if shown.waiting_effort {
-                                    format!(
-                                        "Effort · {effort_label}. {}",
-                                        nexus_workbench::picker_values::APPLIES_LATER
-                                    )
-                                } else {
-                                    format!("Effort · {effort_label}")
-                                };
-                                move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
-                                }
-                            })
-                            .menu_trigger(
-                                open == Some(Menu::Effort),
-                                cx,
-                                |this| this.dock_menu_is(Menu::Effort),
-                                |this, _, cx| this.toggle_dock_menu(Menu::Effort, cx),
-                            ),
-                        )
-                        .when_some(
-                            motion::presence("dock-effort-menu", open == Some(Menu::Effort), cx),
-                            |frame, phase| {
-                                let menu = self.render_effort_menu(session, &efforts, palette, cx);
-                                frame.child(menu_layer(phase.menu("dock-effort-menu", 4., menu), Anchor::BottomLeft))
-                            },
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        mode_chip(
-                            "code-mode-chip",
-                            session.agent,
-                            shown.mode,
-                            open == Some(Menu::Mode),
-                            self.composer.state(cx).layout.control_icons,
-                            shown.waiting_mode,
-                            palette,
-                        )
-                        .menu_trigger(
-                            open == Some(Menu::Mode),
-                            cx,
-                            |this| this.dock_menu_is(Menu::Mode),
-                            |this, _, cx| this.toggle_dock_menu(Menu::Mode, cx),
-                        ),
-                    )
-                    .when_some(
-                        motion::presence("dock-mode-menu", open == Some(Menu::Mode), cx),
-                        |frame, phase| {
-                            let agent = session.agent;
-                            let menu = mode_menu(
-                                menu_panel("code-mode-menu", 320., palette, cx),
-                                "code-mode",
-                                agent,
-                                shown.mode,
-                                session.started_mode,
-                                palette,
-                                |row, mode| {
-                                    row.on_click(cx.listener(move |this, _, _, cx| {
-                                        this.update_session(None, None, Some(mode), cx)
-                                    }))
-                                },
-                            );
-                            frame.child(menu_layer(phase.menu("dock-mode-menu", 4., menu), Anchor::BottomLeft))
                         },
                     ),
             )
@@ -1242,64 +1280,6 @@ impl Workspace {
             &self.agent_catalog(session.agent),
             shown.model.as_deref(),
         )
-    }
-
-    fn render_effort_menu(
-        &self,
-        session: &CodeSession,
-        efforts: &[(Effort, &'static str)],
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let shown = session.picker_values();
-        let mut menu = menu_panel("code-effort-menu", 300., palette, cx);
-        if !efforts.is_empty() {
-            menu = menu
-                .child(menu_label("Reasoning", palette))
-                .child(
-                    menu_row(
-                        "code-effort-default",
-                        "Default".into(),
-                        None,
-                        shown.effort.is_none(),
-                        palette,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.update_session(None, Some(None), None, cx))),
-                )
-                .children(efforts.iter().map(|&(effort, label)| {
-                    menu_row(
-                        SharedString::from(format!("code-effort-{}", effort.as_str())),
-                        label.into(),
-                        None,
-                        shown.effort == Some(effort),
-                        palette,
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.update_session(None, Some(Some(effort)), None, cx)),
-                    )
-                }));
-        }
-        // Fast sits at the foot of the effort menu, as one row that turns it on and off (open decision 6's default).
-        if self.session_has_fast(session) {
-            let on = session.fast_shown();
-            let off = session
-                .connection
-                .as_ref()
-                .and_then(|connection| connection.fast_off.as_deref());
-            menu = menu
-                .when(!efforts.is_empty(), |menu| menu.child(menu_divider(palette)))
-                .child(
-                    menu_row(
-                        "code-speed-fast",
-                        "Fast".into(),
-                        Some(fast_hint(session.agent, on.then_some(off).flatten()).into()),
-                        on,
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_session_fast(!on, cx))),
-                );
-        }
-        menu.into_any_element()
     }
 
     /// The agent's questions (`question.tsx`): one at a time with a tab for each and a review when there are several,
@@ -1704,231 +1684,15 @@ impl Workspace {
     }
 }
 
-/// An option's number key, which is also its mark: filled when picked, round for one choice, square for many.
-fn keycap(n: usize, on: bool, multi: bool, palette: Palette) -> impl IntoElement {
-    div()
-        .mt(px(1.))
-        .min_w(px(18.))
-        .h(px(18.))
-        .px(px(4.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .map(|cap| if multi { cap.rounded(px(4.)) } else { cap.rounded_full() })
-        .bg(if on { palette.primary } else { palette.selected })
-        .text_color(if on { palette.primary_foreground } else { palette.muted })
-        .font_family("Geist Mono")
-        .text_size(px(10.5))
-        .child(n.to_string())
-}
-
-/// A step's mark in the tab row: its number, or a check once it has an answer (the review always shows a check).
-fn step_mark(ix: usize, done: bool, review: bool, palette: Palette) -> impl IntoElement {
-    div()
-        .size(px(16.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(if done { palette.primary } else { palette.selected })
-        .font_family("Geist Mono")
-        .text_size(px(10.))
-        .map(|mark| {
-            if done || review {
-                mark.child(Icon::new(Lucide::Check).size(px(11.)).text_color(if done {
-                    palette.primary_foreground
-                } else {
-                    palette.muted
-                }))
-            } else {
-                mark.text_color(palette.muted).child((ix + 1).to_string())
-            }
-        })
-}
-
-/// The ↵ after a card button that Enter presses.
-fn enter_hint(palette: Palette) -> impl IntoElement {
-    div()
-        .ml(px(2.))
-        .text_size(px(11.))
-        .opacity(0.6)
-        .text_color(palette.primary_foreground)
-        .child("↵")
-}
-
 /// "1. Question → answer" (`ui::receipt_row`).
 pub(super) use crate::ui::receipt_row::receipt_row;
-
-/// A row of the composer's queue: its grip when it can move, the "On queue" tag and the message's first words, or
-/// "Image". Its actions follow.
-fn on_queue_row(id: impl Into<ElementId>, text: &str, grip: Option<Stateful<Div>>, palette: Palette) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .w_full()
-        .h(px(32.))
-        .gap(px(8.))
-        .text_size(px(13.5))
-        .text_color(palette.muted)
-        .children(grip)
-        .child(on_queue_tag(palette))
-        .child(div().flex_1().min_w(px(0.)).truncate().child(queue_line(text)))
-}
-
-/// "On queue": a small hairline pill, so the row reads as waiting, not as typed text.
-fn on_queue_tag(palette: Palette) -> Div {
-    queue_tag(tr("On queue"), palette)
-}
-
-/// A queued row's small hairline pill: "On queue", or "Paused" while its rewrite holds the queue.
-fn queue_tag(label: SharedString, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .h(px(20.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.hover)
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.muted)
-        .child(label)
-}
-
-/// The permission mode's chip after the effort (`composer-foot`'s `mode`): a quiet shield at the agent's default, the
-/// mode's name otherwise, and only a red icon of its own for the riskiest mode. Its tooltip names the mode, with ⇧Tab.
-pub(super) fn mode_chip(
-    id: &'static str,
-    agent: SessionAgent,
-    mode: PermissionMode,
-    open: bool,
-    compact: bool,
-    waiting: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    let (name, _) = mode_words(agent, mode);
-    let risky = mode == PermissionMode::BypassPermissions;
-    let quiet = mode == nexus_workbench::harness::harness(agent).default_mode();
-    let ink = if risky {
-        palette.destructive
-    } else if open {
-        palette.foreground
-    } else {
-        palette.faint
-    };
-    let tip = if waiting {
-        format!("{}. {}", mode_tip(name), nexus_workbench::picker_values::APPLIES_LATER)
-    } else {
-        mode_tip(name)
-    };
-    h_flex()
-        .id(id)
-        .h(px(26.))
-        .px(px(5.))
-        .gap(px(4.))
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .text_color(ink)
-        .cursor_pointer()
-        .when(!risky, |chip| chip.hover(|style| style.text_color(palette.foreground)))
-        .when(waiting, |chip| chip.opacity(0.6))
-        .role(Role::Button)
-        .aria_label(SharedString::from(mode_tip(name)))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        .child(Icon::new(if risky { Lucide::ShieldX } else { Lucide::Shield }).size(px(14.)))
-        .when(mode_chip_names(mode, quiet, compact), |chip| {
-            chip.child(div().max_w(px(160.)).truncate().child(name))
-        })
-}
-
-/// Whether the mode chip writes the mode's name beside its icon. The agent's default mode and a compact composer show
-/// only the icon. So does the riskiest mode: its red icon is the signal, and its tooltip names it.
-pub(super) fn mode_chip_names(mode: PermissionMode, quiet: bool, compact: bool) -> bool {
-    !quiet && !compact && mode != PermissionMode::BypassPermissions
-}
-
-/// The mode chip's tooltip: "Mode · Auto", and the key that cycles it.
-pub(super) fn mode_tip(name: &str) -> String {
-    mode_tip_with_shift_tab(name, crate::canon_preview::shift_tab_modes())
-}
-
-pub(super) fn mode_tip_with_shift_tab(name: &str, shift_tab: bool) -> String {
-    if shift_tab {
-        format!("Mode · {name} · ⇧Tab")
-    } else {
-        format!("Mode · {name}")
-    }
-}
-
-/// The mode chip's menu: the agent's modes in the menu's order, each with what it does, the riskiest after a line.
-/// `pick` gives each row its click.
-pub(super) fn mode_menu(
-    menu: Stateful<Div>,
-    id: &'static str,
-    agent: SessionAgent,
-    current: PermissionMode,
-    started: Option<PermissionMode>,
-    palette: Palette,
-    pick: impl Fn(Stateful<Div>, PermissionMode) -> Stateful<Div>,
-) -> AnyElement {
-    let offered = nexus_workbench::harness::harness(agent).offered_modes();
-    menu.child(menu_label("Mode", palette))
-        .children(
-            MODES
-                .iter()
-                .filter(|(mode, ..)| offered.contains(mode))
-                .flat_map(|&(mode, ..)| {
-                    let (name, description) = mode_words(agent, mode);
-                    let hint = mode_restart_hint(agent, started, mode)
-                        .map_or_else(|| SharedString::from(description), SharedString::from);
-                    let row = menu_row(
-                        SharedString::from(format!("{id}-{}", mode.as_str())),
-                        name.into(),
-                        Some(hint),
-                        current == mode,
-                        palette,
-                    );
-                    let line =
-                        (mode == PermissionMode::BypassPermissions).then(|| menu_divider(palette).into_any_element());
-                    line.into_iter().chain([pick(row, mode).into_any_element()])
-                }),
-        )
-        .into_any_element()
-}
 
 /// A hairline between a menu's groups (`ui::menu`).
 pub(super) use crate::ui::menu::menu_divider;
 
-/// A menu's box (`.wb-pop`). A click outside closes it.
-fn menu_panel(id: &'static str, width: f32, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    menu_box(id, width, palette)
-        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_dock_menu(cx)))
-}
-
 pub(crate) use crate::ui::menu::{
     MenuTrigger, glass_menu_box, menu_box, menu_item_hover, menu_label, menu_row, menu_row_still,
 };
-
-/// A menu row: its words, a hint under them, and a check when it is the current one.
-/// The Fast row's hint: what it costs, or, when Claude Code reports fast mode is not serving, why (its
-/// `fast_mode_disabled_reason`, `claude::fast_off`). Codex runs it only on its plan (`driver::fast_allowed`).
-pub(super) fn fast_hint(agent: SessionAgent, off: Option<&str>) -> String {
-    match off {
-        None if agent == SessionAgent::Codex => "Faster output; uses more of your ChatGPT plan".into(),
-        None => "Faster output at twice the price".into(),
-        // Claude Code reports these until the next model call takes the change.
-        Some("sdk_opt_in_required" | "pending") => nexus_workbench::picker_values::APPLIES_LATER.into(),
-        Some("preference") => "Off: your Claude organization turned fast mode off".into(),
-        Some("free" | "extra_usage_disabled") => "Off: your Claude plan does not include fast mode".into(),
-        Some("model_not_allowed") => "Off: this model has no fast mode".into(),
-        Some("cooldown") => "Paused after a rate limit; it comes back by itself".into(),
-        Some(other) => format!("Off: Claude Code reports {other}"),
-    }
-}
 
 // A menu over the art has an absolute frosted layer that covers its padding box (`launch_box`). The patched GPUI
 // (`vendor/README.md`) must not add the padding to it again: the menu scrolled past its end, and a strip with no
@@ -1936,8 +1700,8 @@ pub(super) fn fast_hint(agent: SessionAgent, off: Option<&str>) -> String {
 #[cfg(test)]
 mod menu_box_scroll {
     use gpui_kit::{
-        AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-        ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, WindowAppearance, div, px,
+        Context, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle, StatefulInteractiveElement as _,
+        Styled as _, TestAppContext, Window, WindowAppearance, div, px,
     };
 
     struct Menu {
@@ -1995,147 +1759,6 @@ mod tests;
 #[path = "code_dock_focus_tests.rs"]
 mod focus_tests;
 
-/// The agent's plan above the composer: a 28 chip, "2 of 5 done" and, faint,
-/// what it does now; a click opens the whole plan in a box over the chip: done steps checked and muted, the current
-/// one dotted and medium, the rest hollow.
-/// One step of a plan: done steps dim, the step in progress stands out. The dock's plan and a subsession's block
-/// (`subsession_card/view.rs`) draw the same row.
-pub(super) fn todo_row(todo: &Todo, palette: Palette) -> Div {
-    let (icon, color, weight) = match todo.status {
-        TodoStatus::Completed => (Lucide::CircleCheck, palette.muted, FontWeight::NORMAL),
-        TodoStatus::InProgress => (Lucide::CircleDot, palette.foreground, FontWeight::MEDIUM),
-        TodoStatus::Pending => (Lucide::Circle, palette.foreground, FontWeight::NORMAL),
-    };
-    let mark = if todo.status == TodoStatus::InProgress {
-        palette.foreground
-    } else {
-        palette.faint
-    };
-    h_flex()
-        .min_h(px(30.))
-        .px(px(8.))
-        .gap(px(8.))
-        .text_size(px(13.))
-        .text_color(color)
-        .font_weight(weight)
-        .child(Icon::new(icon).size(px(14.)).text_color(mark))
-        .child(div().min_w(px(0.)).child(todo.content.clone()))
-}
-
-fn render_todo_bar(todos: &[Todo], open: bool, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let done = todos.iter().filter(|todo| todo.status == TodoStatus::Completed).count();
-    let now = todos
-        .iter()
-        .find(|todo| todo.status == TodoStatus::InProgress)
-        .map(|todo| todo.active_form.clone().unwrap_or_else(|| todo.content.clone()));
-    let chip = h_flex()
-        .id("todo-bar")
-        .flex_none()
-        .max_w_full()
-        .min_w(px(0.))
-        .h(px(28.))
-        .px(px(8.))
-        .gap(px(6.))
-        .rounded(px(6.))
-        .bg(if open { palette.selected } else { palette.hover })
-        .text_size(px(13.))
-        .line_height(px(18.))
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.selected))
-        .on_click(cx.listener(|this, _, _, cx| {
-            if let View::Code(view) = &mut this.view {
-                view.dock.todos_open = !view.dock.todos_open;
-                cx.notify();
-            }
-        }))
-        .child(Icon::new(Lucide::ListChecks).size(px(14.)).text_color(palette.icon))
-        .child(
-            div()
-                .flex_none()
-                .text_color(palette.foreground)
-                .child(format!("{done} of {} done", todos.len())),
-        )
-        .children(now.map(|now| div().min_w(px(0.)).truncate().text_color(palette.faint).child(now)));
-    let list = todos.iter().map(|todo| todo_row(todo, palette));
-    // The plan opens over its chip in the layout: its height grows from the chip and folds back into it as it fades
-    // (`motion::reveal`), so what sits above it slides instead of jumping. The 8px under it is its own, to fold with it.
-    v_flex()
-        .w_full()
-        .child(motion::reveal(
-            "todo-list-area",
-            open,
-            Some(
-                div()
-                    .pb(px(8.))
-                    .child(
-                        v_flex()
-                            .id("todo-list")
-                            .w(px(360.))
-                            .max_w_full()
-                            .max_h(px(320.))
-                            .overflow_y_scroll()
-                            .p(px(4.))
-                            .rounded(px(10.))
-                            .floating_scroll_ground(10., palette.menu, &palette)
-                            .border_1()
-                            .border_color(palette.border)
-                            .shadow(palette.pop_shadow(palette.pop_ring()))
-                            .child(
-                                div()
-                                    .h(px(24.))
-                                    .px(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.))
-                                    .text_color(palette.faint)
-                                    .child(format!("Plan · {done} of {} done", todos.len())),
-                            )
-                            .children(list),
-                    )
-                    .into_any_element(),
-            ),
-        ))
-        .child(h_flex().w_full().child(chip))
-}
-
 #[cfg(test)]
-mod model_label_tests {
-    use core::prelude::v1::test;
-
-    #[test]
-    fn session_model_label_matches_resolved_id_for_routed_auto_models() {
-        let catalog = vec![
-            nexus_workbench::agent_models::Model {
-                id: "default".into(),
-                name: "Default".into(),
-                efforts: Vec::new(),
-                synthetic_default: false,
-                resolved_id: Some("claude-opus-5-5".into()),
-                fast: false,
-            },
-            nexus_workbench::agent_models::Model {
-                id: "opus".into(),
-                name: "Opus 5.5".into(),
-                efforts: Vec::new(),
-                synthetic_default: false,
-                resolved_id: Some("claude-opus-5-5".into()),
-                fast: false,
-            },
-            nexus_workbench::agent_models::Model {
-                id: "gpt-6.1-sol".into(),
-                name: "GPT-6.1 Sol".into(),
-                efforts: Vec::new(),
-                synthetic_default: false,
-                resolved_id: None,
-                fast: false,
-            },
-        ];
-        assert_eq!(super::session_model_label(&catalog, "claude-opus-5-5"), "Opus 5.5");
-        assert_eq!(
-            super::session_model_label(&catalog, "anthropic/claude-opus-5-5"),
-            "Opus 5.5"
-        );
-        assert_eq!(super::session_model_label(&catalog, "gpt-6.1-sol"), "GPT-6.1 Sol");
-        assert_eq!(super::session_model_label(&[], "claude-opus-5-5"), "Opus 5.5");
-    }
-}
+#[path = "queued_hover_tests.rs"]
+mod queued_hover_tests;

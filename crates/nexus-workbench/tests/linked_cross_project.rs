@@ -3,7 +3,7 @@
 //! the halt cascade and the person's message to the lead work as for any child. It can't hand off, and the target
 //! project must be open, trusted and allowed. tests/linked_cross_project_hops.rs covers its own subsessions.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;

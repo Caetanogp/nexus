@@ -26,5 +26,8 @@ tokio.workspace = true
 uuid.workspace = true
 yaml_serde.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
+
 [lints]
 workspace = true

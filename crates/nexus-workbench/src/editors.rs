@@ -260,6 +260,8 @@ fn in_terminal(
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_CONSOLE: u32 = 0x10;
+        // Only the search for a Linux terminal reads it.
+        let _ = path;
         // A console window is the point here, so not `process::command` (clippy.toml).
         #[allow(clippy::disallowed_methods)]
         let mut command = std::process::Command::new(program);
@@ -416,6 +418,71 @@ pub fn open_folder(dir: &Path, editor: &str, path: &str) -> Result<(), String> {
     detach(command, &dir.display().to_string())
 }
 
+/// The editors that open a folder on another computer over SSH, with the person's own SSH setup: VS Code and the
+/// editors built on it take `--remote ssh-remote+<host>` (their Remote - SSH extension), Zed an `ssh://` address.
+const REMOTE_EDITORS: &[&str] = &["cursor", "vscode", "vscode-insiders", "windsurf", "zed"];
+
+/// Whether `editor` opens a server's folder over SSH ([`remote_args`]).
+pub fn opens_remote(editor: &str) -> bool {
+    REMOTE_EDITORS.contains(&editor)
+}
+
+/// The arguments that open `folder` on SSH host `destination` (a host from `~/.ssh/config`, or `user@host`) in
+/// `editor`. None for an editor that opens only this computer's folders, a destination `ssh` would read as an option or
+/// that holds spaces or quotes, or a folder that is not absolute.
+pub fn remote_args(editor: &str, destination: &str, folder: &str) -> Option<Vec<String>> {
+    let destination_ok = !destination.is_empty()
+        && !destination.starts_with('-')
+        && !destination
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\'' | '"' | '/'));
+    let folder_ok = (folder.starts_with('/') || folder.starts_with("~/")) && !folder.chars().any(char::is_control);
+    if !destination_ok || !folder_ok || !opens_remote(editor) {
+        return None;
+    }
+    if editor == "zed" {
+        // `ssh://box/srv/app`; a folder under the home folder is `ssh://box/~/app`.
+        let path = if folder.starts_with('~') {
+            format!("/{folder}")
+        } else {
+            folder.to_string()
+        };
+        return Some(vec![format!("ssh://{destination}{path}")]);
+    }
+    Some(vec![
+        "--remote".into(),
+        format!("ssh-remote+{destination}"),
+        folder.to_string(),
+    ])
+}
+
+/// Open `folder` on SSH host `destination` in `editor` ([`remote_args`]), through the editor's command-line tool. The
+/// editor connects with the person's own SSH setup.
+pub fn open_remote_folder(destination: &str, folder: &str, editor: &str, path: &str) -> Result<(), String> {
+    let entry = EDITORS
+        .iter()
+        .find(|entry| entry.id == editor)
+        .ok_or_else(|| format!("Unknown editor {editor}."))?;
+    let args = remote_args(editor, destination, folder)
+        .ok_or_else(|| format!("{} cannot open a server's folder.", entry.name))?;
+    let at = entry_at(entry, path).ok_or_else(|| format!("{} isn't installed.", entry.name))?;
+    // On macOS `open -a` passes no arguments: the command-line tool in the app's bundle does.
+    let program = if cfg!(target_os = "macos") {
+        entry
+            .commands
+            .iter()
+            .filter_map(|command| open::mac_cli(entry.id, command))
+            .map(|inside| at.join(inside))
+            .find(|cli| cli.is_file())
+            .ok_or_else(|| format!("{}'s command-line tool is missing from its app.", entry.name))?
+    } else {
+        at
+    };
+    let mut command = process::command(program);
+    command.args(args);
+    detach(command, &format!("{destination}:{folder}"))
+}
+
 pub fn open_file(
     root: &Path,
     path: &str,
@@ -534,6 +601,46 @@ mod open_in_tests {
         assert_eq!(preferred(&found, Some("uninstalled")), Some(&editor));
         assert_eq!(preferred(&[files.clone(), terminal.clone()], None), Some(&terminal));
         assert_eq!(preferred(&[files], None), None);
+    }
+
+    #[test]
+    fn a_servers_folder_opens_over_ssh_in_vs_code_its_forks_and_zed() {
+        let vscode = ["--remote", "ssh-remote+me@box", "/srv/app"];
+        for editor in ["vscode", "vscode-insiders", "cursor", "windsurf"] {
+            assert_eq!(
+                remote_args(editor, "me@box", "/srv/app").as_deref(),
+                Some(&vscode.map(String::from)[..])
+            );
+        }
+        assert_eq!(
+            remote_args("zed", "box", "/srv/app"),
+            Some(vec!["ssh://box/srv/app".to_string()])
+        );
+        assert_eq!(
+            remote_args("zed", "box", "~/app"),
+            Some(vec!["ssh://box/~/app".to_string()])
+        );
+        for editor in ["sublime", "idea", "nvim", "files", "vscodium"] {
+            assert!(remote_args(editor, "box", "/srv/app").is_none(), "{editor}");
+            assert!(!opens_remote(editor), "{editor}");
+        }
+        // Every editor that opens remotely is one the picker knows.
+        for editor in REMOTE_EDITORS {
+            assert!(EDITORS.iter().any(|entry| entry.id == *editor), "{editor}");
+        }
+    }
+
+    #[test]
+    fn a_remote_open_refuses_a_destination_or_folder_that_could_change_its_meaning() {
+        for destination in ["", "-oProxyCommand=x", "me@box name", "box'", "box/x", "box\n"] {
+            assert!(
+                remote_args("vscode", destination, "/srv/app").is_none(),
+                "{destination:?}"
+            );
+        }
+        for folder in ["", "srv/app", "-x", "/srv/\napp"] {
+            assert!(remote_args("vscode", "box", folder).is_none(), "{folder:?}");
+        }
     }
 
     #[test]

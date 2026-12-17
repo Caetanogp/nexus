@@ -84,6 +84,10 @@ pub fn state_of(session: &ThreadSummary, result: Option<&ReadResult>) -> Attempt
         ThreadStatus::Idle => match result.map(|result| result.status) {
             Some(ResultStatus::Failed) => AttemptState::Failed,
             Some(ResultStatus::Stopped) => AttemptState::Stopped,
+            // It stopped short of its work, waiting on someone.
+            Some(ResultStatus::Stalled) => AttemptState::NeedsYou,
+            // A report while it still waits on a watched command or a sub-agent.
+            Some(ResultStatus::Waiting) => AttemptState::Running,
             _ => AttemptState::Done,
         },
     }

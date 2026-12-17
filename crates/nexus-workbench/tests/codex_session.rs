@@ -59,6 +59,7 @@ impl Host for TestHost {
                     cwd: request.cwd,
                 },
                 nexus_session: Some(format!("ns_{n}")),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model: None,
@@ -120,6 +121,32 @@ fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
         project,
         root,
     }
+}
+
+/// What a host that resumes cut turns says on the session.
+const RESUMING: &str = "Nexus restarted; resuming your turn.";
+
+/// [`create`] on a workbench taken out of its [`Setup`].
+async fn create_on(workbench: &Workbench, project: &str, text: &str) -> String {
+    workbench
+        .create_thread(NewThread {
+            name: None,
+            project_id: project.into(),
+            agent: SessionAgent::Codex,
+            model: None,
+            permission_mode: PermissionMode::Default,
+            effort: None,
+            via: Via::Nexus,
+            provider: None,
+            text: text.into(),
+            images: vec![],
+            worktree: None,
+            parent: None,
+            orchestration: false,
+        })
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 async fn create(s: &Setup, text: &str, model: Option<&str>) -> String {
@@ -191,6 +218,64 @@ fn approvals(events: &[StoredEvent]) -> Vec<&WbEvent> {
         .map(|e| &e.event)
         .filter(|e| matches!(e, WbEvent::Approval { .. }))
         .collect()
+}
+
+#[tokio::test]
+async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
+    let Setup {
+        host,
+        workbench,
+        project,
+        root,
+    } = setup("restart-resume", &[]);
+    let id = create_on(&workbench, &project, "slow").await;
+    wait_for(&workbench, &id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
+    })
+    .await;
+    // The machine stops cleanly mid-turn.
+    workbench.shutdown().await;
+    drop(workbench);
+    let reopen = |resume_cut_turns| {
+        let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+        let config = Config {
+            scope: "gw|org".into(),
+            worktrees: Some(root.join("worktrees")),
+            shell: nexus_workbench::process::Shell::sh(),
+            resume_cut_turns,
+            ..Config::default()
+        };
+        Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let resumed = |events: &[StoredEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(&e.event, WbEvent::Notice { text } if text == RESUMING))
+            .count()
+    };
+    // The app's own service leaves the turn to the person's Continue.
+    let off = reopen(false);
+    assert_eq!(resumed(&off.events(&id, 0).expect("events")), 0);
+    off.shutdown().await;
+    drop(off);
+    // A cloud machine's host resumes it once.
+    let on = reopen(true);
+    let events = wait_for(&on, &id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(resumed(&events), 1);
+    let continues = events
+        .iter()
+        .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+        .count();
+    assert_eq!(continues, 1);
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+    on.shutdown().await;
+    drop(on);
+    // The resumed turn finished: the next start has nothing to resume.
+    let again = reopen(true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(resumed(&again.events(&id, 0).expect("events")), 1);
+    again.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
@@ -538,8 +623,10 @@ async fn a_refused_automatic_steer_runs_next_once_and_the_session_stays_usable()
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The process crashes while it refuses the person's steer: the turn resumes by itself and the message follows it,
+/// once, so nobody is asked to send it again. A message that crashes the resumed run too ends on the error.
 #[tokio::test]
-async fn a_refused_steer_counts_one_unread_message_when_the_process_crashes() {
+async fn a_refused_steer_follows_the_resumed_turn_when_the_process_crashes() {
     for (name, rejection, prompt) in [
         ("fallback", "1", "crash fallback"),
         ("active", "crash", "fallback message"),
@@ -554,36 +641,46 @@ async fn a_refused_steer_counts_one_unread_message_when_the_process_crashes() {
         })
         .await;
         s.workbench.send(&id, prompt).await.expect("send fallback");
+        let seq_of = |events: &[StoredEvent]| {
+            events.iter().find_map(|event| match &event.event {
+                WbEvent::User { text, .. } if text == prompt => Some(event.seq),
+                _ => None,
+            })
+        };
         let events = wait_for(&s.workbench, &id, |events| {
+            let sent = seq_of(events);
             events.iter().any(|event| match &event.event {
-                WbEvent::Notice { text } => text.starts_with("The agent stopped before it read"),
+                WbEvent::Read { seq } => Some(*seq) == sent,
+                WbEvent::Error { .. } => true,
                 _ => false,
             })
         })
         .await;
-        let notices: Vec<_> = events
-            .iter()
-            .filter_map(|event| match &event.event {
-                WbEvent::Notice { text } if text.starts_with("The agent stopped before it read") => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            notices,
-            ["The agent stopped before it read your last message. Send it again to continue."]
-        );
-        let sent = events
-            .iter()
-            .find_map(|event| match &event.event {
-                WbEvent::User { text, .. } if text == prompt => Some(event.seq),
-                _ => None,
-            })
-            .expect("follow-up message");
         assert!(
-            !events
+            events
                 .iter()
-                .any(|event| matches!(event.event, WbEvent::Read { seq } if seq == sent))
+                .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.ends_with("Resuming your turn."))),
+            "{name}"
         );
+        assert!(
+            !events.iter().any(|e| matches!(&e.event,
+                WbEvent::Notice { text } if text.starts_with("The agent stopped before it read"))),
+            "{name}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == prompt))
+                .count(),
+            1
+        );
+        let sent = seq_of(&events).expect("follow-up message");
+        if prompt.contains("crash") {
+            // It crashed the resumed run too, soon after: the error shows, with no resume on top.
+            assert!(events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
+        } else {
+            assert!(events.iter().any(|e| e.event == WbEvent::Read { seq: sent }));
+        }
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);
     }
@@ -1383,7 +1480,7 @@ async fn stops_a_child_by_its_turn() {
     wait_for(&s.workbench, &id, stopped).await;
     assert!(started.elapsed() < Duration::from_secs(10), "stopped by its own end");
     let again = s.workbench.task_stop(&id, &child).await;
-    assert_eq!(again, Err("That task is not running.".into()));
+    assert_eq!(again, Ok(()), "a stopped task has nothing left to stop");
     s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &id).await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -1575,22 +1672,15 @@ async fn resumes_the_codex_thread_after_a_crash() {
         .send(&id, "crash now")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| {
-        e.iter()
-            .any(|e| matches!(&e.event, WbEvent::Error { text, .. } if text.starts_with("Codex stopped")))
-    })
-    .await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Error]);
-    for _ in 0..200 {
-        if !s.workbench.is_live(&id) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-
-    // The next message starts Codex again on the same thread (`thread/resume`), which remembers the first turn.
-    s.workbench.resume(&id).await.unwrap_or_else(|e| panic!("{e}"));
+    // Codex starts again by itself on the same thread (`thread/resume`), which remembers the first turn.
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Completed, TurnStatus::Interrupted, TurnStatus::Completed]
+    );
+    assert!(events.iter().any(|e| matches!(&e.event,
+        WbEvent::Notice { text } if text.starts_with("Codex stopped unexpectedly") && text.ends_with("Resuming your turn."))));
+    assert!(!events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
     assert_eq!(
         texts(&events).last().map(String::as_str),
         Some("Message 2 of this thread.")
@@ -1626,13 +1716,16 @@ async fn a_thread_another_codex_holds_says_so_once() {
         .send(&id, "crash now")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let crashed = wait_for(&s.workbench, &id, |e| errors(e).len() == 1).await.len();
+    // The crash resumes by itself; the person then stops the session, so the next message launches Codex again.
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     for _ in 0..200 {
         if !s.workbench.is_live(&id) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    let crashed = s.workbench.events(&id, 0).unwrap_or_default().len();
 
     std::fs::write(s.host.memory.join("writer-held"), "").unwrap_or_else(|e| panic!("{e}"));
     s.workbench.send(&id, "again").await.unwrap_or_else(|e| panic!("{e}"));
@@ -1820,7 +1913,7 @@ async fn update_restart_protects_agents_across_scopes_and_blocks_new_turns() {
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(s.host.launches.lock().expect("launches lock").len(), 1);
     s.workbench.reserve_update_restart().expect("reserve restart again");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     assert!(!s.workbench.is_live(&id), "idle process stops before installation");
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     s.workbench.cancel_update_restart();
@@ -1911,7 +2004,7 @@ async fn update_recovery_continues_the_saved_conversation_once_and_checks_scope(
     .await;
     let saved = s.workbench.update_restart_sessions().expect("snapshot");
     s.workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     s.workbench.cancel_update_restart();
     *s.host.recovery_identity.lock().expect("recovery identity lock") = "another-person".into();
     assert!(
@@ -1948,6 +2041,57 @@ async fn update_recovery_continues_the_saved_conversation_once_and_checks_scope(
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The person confirmed "Stop agents & restart": the next start resumes the cut turn by itself, and the app's own
+/// continuation of the same session finds it resumed and sends no second Continue.
+#[tokio::test]
+async fn an_update_restart_resumes_the_cut_turn_at_the_next_start_once() {
+    let Setup {
+        host,
+        workbench,
+        project,
+        root,
+    } = setup("update-resume", &[]);
+    let id = create_on(&workbench, &project, "slow").await;
+    wait_for(&workbench, &id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
+    })
+    .await;
+    let saved = workbench.update_restart_sessions().expect("snapshot");
+    workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
+    workbench.shutdown_for_update().await;
+    drop(workbench);
+    let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        worktrees: Some(root.join("worktrees")),
+        shell: nexus_workbench::process::Shell::sh(),
+        resume_cut_turns: true,
+        ..Config::default()
+    };
+    let workbench = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    // The app's continuation can come before the resumed turn's Continue is logged, or after.
+    workbench
+        .resume_after_update(&saved[0])
+        .await
+        .expect("the resumed session needs nothing more");
+    let events = wait_for(&workbench, &id, |events| turn_ends(events).len() == 2).await;
+    workbench
+        .resume_after_update(&saved[0])
+        .await
+        .expect("a later continuation is harmless too");
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+    let continues = workbench
+        .events(&id, 0)
+        .expect("events")
+        .into_iter()
+        .filter(|event| matches!(&event.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+        .count();
+    assert_eq!(continues, 1);
+    assert_eq!(host.launches.lock().expect("launches lock").len(), 2);
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[tokio::test]
 async fn update_recovery_retries_a_failed_launch_without_replaying_a_success() {
     let s = setup("update-recovery-retry", &[]);
@@ -1958,7 +2102,7 @@ async fn update_recovery_retries_a_failed_launch_without_replaying_a_success() {
     .await;
     let saved = s.workbench.update_restart_sessions().expect("snapshot");
     s.workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     s.workbench.cancel_update_restart();
     s.host.fail_next_launch.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(s.workbench.resume_after_update(&saved[0]).await.is_err());

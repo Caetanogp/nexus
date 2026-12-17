@@ -51,11 +51,14 @@ pub struct RawSystem {
 }
 
 /// The arguments kept per process: enough to tell a role, and no more.
+#[cfg(target_os = "linux")]
 const KEPT_ARGS: usize = 4;
+#[cfg(target_os = "linux")]
 const KEPT_ARG_LEN: usize = 160;
 
+/// Every process's `stat`. `with_io` picks the processes whose `io` is read too: it sees each `stat` first.
 #[cfg(target_os = "linux")]
-pub fn processes(with_io: impl Fn(u32) -> bool) -> std::io::Result<Vec<RawProc>> {
+pub fn processes(mut with_io: impl FnMut(&RawProc) -> bool) -> std::io::Result<Vec<RawProc>> {
     let mut list = Vec::new();
     for entry in std::fs::read_dir("/proc")? {
         let Ok(entry) = entry else { continue };
@@ -68,7 +71,7 @@ pub fn processes(with_io: impl Fn(u32) -> bool) -> std::io::Result<Vec<RawProc>>
         let Some(mut process) = parse_stat(pid, &stat) else {
             continue;
         };
-        if with_io(pid) {
+        if with_io(&process) {
             process.io = std::fs::read_to_string(format!("/proc/{pid}/io"))
                 .ok()
                 .and_then(|io| parse_io(&io));
@@ -79,7 +82,7 @@ pub fn processes(with_io: impl Fn(u32) -> bool) -> std::io::Result<Vec<RawProc>>
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn processes(_with_io: impl Fn(u32) -> bool) -> std::io::Result<Vec<RawProc>> {
+pub fn processes(_with_io: impl FnMut(&RawProc) -> bool) -> std::io::Result<Vec<RawProc>> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "reading processes works on Linux only",
@@ -108,6 +111,13 @@ pub fn identity(pid: u32) -> Identity {
 #[cfg(not(target_os = "linux"))]
 pub fn identity(_pid: u32) -> Identity {
     Identity::default()
+}
+
+/// Seconds since boot (`/proc/uptime`), against which a process's start tick gives its age.
+pub fn uptime() -> Option<f64> {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|text| text.split_whitespace().next().and_then(|first| first.parse().ok()))
 }
 
 pub fn cwd(pid: u32) -> Option<String> {
@@ -178,6 +188,7 @@ fn pressure() -> Option<Pressure> {
 }
 
 /// The `avg10` of one line of a `/proc/pressure/*` file.
+#[cfg(any(target_os = "linux", test))]
 pub fn psi_avg10(text: &str, kind: &str) -> f32 {
     text.lines()
         .find(|line| line.starts_with(kind))
@@ -188,6 +199,7 @@ pub fn psi_avg10(text: &str, kind: &str) -> f32 {
 
 /// `/proc/<pid>/stat`. The name sits in parentheses and may hold spaces or parentheses itself, so the fields after
 /// it count from the last `)`.
+#[cfg(any(target_os = "linux", test))]
 pub fn parse_stat(pid: u32, stat: &str) -> Option<RawProc> {
     let open = stat.find('(')?;
     let close = stat.rfind(')')?;
@@ -209,6 +221,7 @@ pub fn parse_stat(pid: u32, stat: &str) -> Option<RawProc> {
 }
 
 /// `/proc/<pid>/io`: the bytes that reached storage, not the reads served from the page cache.
+#[cfg(any(target_os = "linux", test))]
 pub fn parse_io(io: &str) -> Option<(u64, u64)> {
     let value = |key: &str| {
         io.lines()
@@ -220,12 +233,14 @@ pub fn parse_io(io: &str) -> Option<(u64, u64)> {
 
 /// The file name of a command line's first argument. Some programs (Electron, Chromium) rewrite their command line
 /// as one string with spaces, so the name ends at the first space.
+#[cfg(any(target_os = "linux", test))]
 pub fn program_name(first: &str) -> String {
     let path = first.split_whitespace().next().unwrap_or(first);
     path.rsplit('/').next().unwrap_or(path).chars().take(40).collect()
 }
 
 /// The `NEXUS_SESSION_ID` in a raw `/proc/<pid>/environ`.
+#[cfg(any(target_os = "linux", test))]
 pub fn session_in(environ: &[u8]) -> Option<String> {
     environ
         .split(|byte| *byte == 0)

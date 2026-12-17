@@ -1,9 +1,10 @@
 //! The Files tool's viewer, as the Nexus app's (`file-view.tsx`): a file opens as a preview read
 //! through `nexus_workbench::output_files` (`wb_file_preview` on a server). An image shows fitted to the pane, with
 //! Actual size; Markdown shows rendered, with Preview and Source; HTML shows as a read-only document, with Preview and
-//! Source; PDF shows a page at a time (`pdf.rs`); other text shows highlighted, and the project's code on this computer, read whole, can be edited and saved
-//! (`output_files::write`). A video plays in the engine's player, read as an answer's video
-//! is (`wb_file_media`). Files over the preview limits, and formats with no preview, say so as the Nexus app does.
+//! Source; PDF shows a page at a time (`pdf.rs`); other text shows highlighted. The project's code, read whole, can be
+//! edited and saved: `output_files::write` here, `wb_file_write` on a server or cloud machine whose host takes it. A
+//! video plays in the engine's player, read as an answer's video is (`wb_file_media`). Files over the preview limits,
+//! and formats with no preview, say so as the Nexus app does.
 
 use crate::ui::format::file_size;
 use std::io::Cursor;
@@ -262,7 +263,8 @@ impl FileView {
     ) -> Self {
         let mut view = Self::unread(place, saved.view, guard);
         match saved.draft {
-            Some(draft) if view.is_current() && matches!(view.place, Place::Here(Ok(_))) => {
+            // A machine's file moves with its unsaved edits while the machine sleeps too.
+            Some(draft) if view.is_current() && (view.saves() || view.remote()) => {
                 view.restore_draft(*draft, window, cx);
             }
             _ => view.read(window, cx),
@@ -585,6 +587,15 @@ impl FileView {
         matches!(self.place, Place::Server(_))
     }
 
+    /// Whether an edited file saves where the session runs: its folder here, or its machine's host
+    /// (`wb_file_write`).
+    fn saves(&self) -> bool {
+        match &self.place {
+            Place::Here(folder) => folder.is_ok(),
+            Place::Server(server) => server.writes(),
+        }
+    }
+
     /// Whether the file plays as a video here: a video, where the session's machine reads media (`useInlineMedia`).
     fn video(&self) -> bool {
         inline_media::media_kind(&self.path) == Some(MediaKind::Video)
@@ -733,6 +744,19 @@ impl FileView {
             });
         }));
         cx.notify();
+    }
+
+    /// The file's machine answers again: read what failed meanwhile, and check an open editor against its file.
+    pub(super) fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.state {
+            State::Failed(_) | State::Video(Clip::Failed(_)) => self.read(window, cx),
+            State::Ready {
+                body: Body::Code { local: None, .. },
+                ..
+            } => self.watch_source(window, cx),
+            State::Ready { .. } => self.check_disk(cx),
+            _ => {}
+        }
     }
 
     fn preview_read(
@@ -1802,14 +1826,15 @@ fn is_code(preview: &Preview) -> bool {
         && !preview.outside_project
 }
 
-/// Only a local code file can be edited; documents keep Open in default app.
+/// Open in editor: only a local code file opens in this computer's editor; documents keep Open in default app.
 fn can_edit(remote: bool, preview: Option<&Preview>) -> bool {
     !remote && preview.is_some_and(is_code)
 }
 
-/// Edited and saved in place: the project's code on this computer, read whole. A truncated read would cut it short.
-fn can_save(remote: bool, preview: &Preview) -> bool {
-    can_edit(remote, Some(preview)) && !preview.truncated
+/// Edited and saved in place: the project's code, read whole, here or on the session's machine (`wb_file_write`,
+/// when its host takes it). A truncated read would cut it short.
+fn can_save(preview: &Preview) -> bool {
+    is_code(preview) && !preview.truncated
 }
 
 #[cfg(test)]
@@ -1860,13 +1885,9 @@ mod tests {
         preview.media_type = "text/plain".into();
         preview.text = Some(String::new());
         assert!(can_edit(false, Some(&preview)), "empty source files remain editable");
-        assert!(can_save(false, &preview));
-        assert!(!can_save(true, &preview), "remote files are not saved from here");
+        assert!(can_save(&preview), "here or on its machine, through its host");
         preview.truncated = true;
-        assert!(
-            !can_save(false, &preview),
-            "saving a truncated read would cut the file short"
-        );
+        assert!(!can_save(&preview), "saving a truncated read would cut the file short");
         assert!(
             can_edit(false, Some(&preview)),
             "an outside editor still opens it whole"

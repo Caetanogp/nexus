@@ -31,6 +31,7 @@ fn start(via: Via) -> CloudStart {
         waiting: Waiting::default(),
         run: ProjectRun::new("prj_abcdefabcdef"),
         memory: None,
+        account: None,
     }
 }
 
@@ -175,6 +176,7 @@ fn every_refusal_says_why_in_words() {
         (api(403, "forbidden"), "role"),
         (Error::NotFound, "gone"),
         (Error::Network("down".into()), "can't be reached"),
+        (Error::Other("raw settings error".into()), "could not start"),
     ] {
         let line = refusal(&error);
         assert!(line.contains(says), "{error:?} said {line:?}");
@@ -324,6 +326,33 @@ async fn a_machine_that_never_starts_the_session_fails_at_the_deadline() {
     );
 }
 
+#[tokio::test]
+async fn a_start_does_not_give_up_while_the_host_runs_the_setup() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let setup = |finished: Option<i64>| {
+        serde_json::json!({ "start": { "version": 1, "now": 9, "steps": [
+            { "id": "setup", "label": "running_setup", "startedAt": 1, "finishedAt": finished }
+        ] } })
+    };
+    run.with_steps(|steps| steps.read(&setup(None), Instant::now()));
+    let began = Instant::now();
+    let read = || {
+        // The setup ends at twice the usual patience, and the host then starts nothing.
+        if began.elapsed() >= QUICK.most * 2 {
+            run.with_steps(|steps| steps.read(&setup(Some(8)), Instant::now()));
+        }
+        async { Ok(session(State::Starting, None, None)) }
+    };
+    assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(NOT_STARTED.to_string()));
+    // The setup ran for twice the patience: the start waited for it. A slow runner's looks make the end vary, so
+    // only the setup's end bounds it.
+    assert!(
+        began.elapsed() >= QUICK.most * 2,
+        "it did not give up while the setup ran"
+    );
+}
+
 #[test]
 fn a_start_is_known_by_its_gateway_session_until_its_thread_arrives() {
     let start = start(Via::Nexus);
@@ -336,4 +365,80 @@ fn a_start_is_known_by_its_gateway_session_until_its_thread_arrives() {
     );
     start.run.with(|state| state.thread = Some("th_1".into()));
     assert_eq!(start.thread().as_deref(), Some("th_1"));
+}
+
+/// A start that Nexus closed on, as the next launch has it.
+fn reopened(thread: Option<&str>) -> CloudStart {
+    let before = start(Via::Nexus);
+    before.run.with(|state| {
+        state.session = Some("cs_1".into());
+        state.machine = Some("cm_1".into());
+        state.thread = thread.map(String::from);
+    });
+    assert!(matches!(before.waiting.push(message("Go on")), Push::Queued));
+    CloudStart {
+        run: ProjectRun::restored(before.run.saved()),
+        waiting: Waiting::restored(before.waiting.saved()),
+        ..before
+    }
+}
+
+fn listed(state: CloudState) -> Vec<CloudView> {
+    vec![crate::code::cloud_children::tests::machine("cm_1", "cs_1", state)]
+}
+
+/// Gateway's session goes on while Nexus is closed: the start finds it, also when Gateway can't be reached at first.
+#[tokio::test]
+async fn a_reopened_start_finds_its_session_again() {
+    let start = reopened(None);
+    assert!(start.run.reconnecting());
+    let answers = RefCell::new(VecDeque::from([
+        Err(Error::Network("offline".into())),
+        Ok(session(State::Starting, None, None)),
+    ]));
+    let read = || {
+        let next = answers.borrow_mut().pop_front();
+        async move { next.unwrap_or(Err(Error::NotFound)) }
+    };
+    let (found, machine, asleep) = reconnect(&start, QUICK, || listed(CloudState::Sleeping), read)
+        .await
+        .expect("it is there");
+    assert_eq!((found.id.as_str(), machine.as_str(), asleep), ("cs_1", "cm_1", true));
+    assert_eq!(start.waiting.texts().len(), 1, "its message waits on");
+    assert_eq!(ask(&start, &start.run).key, "req-1");
+}
+
+/// Its machine or its session is gone: it stops, keeps its messages, and only Start again makes a new session.
+#[tokio::test]
+async fn a_reopened_start_whose_machine_is_gone_stops() {
+    let running = || async { Ok(session(State::Running, Some("t_1"), None)) };
+    let gone = || async { Err(Error::NotFound) };
+    let ended = || async { Ok(session(State::Failed, None, None)) };
+    for ix in 0..4 {
+        let start = reopened((ix == 0).then_some("t_1"));
+        let stopped = match ix {
+            0 => reconnect(&start, QUICK, Vec::new, running).await,
+            1 => reconnect(&start, QUICK, || listed(CloudState::Gone), running).await,
+            2 => reconnect(&start, QUICK, || listed(CloudState::Ready), gone).await,
+            _ => reconnect(&start, QUICK, || listed(CloudState::Ready), ended).await,
+        };
+        assert_eq!(stopped.err().as_deref(), Some(STOPPED), "case {ix}");
+        assert_eq!(words::start_failure(&start, STOPPED), STOPPED);
+        assert_eq!(start.waiting.texts().len(), 1);
+        assert_eq!(ask(&start, &start.run).key, "req-1-1", "Start again is a new session");
+    }
+}
+
+/// Nexus closed before Gateway answered: nothing is asked by itself, and Start again asks for the same session.
+#[tokio::test]
+async fn a_start_gateway_never_answered_stops_and_keeps_its_key() {
+    let before = start(Via::Nexus);
+    let start = CloudStart {
+        run: ProjectRun::restored(before.run.saved()),
+        ..before
+    };
+    let read = || async { panic!("there is no session to read") };
+    let stopped = reconnect(&start, QUICK, Vec::new, read).await;
+    assert_eq!(stopped.err().as_deref(), Some(STOPPED));
+    assert_eq!(ask(&start, &start.run).key, "req-1");
 }

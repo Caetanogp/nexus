@@ -18,6 +18,7 @@ const KEY: &str = "nx_me";
 const RUNS: &str = "cs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// A session that fails while it starts.
 const FAILS: &str = "cs_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const FLAKY: &str = "cs_cccccccccccccccccccccccccccccccccccccccc";
 
 #[derive(Debug, Clone)]
 struct Seen {
@@ -46,6 +47,7 @@ fn started(body: &Value) -> Response {
             json!({ "error": { "message": "Nothing covers 15 minutes of cloud compute", "code": "budget_exceeded" } }),
         ),
         "fail" => answer(201, session(FAILS, "starting")),
+        "flaky" => answer(201, session(FLAKY, "starting")),
         _ => answer(201, session(RUNS, "starting")),
     }
 }
@@ -88,6 +90,17 @@ fn gateway() -> (String, Arc<Mutex<Vec<Seen>>>) {
                             answer(200, session(RUNS, if reads < 2 { "starting" } else { "running" }))
                         }
                         ("GET", p) if p == format!("/v1/sessions/{FAILS}") => answer(200, session(FAILS, "failed")),
+                        // The first read is a passing 503; the next one runs.
+                        ("GET", p) if p == format!("/v1/sessions/{FLAKY}") => {
+                            if reads < 2 {
+                                answer(
+                                    503,
+                                    json!({ "error": { "message": "try again", "code": "unavailable" } }),
+                                )
+                            } else {
+                                answer(200, session(FLAKY, "running"))
+                            }
+                        }
                         _ => answer(404, json!({ "error": { "message": "no such route" } })),
                     }
                 }
@@ -215,6 +228,14 @@ fn wait_reads_the_session_until_it_runs_or_fails() {
     assert_eq!(printed["state"], "failed");
 }
 
+/// One failed read (a passing 503) does not end the wait: the session is running a read later.
+#[test]
+fn wait_survives_one_failed_read() {
+    let waited = run(&["sessions", "start", "--cloud", "flaky", "--wait"]);
+    assert_eq!(waited.code, 0, "{}", waited.err);
+    assert!(waited.out.contains(&format!("{FLAKY} is running")), "{}", waited.out);
+}
+
 #[test]
 fn off_and_out_of_budget_say_so_plainly() {
     let off = run(&["sessions", "start", "--cloud", "off"]);
@@ -248,4 +269,33 @@ fn a_cloud_start_refuses_desktop_flags_a_missing_prompt_and_no_sign_in() {
     assert_eq!(signed_out.code, 1);
     assert!(signed_out.err.contains("not logged in"), "{}", signed_out.err);
     assert!(signed_out.seen.is_empty());
+}
+
+/// A zero timeout is no wait at all: it is refused before the start, as `sessions wait --timeout 0` is.
+#[test]
+fn a_cloud_start_refuses_a_zero_timeout() {
+    let refused = run(&["sessions", "start", "--cloud", "Go", "--wait", "--timeout", "0"]);
+    assert_eq!(refused.code, 2, "{}", refused.err);
+    assert!(refused.seen.is_empty(), "nothing started: {:?}", refused.seen);
+}
+
+/// Without --cloud the start goes to Nexus for desktop, which has no --wait, --repo or --idempotency-key: a script that
+/// leaves out --cloud must not get an exit 0 that never waited or a start in the wrong repo.
+#[test]
+fn a_desktop_start_refuses_cloud_flags() {
+    for flag in [
+        &["--wait"][..],
+        &["--timeout", "60"][..],
+        &["--repo", "acme/web"][..],
+        &["--idempotency-key", "k1"][..],
+        &["--title", "T"][..],
+    ] {
+        let argv: Vec<&str> = ["sessions", "start", "Go"]
+            .into_iter()
+            .chain(flag.iter().copied())
+            .collect();
+        let refused = run(&argv);
+        assert_eq!(refused.code, 2, "{argv:?}: {}", refused.err);
+        assert!(refused.err.contains("--cloud"), "{argv:?}: {}", refused.err);
+    }
 }

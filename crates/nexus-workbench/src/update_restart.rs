@@ -92,6 +92,17 @@ impl Workbench {
         }
         let ends = self.reader().last_turn_ends(&session.id)?;
         let last_user = self.reader().last_seqs(&session.id, 0)?.user.unwrap_or(0);
+        // The start resumed this cut turn by itself (`restart_resume`) and its Continue is on the way: not a second.
+        if last_user == session.last_user {
+            let since = session.last_user.max(session.last_turn_end);
+            let resumed = self.reader().events_after(&session.id, since)?.iter().any(|event| {
+                matches!(&event.event, crate::event::WbEvent::Notice { text }
+                    if crate::restart_resume::is_resume_notice(text))
+            });
+            if resumed {
+                return Ok(());
+            }
+        }
         if last_user > session.last_user {
             let failed_launch = ends.first().is_some_and(|event| {
                 event.seq > last_user

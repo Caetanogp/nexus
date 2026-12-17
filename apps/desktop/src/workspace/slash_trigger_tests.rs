@@ -2,7 +2,7 @@
 //! root is an empty view.
 
 use crate::code::{CodeProject, CodeSession, Status};
-use crate::workspace::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::{View, Workspace, machine_source::MachineSource};
 use gpui_kit::{AppContext, Context, Entity, IntoElement, Render, Task, TestAppContext, Window, div};
 use std::sync::Arc;
 
@@ -57,7 +57,7 @@ fn fixture(cx: &mut TestAppContext) -> Entity<Workspace> {
                 added_at: 0,
                 empty_workspace: false,
             }];
-            workspace.view = View::Code(CodeView::new("s1".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view("s1".into(), window, cx));
             for text in ["/context", "/compact keep tests"] {
                 assert!(workspace.slash_submit(text, window, cx));
             }

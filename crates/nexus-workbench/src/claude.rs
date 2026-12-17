@@ -26,6 +26,7 @@ use crate::event::{
 };
 use crate::harness::Harness;
 use crate::harness::claude::permission_mode;
+use crate::provider_retry::Busy;
 
 /// A tool result longer than this is cut (the agent itself keeps the whole).
 pub use crate::driver::MAX_TOOL_OUTPUT;
@@ -133,6 +134,8 @@ pub struct Translator {
     browser: crate::browser_routing::Gate,
     /// The run has the shared terminal tools (its `init` lists `terminal_run`), so its sub-agents need telling.
     terminal_tools: bool,
+    /// Check for the Artifact tool on the first init of a subscription run.
+    check_artifact: bool,
 }
 
 /// Declares `perTaskStopAffordance` in `initialize`: the session's Interrupt then ends only the lead's turn, and
@@ -224,6 +227,13 @@ pub fn cache_writes(usage: &Value) -> Option<CacheWrites> {
 }
 
 impl Translator {
+    pub(crate) fn new(on_subscription: bool) -> Self {
+        Self {
+            check_artifact: on_subscription,
+            ..Self::default()
+        }
+    }
+
     pub fn line(&mut self, line: &str) -> Vec<Out> {
         let out = self.translate(line);
         for out in &out {
@@ -275,6 +285,7 @@ impl Translator {
             "result" => {
                 let outcome = result(&message);
                 let mut out = vec![];
+                let compacting = self.compact.is_some();
                 if let Some(request_id) = self.compact.take() {
                     let answer = match &outcome {
                         Out::Result { error: Some(error), .. } => Err(error.clone()),
@@ -290,6 +301,10 @@ impl Translator {
                         request_id,
                         result: answer,
                     });
+                }
+                // A failed compaction is answered above; only a turn of the conversation runs again.
+                if let Some(busy) = busy(&message).filter(|_| !compacting) {
+                    out.push(Out::Busy(busy));
                 }
                 out.push(outcome);
                 out
@@ -344,6 +359,12 @@ impl Translator {
                     .flatten()
                     .filter_map(|tool| tool.as_str().map(String::from))
                     .collect();
+                if std::mem::take(&mut self.check_artifact) && !tools.iter().any(|tool| tool == "Artifact") {
+                    eprintln!(
+                        "nexus-workbench: Claude Code did not report the Artifact tool. Check the Claude Code version \
+                         and your organization's Artifacts setting. Confirm CLAUDE_CODE_ARTIFACT is set to 1 and supported."
+                    );
+                }
                 self.browser.init(&tools);
                 self.terminal_tools = tools
                     .iter()
@@ -705,8 +726,10 @@ impl Translator {
                 .to_string(),
             )];
         }
+        let tool = text_of(request.get("tool_name"));
         let suggestions = request
             .get("permission_suggestions")
+            .filter(|_| crate::orchestra::claude_terminal_operation(&tool).is_none())
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
@@ -731,7 +754,7 @@ impl Translator {
         vec![Out::Event(WbEvent::Approval {
             request_id,
             tool_use_id: request.get("tool_use_id").and_then(Value::as_str).map(String::from),
-            tool: text_of(request.get("tool_name")),
+            tool,
             input: request.get("input").cloned().unwrap_or(Value::Null),
             description,
             suggestions,
@@ -819,6 +842,34 @@ fn flatten(content: Option<&Value>) -> String {
     }
 }
 
+/// The passing provider fault that failed this result's turn, if one did (`provider_retry`).
+fn busy(message: &Value) -> Option<Busy> {
+    let subtype = text_of(message.get("subtype"));
+    let failed = message.get("is_error").and_then(Value::as_bool).unwrap_or(false) || subtype != "success";
+    if !failed || subtype == "error_during_execution" {
+        return None;
+    }
+    Busy::of_claude(
+        message.get("api_error_status").and_then(Value::as_u64),
+        &text_of(message.get("result")),
+    )
+}
+
+/// The provider's reply as Claude Code passes it on: "API Error: 529 {...}", JSON, or nothing.
+fn raw_reply(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty() || text.contains('{') || text.to_ascii_lowercase().starts_with("api error")
+}
+
+/// A failed turn with no text of its own, in a sentence the person reads.
+fn failed_words(subtype: &str) -> String {
+    match subtype {
+        "error_max_turns" => "Claude Code stopped at its turn limit.".into(),
+        "error_max_budget_usd" => "Claude Code stopped at its spending limit.".into(),
+        _ => "Claude Code could not finish the turn.".into(),
+    }
+}
+
 fn result(message: &Value) -> Out {
     let subtype = text_of(message.get("subtype"));
     // Claude Code ends an interrupted turn with this subtype, but a real failure during execution can carry it too:
@@ -829,12 +880,12 @@ fn result(message: &Value) -> Out {
     let error = if interrupted {
         Some(text).filter(|t| !t.trim().is_empty())
     } else {
-        failed.then(|| {
-            if text.is_empty() {
-                subtype.replace('_', " ")
-            } else {
-                text
-            }
+        failed.then(|| match busy(message) {
+            // The provider's raw reply ("API Error: 529 {...}") is no sentence for the person. Claude Code's own words
+            // (its plan limit message) stay.
+            Some(busy) if raw_reply(&text) => busy.sentence("Claude"),
+            _ if text.trim().is_empty() => failed_words(&subtype),
+            _ => text,
         })
     };
     let context_window = message
@@ -903,6 +954,10 @@ pub fn suggestion_label(raw: &Value) -> String {
 impl Protocol for Translator {
     fn open(&mut self) -> Vec<Out> {
         vec![Out::Reply(initialize())]
+    }
+
+    fn can_run_unreserved_steer(&self) -> bool {
+        true
     }
 
     fn say(&mut self, say: Say) -> Vec<Out> {
@@ -1872,6 +1927,40 @@ mod tests {
         ));
         let failed = t.line(&json!({"type":"result","subtype":"success","is_error":true,"result":"API Error: 402 budget exceeded","duration_ms":5}).to_string());
         assert!(matches!(failed.as_slice(), [Out::Result { error: Some(e), .. }] if e.contains("402")));
+        // No text: a sentence, not the subtype's words.
+        let max =
+            t.line(&json!({"type":"result","subtype":"error_max_turns","is_error":true,"duration_ms":5}).to_string());
+        assert!(
+            matches!(max.as_slice(), [Out::Result { error: Some(e), .. }] if e == "Claude Code stopped at its turn limit.")
+        );
+    }
+
+    #[test]
+    fn an_overloaded_turn_runs_again_and_never_shows_the_raw_reply() {
+        let mut t = Translator::default();
+        let raw = r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
+        let out = t.line(
+            &json!({"type":"result","subtype":"success","is_error":true,"api_error_status":529,"result":raw,"duration_ms":5})
+                .to_string(),
+        );
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Out::Busy(Busy::Overloaded), Out::Result { error: Some(e), interrupted: false, .. }]
+                    if e == "Claude's servers are overloaded."
+            ),
+            "{out:?}"
+        );
+        // Claude Code's own words at a 429 (the plan's limit) stay as they are.
+        let limit = "Claude AI usage limit reached";
+        let out = t.line(
+            &json!({"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":limit,"duration_ms":5})
+                .to_string(),
+        );
+        assert!(
+            matches!(out.as_slice(), [Out::Busy(_), Out::Result { error: Some(e), .. }] if e == limit),
+            "{out:?}"
+        );
     }
 
     #[test]

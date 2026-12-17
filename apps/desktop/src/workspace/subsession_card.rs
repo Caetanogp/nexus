@@ -89,6 +89,7 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
         branch: branch.is_some() && !session.is_some_and(|session| session.review),
     };
     let (created, updated) = session.map_or((0, 0), |session| (session.created_at, session.updated_at));
+    let place = rules::place(cards.cloud.contains(child), session.is_some() || result.is_some());
     Card {
         title: session
             .map(|session| session.title.clone())
@@ -102,22 +103,21 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
             .and_then(|session| session.model.as_deref())
             .map(crate::code::model_label),
         state,
+        cloud: rules::cloud_mark(state, place),
+        note: rules::head_note(state, place),
         step: rules::step_line(
             state,
             live.and_then(|live| live.doing.as_deref()),
             ask.map(|ask| ask.line.as_str()),
+            place,
         ),
         time: rules::time_label(state, created, updated, now),
         branch: rules::branch_line(branch.as_deref(), base.as_deref(), finished),
         changes: shown,
-        summary: result
-            .filter(|_| finished)
-            .and_then(|result| rules::summary(&result.text, result.tests.as_deref())),
         tests: result.filter(|_| finished).and_then(|result| result.tests.clone()),
         actions: rules::actions(state, reach, shown.is_some()),
         answering: ask.is_some_and(|ask| cards.answering.contains(&ask.request_id)),
-        open: cards.is_open(child),
-        opened_now: cards.opened_now(child),
+        open: cards.open_fold(child),
         finished_now: finished && updated > 0 && (0..FINISHED_WINDOW).contains(&(now - updated)),
         prompt: cards.prompts.get(child).cloned().filter(|_| running),
         prompt_open: cards.prompts_open.contains(child),
@@ -141,11 +141,11 @@ pub(super) fn results_on_cards(ws: &Workspace, from: &str, text: &str) -> bool {
     };
     results
         .iter()
-        .all(|result| view.subsessions.has_card(&result.session_id))
+        .all(|(_, result)| view.subsessions.has_card(&result.session_id))
 }
 
 /// The results a message from session `from` brings into the open session (`session_results::own_results`).
-pub(super) fn own_results(ws: &Workspace, from: &str, text: &str) -> Option<Vec<ReadResult>> {
+pub(super) fn own_results(ws: &Workspace, from: &str, text: &str) -> Option<Vec<(usize, ReadResult)>> {
     let View::Code(view) = &ws.view else {
         return None;
     };
@@ -294,13 +294,13 @@ fn remeasure_changed(ws: &mut Workspace) {
             let card = card(ws, &view.subsessions, child, now);
             let look = Look {
                 state: card.state,
-                open: card.open,
+                open: card.open.is_some(),
                 prompt_open: card.prompt_open,
                 step: card.step.is_some(),
                 said: card.said.is_some(),
                 tools: card.tools.is_some(),
                 plan: card.plan.len(),
-                summary: card.summary.is_some() || card.tests.is_some(),
+                tests: card.tests.is_some(),
                 branch: card.branch.is_some() || card.changes.is_some(),
                 actions: card.actions.len(),
             };

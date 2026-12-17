@@ -26,6 +26,8 @@
     "./synced-sessions": "./src/synced-sessions.ts",
     "./synced-timeline": "./src/synced-timeline.ts",
     "./synced-follow": "./src/synced-follow.ts",
+    "./session-server": "./src/session-server.ts",
+    "./session-server-protocol": "./src/session-server-protocol.ts",
     "./synced-fixture": "./src/synced-fixture.ts",
     "./request-sites": "./src/request-sites.ts",
     "./link/*": "./src/link/*.ts",

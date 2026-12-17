@@ -105,7 +105,7 @@ pub fn block_key(block: &Block, seq: i64) -> BlockKey {
             seq,
             kind: BlockKind::Omitted,
         },
-        Block::Notice(_) => BlockKey::Event {
+        Block::Notice(_) | Block::AccountMove { .. } => BlockKey::Event {
             seq,
             kind: BlockKind::Notice,
         },
@@ -150,7 +150,7 @@ pub fn row_element_id(block: Option<&Block>, seq: Option<i64>, ix: usize) -> (&'
         Block::Text(_) => ("code-row-text", seq),
         Block::Turn { .. } => ("code-row-turn", seq),
         Block::Error(..) => ("code-row-error", seq),
-        Block::Notice(_) => ("code-row-notice", seq),
+        Block::Notice(_) | Block::AccountMove { .. } => ("code-row-notice", seq),
         Block::Voice(_) => ("code-row-voice", seq),
         Block::Queued { .. } => ("code-row-queued", seq),
         Block::Inbox(message) => ("code-row-inbox", message.inbox_id as u64),

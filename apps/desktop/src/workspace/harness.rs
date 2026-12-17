@@ -8,11 +8,7 @@ pub(super) use nexus_desktop_new_session::harness::{RemoteHarness, install_comma
 
 impl Workspace {
     pub(super) fn harness_machine(&self) -> Option<&str> {
-        self.code_form
-            .project
-            .as_ref()
-            .and_then(|id| self.projects.iter().find(|project| &project.id == id))
-            .and_then(|project| project.machine.as_deref())
+        super::run_place::start_project(self).and_then(|project| project.machine.as_deref())
     }
 
     /// Whether a new session here can run `agent`. On a cloud or remote machine, any agent that is not `local_only`

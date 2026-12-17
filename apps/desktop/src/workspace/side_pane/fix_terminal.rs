@@ -29,6 +29,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FixTerminal {
+        if self.terminal_waits_for_wake(cx) {
+            return FixTerminal::Refused;
+        }
         self.reveal_manual_workbench();
         self.sync_side(window, cx);
         if let Some(commands) = self.ensure_shared_terminal(window, cx) {

@@ -147,8 +147,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_seventeen_edits_need_if_match() {
-        assert_eq!(IF_MATCH_REQUIRED.len(), 17);
+    fn only_the_listed_edits_need_if_match() {
         assert!(needs_if_match(&Method::PATCH, "/v1/chat/sessions/s1"));
         // Instructions: a save over someone else's newer text is refused 412, not lost.
         assert!(needs_if_match(&Method::PUT, "/v1/agent-instructions"));

@@ -13,6 +13,11 @@ fn mcp_tools_read_in_words() {
     assert_eq!(tool_verb("mcp__evil-slack__post"), "evil-slack · post");
     assert_eq!(ask_verb("mcp__evil-slack__post"), "use Slack (evil-slack) · post");
     assert_eq!(ask_verb("mcp__nexus__createPage"), "use Nexus · create page");
+    assert_eq!(ask_verb("mcp__computer-use__Safari"), "use Computer Use · safari");
+    assert_eq!(
+        mcp_tool("mcp__computer_use__Open_Downloads").unwrap().label(),
+        "Computer Use · open downloads"
+    );
     for name in [
         "mcp__nexus__createPage",
         "mcp__claude_ai_Linear__list_issues",

@@ -213,6 +213,25 @@ impl SidebarHold {
         shown.ids.clone()
     }
 
+    /// Session `from` of `project` goes by `to` now: its row stays where it is, and goes on with the move it is in.
+    pub fn renamed(&self, project: &str, from: &str, to: &str) {
+        let mut projects = self.projects.borrow_mut();
+        let Some(shown) = projects.get_mut(project) else { return };
+        if shown.ids.iter().any(|id| id == to) {
+            return;
+        }
+        let Some(at) = shown.ids.iter().position(|id| id == from) else {
+            return;
+        };
+        shown.ids[at] = to.to_string();
+        if let Some(glide) = shown.glides.remove(from) {
+            shown.glides.insert(to.to_string(), glide);
+        }
+        if let Some(arrival) = shown.arrivals.remove(from) {
+            shown.arrivals.insert(to.to_string(), arrival);
+        }
+    }
+
     /// The person moved a session into or out of `list` (a project's lead id, or a section's key) with no new order
     /// to say so: a drop on a section's head, or on its own project's head from a section, or Move to section. The
     /// list's next change shows at once, hold or not, as a drop's does; else the row would wait, unseen, for the

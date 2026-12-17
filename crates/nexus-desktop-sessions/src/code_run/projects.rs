@@ -37,6 +37,40 @@ pub struct Projects {
 }
 
 impl Projects {
+    pub fn begin_plan_usage_reset(
+        &self,
+        agent: nexus_workbench::event::SessionAgent,
+        account: &Option<String>,
+    ) -> Option<nexus_workbench::plan_book::ResetBoundary> {
+        self.api
+            .remote()
+            .is_none()
+            .then(|| self.api.workbench().begin_plan_usage_reset(agent, account))
+    }
+
+    pub fn cancel_plan_usage_reset(
+        &self,
+        agent: nexus_workbench::event::SessionAgent,
+        account: &Option<String>,
+        boundary: nexus_workbench::plan_book::ResetBoundary,
+    ) {
+        if self.api.remote().is_none() {
+            self.api.workbench().cancel_plan_usage_reset(agent, account, boundary);
+        }
+    }
+
+    /// Clear the local usage reading after a plan reset.
+    pub fn forget_plan_usage(
+        &self,
+        agent: nexus_workbench::event::SessionAgent,
+        account: Option<String>,
+        boundary: nexus_workbench::plan_book::ResetBoundary,
+    ) {
+        if self.api.remote().is_none() {
+            self.api.workbench().forget_plan_usage_before(agent, account, boundary);
+        }
+    }
+
     pub fn phone_invitation_begin(&self) -> Answer<nexus_workbench::computer::Invitation> {
         ask(&self.api, &self.runtime, move |api| async move {
             api.phone_invitation_begin().await
@@ -157,11 +191,29 @@ impl Projects {
         })
     }
 
+    /// The person's answer to "Enable Remote control on this computer?". `signed_in_at`: the app's last sign-in.
+    pub fn answer_remote_control(
+        &self,
+        accept: bool,
+        signed_in_at: Option<i64>,
+    ) -> Answer<nexus_workbench::session_sync::control::Settings> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.answer_remote_control(accept, signed_in_at).await
+        })
+    }
+
     /// Set the setup script (blank takes it away); answers with what was saved.
     pub fn set_setup(&self, project: String, script: String) -> Answer<Option<String>> {
         let script = Some(script.trim().to_string()).filter(|script| !script.is_empty());
         ask(&self.api, &self.runtime, move |api| async move {
             api.project_setup_set(project, script).await
+        })
+    }
+
+    /// Keep `run` as folder `folder`'s last setup run (`nexus_workbench::folder_setup`).
+    pub fn keep_folder_setup_run(&self, folder: String, run: nexus_workbench::folder_setup::FolderRun) -> Answer<()> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.folder_setup_run_set(folder, run).await
         })
     }
 
@@ -273,6 +325,29 @@ impl Projects {
                 None => api.worktree_remove_orphan(&listed.path).await,
             }
         })
+    }
+
+    /// Removes a worktree's build output (`wb_worktree_clear_output`), unless its agent runs. The bytes freed.
+    pub fn clear_build_output(&self, path: String) -> Answer<u64> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.worktree_clear_output(&path).await
+        })
+    }
+
+    /// Stops one command of a session and what it started (`wb_process_stop`), never the session's agent.
+    pub fn stop_process(&self, thread_id: String, pid: u32) -> Answer<()> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.process_stop(&thread_id, pid).await
+        })
+    }
+
+    /// Why each live session stays loaded, and when the idle stop ends it (`wb_idle_holds`).
+    pub fn idle_holds(&self) -> Answer<std::collections::HashMap<String, nexus_workbench::idle_hold::Hold>> {
+        ask(
+            &self.api,
+            &self.runtime,
+            move |api| async move { api.idle_holds().await },
+        )
     }
 
     /// What the last sweep did, by the hour or by Clean up now; None before the first.

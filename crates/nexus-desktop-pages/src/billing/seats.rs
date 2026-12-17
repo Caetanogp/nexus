@@ -43,6 +43,17 @@ pub(super) fn order(members: &[SeatMember]) -> Vec<SeatMember> {
     rows
 }
 
+/// A member row's button. A member waiting for a seat, with none free, gets "Add seats" when the person can buy them.
+pub(super) fn seat_action(working: bool, holds_seat: bool, buy_first: bool) -> &'static str {
+    match (working, holds_seat) {
+        (true, true) => "Removing…",
+        (true, false) => "Giving…",
+        (false, true) => "Remove seat",
+        (false, false) if buy_first => "Add seats",
+        (false, false) => "Give seat",
+    }
+}
+
 /// A member's name, else their email.
 pub(super) fn who(member: &SeatMember) -> &str {
     or(&member.name, &member.email)
@@ -85,25 +96,61 @@ pub(super) fn plan_seat_line(plan: &str, price: Option<&(String, Interval)>, lim
     }
 }
 
-/// The stepper's range: never under the seats given out, the plan's minimum or 1; never over 1,000.
+/// How far the owner may buy seats, from `GET /v1/orgs/seats`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Cap {
+    /// An older Gateway: up to 1,000.
+    Unknown,
+    /// Up to the members and the pending invitations.
+    At(u32),
+    /// The seats cannot be bought here (a contract, a plan that ends); they can still go down.
+    NoBuying,
+}
+
+impl Cap {
+    pub(super) fn of(seats: &Seats) -> Cap {
+        match (seats.can_buy, seats.max) {
+            (Some(false), _) => Cap::NoBuying,
+            (_, Some(max)) => Cap::At(max),
+            _ => Cap::Unknown,
+        }
+    }
+}
+
+/// The stepper's range: never under the seats given out, the plan's minimum or 1. Never over Gateway's cap, or 1,000
+/// from a Gateway that does not send one. A plan that already holds more seats keeps its count.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Bounds {
     pub(super) min: u32,
     pub(super) max: u32,
     assigned: u32,
     min_seats: u32,
+    /// The top is Gateway's cap for buying seats.
+    capped: bool,
 }
 
-pub(super) fn bounds(assigned: u32, min_seats: u32) -> Bounds {
+pub(super) fn bounds(assigned: u32, min_seats: u32, current: u32, cap: Cap) -> Bounds {
+    let min = assigned.max(min_seats).max(1);
+    let (max, capped) = match cap {
+        Cap::Unknown => (MAX_SEATS, false),
+        Cap::At(max) => (max.max(current), true),
+        Cap::NoBuying => (current, false),
+    };
     Bounds {
-        min: assigned.max(min_seats).max(1),
-        max: MAX_SEATS,
+        min,
+        max: max.max(min),
         assigned,
         min_seats,
+        capped,
     }
 }
 
 impl Bounds {
+    /// Why the stepper stops going up at `target`, if Gateway's cap stops it.
+    pub(super) fn why_not_more(&self, target: u32) -> Option<&'static str> {
+        (self.capped && target >= self.max).then_some(nexus_client::invite_seats::AT_MOST)
+    }
+
     /// Why the stepper stops going down at `target`, if it does.
     pub(super) fn why(&self, target: u32) -> Option<String> {
         if target > self.min {
@@ -207,6 +254,7 @@ pub(super) fn problem(code: Option<&str>) -> Option<&'static str> {
         "payment_failed" => "The card was declined. Nothing changed.",
         "no_plan" => "Seats are bought with a plan. Pick a plan first.",
         "no_free_seat" => "No seat is free.",
+        "too_many_seats" => nexus_client::invite_seats::AT_MOST,
         "not_a_member" => "This person is no longer a member.",
         "no_seat" => "This person has no seat.",
         _ => return None,

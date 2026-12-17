@@ -1,8 +1,7 @@
 //! Commands an agent leaves running when its turn ends: the reminder that names them, `keep_running`, and
 //! `terminal_stop`.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{StoredEvent, WbEvent};
 use serde_json::json;
@@ -67,6 +66,14 @@ async fn a_turn_end_names_each_command_left_running_once_and_terminal_stop_ends_
         .await
         .expect("a turn that ends");
     let events = wait_for(wb, &thread.id, |events| !reminders(events).is_empty()).await;
+    // The turn is over: the server the agent kept still holds the computer, and a cloud machine, awake.
+    let holds = wb.holds();
+    assert!(
+        holds
+            .iter()
+            .any(|hold| hold.title == "sleep 601" && hold.activity == nexus_workbench::awake::Activity::Command),
+        "{holds:?}"
+    );
     let named = reminders(&events);
     assert_eq!(named.len(), 1, "{named:?}");
     assert!(
@@ -137,6 +144,51 @@ async fn a_turn_end_names_each_command_left_running_once_and_terminal_stop_ends_
             .expect("agent terminal_stop");
         wait_command_ended(wb, &thread.id, id).await;
     }
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A kept command is not waited on, also when it is watched; only the person can say otherwise (`move`).
+#[tokio::test]
+async fn a_kept_command_is_not_waited_on_until_the_person_moves_it() {
+    let s = setup_terminal("leftovers-waits");
+    let thread = idle_session(&s).await;
+    let wb = &s.workbench;
+    let kept = run(
+        &s,
+        &thread.id,
+        "kept",
+        json!({"command": "sleep 600", "keep_running": true, "watch": true}),
+    )
+    .await;
+    let listed = wb
+        .terminal(&thread.id, "list", json!({}), true)
+        .await
+        .expect("list terminals");
+    let entry = listed
+        .as_array()
+        .expect("command list")
+        .iter()
+        .find(|entry| entry["id"] == kept.as_str())
+        .expect("the kept command")
+        .clone();
+    assert_eq!(entry["waits"], false, "{entry}");
+
+    let refused = wb
+        .terminal(&thread.id, "move", json!({"id": kept, "waits": true}), false)
+        .await
+        .expect_err("the agent cannot move it");
+    assert_eq!(refused, "terminal_user_action_required");
+    let moved = wb
+        .terminal(&thread.id, "move", json!({"id": kept, "waits": true}), true)
+        .await
+        .expect("the person moves it");
+    assert!(moved.get("waits").is_none(), "waited on, so not sent: {moved}");
+
+    wb.terminal(&thread.id, "stop", json!({"id": kept}), false)
+        .await
+        .expect("agent terminal_stop");
+    wait_command_ended(wb, &thread.id, &kept).await;
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

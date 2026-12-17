@@ -113,6 +113,23 @@ class FeedTest(unittest.TestCase):
         with self.assertRaisesRegex(feed.FeedError, "not part of the release: notes.txt"):
             build(self.folder)
 
+    def test_debug_symbols_are_summed_and_stay_out_of_the_feed(self):
+        bare, _ = build(self.folder)
+        for suffix in feed.DEBUG_FILES:
+            file = feed.package_file(VERSION, suffix)
+            (self.folder / file).write_text(f"stand-in for {file}\n")
+            (self.folder / f"{file}.sig").write_text(signature(file) + "\n")
+        manifest, sums = build(self.folder)
+        self.assertEqual(manifest, bare)
+        self.assertEqual(len(sums.splitlines()), 6 + len(feed.DEBUG_FILES))
+        self.assertIn(f"  nexus-desktop-{VERSION}-linux-x86_64.debug.tar.xz\n", sums)
+        self.assertNotIn(".debug", json.dumps(manifest))
+
+    def test_a_debug_file_without_its_signature_stops_the_feed(self):
+        (self.folder / feed.package_file(VERSION, "windows-x86_64.pdb.zip")).write_text("x")
+        with self.assertRaisesRegex(feed.FeedError, "pdb.zip has no signature"):
+            build(self.folder)
+
     def test_a_bad_version_stops_the_feed(self):
         with self.assertRaisesRegex(feed.FeedError, "is not a version"):
             feed.build(self.folder, "v1.2", "beta", BASE, "0123abc", "2026-01-02T03:04:05Z")

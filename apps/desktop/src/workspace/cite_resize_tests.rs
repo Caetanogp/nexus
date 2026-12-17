@@ -1,6 +1,6 @@
 //! A resize closes the cite toolbar from the window's bounds event, not from a frame that compares sizes.
 
-use super::super::{View, Workspace, code_view::CodeView};
+use super::super::{View, Workspace};
 use super::Selection;
 use gpui_kit::{AppContext as _, Entity, Task, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -37,7 +37,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         }))
         .unwrap();
         workspace.code_list.archived = vec![crate::code::CodeSession::of(thread)];
-        let view = CodeView::new(ID.into(), window, cx);
+        let view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         workspace.set_view(View::Code(view), cx);
         // A passage is selected, so the toolbar shows over it.
         let source = cx.new(|_| ()).entity_id();

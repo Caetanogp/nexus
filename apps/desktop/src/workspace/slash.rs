@@ -36,8 +36,8 @@ pub(super) use nexus_desktop_composer::slash_menu::{SlashState, menu_rows, recen
 pub(super) mod mention;
 use crate::models::slash::no_session;
 pub(super) use crate::models::slash::{
-    Action, QueuedCommand, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules,
-    slash_at, slash_commands, submission,
+    Action, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules, slash_at,
+    slash_commands, submission,
 };
 pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, render_menu};
 
@@ -298,9 +298,10 @@ impl Workspace {
             Action::Browser => self.pick_tool(Tool::Browser, window, cx),
             Action::Terminal => self.pick_tool(Tool::Terminal, window, cx),
             Action::Status => self.show_connection(window, cx),
-            Action::Model if session => self.open_dock_menu(Menu::Model, window, cx),
-            Action::Effort if session => self.open_dock_menu(Menu::Effort, window, cx),
-            Action::Permissions if session => self.open_dock_menu(Menu::Mode, window, cx),
+            // The model panel holds the effort and the permissions too, in a session as in a new one.
+            Action::Model | Action::Effort | Action::Permissions if session => {
+                self.open_dock_menu(Menu::Model, window, cx)
+            }
             Action::Model => self.open_launch_menu(LaunchMenu::Model, window, cx),
             Action::Effort | Action::Permissions => self.open_launch_menu(LaunchMenu::Model, window, cx),
             Action::Mcp => self.open_settings(SettingsSection::Page(crate::pages::PageId::Mcp), window, cx),
@@ -434,7 +435,8 @@ impl Workspace {
             session.effort,
             session.mode,
         );
-        self.open_new_code_in(project, window, cx);
+        // It stays where the session is, on its cloud machine too.
+        self.open_new_code_at(project, window, cx);
         self.code_form.take_agent(agent);
         self.code_form.model = model;
         self.code_form.effort = effort;
@@ -519,8 +521,10 @@ impl Workspace {
                     result.err()
                 };
                 if this.code_session().is_some_and(|session| session.id == id) {
-                    let note = error.map(Into::into);
-                    this.composer.edit(cx, |composer, _| composer.note = note);
+                    match error {
+                        Some(error) => this.composer.pass_note(error, cx),
+                        None => this.composer.set_note(None, cx),
+                    }
                     cx.notify();
                 }
             });
@@ -732,7 +736,7 @@ mod tests {
     #[gpui_kit::test]
     fn commands_typed_during_a_turn_queue_and_run_when_it_ends(cx: &mut gpui_kit::TestAppContext) {
         use crate::code::{CodeProject, Status};
-        use crate::workspace::{View, Workspace, code_dock::Menu, code_view::CodeView, machine_source::MachineSource};
+        use crate::workspace::{View, Workspace, code_dock::Menu, machine_source::MachineSource};
         use std::sync::Arc;
 
         let _agents = crate::code_run::fixture_agents(Vec::new());
@@ -773,7 +777,7 @@ mod tests {
                 added_at: 0,
                 empty_workspace: false,
             }];
-            workspace.view = View::Code(CodeView::new("s1".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view("s1".into(), window, cx));
             assert!(workspace.turn_busy());
 
             // queued: each waits in order, and nothing runs.
@@ -819,7 +823,7 @@ mod tests {
             let mut s2 = session("s2", "codex", 2);
             s2.model = Some("gpt-5".into());
             workspace.projects[0].sessions.push(s2);
-            workspace.view = View::Code(CodeView::new("s2".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view("s2".into(), window, cx));
             assert!(workspace.slash_submit("/clear", window, cx));
             assert!(matches!(workspace.view, View::NewCode));
             assert_eq!(workspace.code_form.project.as_deref(), Some("p"));
@@ -1004,7 +1008,7 @@ mod tests {
     fn name_reaches_the_store_and_a_refusal_keeps_the_old_name(cx: &mut gpui_kit::TestAppContext) {
         use crate::code::{CodeProject, CodeSession};
         use crate::code_run::CodeEvent;
-        use crate::workspace::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
+        use crate::workspace::{View, Workspace, machine_source::MachineSource};
         use futures::StreamExt as _;
         use nexus_workbench::store::{Store, ThreadRecord};
         use std::rc::Rc;
@@ -1090,7 +1094,7 @@ mod tests {
                 added_at: 0,
                 empty_workspace: false,
             }];
-            workspace.view = View::Code(CodeView::new("s1".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view("s1".into(), window, cx));
             // Drawing the open session reads no store in the data folder: no agents read, no project commands read.
             workspace.side.fixture_session("s1");
             workspace.side.agents = Some(crate::workspace::agents_tool::AgentsTool::resting("s1".into(), cx));
@@ -1177,9 +1181,7 @@ mod tests {
     fn slash_pickers_keep_their_destination_and_attachments_despite_stale_model_popups(
         cx: &mut gpui_kit::TestAppContext,
     ) {
-        use crate::workspace::{
-            View, Workspace, code_dock::Menu, code_view::CodeView, machine_source::MachineSource, new_code::LaunchMenu,
-        };
+        use crate::workspace::{View, Workspace, code_dock::Menu, machine_source::MachineSource, new_code::LaunchMenu};
         use gpui_kit::Keystroke;
         use std::sync::Arc;
 
@@ -1210,15 +1212,15 @@ mod tests {
             });
             for session in [false, true] {
                 workspace.view = if session {
-                    View::Code(CodeView::new("fixture-session".into(), window, cx))
+                    View::Code(crate::workspace::code_view::new_code_view(
+                        "fixture-session".into(),
+                        window,
+                        cx,
+                    ))
                 } else {
                     View::NewCode
                 };
-                for (command, menu) in [
-                    ("model", Menu::Model),
-                    ("effort", Menu::Effort),
-                    ("permissions", Menu::Mode),
-                ] {
+                for command in ["model", "effort", "permissions"] {
                     workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
                     if let View::Code(view) = &mut workspace.view {
                         view.dock.menu = Some(Menu::Model);
@@ -1233,7 +1235,7 @@ mod tests {
                     assert_eq!(workspace.composer.text.read(cx).value().as_ref(), prompt);
                     assert!(workspace.slash_submit(&prompt, window, cx));
                     if let View::Code(view) = &workspace.view {
-                        assert_eq!(view.dock.menu, Some(menu));
+                        assert_eq!(view.dock.menu, Some(Menu::Model), "the model panel holds them all");
                         assert_eq!(workspace.overlay.launch_menu(), None);
                     } else {
                         // The model panel holds the effort and the permissions too.

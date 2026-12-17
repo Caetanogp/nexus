@@ -4,7 +4,7 @@
 //! A tool result drops a parent that is still pending, so a call that never reaches stage
 //! cannot name a later command that reuses the request id.
 
-use super::{MAX_ENTRIES, Registry, Terminals, text};
+use super::{MAX_COMMAND, MAX_ENTRIES, Registry, Terminals, text};
 use crate::event::WbEvent;
 
 /// A sub-agent `terminal_run` seen before the shared terminal records its command.
@@ -65,7 +65,7 @@ impl Terminals {
         let Ok(request_id) = text(input, "request_id", 128) else {
             return;
         };
-        let Ok(command) = text(input, "command", 32_000) else {
+        let Ok(command) = text(input, "command", MAX_COMMAND) else {
             return;
         };
         let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());

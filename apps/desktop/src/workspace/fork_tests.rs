@@ -6,7 +6,6 @@ use futures::channel::oneshot;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::runs::{Runs, Source};
 use crate::workspace::{Auth, View, Workspace};
@@ -90,7 +89,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, rpc: &Rpc) -> (Entity<Workspace>, &'a
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = Auth::SignedIn;
-        let mut view = CodeView::new(ID.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace
@@ -180,7 +179,7 @@ fn fork_offers_each_recorded_turn(cx: &mut TestAppContext) {
 #[cfg(all(debug_assertions, feature = "grok"))]
 #[gpui_kit::test]
 fn a_signed_in_grok_plan_alone_leaves_the_fork_subscription_link(cx: &mut TestAppContext) {
-    use nexus_workbench::{event::SessionAgent, plans::PlanUsage};
+    use nexus_workbench::plans::PlanUsage;
 
     let rpc = Rpc {
         turns: json!([0, 4, 9]),

@@ -221,6 +221,11 @@ impl ReplyFilter {
         self.tracks.remove(key);
     }
 
+    /// The lead turn ended. Keep tracks for sub-agents that may still be writing.
+    pub(crate) fn end_main(&mut self) {
+        self.tracks.retain(|(_, parent), _| parent.is_some());
+    }
+
     /// The screen read the log again and has no draft: each message's shown text goes out again soon.
     pub(crate) fn screen_reloaded(&mut self, now: Instant) {
         for track in self.tracks.values_mut() {

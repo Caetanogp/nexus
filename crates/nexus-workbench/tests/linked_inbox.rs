@@ -1,6 +1,6 @@
 //! The agent inbox (agent inbox spec, §4): another session's message waits in the recipient's inbox, never in the
 //! person's queue, and reaches the agent exactly once, after the person's own queued messages.
-mod support;
+use crate::support;
 use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, StoredEvent, WbEvent};
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::{Limits, MessageEdit, MessageProgress, MessageStatus, OrchCode};
@@ -100,6 +100,7 @@ fn no_interleaving_turns_an_agent_message_into_a_queued_row() {
                         relation: InboxRelation::Peer,
                         text: format!("a{inbox}"),
                         at: seq,
+                        agent: None,
                     }
                 }
                 3 => {
@@ -165,6 +166,11 @@ async fn person_queue_controls_never_reach_the_inbox() {
         .map(|e| e.seq)
         .collect();
     assert_eq!(logged.len(), 3);
+    for event in &events {
+        if let WbEvent::InboxSent { agent, .. } = &event.event {
+            assert_eq!(*agent, Some(a.agent), "the message keeps its sender's agent");
+        }
+    }
     for value in ids.iter().chain(&logged).copied() {
         assert!(s.workbench.queue_steer(&b.id, value).is_err());
         assert!(s.workbench.queue_cancel(&b.id, value).is_err());

@@ -32,8 +32,30 @@ pub struct Saved {
     pub archived: bool,
     /// A git project: its new sessions may work in a worktree.
     pub git: bool,
+    /// Its setup: its own script, or the Nexus default (`setup_default`). A plain project runs it in each new
+    /// worktree; a Gateway project's own copy runs it once in its folder.
     pub setup: Option<String>,
+    /// No script of its own: the Nexus default runs, as in Project settings › This computer.
+    pub setup_default: bool,
+    /// A Gateway project's own copy here: clearing its script brings the Nexus default back.
+    pub linked: bool,
     pub scripts: Vec<ProjectScript>,
+}
+
+/// What saving the typed setup keeps: nothing for a blank, or for the Nexus default as it is on a Gateway project's
+/// copy (the default is never copied into the store).
+fn setup_to_save(typed: &str, linked: bool) -> String {
+    let typed = typed.trim();
+    if linked && typed == nexus_workbench::default_setup::SCRIPT.trim() {
+        return String::new();
+    }
+    typed.to_string()
+}
+
+/// The setup shown after a save answered with `saved`: it, else the Nexus default on a Gateway project's copy.
+fn setup_after_save(saved: Option<String>, linked: bool) -> (Option<String>, bool) {
+    let setup = nexus_workbench::default_setup::LocalSetup::of(saved, linked);
+    (setup.script().map(str::to_string), setup.is_default())
 }
 
 /// One command as edited: its fields, and the key it keeps.
@@ -310,13 +332,13 @@ impl ProjectEditor {
         if !self.begin(Part::Setup, cx) {
             return;
         }
-        let typed = self.setup.read(cx).value().to_string();
+        let typed = setup_to_save(&self.setup.read(cx).value(), self.saved.linked);
         let answer = self.projects.set_setup(self.saved.id.clone(), typed);
         self.answer(
             Part::Setup,
             answer,
             |this, saved, cx| {
-                this.saved.setup = saved;
+                (this.saved.setup, this.saved.setup_default) = setup_after_save(saved, this.saved.linked);
                 (this.changed)(cx);
             },
             cx,
@@ -650,7 +672,14 @@ impl ProjectEditor {
     fn render_setup(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         v_flex()
             .gap(px(6.))
-            .child(ui::label("Setup script", palette))
+            .child(ui::label(
+                if self.saved.setup_default {
+                    "Setup script · Nexus default, used until you change it"
+                } else {
+                    "Setup script"
+                },
+                palette,
+            ))
             .child(
                 div()
                     .px(px(10.))
@@ -872,6 +901,28 @@ mod tests {
         assert!(matches!(record_key(&press("ctrl-shift-5"), &[], false), Some(Err(_))));
         let taken = [Some("Mod+Alt+KeyR".to_string())];
         assert!(matches!(record_key(&press("ctrl-alt-r"), &taken, false), Some(Err(_))));
+    }
+
+    #[test]
+    fn a_gateway_copy_keeps_the_nexus_default_unsaved() {
+        let default = nexus_workbench::default_setup::SCRIPT;
+        assert_eq!(
+            setup_to_save(default, true),
+            "",
+            "the default as it is clears the script"
+        );
+        assert_eq!(
+            setup_to_save(default, false),
+            default.trim(),
+            "a plain project saves what it typed"
+        );
+        assert_eq!(setup_to_save(" npm ci ", true), "npm ci");
+        assert_eq!(setup_after_save(None, true), (Some(default.to_string()), true));
+        assert_eq!(setup_after_save(None, false), (None, false));
+        assert_eq!(
+            setup_after_save(Some("npm ci".into()), true),
+            (Some("npm ci".into()), false)
+        );
     }
 
     #[test]

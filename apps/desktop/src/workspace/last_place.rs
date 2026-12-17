@@ -53,8 +53,12 @@ pub(super) fn page_of(place: &Place) -> String {
             .into(),
         Place::Models => "/models".into(),
         Place::Pull(id) => format!("/code/{id}/pull"),
+        Place::Resources => RESOURCES.into(),
     }
 }
+
+/// The Resources page's path: the desktop's own, as Nexus UI has none.
+const RESOURCES: &str = "/resources";
 
 /// The place at `page` ([`page_of`]'s), with the chat's `title`. None for a page this build does not know.
 pub(super) fn place_of(page: &str, title: Option<&str>) -> Option<Place> {
@@ -76,6 +80,7 @@ pub(super) fn place_of(page: &str, title: Option<&str>) -> Option<Place> {
         "/notifications" => Place::Inbox,
         "/models" => Place::Models,
         "/issues" => Place::Issues,
+        RESOURCES => Place::Resources,
         // The docs' home: the trailing `/` goes when the path is read (`split_org_path`).
         "/docs" => Place::Docs(String::new()),
         _ => {
@@ -445,7 +450,14 @@ mod tests {
         }
     }
 
-    fn fixture(cx: &mut gpui_kit::TestAppContext) -> (Entity<Workspace>, &mut gpui_kit::VisualTestContext) {
+    fn fixture(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        &mut gpui_kit::VisualTestContext,
+        crate::code_run::AgentCatalogFixture,
+    ) {
+        let agents = crate::code_run::fixture_agents(Vec::new());
         cx.update(gpui_kit::init);
         let (gateway, _gateway_events) = crate::gateway::Gateway::start();
         let (_send, events) = futures::channel::mpsc::unbounded();
@@ -472,7 +484,7 @@ mod tests {
             workspace.projects.clear();
             workspace.code_list.archived.clear();
         });
-        (workspace, cx)
+        (workspace, cx, agents)
     }
 
     fn project_with(id: &str) -> crate::code::CodeProject {
@@ -500,7 +512,7 @@ mod tests {
     /// instead of the home (which then also became the next launch's last place).
     #[gpui_kit::test]
     fn the_last_code_session_opens_after_the_stores_first_read(cx: &mut gpui_kit::TestAppContext) {
-        let (workspace, cx) = fixture(cx);
+        let (workspace, cx, _agents) = fixture(cx);
         workspace.update_in(cx, |workspace, window, cx| {
             assert!(workspace.resume_last_place(Place::Code("t_1".into()), false, window, cx));
             assert_eq!(open_id(workspace), None, "nothing opens before the read");
@@ -520,7 +532,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_waiting_last_place_leaves_what_the_person_opened_meanwhile(cx: &mut gpui_kit::TestAppContext) {
-        let (workspace, cx) = fixture(cx);
+        let (workspace, cx, _agents) = fixture(cx);
         workspace.update_in(cx, |workspace, window, cx| {
             assert!(workspace.resume_last_place(Place::Code("t_1".into()), false, window, cx));
             // The person opened the Library before the read came back.
@@ -542,7 +554,7 @@ mod tests {
     /// gone from the list, so the home opens.
     #[gpui_kit::test]
     fn the_first_read_landing_settles_the_waiting_place(cx: &mut gpui_kit::TestAppContext) {
-        let (workspace, cx) = fixture(cx);
+        let (workspace, cx, _agents) = fixture(cx);
         workspace.update_in(cx, |workspace, window, cx| {
             assert!(workspace.resume_last_place(Place::Code("t_gone".into()), false, window, cx));
             assert!(workspace.last_place_waiting.is_some());

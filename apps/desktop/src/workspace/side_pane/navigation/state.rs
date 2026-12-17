@@ -24,11 +24,16 @@ impl Target {
             Self::Agents => Tool::Agents,
         }
     }
-    pub(in crate::workspace) fn label(&self) -> String {
+    /// The words a row outside the Workbench uses for this update. Terminal, browser and page targets hold ids, which
+    /// mean nothing to the person: they show `name` (a command's title) when the caller knows it, else the tool alone.
+    pub(in crate::workspace) fn label(&self, name: Option<&str>) -> String {
+        let tool = self.tool().label();
         match self {
-            Self::Browser(id) | Self::Terminal(id) | Self::Changes(id) | Self::Page(id) | Self::Preview(id) => {
-                format!("{} · {id}", self.tool().label())
-            }
+            Self::Browser(_) | Self::Terminal(_) | Self::Page(_) => match name.map(str::trim) {
+                Some(name) if !name.is_empty() => format!("{tool} · {name}"),
+                _ => tool.to_string(),
+            },
+            Self::Changes(path) | Self::Preview(path) => format!("{tool} · {path}"),
             Self::File(path, _) => format!("Files · {path}"),
             Self::Agents => "Overview".into(),
         }

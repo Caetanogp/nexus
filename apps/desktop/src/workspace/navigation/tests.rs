@@ -9,8 +9,10 @@ use gpui_kit::{Context, Entity, Task, TestAppContext, VisualTestContext, Window,
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 mod artifact_refs;
+mod bot_menu;
 mod bots_gate;
 mod layout;
+mod made_project;
 mod open_focus;
 mod search_column;
 mod sign_in_events;
@@ -40,6 +42,12 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace
 }
 fn fixture<'a>(cx: &'a mut TestAppContext, backend: &BackendProbe) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    // With no fake, the workspace reads the agents on the code runtime's own thread. That thread wakes the test
+    // executor, and GPUI's scheduler panics as "not deterministic" when the read ends mid-test.
+    assert!(
+        crate::code_run::agent_catalog_is_fixture(),
+        "install `code_run::fixture_agents` before the workspace fixture"
+    );
     cx.update(gpui_kit::init);
     cx.add_window_view(|window, cx| make(window, cx, backend))
 }
@@ -415,8 +423,8 @@ fn the_settings_key_lands_on_the_last_section_and_the_find_key_goes_to_the_searc
 
 #[gpui_kit::test]
 fn local_workspace_uses_the_normal_sidebar_and_settings_without_gateway_calls(cx: &mut TestAppContext) {
-    use crate::pages::PageId;
-    use crate::workspace::{REQUIRES_SIGN_IN, local_mode::Entry};
+    use crate::pages::{PageId, ui::REQUIRES_SIGN_IN};
+    use crate::workspace::local_mode::Entry;
 
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();

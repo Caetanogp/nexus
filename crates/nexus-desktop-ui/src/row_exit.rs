@@ -220,6 +220,13 @@ impl RowExits {
         (frame.leaving || frame.moving).then_some(frame)
     }
 
+    /// Whether session `id`'s row is on its way out, or folded: a count and a list of sessions leave it out.
+    pub fn leaving(&self, id: &str) -> bool {
+        self.rows
+            .get(id)
+            .is_some_and(|exit| matches!(exit.motion, Motion::Leaving { .. }))
+    }
+
     /// The combined height of the rows, including captions, as leaving rows fold.
     pub fn height<'a>(&self, rows: impl IntoIterator<Item = (&'a str, f32)>, now: Instant, reduced: bool) -> f32 {
         rows.into_iter()

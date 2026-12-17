@@ -2,7 +2,7 @@
 //! a row of the recipient's inbox with its state, and none of it shows as an agent message. No inbox event names a
 //! note, and no `User` row lists one in `inbox_ids`: the `RESULTS_HEADER` row and the "Subscribed result" turn stay
 //! what a desktop reads.
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

@@ -20,7 +20,7 @@ use nexus_workbench::session_results::ReadResult;
 
 use super::subsession_card::rules::SubsessionCardAction;
 
-use super::{View, Workspace, disclosure, glyph};
+use super::{View, Workspace, disclosure, glyph, session_message_body};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
@@ -75,7 +75,7 @@ impl Workspace {
         let results = super::subsession_card::own_results(self, thread_id, text).map(|results| {
             results
                 .into_iter()
-                .filter(|result| !view.subsessions.has_card(&result.session_id))
+                .filter(|(_, result)| !view.subsessions.has_card(&result.session_id))
                 .collect::<Vec<_>>()
         });
         if results.as_ref().is_some_and(Vec::is_empty) {
@@ -89,8 +89,7 @@ impl Workspace {
                 let open = !view.messages_turned.contains(&(seq, None));
                 let children: Vec<AnyElement> = results
                     .iter()
-                    .enumerate()
-                    .map(|(child, result)| {
+                    .map(|&(child, ref result)| {
                         let open = view.messages_turned.contains(&(seq, Some(child)));
                         self.result_row(ix, seq, child, result, open, palette, cx)
                     })
@@ -169,11 +168,12 @@ impl Workspace {
         };
         let message = self.track_hover(body, seq, cx);
         // A message that lands while the session is on screen pops in; one that loads with it sits still.
-        if arrived_now(at, crate::code::now_ms()) {
-            motion::pop(message, ("session-message-pop", seq as u64)).into_any_element()
-        } else {
-            message.into_any_element()
-        }
+        session_message_body::with_entrance(
+            message,
+            ("session-message-pop", seq as u64),
+            arrived_now(at, crate::code::now_ms()),
+            motion::pop,
+        )
     }
 
     /// One child's report in a batch: how it ended, its title and agent, then one line of its report, or all of it
@@ -190,10 +190,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let group = format!("session-result-{seq}-{child}");
-        let key = (seq as u64) << 8 | child as u64;
+        let id = |part| SharedString::from(format!("{group}-{part}"));
         let shown = matches!(&self.view, View::Code(view) if view.hovered_result == Some((seq, child)));
+        let pageable = (result.availability == nexus_workbench::session_results::ResultAvailability::Pageable)
+            .then(|| result.clone());
         // Open fades in and out on the same motion as a single message's actions.
-        let head = fold_head(group, Some(open), palette)
+        let head = fold_head(group.clone(), Some(open), palette)
             .child(status_mark(result.status, palette))
             .child(session_title(&result.title, palette))
             .child(agent_tag(result.agent, palette))
@@ -202,9 +204,9 @@ impl Workspace {
                 h_flex()
                     .flex_none()
                     .gap(px(2.))
-                    .child(self.beside_button(("session-result-beside", key), &result.session_id, palette, cx))
-                    .child(self.open_button(("session-result-open", key), &result.session_id, palette, cx)),
-                ("session-result-actions", key),
+                    .child(self.beside_button(id("beside"), &result.session_id, palette, cx))
+                    .child(self.open_button(id("open"), &result.session_id, palette, cx)),
+                id("actions"),
                 if shown { 1. } else { 0. },
             ))
             .child(facts(tr(result.status_label()).to_string(), palette))
@@ -218,7 +220,22 @@ impl Workspace {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, seq, Some(child), cx)));
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_message(ix, seq, Some(child), cx);
+                if let Some(result) = &pageable
+                    && matches!(&this.view, View::Code(view) if view.messages_turned.contains(&(seq, Some(child))))
+                {
+                    super::session_result_body::opened(
+                        this,
+                        nexus_desktop_code_view::result_bodies::Place::Frame {
+                            message: seq,
+                            index: child,
+                        },
+                        result.clone(),
+                        cx,
+                    );
+                }
+            }));
         let preview = (!open).then(|| {
             rail(palette)
                 .child(
@@ -232,14 +249,24 @@ impl Workspace {
         let full = open.then(|| {
             rail(palette)
                 .pt(px(4.))
-                .child(message_body(result.text.clone(), palette.foreground))
+                .child(super::session_result_body::render(
+                    self,
+                    nexus_desktop_code_view::result_bodies::Place::Frame {
+                        message: seq,
+                        index: child,
+                    },
+                    id("body"),
+                    result,
+                    palette,
+                    cx,
+                ))
                 .into_any_element()
         });
         v_flex()
             .w_full()
             .child(head)
-            .child(motion::reveal(("session-result-preview", key), !open, preview))
-            .child(motion::reveal(("session-result-body", key), open, full))
+            .child(motion::reveal(id("preview-reveal"), !open, preview))
+            .child(motion::reveal(id("body-reveal"), open, full))
             .into_any_element()
     }
 
@@ -297,8 +324,20 @@ impl Workspace {
     /// Open or fold message `seq` (list row `ix`), or its batch's child `child`.
     fn toggle_message(&mut self, ix: usize, seq: i64, child: Option<usize>, cx: &mut Context<Self>) {
         if let View::Code(view) = &mut self.view {
-            if !view.messages_turned.remove(&(seq, child)) {
+            let removed = view.messages_turned.remove(&(seq, child));
+            if !removed {
                 view.messages_turned.insert((seq, child));
+            }
+            match child {
+                Some(index) if removed => view
+                    .result_bodies
+                    .close(&nexus_desktop_code_view::result_bodies::Place::Frame { message: seq, index }),
+                None if !removed => {
+                    view.messages_turned
+                        .retain(|(message, child)| *message != seq || child.is_none());
+                    view.result_bodies.close_batch(seq);
+                }
+                _ => {}
             }
             view.list.remeasure_items(ix..ix + 1);
             cx.notify();
@@ -565,12 +604,15 @@ fn facts(text: String, palette: Palette) -> Div {
         .child(text)
 }
 
-/// How a child ended: a check when it finished, a red cross when it failed, a square when it was stopped.
+/// How a child ended: a check when it finished, a red cross when it failed, a square when it was stopped, an alert
+/// in the needs-you hue when it stalled, and a clock in the waiting hue for a report sent while it still waits.
 fn status_mark(status: ResultStatus, palette: Palette) -> Icon {
     match status {
         ResultStatus::Completed => glyph(Lucide::Check, Palette::success()),
         ResultStatus::Failed => glyph(Lucide::X, palette.status_failed),
         ResultStatus::Stopped => glyph(Lucide::Square, palette.faint),
+        ResultStatus::Stalled => glyph(Lucide::CircleAlert, palette.status_info),
+        ResultStatus::Waiting => glyph(Lucide::Clock, palette.status_waiting),
     }
 }
 

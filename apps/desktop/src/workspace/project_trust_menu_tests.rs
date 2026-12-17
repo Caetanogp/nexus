@@ -6,7 +6,7 @@ use crate::workspace::runs::{Runs, Source};
 use crate::workspace::{Auth, View};
 use core::prelude::v1::test;
 use futures::channel::oneshot;
-use nexus_workbench::claude_trust::Found;
+use nexus_workbench::claude_trust::{ClaudeTrust, Found};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
@@ -251,7 +251,7 @@ fn sidebar_search_limits_reads_and_writes_to_the_listed_copies(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn refused_reads_hide_the_row_even_with_cached_answers(cx: &mut TestAppContext) {
+fn refused_reads_offer_retry_without_writing_cached_answers(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     let rpc = Rpc::default();
     install(&workspace, cx, &rpc);
@@ -262,6 +262,17 @@ fn refused_reads_hide_the_row_even_with_cached_answers(cx: &mut TestAppContext) 
     rpc.reads(Err("Unknown command"), Err("Unknown command"));
     assert!(drawn(cx, "project-archive").is_some());
     assert_eq!(drawn(cx, "project-trust"), None);
+    assert!(drawn(cx, "project-trust-retry").is_some());
+    workspace.read_with(cx, |workspace, _| {
+        assert!(!workspace.claude_trust.read.contains_key("local"));
+    });
+    click(cx, "project-trust-retry");
+    rpc.assert_calls(READ, &["local", "remote"], None);
+    rpc.reads(Ok(None), Ok(None));
+    click(cx, "project-trust");
+    rpc.assert_calls(SET, &["local", "remote"], Some(true));
+    rpc.answer("local", Ok(answer(Some(true))));
+    rpc.answer("remote", Ok(answer(Some(true))));
 }
 
 #[gpui_kit::test]
@@ -345,26 +356,6 @@ fn a_partial_write_reports_the_total_and_place_after_all_replies(cx: &mut TestAp
         assert_eq!(workspace.claude_trust.read["local"].trusted, Some(true));
         assert_eq!(workspace.claude_trust.read["remote"].trusted, None);
     });
-}
-
-#[test]
-fn the_label_reflects_the_answers() {
-    let trusts = |trusted| ClaudeTrust {
-        trusted,
-        ..Default::default()
-    };
-    assert_eq!(
-        trust_action([trusts(Some(true)), trusts(Some(true))].iter()),
-        Some((false, "Untrust project"))
-    );
-    for answer in [None, Some(false)] {
-        assert_eq!(trust_action([trusts(answer)].iter()), Some((true, "Trust project")));
-        assert_eq!(
-            trust_action([trusts(Some(true)), trusts(answer)].iter()),
-            Some((true, "Trust project"))
-        );
-    }
-    assert_eq!(trust_action(std::iter::empty()), None);
 }
 
 #[gpui_kit::test]

@@ -1,5 +1,5 @@
-//! Existing local Code Commands retain their original owner across fresh native presentations.
-use super::{Workspace, runs::Source};
+//! Existing Code Commands, of a session here or on a machine, retain their original owner across fresh native presentations.
+use super::{Workspace, machine_detach::MachineSession, runs::Source};
 use crate::{
     side::shared_terminals::{Guard, RetainedSharedTerminals, SharedTerminals},
     windows::retention::Identity,
@@ -29,9 +29,13 @@ impl Workspace {
                 .gateway_account_authority
                 .as_ref()
                 .is_none_or(|proof| !proof.current())
-            || self.machine_source.machine_of(session).is_some()
-            || crate::machines::get().machine_of(session).is_some()
-            || self.cloud_machine_of_session(session).is_some()
+        {
+            return None;
+        }
+        let machine = self.machine_source.machine_of(session);
+        if machine.is_none()
+            && (crate::machines::get().machine_of(session).is_some()
+                || self.cloud_machine_of_session(session).is_some())
         {
             return None;
         }
@@ -42,6 +46,16 @@ impl Workspace {
         let account = self.org_scope.account(cx)?;
         if self.current_identity(account).as_ref() != Some(identity) {
             return None;
+        }
+        if let Some(machine) = machine {
+            // The machine keeps the folder: the machine and the session name this resource.
+            return Some(Key {
+                identity: identity.clone(),
+                source: Source::Machine(machine),
+                session: session.into(),
+                folder: Default::default(),
+                base: None,
+            });
         }
         let code = self.code.as_ref()?;
         let (data, scope) = code.store_source();
@@ -77,8 +91,35 @@ impl Workspace {
     ) -> Result<Origin, String> {
         let key = self
             .commands_key(session, cx)
-            .ok_or("This local Commands source is not ready.")?;
+            .ok_or("This session's Commands are not ready.")?;
         let runner = self.runner.clone().ok_or("The original command owner is not ready.")?;
+        if let Source::Machine(machine) = &key.source {
+            let source = MachineSession {
+                machines: self.machine_source.clone(),
+                machine: machine.clone(),
+                session: session.into(),
+            };
+            let account = self
+                .gateway_account_authority
+                .clone()
+                .ok_or("The account is not verified.")?;
+            let backend = self.session_account_gateway().ok_or("The account is not verified.")?;
+            let guard = source.guard(&key.identity, account, backend);
+            if !guard() {
+                return Err("This session is no longer on its machine.".into());
+            }
+            let (guard, live) = fenced(guard);
+            return Ok(Origin {
+                key,
+                guard,
+                live,
+                // The machine's host runs the commands. The runner's own proof still ends the pane with its window's.
+                runner,
+                link: Some(source.link()),
+                title: source.title(),
+                preferred: window,
+            });
+        }
         if !runner.commands_in_process() {
             return Err("Only in-process local Commands can move to a window.".into());
         }
@@ -110,14 +151,7 @@ impl Workspace {
         if !guard() {
             return Err("The original Commands source was revoked.".into());
         }
-        let live = Arc::new(AtomicBool::new(true));
-        let fence = live.clone();
-        let source = guard;
-        let guard: Guard = Arc::new(move || {
-            fence.load(std::sync::atomic::Ordering::SeqCst)
-                && source()
-                && fence.load(std::sync::atomic::Ordering::SeqCst)
-        });
+        let (guard, live) = fenced(guard);
         let project = folder
             .path
             .file_name()
@@ -129,10 +163,20 @@ impl Workspace {
             guard,
             live,
             runner,
+            link: None,
             title,
             preferred: window,
         })
     }
+}
+/// `source`, and the switch that ends it.
+fn fenced(source: Guard) -> (Guard, Arc<AtomicBool>) {
+    let live = Arc::new(AtomicBool::new(true));
+    let fence = live.clone();
+    let guard: Guard = Arc::new(move || {
+        fence.load(std::sync::atomic::Ordering::SeqCst) && source() && fence.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    (guard, live)
 }
 fn init(cx: &mut App) {
     if cx.has_global::<Registry>() {
@@ -145,6 +189,7 @@ fn init(cx: &mut App) {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             cx.update(|cx| {
                 revoke_stale(cx);
+                follow_links(cx);
             });
         }
     });
@@ -263,6 +308,7 @@ pub(super) fn begin(
             return Err("This Commands tool is already owned by another window.".into());
         }
         entry.origin.preferred = origin.preferred;
+        entry.away = entry.origin.away();
         entry.presentation = Presentation::Opening {
             saved: Rc::new(RefCell::new(Some(state))),
         };
@@ -273,6 +319,7 @@ pub(super) fn begin(
     let live = origin.live.clone();
     registry.entries.push(Entry {
         id,
+        away: origin.away(),
         origin,
         live,
         presentation: Presentation::Opening {
@@ -445,6 +492,19 @@ pub(crate) fn revoke_stale(cx: &mut App) {
     // Nothing else announces a revoked source, since its guard turns false on its own. The windows draw again, so one
     // that showed these Commands, or kept their place for them, follows in the next frame.
     cx.refresh_windows();
+}
+/// A window whose machine fell asleep or lost its connection says so, until it answers again. The pane's own reads go
+/// on meanwhile and never wake the machine (`Machines::terminal`), so it fills again by itself.
+fn follow_links(cx: &mut App) {
+    let mut changed = false;
+    for entry in &mut cx.global_mut::<Registry>().entries {
+        let away = entry.origin.away();
+        changed |= away != entry.away;
+        entry.away = away;
+    }
+    if changed {
+        cx.refresh_windows();
+    }
 }
 fn remove_retired(ids: &[u64], cx: &mut App) {
     let removed = {

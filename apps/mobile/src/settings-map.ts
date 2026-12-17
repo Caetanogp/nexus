@@ -99,7 +99,7 @@ export const SETTINGS: SettingsPart[] = [
         label: "Privacy",
         icon: "shield",
         href: "/privacy",
-        words: ["ai providers", "consent", "crash", "error reports"],
+        words: ["ai providers", "consent", "crash", "error reports", "remote control"],
         inside: [
           { label: "Hidden people and content", icon: "shield", href: "/hidden-content", words: ["hide", "hidden", "unhide", "block", "blocked", "authors", "report"] },
         ],

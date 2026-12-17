@@ -18,6 +18,9 @@ use crate::attachments::Draft;
 use crate::palette::Palette;
 pub(super) use crate::services::put_back::{ahead, kept, restored};
 
+/// Under a message whose files did not go, back in its session's draft.
+const FILES_FAILED: &str = "The files did not send. The message is back in this draft.";
+
 /// How often the chips read the upload's progress while it runs.
 const POLL: Duration = Duration::from_millis(100);
 
@@ -30,6 +33,18 @@ pub(super) struct Uploading {
     run: Arc<UploadRun>,
 }
 
+/// A refused send's reason for the person. The session's computer names a session it does not have by its id
+/// ("No session cs_….", nexus-workbench), which says nothing to them.
+fn in_words(error: String) -> String {
+    let id = error.strip_prefix("No session ").map(|rest| rest.trim_end_matches('.'));
+    match id {
+        Some(id) if !id.is_empty() && !id.contains(' ') => {
+            crate::i18n::tr("This session is no longer on its machine.").to_string()
+        }
+        _ => error,
+    }
+}
+
 impl Workspace {
     /// Give `draft` an upload the chips follow when a file goes in pieces. Call [`Workspace::upload_view`] once the
     /// view that sent it is open.
@@ -39,7 +54,7 @@ impl Workspace {
         }
         let run = Arc::new(UploadRun::default());
         draft.upload = Some(run.clone());
-        self.uploading = Some(Uploading {
+        self.uploading.push(Uploading {
             view: String::new(),
             text: text.to_string(),
             draft: draft.clone(),
@@ -49,12 +64,11 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(POLL).await;
                 let running = this.update_in(cx, |this, window, cx| {
-                    let ours = this.uploading.as_ref().is_some_and(|up| Arc::ptr_eq(&up.run, &run));
-                    if !ours {
+                    let Some(ix) = this.uploading.iter().position(|up| Arc::ptr_eq(&up.run, &run)) else {
                         return false;
-                    }
+                    };
                     if let Some(outcome) = run.outcome() {
-                        this.upload_ended(outcome, window, cx);
+                        this.upload_ended(ix, outcome, window, cx);
                     }
                     cx.notify();
                     run.outcome().is_none()
@@ -69,47 +83,57 @@ impl Workspace {
 
     /// The upload belongs to the Code view open now.
     pub(super) fn upload_view(&mut self) {
-        if let (Some(up), View::Code(view)) = (&mut self.uploading, &self.view) {
-            if up.view.is_empty() {
+        if let View::Code(view) = &self.view {
+            for up in self.uploading.iter_mut().filter(|up| up.view.is_empty()) {
                 up.view = view.id.clone();
             }
         }
     }
 
-    /// Whether a send of files in pieces still runs: the composer waits for it.
+    fn view_upload(&self) -> Option<&Uploading> {
+        let View::Code(view) = &self.view else {
+            return None;
+        };
+        self.uploading.iter().find(|up| up.view == view.id)
+    }
+
+    /// Whether a send of files in pieces still runs in the open view: its composer waits for it. Other sessions send
+    /// meanwhile.
     pub(super) fn uploading(&self) -> bool {
-        self.uploading.is_some()
+        self.view_upload().is_some()
     }
 
     /// A cloud start can fail before uploading begins, so its tracker has no outcome yet.
-    pub(super) fn fail_start_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.upload_ended(Outcome::Failed, window, cx);
+    pub(super) fn fail_start_upload(&mut self, draft: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.uploading.iter().position(|up| up.view == draft) {
+            self.upload_ended(ix, Outcome::Failed, window, cx);
+        }
     }
 
     /// A new session's start whose files have not finished going up: a failure of the start ends them too. A local
     /// start can fail before its upload begins (the worktree's bases), and then its tracker never gets an outcome.
-    pub(super) fn start_upload_unsettled(&self) -> bool {
+    pub(super) fn start_upload_unsettled(&self, draft: &str) -> bool {
         self.uploading
-            .as_ref()
-            .is_some_and(|up| up.view.starts_with("draft-") && up.run.outcome().is_none())
+            .iter()
+            .any(|up| up.view == draft && up.run.outcome().is_none())
     }
 
-    fn upload_ended(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(up) = self.uploading.take() else {
-            return;
-        };
+    fn upload_ended(&mut self, ix: usize, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
+        let up = self.uploading.remove(ix);
         if outcome == Outcome::Uploaded {
             return;
         }
         let open = matches!(&self.view, View::Code(view) if view.id == up.view);
         if !open {
-            // Another view is open: a session message's text goes to the clipboard, so it is never lost. A new
-            // session's start keeps its own text (its Try again and Edit).
-            if !up.view.starts_with("draft-") && !up.text.trim().is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(up.text));
-                self.composer.edit(cx, |composer, _| {
-                    composer.note = Some("The files did not send; the message's text is on the clipboard.".into())
-                });
+            // Another view is open: a session message goes back to that session's own draft, so it is never lost and
+            // never lands in the open composer. A new session's start keeps its own text (its Try again and Edit).
+            if !up.view.starts_with("draft-") {
+                let note = if matches!(outcome, Outcome::Cancelled(_)) {
+                    CANCELLED
+                } else {
+                    FILES_FAILED
+                };
+                self.put_back_elsewhere(&up.view, up.text, kept(up.draft), note, window, cx);
             }
             return;
         }
@@ -138,8 +162,8 @@ impl Workspace {
     }
 
     /// A message the core did not take (`CodeEvent::Unsent`): its text and files go back to the composer of its open
-    /// session, ahead of what was typed since, with the reason under it. With another session open, the text goes to
-    /// the clipboard instead, so it is never lost. Files that failed in pieces were put back already (`upload_ended`).
+    /// session, ahead of what was typed since, with the reason under it. With another session open, they go back to that
+    /// session's own draft (`put_back_elsewhere`). Files that failed in pieces were put back already (`upload_ended`).
     pub(super) fn unsent(
         &mut self,
         thread_id: &str,
@@ -149,24 +173,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let error = in_words(error);
+        let open = matches!(&self.view, View::Code(view) if view.id == thread_id && view.pending.is_none());
         let upload = attachments.upload.as_ref().and_then(|run| run.outcome());
         if let Some(outcome) = upload
             && outcome != Outcome::Uploaded
         {
-            if !matches!(outcome, Outcome::Cancelled(_)) {
+            // `upload_ended` put the message back already. Its reason shows only in its own session.
+            if open && !matches!(outcome, Outcome::Cancelled(_)) {
                 self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
             }
             return;
         }
-        let open = matches!(&self.view, View::Code(view) if view.id == thread_id && view.pending.is_none());
         if !open {
-            if !text.trim().is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            self.composer.set_note(
-                Some(format!("{error} The message was not sent; its text is on the clipboard.").into()),
-                cx,
-            );
+            let note = format!("{error} The message was not sent; it is back in this draft.");
+            self.put_back_elsewhere(thread_id, text, kept(attachments), &note, window, cx);
             return;
         }
         self.draft = ahead(kept(attachments), std::mem::take(&mut self.draft));
@@ -182,19 +203,42 @@ impl Workspace {
         });
     }
 
+    /// A message session `thread_id` did not take, while another place is open: back in that session's own draft,
+    /// with `note` under it there. Only with no draft store at all (no account yet) does it go ahead of the open
+    /// composer's text, as the last place where it is not lost. The clipboard is never written: it holds what the person copied.
+    fn put_back_elsewhere(
+        &mut self,
+        thread_id: &str,
+        text: String,
+        attachments: Draft,
+        note: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.trim().is_empty() && attachments.is_empty() {
+            return;
+        }
+        if self.return_to_session_draft(thread_id, text.clone(), attachments.clone(), note, window, cx) {
+            return;
+        }
+        self.draft = ahead(attachments, std::mem::take(&mut self.draft));
+        let typed = self.composer.text.read(cx).value().to_string();
+        if let Some(value) = restored(&text, &typed) {
+            self.composer
+                .text
+                .update(cx, |state, cx| state.set_value(value, window, cx));
+            self.composer.edit(cx, |composer, _| composer.empty = false);
+        }
+        self.composer.set_note(Some(note.to_string().into()), cx);
+    }
+
     /// The sent message's files, over the composer, while they go up.
     pub(super) fn render_uploading(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let up = self.uploading.as_ref()?;
-        let View::Code(view) = &self.view else {
-            return None;
-        };
-        if view.id != up.view {
-            return None;
-        }
+        let up = self.view_upload()?;
         let workspace = cx.weak_entity();
         let cancel: Rc<dyn Fn(u64, &mut Window, &mut App)> = Rc::new(move |id, _, cx| {
             let _ = workspace.update(cx, |this, cx| {
-                if let Some(up) = &this.uploading {
+                if let Some(up) = this.view_upload() {
                     up.run.cancel(id);
                 }
                 cx.notify();
@@ -217,6 +261,11 @@ impl Workspace {
         )
     }
 }
+
+// Linux only, as the service tests whose fixture it shares (`first_connection_tests`).
+#[cfg(all(test, target_os = "linux"))]
+#[path = "unsent_tests.rs"]
+mod unsent_tests;
 
 #[cfg(test)]
 mod tests {
@@ -258,18 +307,22 @@ mod tests {
     /// ahead of it, as a message the core did not take does (`unsent`). It dropped the sent text.
     #[gpui_kit::test]
     fn a_cancel_keeps_the_sent_text_ahead_of_what_was_typed_since(cx: &mut gpui_kit::TestAppContext) {
-        use super::super::{View, code_view::CodeView};
+        use super::super::View;
         use nexus_workbench::attachment_upload::Outcome;
 
         let (workspace, cx) = workspace(cx);
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.view = View::Code(CodeView::new("thread-1".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+                "thread-1".into(),
+                window,
+                cx,
+            ));
             workspace
                 .composer
                 .text
                 .update(cx, |state, cx| state.set_value("the next one", window, cx));
             workspace.composer.edit(cx, |composer, _| composer.empty = false);
-            workspace.uploading = Some(super::Uploading {
+            workspace.uploading = vec![super::Uploading {
                 view: "thread-1".into(),
                 text: "look at these logs".into(),
                 draft: Draft {
@@ -277,8 +330,8 @@ mod tests {
                     ..Draft::default()
                 },
                 run: Arc::default(),
-            });
-            workspace.upload_ended(Outcome::Cancelled(1), window, cx);
+            }];
+            workspace.upload_ended(0, Outcome::Cancelled(1), window, cx);
 
             assert_eq!(
                 workspace.composer.text.read(cx).value().to_string(),
@@ -288,17 +341,18 @@ mod tests {
         });
     }
 
-    /// A failed send of large files from a session that is no longer open puts its text on the clipboard,
-    /// as a message the core did not take does (`unsent`). It was dropped.
+    /// A failed send of large files from a session that is no longer open keeps its text, and leaves the clipboard
+    /// alone. It was dropped once, then written over what the person had copied.
     #[gpui_kit::test]
-    fn a_failure_in_a_closed_session_puts_the_text_on_the_clipboard(cx: &mut gpui_kit::TestAppContext) {
+    fn a_failure_in_a_closed_session_keeps_the_text_and_leaves_the_clipboard(cx: &mut gpui_kit::TestAppContext) {
         use super::super::View;
         use nexus_workbench::attachment_upload::Outcome;
 
         let (workspace, cx) = workspace(cx);
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.view = View::Chat;
-            workspace.uploading = Some(super::Uploading {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("copied by the person".into()));
+            workspace.uploading = vec![super::Uploading {
                 view: "thread-1".into(),
                 text: "look at these logs".into(),
                 draft: Draft {
@@ -306,12 +360,41 @@ mod tests {
                     ..Draft::default()
                 },
                 run: Arc::default(),
-            });
-            workspace.upload_ended(Outcome::Failed, window, cx);
+            }];
+            workspace.upload_ended(0, Outcome::Failed, window, cx);
 
             assert!(!workspace.uploading());
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
-            assert_eq!(copied.as_deref(), Some("look at these logs"));
+            assert_eq!(copied.as_deref(), Some("copied by the person"));
+            // This fixture has no draft store, so the text goes to the one composer there is
+            // (`unsent_tests.rs` covers the session's own draft).
+            assert!(workspace.session_draft_owner("thread-1", cx).is_none());
+            assert_eq!(workspace.composer.text.read(cx).value().as_str(), "look at these logs");
+            assert_eq!(workspace.draft.files.len(), 1, "the file is kept too");
+        });
+    }
+
+    /// A cloud start's files wait for its machine, so its upload can last as long as the start. Every send in the
+    /// window said "Files are still sending" meanwhile.
+    #[gpui_kit::test]
+    fn an_upload_holds_only_its_own_session(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::View;
+
+        let (workspace, cx) = workspace(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.uploading = vec![super::Uploading {
+                view: "thread-1".into(),
+                text: "look at these logs".into(),
+                draft: Draft::default(),
+                run: Arc::default(),
+            }];
+            for (id, holds) in [("thread-1", true), ("thread-2", false)] {
+                let view = crate::workspace::code_view::new_code_view(id.into(), window, cx);
+                workspace.view = View::Code(view);
+                assert_eq!(workspace.uploading(), holds, "{id}");
+            }
+            workspace.view = View::NewCode;
+            assert!(!workspace.uploading(), "a new session starts");
         });
     }
 
@@ -319,7 +402,7 @@ mod tests {
     /// upload with it. It stayed "sending" for good, and every later send said "Files are still sending".
     #[gpui_kit::test]
     fn a_start_that_fails_before_its_upload_ends_the_upload(cx: &mut gpui_kit::TestAppContext) {
-        use super::super::{View, code_view::CodeView};
+        use super::super::View;
         use crate::code_run::CodeEvent;
 
         let (workspace, cx) = workspace(cx);
@@ -330,20 +413,19 @@ mod tests {
                 ..Draft::default()
             };
             let new = workspace.new_session("project".into(), "start here".into(), draft.clone());
-            let view = CodeView::pending(new, window, cx);
+            let view = crate::workspace::code_view::pending_code_view(new, window, cx);
             let id = view.id.clone();
             workspace.view = View::Code(view);
-            workspace.uploading = Some(super::Uploading {
-                view: id,
+            workspace.uploading = vec![super::Uploading {
+                view: id.clone(),
                 text: "start here".into(),
                 draft,
                 run: Arc::default(),
-            });
-            workspace.code_form.starting = Some(workspace.uploading.as_ref().unwrap().view.clone());
-            let draft = workspace.code_form.starting.clone().unwrap();
+            }];
+            workspace.code_form.starting = Some(id.clone());
             workspace.on_code_events(
                 vec![CodeEvent::StartFailed {
-                    draft,
+                    draft: id,
                     error: "no worktree bases".into(),
                 }],
                 window,

@@ -2,7 +2,7 @@
 //! how far it got. The app's `code/inbox_fold.rs` reads it from the `InboxSent`, `InboxEdited` and `InboxState`
 //! events; `workspace/agent_messages.rs` draws it.
 
-use nexus_workbench::event::{InboxRelation, InboxStatus, Sender};
+use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, SessionAgent};
 
 /// One inbox message, folded from its events.
 #[derive(Debug, Clone, PartialEq)]
@@ -10,6 +10,8 @@ pub struct InboxMessage {
     /// The inbox's own id (`InboxSent::inbox_id`).
     pub inbox_id: i64,
     pub from: Sender,
+    /// The agent its sender ran when it wrote. None when the message did not record it.
+    pub agent: Option<SessionAgent>,
     pub relation: InboxRelation,
     /// The text as last written: an edit replaces it.
     pub text: String,

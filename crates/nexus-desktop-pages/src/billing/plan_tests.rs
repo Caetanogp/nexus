@@ -229,16 +229,62 @@ fn the_seat_stepper_prices_and_bounds_the_change() {
         "Teams Plus · $25 a seat each month · $250 a month"
     );
 
-    let bounds = seats::bounds(8, 3);
+    // An older Gateway sends no cap: up to 1,000, with nothing said at the top.
+    let bounds = seats::bounds(8, 3, 10, seats::Cap::Unknown);
     assert_eq!((bounds.min, bounds.max), (8, 1000));
     assert_eq!(bounds.why(8).as_deref(), Some("Remove seats from members first."));
     assert_eq!(bounds.why(9), None);
     assert_eq!(bounds.clamp(2), 8);
     assert_eq!(bounds.clamp(5000), 1000);
+    assert_eq!(bounds.why_not_more(1000), None);
     assert_eq!(
-        seats::bounds(1, 3).why(3).as_deref(),
+        seats::bounds(1, 3, 3, seats::Cap::Unknown).why(3).as_deref(),
         Some("Your plan needs at least 3 seats.")
     );
+    assert_eq!(
+        seats::problem(Some("too_many_seats")),
+        Some("Invite people to add seats.")
+    );
+}
+
+#[test]
+fn the_seat_stepper_stops_at_gateways_cap() {
+    let mut answer = seats_answer();
+    assert_eq!(seats::Cap::of(&answer), seats::Cap::Unknown);
+    answer.max = Some(12);
+    answer.can_buy = Some(true);
+    assert_eq!(seats::Cap::of(&answer), seats::Cap::At(12));
+    let bounds = seats::bounds(8, 3, 10, seats::Cap::At(12));
+    assert_eq!((bounds.min, bounds.max), (8, 12));
+    assert_eq!(bounds.clamp(40), 12);
+    assert_eq!(bounds.why_not_more(11), None);
+    assert_eq!(bounds.why_not_more(12), Some("Invite people to add seats."));
+    // A plan that already holds more seats than the cap keeps them, and cannot go up.
+    let over = seats::bounds(8, 3, 15, seats::Cap::At(12));
+    assert_eq!(over.max, 15);
+    assert_eq!(over.why_not_more(15), Some("Invite people to add seats."));
+    // Seats nobody here can buy can still go down, never up, and the stepper says nothing about invitations.
+    answer.can_buy = Some(false);
+    answer.max = None;
+    assert_eq!(seats::Cap::of(&answer), seats::Cap::NoBuying);
+    let fixed = seats::bounds(8, 3, 10, seats::Cap::NoBuying);
+    assert_eq!((fixed.min, fixed.max), (8, 10));
+    assert_eq!(fixed.why_not_more(10), None);
+}
+
+#[test]
+fn a_waiting_member_offers_add_seats_when_none_is_free() {
+    assert_eq!(seats::seat_action(false, false, false), "Give seat");
+    assert_eq!(seats::seat_action(false, false, true), "Add seats");
+    assert_eq!(seats::seat_action(false, true, true), "Remove seat");
+    assert_eq!(seats::seat_action(true, false, true), "Giving…");
+}
+
+#[test]
+fn the_seat_stepper_previews_the_change() {
+    let catalogue = catalogue();
+    let held = live(teams_plus_monthly(10));
+    let price = seats::seat_price(Some(&held), Some(&catalogue));
 
     // While the dry run is on its way, the head only.
     assert_eq!(seats::preview(10, 12, price.as_ref(), None), "+2 seats → $300 a month.");

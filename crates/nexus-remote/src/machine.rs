@@ -14,8 +14,9 @@
 //!
 //! **Versions.** The hello carries the host's version and protocol. Another protocol: [`Status::NeedsUpdate`], and
 //! nothing else works until [`Remote::update`] ("Update now"). The same protocol but another version ([`replaces`]): an idle host
-//! (no session working or waiting) is updated at once, silently; a busy one keeps serving and the status says which
-//! version is waiting ([`Status::Connected`]'s `update`). When this app's own version is not published, the host on
+//! (no session working or waiting, and no cloud machine setup running) is updated at once, silently; a busy one keeps
+//! serving and the status says which version is waiting ([`Status::Connected`]'s `update`). A host kept only for its
+//! setup is updated when the setup ends, before the session's first turn (`machine_setup.rs`). When this app's own version is not published, the host on
 //! the machine stands in for it ([`crate::install`]) and is not replaced.
 //!
 //! **Errors that do not heal.** A try that fails for a reason waiting cannot fix (Gateway refused the sign-in, no host
@@ -107,6 +108,11 @@ pub trait Link: Send + Sync + 'static {
     fn open(&self) -> BoxFuture<'_, Result<Opened>>;
     /// Replaces the running host with this app's version; its sessions stop as when the app quits.
     fn update(&self) -> BoxFuture<'_, Result<()>>;
+    /// Whether the app brings a host of its own build ([`crate::install::Source::Local`]). That host then replaces
+    /// every other version, also the internal host of its release line that [`replaces`] lets a release build keep.
+    fn own_host(&self) -> bool {
+        false
+    }
     /// What a [`Remote`] calls: [`Link::open`] unless the link reaches its host another way (through Gateway).
     fn reach_host(&self) -> BoxFuture<'_, std::result::Result<Reached, OpenError>> {
         Box::pin(async move { self.open().await.map(Reached::Stream).map_err(OpenError::from) })
@@ -141,6 +147,10 @@ impl Link for SshLink {
 
     fn update(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.installer.update().await.map(|_| ()) })
+    }
+
+    fn own_host(&self) -> bool {
+        self.installer.source.is_own_host()
     }
 }
 
@@ -268,6 +278,11 @@ impl Default for Backoff {
     }
 }
 
+use nexus_workbench::secret_files;
+mod active_secrets;
+pub(crate) use active_secrets::ActiveSecrets;
+use active_secrets::refresh_secrets;
+
 struct Inner {
     link: Arc<dyn Link>,
     sink: Arc<dyn Sink>,
@@ -286,8 +301,55 @@ struct Inner {
     closed: AtomicBool,
     /// Not connecting until [`Remote::resume`] ([`Remote::hold`]): a cloud machine asleep.
     held: AtomicBool,
-    /// The version a silent update was tried for (once: a failed one is not retried on every reconnect).
-    silent_tried: Mutex<Option<String>>,
+    silent: Mutex<SilentUpdate>,
+    /// The connection was dropped to replace the host: connect again at once.
+    replacing: AtomicBool,
+}
+
+/// How many times a silent update to one version may fail.
+const SILENT_TRIES: u32 = 3;
+
+/// How long to wait after a silent update that failed.
+#[cfg(not(test))]
+const SILENT_RETRY: Duration = Duration::from_secs(120);
+#[cfg(test)]
+const SILENT_RETRY: Duration = Duration::from_millis(50);
+
+/// The silent updates of one remote, to the version this app wants. One that worked is never repeated: two apps that
+/// bring different hosts to one machine would otherwise replace each other's for ever. One that failed is tried again
+/// later, [`SILENT_TRIES`] times in all.
+#[derive(Debug, Default)]
+struct SilentUpdate {
+    version: String,
+    done: bool,
+    failed: u32,
+    last: Option<Instant>,
+}
+
+impl SilentUpdate {
+    /// How long until an update to `wanted` may be tried. None: not any more.
+    fn wait(&self, wanted: &str) -> Option<Duration> {
+        if self.version != wanted {
+            return Some(Duration::ZERO);
+        }
+        if self.done || self.failed >= SILENT_TRIES {
+            return None;
+        }
+        let since = self.last.map(|last| last.elapsed()).unwrap_or(SILENT_RETRY);
+        Some(SILENT_RETRY.saturating_sub(since))
+    }
+
+    fn ended(&mut self, wanted: &str, worked: bool) {
+        if self.version != wanted {
+            *self = SilentUpdate {
+                version: wanted.to_string(),
+                ..SilentUpdate::default()
+            };
+        }
+        self.done = worked;
+        self.failed += u32::from(!worked);
+        self.last = Some(Instant::now());
+    }
 }
 
 /// A remote machine's connection. Dropping it does not stop it: [`Remote::close`] does.
@@ -320,11 +382,20 @@ fn hello_failure(error: HelloError, keeps_host: bool) -> Failure {
     }
 }
 
+/// What a kept host's replacement waits for.
+struct Replace {
+    /// Only the machine's setup keeps the host.
+    setup_held: bool,
+    wait: Duration,
+}
+
 struct Session {
     connection: Arc<Connection>,
     pushed: mpsc::UnboundedReceiver<Pushed>,
     host: HostInfo,
     update: Option<String>,
+    /// The host is to be replaced once it is idle ([`setup::until_replaceable`]).
+    replace: Option<Replace>,
     _keep: Option<tokio::process::Child>,
 }
 
@@ -352,7 +423,8 @@ impl Remote {
             busy: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
             held: AtomicBool::new(false),
-            silent_tried: Mutex::new(None),
+            silent: Mutex::new(SilentUpdate::default()),
+            replacing: AtomicBool::new(false),
         });
         tokio::spawn(run(inner.clone()));
         Remote { inner }
@@ -439,6 +511,9 @@ impl Remote {
         })?;
         if !current() {
             return Err("This command's original source authority expired.".into());
+        }
+        if call == "host_sign_in" {
+            connection.active.clear();
         }
         let answer = connection.call(call, args.clone()).await;
         if (call == "wb_thread_events" || call == "wb_thread_page")
@@ -609,27 +684,28 @@ impl Inner {
             }
         };
         let mut update = None;
-        if let Some(wanted) = opened.version.filter(|wanted| replaces(wanted, &host.version)) {
-            let status = connection.call("host_status", Value::Null).await;
-            let idle = status
-                .ok()
-                .and_then(|s| s.get("sessions").and_then(Value::as_array).map(Vec::is_empty))
-                .unwrap_or(false);
-            // The latch records an attempt, so only an idle host (one we really try) takes it.
-            let tried = !idle
-                || self
-                    .silent_tried
-                    .lock()
-                    .map(|mut tried| tried.replace(wanted.clone()) == Some(wanted.clone()))
-                    .unwrap_or(true);
-            if idle && !tried {
+        let mut replace = None;
+        if let Some(wanted) = opened.version.filter(|wanted| match self.link.own_host() {
+            true => *wanted != host.version,
+            false => replaces(wanted, &host.version),
+        }) {
+            let wait = self.silent.lock().ok().and_then(|silent| silent.wait(&wanted));
+            let idle = setup::idle(&connection).await;
+            // The machine's own setup runs with no session open: stopping the host would cut it off.
+            let setup_held = idle && setup::setup_running(&connection).await;
+            if idle && !setup_held && wait == Some(Duration::ZERO) {
                 drop(connection);
                 self.set_status(Status::Updating);
-                if let Err(error) = self.link.update().await {
+                let updated = self.link.update().await;
+                if let Err(error) = &updated {
                     eprintln!("nexus-remote: silent update to {wanted} failed: {error}");
+                }
+                if let Ok(mut silent) = self.silent.lock() {
+                    silent.ended(&wanted, updated.is_ok());
                 }
                 return Err(Failure::Again);
             }
+            replace = wait.map(|wait| Replace { setup_held, wait });
             update = Some(wanted);
         }
         Ok(Session {
@@ -637,6 +713,7 @@ impl Inner {
             pushed,
             host,
             update,
+            replace,
             _keep: opened.keep,
         })
     }
@@ -657,6 +734,7 @@ impl Inner {
             pushed,
             host,
             update: None,
+            replace: None,
             _keep: None,
         })
     }
@@ -748,10 +826,29 @@ async fn run(inner: Arc<Inner>) {
                 });
                 // A paused link stays busy until the old connection is installed or discarded.
                 drop(busy);
+                if let Some(Replace { setup_held, wait }) = session.replace {
+                    let (inner, connection) = (inner.clone(), session.connection.clone());
+                    tokio::spawn(async move {
+                        if setup::until_replaceable(&connection, setup_held, wait).await {
+                            inner.replacing.store(true, Ordering::SeqCst);
+                            connection.abort();
+                        }
+                    });
+                }
+                let active = session.host.features.iter().any(|f| f == secret_files::ACTIVE_FEATURE);
+                if active {
+                    refresh_secrets(&inner, &session.connection);
+                }
                 inner.catch_up(&session.connection).await;
                 while let Some(push) = session.pushed.recv().await {
                     if !inner.current_connection(&session.connection) {
                         break;
+                    }
+                    if push.event == secret_files::CHANGED {
+                        if active {
+                            refresh_secrets(&inner, &session.connection);
+                        }
+                        continue;
                     }
                     inner.deliver(push);
                 }
@@ -762,7 +859,9 @@ async fn run(inner: Arc<Inner>) {
                 }
                 // A session that ended quickly waits like a failed connect, so a host that drops the stream at
                 // once does not cost a full ensure over ssh in a tight loop.
-                if inner.manual_retry {
+                if inner.replacing.swap(false, Ordering::SeqCst) {
+                    attempt = 0;
+                } else if inner.manual_retry {
                     inner.set_view_wait(Status::Unreachable {
                         error: "The connection to this computer closed. Click Retry to reconnect.".into(),
                         retry_in_secs: 0,
@@ -818,6 +917,13 @@ async fn run(inner: Arc<Inner>) {
         }
     }
 }
+
+#[path = "machine_setup.rs"]
+mod setup;
+
+#[cfg(test)]
+#[path = "machine_setup_tests.rs"]
+mod setup_tests;
 
 #[cfg(test)]
 mod tests {

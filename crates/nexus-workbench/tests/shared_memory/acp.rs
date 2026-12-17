@@ -39,8 +39,8 @@ async fn opencode_reads_the_cloud_copy_with_read_only_guidance() {
     let prompt = startup(&s, SessionAgent::Opencode);
     assert_present(&prompt, "");
     assert!(prompt.contains("This cloud session has a read-only copy"), "{prompt}");
-    assert!(prompt.contains("Cloud sessions can't save notes yet"), "{prompt}");
-    assert!(!prompt.contains("before confirming that it was saved"), "{prompt}");
+    assert!(prompt.contains("through their Nexus app"), "{prompt}");
+    assert!(prompt.contains("at the next connect"), "{prompt}");
     cleanup(s).await;
 }
 
@@ -180,7 +180,9 @@ async fn check_startup(agent: SessionAgent, prefix: &str) {
         SessionAgent::Grok => true,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => false,
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => panic!("expected an ACP agent"),
+        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => {
+            panic!("expected an ACP agent")
+        }
     };
     if opens_with_metadata {
         resume(&s, &started.id, "again").await;
@@ -294,7 +296,9 @@ fn startup(s: &Setup, agent: SessionAgent) -> String {
             }
             prompt
         }
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => panic!("expected an ACP agent"),
+        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => {
+            panic!("expected an ACP agent")
+        }
     }
 }
 

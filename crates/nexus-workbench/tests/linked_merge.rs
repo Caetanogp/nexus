@@ -2,7 +2,7 @@
 //! discard it, or keep one attempt of a fan-out and discard the others (linked/merge.rs). On a real repository: the
 //! parent works in the project's folder on `main`, each subsession in a worktree on a branch of its own.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;

@@ -2,6 +2,7 @@
 //! that counts its tools, the sentence it last said, and which actions sit in its row and which in its ⋯ menu. The
 //! block (`subsession_card.rs`) only draws what these say. The tests are in `block_tests.rs`.
 
+use nexus_desktop_ui::i18n::tr;
 use serde_json::Value;
 
 use super::rules::{CardState, SubsessionCardAction};
@@ -25,8 +26,8 @@ pub fn prompt_folds(prompt: &str) -> bool {
 pub fn tools_line(count: u64) -> Option<String> {
     match count {
         0 => None,
-        1 => Some("Used 1 tool".to_string()),
-        n => Some(format!("Used {n} tools")),
+        1 => Some(tr("Used 1 tool").to_string()),
+        n => Some(tr("Used {count} tools").replace("{count}", &n.to_string())),
     }
 }
 

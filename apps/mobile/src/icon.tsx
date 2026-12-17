@@ -93,6 +93,9 @@ const NAMES = {
   pulse: { ios: "waveform.path.ecg", android: "monitor_heart" },
   info: { ios: "info.circle", android: "info" },
   data: { ios: "cylinder", android: "database" },
+  refresh: { ios: "arrow.clockwise", android: "refresh" },
+  branch: { ios: "arrow.triangle.branch", android: "call_split" },
+  warning: { ios: "exclamationmark.triangle", android: "warning" },
 } as const;
 
 export type IconName = keyof typeof NAMES;

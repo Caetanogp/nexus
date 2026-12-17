@@ -119,6 +119,7 @@ export default function MainLayout() {
         <Stack.Screen name="members" options={{ title: "Members" }} />
         <Stack.Screen name="models" options={{ title: "Models" }} />
         <Stack.Screen name="keys" options={{ title: "API keys" }} />
+        <Stack.Screen name="recover-history" options={{ title: "Recover history" }} />
         <Stack.Screen name="audit" options={{ title: "Audit log" }} />
         <Stack.Screen name="teams" options={{ title: "Teams" }} />
         <Stack.Screen name="team/[slug]" options={{ title: "" }} />

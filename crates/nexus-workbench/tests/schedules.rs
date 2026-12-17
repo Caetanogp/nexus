@@ -3,7 +3,7 @@
 //! and starts nothing without its schedule's token; the daily cap holds across every trigger; and an agent schedules
 //! only within its own session's limits.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

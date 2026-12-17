@@ -7,7 +7,8 @@
 //! 2. Then requests `{ "id", "call", "args" }` (the `wb_*` commands, [`nexus_workbench::api::COMMANDS`], and
 //!    `host_status`), each answered `{ "id", "ok" }` or `{ "id", "error" }`, in the order they finish.
 //!    On a server or a cloud machine, the `wb_shell_*` calls also open and drive the person's own shells there
-//!    ([`nexus_workbench::shell_pty`]), for the person's own app only ([`Peer::is_the_person`]).
+//!    ([`nexus_workbench::shell_pty`]), for the person's own app only ([`Peer::is_the_person`]). `host_terminal`
+//!    takes the person's actions on a session's shared terminal, for the person's own app only too.
 //! 3. Pushed between them: `{ "event": "wb:event", "payload": … }` and the other `wb:*` events ([`Hub`]).
 //!
 //! Catching up after a disconnect is the client's: it reconnects (the host is subscribed before it answers the hello),
@@ -72,6 +73,8 @@ const PUSH_QUEUE: usize = 4096;
 #[derive(Clone)]
 pub struct Hub {
     tx: broadcast::Sender<Arc<str>>,
+    // Each client subscribes to one queue. Keep requests ordered with later run-end events.
+    desktop: broadcast::Sender<Arc<str>>,
     activity: Arc<Mutex<Activity>>,
 }
 
@@ -87,6 +90,17 @@ fn busy(status: ThreadStatus) -> bool {
 /// not: for a cloud machine's sleep, that counts as idle.
 fn working(status: ThreadStatus) -> bool {
     matches!(status, ThreadStatus::Starting | ThreadStatus::Running)
+}
+
+/// Whether work outside a turn holds the machine awake: a sub-agent or a command left running, a wake-up the agent set,
+/// a session waiting on its subsessions, or the machine's own setup (`setup_running`: the clone and the setup script,
+/// which run with no session open). A turn's own hold is left out: [`working`] counts turns, and a turn that waits for
+/// the person's answer is idle.
+fn background_work(holds: &[nexus_workbench::awake::Hold], setup_running: bool) -> bool {
+    setup_running
+        || holds
+            .iter()
+            .any(|hold| hold.activity != nexus_workbench::awake::Activity::Turn)
 }
 
 fn now_ms() -> i64 {
@@ -118,6 +132,8 @@ struct Activity {
     working: HashSet<String>,
     /// Unix ms: when the host started, or when an agent was last seen to stop working.
     agent_since: i64,
+    /// Background work ran at the last heartbeat: a sub-agent, a command, a wake-up or a wait on subsessions.
+    background: bool,
     /// Unix ms: the last call from a client that was the person using the machine. None until the first one.
     interacted: Option<i64>,
 }
@@ -142,6 +158,7 @@ impl Activity {
             since: now,
             working: HashSet::new(),
             agent_since: now,
+            background: false,
             interacted: None,
         }
     }
@@ -165,8 +182,16 @@ impl Activity {
         quiet_since(&mut self.busy, &mut self.since, running, now)
     }
 
-    /// `agentIdleSince` given how many agents are working right now: None while any is.
-    fn agent_idle_since(&mut self, working: usize, now: i64) -> Option<i64> {
+    /// `agentIdleSince` given how many agents are working right now and whether background work runs: None while
+    /// either does. When background work ends, the idle time starts then, not at the turn that left it running.
+    fn agent_idle_since(&mut self, working: usize, background: bool, now: i64) -> Option<i64> {
+        if background {
+            self.background = true;
+            return None;
+        }
+        if std::mem::take(&mut self.background) {
+            self.agent_since = now;
+        }
         quiet_since(&mut self.working, &mut self.agent_since, working, now)
     }
 }
@@ -174,12 +199,15 @@ impl Activity {
 /// What a cloud machine's heartbeat says about its sessions ([`crate::cloud`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heartbeat {
-    /// An agent is working now (a turn waiting for a permission answer is not).
+    /// An agent is working now, its background work runs, or the machine sets itself up (a turn waiting for a
+    /// permission answer is idle).
     pub busy: bool,
     /// Unix ms: when the last agent stopped working. None while one works.
     pub agent_idle_since: Option<i64>,
     /// Unix ms: the person's last call. None if there was none since the host started.
     pub interacted_at: Option<i64>,
+    /// Unix ms: when the machine's next scheduled run is due. None when no schedule is on and timed.
+    pub next_run_at: Option<i64>,
 }
 
 impl Default for Hub {
@@ -192,6 +220,7 @@ impl Hub {
     pub fn new() -> Hub {
         Hub {
             tx: broadcast::channel(PUSH_QUEUE).0,
+            desktop: broadcast::channel(PUSH_QUEUE).0,
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
         }
     }
@@ -204,11 +233,11 @@ impl Hub {
         {
             activity.seen(&thread.id, thread.status, now_ms());
         }
-        if self.tx.receiver_count() == 0 {
+        if self.clients() == 0 {
             return;
         }
         if let Ok(text) = serde_json::to_string(&Push::new(emit)) {
-            let _ = self.tx.send(text.into());
+            self.broadcast(text.into());
         }
     }
 
@@ -226,12 +255,21 @@ impl Hub {
 
     /// Sends the host's own event `event` to every client connected now; with none, it is dropped.
     pub fn push(&self, event: &str, payload: &Value) {
-        if self.tx.receiver_count() == 0 {
+        if self.clients() == 0 {
             return;
         }
-        let _ = self
-            .tx
-            .send(json!({ "event": event, "payload": payload }).to_string().into());
+        self.broadcast(json!({ "event": event, "payload": payload }).to_string().into());
+    }
+
+    fn broadcast(&self, push: Arc<str>) {
+        let _ = self.tx.send(push.clone());
+        let _ = self.desktop.send(push);
+    }
+
+    /// Only a local Desktop that opted into service-owned files may open the consent card.
+    pub(crate) fn request_secret(&self, payload: &Value) -> bool {
+        let push = json!({ "event": nexus_workbench::app_socket::CALL_EVENT, "payload": payload });
+        self.desktop.send(push.to_string().into()).is_ok()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<str>> {
@@ -240,7 +278,7 @@ impl Hub {
 
     /// How many clients are connected now (each one is subscribed from its hello until it leaves).
     pub fn clients(&self) -> usize {
-        self.tx.receiver_count()
+        self.tx.receiver_count() + self.desktop.receiver_count()
     }
 }
 
@@ -251,10 +289,20 @@ struct ClientHello {
 
 #[derive(Debug, Deserialize)]
 struct HelloBody {
+    #[serde(default, rename = "clientFeatures")]
+    features: Vec<String>,
     token: String,
     protocol: u32,
     #[serde(default, rename = "signIn")]
-    sign_in: Option<HelloSession>,
+    sign_in: Option<DesktopHello>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DesktopHello {
+    #[serde(default, rename = "clientFeatures")]
+    features: Vec<String>,
+    #[serde(flatten)]
+    session: HelloSession,
 }
 
 #[derive(Debug, Deserialize)]
@@ -311,16 +359,23 @@ pub struct Server {
     pub shells: Option<nexus_workbench::shell_pty::Shells>,
     /// The native sessions this server runs ([`crate::session_runner`]). None: the app's own service.
     pub runners: Option<Arc<crate::session_runner::SessionRunners>>,
-    /// The host whose agents may get the app's tools: the app's own service or a person's own server
+    /// The host whose agents may get the app's tools: the app's own service, a person's own server or a cloud machine
     /// ([`crate::app_relay`]). It takes Settings' MCP servers and the app's answers only once it has them
-    /// (`app_tools()`), which a cloud machine never does. None: none (tests).
+    /// (`app_tools()`). None: none (tests).
     pub tools_host: Option<Arc<crate::gateway::HeadlessHost>>,
 }
 
 impl Server {
     /// The app's tools of this host's agents, when they get them.
-    fn app_tools(&self) -> Option<Arc<crate::app_relay::AppTools>> {
+    pub(crate) fn app_tools(&self) -> Option<Arc<crate::app_relay::AppTools>> {
         self.tools_host.as_ref().and_then(|host| host.app_tools())
+    }
+
+    /// Whether this host is a cloud machine Nexus made (`cloud.json`): not a paired server, not the app's own service.
+    fn on_cloud(&self) -> bool {
+        self.provision
+            .as_ref()
+            .is_some_and(|places| places.root.join(crate::files::CLOUD).exists())
     }
 }
 
@@ -354,6 +409,12 @@ impl Server {
             return Reply {
                 id: request.id,
                 answer: Answer::Error("Only the desktop app can use the signed-out service.".into()),
+            };
+        }
+        if let Err(reason) = nexus_workbench::api::check_legacy_create(&request.call, &request.args) {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(reason),
             };
         }
         if let Some(runners) = &self.runners {
@@ -400,6 +461,14 @@ impl Server {
                         Answer::Ok(Value::Null)
                     }
                     None => Answer::Error("Only the local desktop service can reload linked-session limits.".into()),
+                },
+            },
+            nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_CALL => Reply {
+                id: request.id,
+                answer: match crate::subsession_settings::take(self.api.workbench(), self.local.is_some(), request.args)
+                {
+                    Ok(()) => Answer::Ok(Value::Null),
+                    Err(error) => Answer::Error(error),
                 },
             },
             nexus_workbench::WORKTREE_ROOTS_CALL => Reply {
@@ -450,6 +519,13 @@ impl Server {
                     None => Answer::Error("This Nexus host relays no app tools.".into()),
                 },
             },
+            nexus_workbench::browser_routing::machine::FRAME_CALL => Reply {
+                id: request.id,
+                answer: match self.browser_frame(request.args, peer).await {
+                    Ok(frame) => Answer::Ok(frame),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             nexus_workbench::provision::CALL => Reply {
                 id: request.id,
                 answer: match self.provision(request.args).await {
@@ -464,6 +540,13 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            nexus_workbench::provision::MEMORY_CHANGES_CALL => Reply {
+                id: request.id,
+                answer: match self.memory_changes(request.args, peer).await {
+                    Ok(next) => Answer::Ok(next),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             "host_folder" => Reply {
                 id: request.id,
                 answer: match self.folder(&request.args) {
@@ -473,13 +556,27 @@ impl Server {
             },
             nexus_workbench::terminal::SERVICE_CALL => Reply {
                 id: request.id,
-                answer: match self.terminal(request.args).await {
+                answer: match self.terminal(request.args, peer).await {
                     Ok(value) => Answer::Ok(value),
                     Err(error) => Answer::Error(error),
                 },
             },
             _ => self.api.answer(request).await,
         }
+    }
+
+    /// `host_browser_frame`: a frame of the machine's own browser for the person's app (`crate::cloud_browser`). Only the
+    /// person's own app sees it, as with a shell.
+    async fn browser_frame(&self, args: Value, peer: Peer) -> Result<Value, String> {
+        if !peer.is_the_person() {
+            return Err("Only the person's own app sees this machine's browser.".into());
+        }
+        let relay = self.app_tools().and_then(|tools| tools.relay.clone());
+        let browsers = relay
+            .as_ref()
+            .and_then(|relay| relay.browsers().cloned())
+            .ok_or("This Nexus host runs no browser of its own.")?;
+        browsers.frame(args).await
     }
 
     /// A `wb_shell_*` call: a shell is the person's own, so only the person's own app opens or reaches one.
@@ -517,6 +614,8 @@ impl Server {
         if let Some(secrets) = self.tools_host.as_ref().and_then(|host| host.history_secrets()) {
             let github = provision.github.as_ref().and_then(|github| github.token.as_deref());
             secrets.remember(github.map(str::trim));
+            let accounts = provision.plan_accounts.iter();
+            secrets.remember(accounts.filter_map(|account| account.token.as_deref()).map(str::trim));
         }
         let report = tokio::task::spawn_blocking(move || crate::provision::apply(&places, &provision))
             .await
@@ -539,10 +638,15 @@ impl Server {
             .map_err(|e| format!("Not a copy of shared notes: {e}."))?;
         let store = nexus_agent_memory::Store::new(places.root.join(crate::files::MEMORY_COPY));
         let report = json!({ "notes": copy.notes.len(), "leftOut": copy.left_out });
-        tokio::task::spawn_blocking(move || store.install_copy(&copy))
-            .await
-            .map_err(|e| format!("Keeping the notes stopped: {e}"))?
-            .map_err(|e| format!("Could not keep the notes: {e}"))?;
+        let queue = self.memory_queue();
+        tokio::task::spawn_blocking(move || match queue {
+            // With the changes the app has not taken yet, so the copy hides none of them.
+            Some(queue) => queue.install(copy),
+            None => store.install_copy(&copy),
+        })
+        .await
+        .map_err(|e| format!("Keeping the notes stopped: {e}"))?
+        .map_err(|e| format!("Could not keep the notes: {e}"))?;
         Ok(report)
     }
 
@@ -585,7 +689,11 @@ impl Server {
                 "The background service could not open its tools socket. Restart the service before signing in.".into(),
             );
         }
+        let changed = host.signed_in() != owner(body);
         host.sign_in(&body.gateway, &body.token, &body.scope);
+        if changed {
+            self.hub.push(nexus_workbench::secret_files::CHANGED, &Value::Null);
+        }
         host.local_sync().set_device(body.device_key.as_deref());
         if let Some(tools) = host.app_tools() {
             tools.set_servers(body.mcp.clone().unwrap_or_default());
@@ -601,10 +709,13 @@ impl Server {
     }
 
     /// `host_terminal`: the person's action on a session's shared terminal, from the app's window. Only a host whose
-    /// sessions have the shared terminal takes it: the app's own service and a person's own server. The connection
-    /// refuses it from a client Gateway relays ([`RELAYED_TERMINAL`]), so the caller passed the hello's token: the
-    /// person's app. A cloud machine refuses it too: its sessions have no shared terminal.
-    async fn terminal(&self, args: Value) -> Result<Value, String> {
+    /// sessions have the shared terminal takes it: the app's own service, a person's own server and a cloud machine.
+    /// Only the person's own app takes these actions ([`Peer::is_the_person`]), as with shells: a client that passed
+    /// the hello's token, or one Gateway relays after it checked the person.
+    async fn terminal(&self, args: Value, peer: Peer) -> Result<Value, String> {
+        if !peer.is_the_person() {
+            return Err(NOT_THE_PERSON_TERMINAL.into());
+        }
         if !self
             .api
             .workbench()
@@ -655,20 +766,23 @@ impl Server {
         Ok(status)
     }
 
-    /// What a cloud machine's heartbeat sends: whether an agent works now, since when none has, and the person's last
-    /// call.
+    /// What a cloud machine's heartbeat sends: whether an agent works now, since when none has, the person's last
+    /// call, and when the next scheduled run is due.
     pub fn heartbeat(&self) -> Result<Heartbeat, String> {
         let threads = self.api.workbench().threads()?;
+        let next_run_at = self.api.workbench().next_schedule_at();
         let working_now = threads.iter().filter(|t| working(t.status)).count();
+        let background = background_work(&self.api.workbench().holds(), self.api.cloud_setup_running());
         let mut activity = self
             .hub
             .activity
             .lock()
             .map_err(|_| "The host's activity is unavailable.")?;
         Ok(Heartbeat {
-            busy: working_now > 0,
-            agent_idle_since: activity.agent_idle_since(working_now, now_ms()),
+            busy: working_now > 0 || background,
+            agent_idle_since: activity.agent_idle_since(working_now, background, now_ms()),
             interacted_at: activity.interacted,
+            next_run_at,
         })
     }
 }
@@ -737,8 +851,9 @@ fn close(code: CloseCode, reason: &str) -> Message {
     }))
 }
 
-/// Why a relayed client's `host_terminal` is refused: Gateway relays it, so it never passed the hello's token.
-pub const RELAYED_TERMINAL: &str = "terminal_unavailable: A client Gateway relays takes no terminal actions.";
+/// Why a `host_terminal` from a client that is not the person's own app is refused.
+pub const NOT_THE_PERSON_TERMINAL: &str =
+    "terminal_unavailable: Only the person's own app takes terminal actions here.";
 
 /// A `host_terminal` call's body.
 #[derive(Debug, Deserialize)]
@@ -755,15 +870,18 @@ fn parse_terminal_call(args: Value) -> Result<TerminalCall, String> {
 }
 
 /// Why a client Gateway relays may not make `call`: Settings' MCP servers with their secrets, and the app's answers to
-/// its agents' tool calls, come only from the person's own app over SSH, whose hello carried the host's token
-///. None: it may.
-pub fn relayed_refusal(relayed: bool, call: &str) -> Option<&'static str> {
-    if !relayed {
+/// its agents' tool calls, come only from the person's own app over SSH, whose hello carried the host's token. A cloud
+/// machine (`on_cloud`) takes both through Gateway's relay, which lets only the machine's owner in; a paired server does
+/// not. None: it may.
+pub fn relayed_refusal(relayed: bool, on_cloud: bool, call: &str) -> Option<&'static str> {
+    if !relayed || on_cloud {
         return None;
     }
     match call {
         nexus_workbench::mcp_servers::SERVICE_CALL => Some(RELAYED_MCP_SERVERS),
-        nexus_workbench::app_socket::REPLY_CALL => Some(RELAYED_APP_REPLY),
+        nexus_workbench::app_socket::REPLY_CALL
+        | nexus_workbench::secret_files::SNAPSHOT
+        | nexus_workbench::secret_files::REVOKE => Some(RELAYED_APP_REPLY),
         _ => None,
     }
 }
@@ -792,8 +910,21 @@ impl Peer {
     }
 }
 
+struct Subscription {
+    pushes: broadcast::Receiver<Arc<str>>,
+    active: bool,
+    authority: Option<(String, String)>,
+}
+
+fn owner(body: &SignInBody) -> (String, String) {
+    (
+        body.scope.clone(),
+        nexus_workbench::session_choice::sign_in_identity(&body.token),
+    )
+}
+
 /// Reads the client's hello; the error is what the client is told.
-async fn hello<S>(source: &mut S, server: &Server, peer: Peer) -> Result<(), String>
+async fn hello<S>(source: &mut S, server: &Server, peer: Peer) -> Result<Subscription, String>
 where
     S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
@@ -813,8 +944,20 @@ where
             hello.hello.protocol
         ));
     }
-    match hello.hello.sign_in {
-        Some(HelloSession::SignedIn(sign_in)) => server.sign_in(&sign_in)?,
+    let accepts_secrets = peer == Peer::Local
+        && server.local.is_some()
+        && hello.hello.sign_in.as_ref().is_some_and(|desktop| {
+            desktop
+                .features
+                .iter()
+                .any(|f| f == nexus_workbench::secret_files::SERVICE_FEATURE)
+        });
+    let mut authority = None;
+    match hello.hello.sign_in.map(|desktop| desktop.session) {
+        Some(HelloSession::SignedIn(sign_in)) => {
+            server.sign_in(&sign_in)?;
+            authority = Some(owner(&sign_in));
+        }
         Some(session @ (HelloSession::Local { .. } | HelloSession::LocalAccountPending { .. })) => {
             let Some(host) = server.local.as_ref().filter(|host| {
                 peer == Peer::Local && nexus_workbench::Host::local_providers_opt_in(host.as_ref()).enabled()
@@ -836,7 +979,20 @@ where
         }
         None => {}
     }
-    Ok(())
+    let active = hello
+        .hello
+        .features
+        .iter()
+        .any(|f| f == nexus_workbench::secret_files::ACTIVE_FEATURE);
+    Ok(Subscription {
+        pushes: if accepts_secrets {
+            server.hub.desktop.subscribe()
+        } else {
+            server.hub.subscribe()
+        },
+        active,
+        authority,
+    })
 }
 
 /// A stream whose writes fail once they have made no progress for `limit`, so a send to a client that stopped
@@ -935,23 +1091,43 @@ pub async fn serve_socket<S>(
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut sink, mut source) = ws.split();
-    if let Err(error) = hello(&mut source, &server, peer).await {
-        let mut refusal = json!({ "error": error });
-        // A protocol mismatch still says which host this is, for "Update now"; a wrong token says nothing more.
-        if error.starts_with("This Nexus host speaks") {
-            refusal["hello"] = serde_json::to_value(&server.info).unwrap_or_default();
+    // Subscribe before answering the hello so the client gets every update during catch-up.
+    let Subscription {
+        mut pushes,
+        active,
+        mut authority,
+    } = match hello(&mut source, &server, peer).await {
+        Ok(pushes) => pushes,
+        Err(error) => {
+            let mut refusal = json!({ "error": error });
+            // A protocol mismatch still says which host this is, for "Update now"; a wrong token says nothing more.
+            if error.starts_with("This Nexus host speaks") {
+                refusal["hello"] = serde_json::to_value(&server.info).unwrap_or_default();
+            }
+            let _ = sink.send(text(&refusal)).await;
+            let _ = sink.send(close(CloseCode::Policy, "refused")).await;
+            return;
         }
-        let _ = sink.send(text(&refusal)).await;
-        let _ = sink.send(close(CloseCode::Policy, "refused")).await;
-        return;
+    };
+    let controls = active
+        && relayed_refusal(
+            peer == Peer::Relayed,
+            server.on_cloud(),
+            nexus_workbench::secret_files::SNAPSHOT,
+        )
+        .is_none();
+    let mut info = server.info.clone();
+    if !controls {
+        info.features
+            .retain(|f| f != nexus_workbench::secret_files::ACTIVE_FEATURE);
     }
-    // Subscribed before the hello is answered: whatever the client reads from the log after this, it also gets live.
-    let mut pushes = server.hub.subscribe();
-    if sink.send(text(&json!({ "hello": server.info }))).await.is_err() {
+    let changed = json!({"event":nexus_workbench::secret_files::CHANGED,"payload":Value::Null}).to_string();
+    if sink.send(text(&json!({ "hello": info }))).await.is_err() {
         return;
     }
     let (replies, mut answered) = mpsc::unbounded_channel::<Reply>();
     let relayed = peer == Peer::Relayed;
+    let on_cloud = server.on_cloud();
     let ping = nexus_remote::relay::PING;
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + ping, ping);
     let silence = tokio::time::sleep(nexus_remote::relay::SILENCE);
@@ -976,21 +1152,42 @@ pub async fn serve_socket<S>(
                 Some(Ok(Message::Text(body))) => match serde_json::from_str::<Request>(body.as_str()) {
                     // What only the person's own app may hand the host comes only from a client that passed the
                     // hello's token.
-                    Ok(request) if relayed_refusal(relayed, &request.call).is_some() => {
-                        let refusal = relayed_refusal(relayed, &request.call).unwrap_or_default();
+                    Ok(request) if controls && request.call=="host_sign_in" && peer==Peer::Local => {
+                        let next=serde_json::from_value::<SignInBody>(request.args.clone()).ok().as_ref().map(owner);
+                        let reply=server.answer(request,peer).await;
+                        if matches!(&reply.answer,Answer::Ok(_)){
+                            authority=next;
+                            server.hub.push(nexus_workbench::secret_files::CHANGED,&Value::Null);
+                        }
+                        let _=replies.send(reply);
+                    }
+                    Ok(request) if relayed_refusal(relayed, on_cloud, &request.call).is_some() => {
+                        let refusal = relayed_refusal(relayed, on_cloud, &request.call).unwrap_or_default();
                         let _ = replies.send(Reply {
                             id: request.id,
                             answer: Answer::Error(refusal.into()),
                         });
                     }
-                    // Each call runs on its own: a long one (starting a session) does not hold up the others.
-                    // The person's terminal actions come only from a client that passed the hello's token.
-                    Ok(request) if relayed && request.call == nexus_workbench::terminal::SERVICE_CALL => {
-                        let _ = replies.send(Reply {
-                            id: request.id,
-                            answer: Answer::Error(RELAYED_TERMINAL.into()),
+                    Ok(request) if matches!(request.call.as_str(),
+                        nexus_workbench::secret_files::SNAPSHOT | nexus_workbench::secret_files::REVOKE) => {
+                        if server.local.is_none() {
+                            authority=server.tools_host.as_ref().map(|host|host.signed_in());
+                        }
+                        let relay=server.app_tools().and_then(|tools| tools.relay.clone());
+                        let owner=authority.clone();
+                        let replies=replies.clone();
+                        tokio::task::spawn_blocking(move||{
+                            let answer=match (controls,relay,owner) {
+                                (true,Some(relay),Some(owner))=>match relay.active_secrets(&owner,&request.call,request.args) {
+                                    Ok(value)=>Answer::Ok(value),
+                                    Err(error)=>Answer::Error(error),
+                                },
+                                _=>Answer::Error("Secret controls are unavailable.".into()),
+                            };
+                            let _=replies.send(Reply{id:request.id,answer});
                         });
                     }
+                    // Each call runs on its own: a long one (starting a session) does not hold up the others.
                     Ok(request) => {
                         let (server, replies) = (server.clone(), replies.clone());
                         tokio::spawn(async move {
@@ -1013,6 +1210,7 @@ pub async fn serve_socket<S>(
                 }
             }
             push = pushes.recv() => match push {
+                Ok(push) if !controls && *push==changed => continue,
                 Ok(push) => {
                     if sink.send(Message::text(push.to_string())).await.is_err() {
                         return;
@@ -1096,7 +1294,7 @@ mod tests {
                 .subsessions()
         });
         let workbench = server.api.workbench();
-        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        assert_eq!(workbench.watch_notice_limit().cap(), None);
         let reply = server
             .answer(
                 Request {
@@ -1111,6 +1309,29 @@ mod tests {
         assert_eq!(workbench.watch_notice_limit().cap(), Some(27));
     }
 
+    /// A server or a cloud machine takes the app's subsession settings; the app's own service refuses them, because it
+    /// reads Settings itself.
+    #[tokio::test]
+    async fn a_server_takes_the_apps_subsession_settings() {
+        async fn handed(server: &Server) -> Reply {
+            let call = Request {
+                id: 1,
+                call: nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_CALL.into(),
+                args: json!({"on": true, "watchNoticeLimit": 27, "limits": {"maxStarts": 2, "maxDepth": 3}}),
+            };
+            server.answer(call, Peer::Relayed).await
+        }
+        let mut server = local_service(false);
+        assert!(
+            matches!(handed(&server).await.answer, Answer::Error(_)),
+            "the app's service"
+        );
+        server.local = None;
+        assert_eq!(handed(&server).await.answer, Answer::Ok(Value::Null));
+        // The host keeps its own limits: `subsession_settings` tests that.
+        assert_eq!(server.api.workbench().watch_notice_limit().cap(), Some(27));
+    }
+
     async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {
         let mcp_field = if pending { "localAccountPendingMcp" } else { "localMcp" };
         let packet = json!({"hello":{
@@ -1119,7 +1340,159 @@ mod tests {
             "signIn": {(mcp_field): {"servers": [], "values": {}}, "accounts": []}
         }});
         let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
-        hello(&mut input, server, peer).await
+        hello(&mut input, server, peer).await.map(drop)
+    }
+
+    #[tokio::test]
+    async fn secret_controls_follow_the_authenticated_window_across_sign_in() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), check_secret_windows())
+            .await
+            .expect("service answered");
+    }
+
+    async fn check_secret_windows() {
+        use crate::app_relay::{AppRelay, AppTools, FileLocation};
+        use nexus_workbench::secret_files::{ACTIVE_FEATURE, CHANGED, REVOKE, SNAPSHOT, VALUE_FIELD};
+        let mut server = local_service(true);
+        let host = server.local.as_ref().expect("local");
+        let weak = Arc::downgrade(host);
+        let relay = AppRelay::bind(
+            server.hub.clone(),
+            Arc::new(move || weak.upgrade().expect("host").signed_in()),
+        )
+        .expect("relay");
+        host.set_app_tools(AppTools::new("fixture".into(), relay.clone()));
+        let dir = tempfile::tempdir().expect("store");
+        crate::configure_secret_files(
+            FileLocation::Desktop(dir.path().into()),
+            Some(&relay),
+            &mut server.info.features,
+        );
+        let server = Arc::new(server);
+        let (_stop, stopped) = watch::channel(false);
+        let connect = |auth: Value| {
+            let (client, stream) = tokio::io::duplex(65536);
+            tokio::spawn(connection(stream, server.clone(), stopped.clone()));
+            let token = server.token.clone();
+            async move {
+                let (socket, info, pushes) = nexus_remote::client::open(Box::new(client), &token, Some(&auth))
+                    .await
+                    .expect("connected");
+                assert!(info.features.iter().any(|feature| feature == ACTIVE_FEATURE));
+                (socket, pushes)
+            }
+        };
+        let (a, mut events) = connect(json!({"localMcp":{"servers":[],"values":{}},"accounts":[]})).await;
+        assert!(a.call(SNAPSHOT, Value::Null).await.is_err());
+        let org = |id: &str| json!({"gateway":"https://gateway.invalid","scope":format!("gw|{id}"),"token":id});
+        a.call("host_sign_in", org("first")).await.expect("sign in");
+        relay.deliver(
+            "thread",
+            "run",
+            json!({"id":1,VALUE_FIELD:{"name":"key","value":"private-fixture"}}),
+        );
+        let rows = a.call(SNAPSHOT, Value::Null).await.expect("snapshot");
+        assert_eq!(rows[0]["name"], "key");
+        assert!(!rows.to_string().contains("private-fixture"));
+        let (b, _other_events) = connect(org("first")).await;
+        b.call(REVOKE, json!({"thread":"thread","ids":[rows[0]["id"]]}))
+            .await
+            .expect("revoke");
+        assert_eq!(a.call(SNAPSHOT, Value::Null).await.expect("removed"), json!([]));
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| event.event == CHANGED && event.payload.is_null())
+        );
+        b.call("host_sign_in", org("second")).await.expect("switch");
+        assert!(a.call(SNAPSHOT, Value::Null).await.is_err());
+        assert_eq!(b.call(SNAPSHOT, Value::Null).await.expect("new account"), json!([]));
+        assert!(relayed_refusal(true, false, REVOKE).is_some());
+        assert!(relayed_refusal(true, false, SNAPSHOT).is_some());
+        assert!(relayed_refusal(true, true, SNAPSHOT).is_none());
+    }
+
+    #[tokio::test]
+    async fn local_secret_requests_only_reach_connections_that_negotiated_service_files() {
+        use crate::app_relay::{AppRelay, FileLocation};
+        use nexus_workbench::app_socket::{self, CALL_EVENT, Relayed};
+        use nexus_workbench::mcp_servers::{REPLY_WAIT, SECRET_TOOLS};
+        use nexus_workbench::secret_files;
+
+        let server = local_service(true);
+        let temp = tempfile::tempdir().expect("store");
+        let relay = AppRelay::bind(server.hub.clone(), Arc::new(|| ("scope".into(), "me".into()))).expect("app relay");
+        relay.write_secrets_in(FileLocation::Desktop(temp.path().join("files")));
+        let connect = |compatible: bool| {
+            let mut session = json!({"localMcp":{"servers":[], "values":{}}, "accounts":[]});
+            if compatible {
+                session["clientFeatures"] = json!([secret_files::SERVICE_FEATURE]);
+            }
+            let packet = json!({"hello":{"token":server.token,"protocol":PROTOCOL,"signIn":session}});
+            let server = &server;
+            async move {
+                let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
+                hello(&mut input, server, Peer::Local)
+                    .await
+                    .expect("local hello")
+                    .pushes
+            }
+        };
+        let ask = || {
+            let address = relay.address();
+            let token = relay.grant("thread", "scope", "run", "me");
+            tokio::task::spawn_blocking(move || {
+                let input = json!({"token":token,"tools":SECRET_TOOLS,"message":{"jsonrpc":"2.0","id":1}});
+                let reply = app_socket::relay(&address, &input, REPLY_WAIT).expect("reply");
+                serde_json::from_str::<Value>(&reply).expect("JSON reply")
+            })
+        };
+
+        let mut old = connect(false).await;
+        for _ in 0..2 {
+            let refused = tokio::time::timeout(Duration::from_secs(2), ask())
+                .await
+                .expect("immediate refusal")
+                .expect("caller");
+            assert_eq!(refused["result"]["isError"], true);
+            assert!(refused.to_string().contains("update Nexus Desktop"));
+            assert!(old.is_empty());
+            let mut current = connect(true).await;
+            assert_eq!(server.hub.clients(), 2);
+            let caller = ask();
+            let push = tokio::time::timeout(Duration::from_secs(2), current.recv())
+                .await
+                .expect("request timeout")
+                .expect("request");
+            let event: Value = serde_json::from_str(&push).expect("push JSON");
+            let call = Relayed::from_payload(&event["payload"]).expect("call");
+            assert!(old.is_empty());
+            relay
+                .answered(&call.reply(json!({"id":1,secret_files::VALUE_FIELD:{"name":"test","value":"fixture"}})))
+                .expect("answer");
+            let reply = caller.await.expect("caller");
+            assert_eq!(reply["result"]["isError"], false);
+            assert!(!reply.to_string().contains("fixture"));
+            for queue in [&mut old, &mut current] {
+                let event: Value = serde_json::from_str(&queue.try_recv().expect("invalidation")).expect("event");
+                assert_eq!(event, json!({"event":secret_files::CHANGED,"payload":null}));
+            }
+            server.hub.push(CALL_EVENT, &json!({"tools":"ordinary"}));
+            assert_eq!(
+                old.try_recv().expect("legacy app call"),
+                current.try_recv().expect("current app call")
+            );
+            drop(current);
+            assert_eq!(server.hub.clients(), 1);
+        }
+        relay.end_run("run");
+        assert!(
+            temp.path()
+                .join("files/thread")
+                .read_dir()
+                .expect("session")
+                .next()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -1316,16 +1689,55 @@ mod tests {
     #[test]
     fn a_permission_prompt_counts_as_an_idle_agent() {
         let mut activity = Activity::new(100);
-        assert_eq!(activity.agent_idle_since(0, 150), Some(100));
+        assert_eq!(activity.agent_idle_since(0, false, 150), Some(100));
         activity.seen("a", ThreadStatus::Running, 200);
-        assert_eq!(activity.agent_idle_since(1, 250), None);
+        assert_eq!(activity.agent_idle_since(1, false, 250), None);
         activity.seen("a", ThreadStatus::Approval, 300);
-        assert_eq!(activity.agent_idle_since(0, 350), Some(300));
+        assert_eq!(activity.agent_idle_since(0, false, 350), Some(300));
         assert_eq!(activity.idle_since(1, 350), None);
         activity.seen("a", ThreadStatus::Running, 400);
         activity.seen("a", ThreadStatus::Idle, 500);
-        assert_eq!(activity.agent_idle_since(0, 550), Some(500));
+        assert_eq!(activity.agent_idle_since(0, false, 550), Some(500));
         assert_eq!(activity.idle_since(0, 550), Some(500));
+    }
+
+    /// A sub-agent or a command left running after the turn keeps the machine up; its idle time starts when it ends.
+    #[test]
+    fn background_work_keeps_the_agent_busy_until_it_ends() {
+        let mut activity = Activity::new(100);
+        activity.seen("a", ThreadStatus::Running, 200);
+        activity.seen("a", ThreadStatus::Idle, 300);
+        assert_eq!(activity.agent_idle_since(0, true, 350), None);
+        assert_eq!(activity.agent_idle_since(0, true, 900), None);
+        assert_eq!(activity.agent_idle_since(0, false, 1_000), Some(1_000));
+        assert_eq!(activity.agent_idle_since(0, false, 1_100), Some(1_000));
+    }
+
+    #[test]
+    fn only_work_outside_a_turn_counts_as_background() {
+        use nexus_workbench::awake::{Activity as Held, Hold};
+        let hold = |activity| Hold {
+            activity,
+            ..serde_json::from_value(serde_json::json!({"thread": "a", "activity": "turn"})).expect("a hold")
+        };
+        assert!(!background_work(&[], false));
+        assert!(!background_work(&[hold(Held::Turn)], false));
+        assert!(background_work(&[hold(Held::Turn), hold(Held::Subagent)], false));
+        assert!(background_work(&[hold(Held::Command)], false));
+    }
+
+    /// A new machine clones and runs its setup script with no session open: that keeps it up, and its idle time starts
+    /// when the setup ends, so a long clone never meets Gateway's idle limit.
+    #[test]
+    fn the_machines_own_setup_keeps_it_busy_until_it_ends() {
+        assert!(background_work(&[], true));
+        let mut activity = Activity::new(100);
+        assert_eq!(activity.agent_idle_since(0, background_work(&[], true), 200), None);
+        assert_eq!(activity.agent_idle_since(0, background_work(&[], true), 900_000), None);
+        assert_eq!(
+            activity.agent_idle_since(0, background_work(&[], false), 1_000_000),
+            Some(1_000_000)
+        );
     }
 
     /// Only the person's calls move `interactedAt`; the app's own background reads do not.

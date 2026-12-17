@@ -970,6 +970,8 @@ pub struct App {
     #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub(crate) name: Option<&'static str>,
     pub(crate) text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+    // Nexus: let a pending copy detect a more recent write from this app.
+    clipboard_write_generation: Cell<u64>,
 
     pub(crate) window_update_stack: Vec<WindowId>,
     pub(crate) mode: GpuiMode,
@@ -1027,6 +1029,7 @@ impl App {
                 platform: platform.clone(),
                 text_system,
                 text_rendering_mode: Rc::new(Cell::new(TextRenderingMode::default())),
+                clipboard_write_generation: Cell::new(0),
                 mode: GpuiMode::Production,
                 actions: Rc::new(ActionRegistry::default()),
                 pending_updates: 0,
@@ -1878,7 +1881,15 @@ impl App {
 
     /// Writes data to the platform clipboard.
     pub fn write_to_clipboard(&self, item: ClipboardItem) {
+        // Nexus: track the write without reading the platform clipboard.
+        self.clipboard_write_generation
+            .set(self.clipboard_write_generation.get().wrapping_add(1));
         self.platform.write_to_clipboard(item)
+    }
+
+    /// Nexus: the generation of the most recent clipboard write through this app.
+    pub fn clipboard_write_generation(&self) -> u64 {
+        self.clipboard_write_generation.get()
     }
 
     /// Reads data from the primary selection buffer.

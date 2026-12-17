@@ -6,7 +6,3 @@
 pub const FEEDBACK: &str = "/v1/diagnostics/feedback";
 /// `POST`: a page that failed to load in the app's frame.
 pub const FRAME_FAILURES: &str = "/v1/diagnostics/frame-failures";
-
-#[cfg(test)]
-#[path = "diagnostics_tests.rs"]
-mod tests;

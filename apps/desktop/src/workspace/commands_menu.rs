@@ -34,7 +34,7 @@ impl Workspace {
         let machine = machines.machine_of(id);
         let shells = machine
             .as_deref()
-            .is_some_and(|machine| machines.has_feature(machine, nexus_workbench::shell_pty::FEATURE));
+            .is_some_and(|machine| machines.offers(machine, nexus_workbench::shell_pty::FEATURE));
         scripts::unavailable_on(machine.is_some(), shells)
     }
 
@@ -75,7 +75,7 @@ impl Workspace {
         let Some((script, alt)) = crate::project_commands::command_for(&list, &event.keystroke, mac) else {
             return;
         };
-        let typing = window.context_stack().iter().any(|context| context.contains("Input"));
+        let typing = crate::workspace::key_bindings::typing(window);
         if typing && !crate::project_commands::runs_while_typing(alt, mac) {
             return;
         }

@@ -6,7 +6,11 @@ pub(super) fn keeps_startup_rules(agent: SessionAgent) -> bool {
         SessionAgent::Grok => true,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => false,
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Antigravity => false,
+        SessionAgent::Claude
+        | SessionAgent::Codex
+        | SessionAgent::Nexus
+        | SessionAgent::Antigravity
+        | SessionAgent::Acp => false,
     }
 }
 

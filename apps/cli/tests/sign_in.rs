@@ -1,7 +1,8 @@
 //! Signing in is enough under Gateway's device trust (`GET /v1/devices` answers `trust: "gateway"`): `nexus auth login`
 //! registers this computer, and a run without a key registers it. Every computer, a new one too, keeps asking for
 //! approvals until `nexus devices trust gateway`, and Phone control is off until the person turns it on. Under
-//! approvals none of that happens: pairing stays the way in.
+//! approvals signing in registers only the person's first device, which Gateway trusts at once; any other computer
+//! pairs.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -73,9 +74,15 @@ impl Fake {
                 json!({ "trust": trust, "devices": *self.devices.lock().expect("devices") }),
             ),
             ("POST", "/v1/devices") => {
-                // Gateway trusts a device at once under its own trust; under approvals it waits.
-                let state = if trust == "gateway" { "trusted" } else { "pending" };
+                // Gateway trusts a device at once under its own trust, and under approvals the person's first one;
+                // any other waits.
                 let mut devices = self.devices.lock().expect("devices");
+                let first = !devices.iter().any(|device| device["state"] == "trusted");
+                let state = if trust == "gateway" || first {
+                    "trusted"
+                } else {
+                    "pending"
+                };
                 let at = devices
                     .iter()
                     .position(|device| device["encryptionKey"] == body["encryptionKey"]);
@@ -293,9 +300,151 @@ fn under_gateway_trust_signing_in_registers_this_computer_and_waits_for_the_opt_
     assert_eq!(fake.registrations(), 1);
 }
 
+/// Another of the person's devices, in `state`, that Gateway lists.
+fn another_device(fake: &Fake, state: &str) {
+    let key = DeviceKey::generate();
+    fake.devices.lock().expect("devices").push(json!({
+        "id": "dev_phone",
+        "name": "Phone",
+        "encryptionKey": e2e::b64u(&key.encryption_key()),
+        "signingKey": e2e::b64u(&key.signing_key()),
+        "state": state,
+        "createdAt": "2026-11-20T10:00:00Z",
+    }));
+}
+
 #[test]
-fn under_approvals_signing_in_registers_nothing_and_points_to_pairing() {
+fn under_approvals_signing_in_makes_the_first_device_trusted_with_no_pairing() {
     let fake = Fake::new("approvals");
+    let url = serve(fake.clone());
+    let home = Home::new();
+    let (code, out, err) = login(&home, &url);
+    assert_eq!(code, 0, "{out} {err}");
+    assert!(
+        out.contains("This computer is your first trusted device, so nobody needs to approve it."),
+        "{out}"
+    );
+    assert_eq!(fake.registrations(), 1);
+    assert!(home.has_key());
+    let registered = fake.devices.lock().expect("devices")[0].clone();
+    assert_eq!(registered["name"], "nexus CLI on laptop");
+    assert_eq!(registered["state"], "trusted");
+    // `pair` has nothing left to do: a first device has no approver to confirm.
+    let paired = home.json(&["devices", "pair", "--json"]);
+    assert_eq!(paired["status"], "trusted");
+    assert_eq!(paired["confirmed"], true);
+    // Signing in again registers nothing: this computer is trusted now, so it is not a first device.
+    let (code, out, _) = home.nexus(&["auth", "login", "--url", &url, "--no-browser", "--json"]);
+    assert_eq!(code, 0);
+    let answer: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(answer["thisComputer"], "approvals");
+    assert_eq!(fake.registrations(), 1);
+}
+
+#[test]
+fn under_approvals_signing_in_registers_nothing_when_another_device_is_trusted_or_revoked() {
+    for state in ["trusted", "revoked"] {
+        let fake = Fake::new("approvals");
+        another_device(&fake, state);
+        let url = serve(fake.clone());
+        let home = Home::new();
+        let (code, out, err) = login(&home, &url);
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(
+            out.contains("Your organization approves new devices. Run nexus devices pair"),
+            "{state}: {out}"
+        );
+        assert_eq!(fake.registrations(), 0, "{state}");
+        assert!(!home.has_key(), "{state}: the keychain is not touched");
+    }
+}
+
+/// `nexus devices serve` at a terminal on a computer with no key, with `stdin` to answer the offer.
+fn serve_at_terminal(home: &Home, stdin: &str) -> (i32, String, String) {
+    let captured = Rc::new(Captured {
+        stdin: stdin.to_string(),
+        ..Captured::default()
+    });
+    let mut ctx = home.context(&captured);
+    ctx.interactive = true;
+    let code = run_cli(&["devices".to_string(), "serve".to_string()], &ctx);
+    let out = captured.out.borrow().join("\n") + &captured.written.borrow();
+    let err = captured.err.borrow().join("\n");
+    (code, out, err)
+}
+
+#[test]
+fn serve_without_a_key_offers_to_pair_the_first_device_and_registers_only_on_yes() {
+    let fake = Fake::new("approvals");
+    let url = serve(fake.clone());
+    let home = Home::signed_in(&url);
+    // No, and end of input (a closed or piped stdin), both register nothing.
+    for stdin in ["n\n", ""] {
+        let (code, out, err) = serve_at_terminal(&home, stdin);
+        assert_eq!(code, 1, "{stdin:?}: {out} {err}");
+        assert!(out.contains("Make it your first trusted device now?"), "{out}");
+        assert!(err.contains("has no device key"), "{err}");
+        assert_eq!(fake.registrations(), 0, "{stdin:?}");
+        assert!(!home.has_key(), "{stdin:?}");
+    }
+
+    // Yes pairs it as `nexus auth login` does: the same registration, which Gateway trusts as the first device.
+    let client = nexus_cli::client::Client::new(nexus_cli::client::ClientOptions {
+        api_key: Some("nxc_person".into()),
+        ..nexus_cli::client::ClientOptions::new(&url)
+    });
+    let captured = Rc::new(Captured::default());
+    let ctx = home.context(&captured);
+    let directory = json!({ "trust": "approvals", "devices": [] });
+    let registered =
+        nexus_cli::this_computer::pair_first_device(&client, &ctx, &url, "nexus CLI on laptop", &directory)
+            .expect("registered");
+    assert_eq!(
+        registered.registration,
+        nexus_cli::this_computer::Registration::FirstDevice
+    );
+    assert!(registered.key.is_some());
+    assert_eq!(fake.registrations(), 1);
+}
+
+#[test]
+fn serve_without_a_key_does_not_offer_pairing_when_another_device_is_trusted() {
+    let fake = Fake::new("approvals");
+    another_device(&fake, "trusted");
+    let url = serve(fake.clone());
+    let home = Home::signed_in(&url);
+    let (code, out, err) = serve_at_terminal(&home, "y\n");
+    assert_eq!(code, 1, "{out} {err}");
+    assert!(!out.contains("first trusted device"), "{out}");
+    assert!(err.contains("has no device key"), "{err}");
+    assert_eq!(fake.registrations(), 0);
+}
+
+#[test]
+fn a_first_device_registration_that_gateway_keeps_pending_waits_and_says_so() {
+    // Another device became trusted between the read and the registration: Gateway decides, and this one waits.
+    let fake = Fake::new("approvals");
+    let url = serve(fake.clone());
+    let home = Home::signed_in(&url);
+    another_device(&fake, "trusted");
+    let client = nexus_cli::client::Client::new(nexus_cli::client::ClientOptions {
+        api_key: Some("nxc_person".into()),
+        ..nexus_cli::client::ClientOptions::new(&url)
+    });
+    let captured = Rc::new(Captured::default());
+    let ctx = home.context(&captured);
+    let read_before = json!({ "trust": "approvals", "devices": [] });
+    let registered =
+        nexus_cli::this_computer::pair_first_device(&client, &ctx, &url, "nexus CLI on laptop", &read_before)
+            .expect("registered");
+    assert_eq!(registered.registration, nexus_cli::this_computer::Registration::Waiting);
+    assert!(registered.key.is_none());
+}
+
+#[test]
+fn under_approvals_signing_in_points_to_pairing_and_leaves_phone_control_off() {
+    let fake = Fake::new("approvals");
+    another_device(&fake, "trusted");
     let url = serve(fake.clone());
     let home = Home::new();
     let (code, out, err) = login(&home, &url);
@@ -346,6 +495,7 @@ fn a_failed_registration_never_fails_the_sign_in() {
 #[test]
 fn pairing_under_gateway_trust_registers_a_key_left_pending_from_approvals_and_finishes() {
     let fake = Fake::new("approvals");
+    another_device(&fake, "trusted");
     let url = serve(fake.clone());
     let home = Home::signed_in(&url);
     let pending = home.json(&["devices", "pair", "--no-wait", "--json"]);
@@ -365,7 +515,7 @@ fn pairing_under_gateway_trust_registers_a_key_left_pending_from_approvals_and_f
     );
     assert!(out.contains("nobody needs to approve it"), "{out}");
     assert_eq!(fake.registrations(), 2);
-    assert_eq!(fake.devices.lock().expect("devices").len(), 1, "the same key");
+    assert_eq!(fake.devices.lock().expect("devices").len(), 2, "the same key");
 }
 
 /// What a run does at its start with no key: whether it got one, and the lines it said.

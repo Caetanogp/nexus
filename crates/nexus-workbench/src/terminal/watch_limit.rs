@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-/// How many watched commands can wake one session between messages from the person.
+/// How many watched commands can wake one session between messages from the person or, for a subsession, from its parent.
+/// Unlimited unless the person sets a number: every wake is a real command exit, not a loop, and an agent that ends its
+/// turn to wait for a notice must get it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Option<usize>", into = "Option<usize>")]
 pub struct WatchNoticeLimit(Option<usize>);
@@ -16,7 +18,7 @@ impl WatchNoticeLimit {
 
 impl Default for WatchNoticeLimit {
     fn default() -> Self {
-        Self(Some(10))
+        Self::UNLIMITED
     }
 }
 

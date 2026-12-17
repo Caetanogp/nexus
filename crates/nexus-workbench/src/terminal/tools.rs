@@ -1,6 +1,9 @@
 //! Terminal tools on the existing authenticated, run-scoped app MCP server.
-use crate::Workbench;
+use crate::event::{PermissionMode, SessionAgent};
+use crate::orchestra::{Grant, claude_terminal_operation};
+use crate::{Asked, Workbench};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 pub const NAMES: [&str; 8] = [
     "terminal_open",
@@ -13,9 +16,55 @@ pub const NAMES: [&str; 8] = [
     "terminal_stop",
 ];
 
+/// Tools that can start a process or send it input.
+pub(crate) const EXECUTION_TOOLS: [&str; 3] = ["terminal_run", "terminal_open", "terminal_input"];
+
+/// A Claude Code call for which the terminal still owes a decision.
+pub(crate) struct DeferredReview {
+    operation: String,
+    input: Value,
+}
+
+impl DeferredReview {
+    pub(crate) fn matches(&self, operation: &str, input: &Value) -> bool {
+        self.operation == operation
+            && match operation {
+                "run" | "open" => self.input["request_id"] == input["request_id"],
+                "input" => ["id", "lease", "data"]
+                    .iter()
+                    .all(|key| self.input[*key] == input[*key]),
+                _ => false,
+            }
+    }
+}
+
+/// Allow Claude Code's request once when the authenticated Nexus terminal will stage or refuse the call.
+pub(crate) fn defer_review(
+    reviews: &mut HashMap<String, DeferredReview>,
+    grant: Option<&Grant>,
+    agent: SessionAgent,
+    mode: PermissionMode,
+    ask: &Asked,
+) -> bool {
+    if agent != SessionAgent::Claude || mode.allows_unasked() || !grant.is_some_and(|grant| grant.toolsets.terminal) {
+        return false;
+    }
+    let (Some(operation), Some(id)) = (claude_terminal_operation(&ask.tool), &ask.tool_use_id) else {
+        return false;
+    };
+    reviews.insert(
+        id.clone(),
+        DeferredReview {
+            operation: operation.into(),
+            input: ask.input.clone(),
+        },
+    );
+    true
+}
+
 pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
     let id = json!({"type":"string","maxLength":128});
-    let command = json!({"type":"string","minLength":1,"maxLength":32000});
+    let command = json!({"type":"string","minLength":1,"maxLength":super::MAX_COMMAND});
     let request = json!({"type":"string","minLength":1,"maxLength":128,"description":"A unique request ID. Retries with this ID attach to the same execution."});
     let mut run_properties = serde_json::Map::from_iter([
         ("command".into(), command.clone()),
@@ -40,7 +89,7 @@ pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
             json!({
                 "type": "boolean",
                 "default": false,
-                "description": "Notify this session once when the command exits. The notice names the command and gives its ID and exit code, and no output. Read the output with terminal_read. Nexus skips the notice if terminal_read is waiting or already read the exit, or if the person declines the command. A session may have a notice limit. Any limit applies between messages from the person."
+                "description": "Notify this session once when the command exits. The notice names the command and gives its ID and exit code, and no output. Read the output with terminal_read. Nexus skips the notice if terminal_read is waiting or already read the exit, or if the person declines the command. There is no notice limit unless the person set one, and a set limit applies between messages from the person or the parent session. Over the limit, the command still runs, and the result says \"watch\":\"refused\": read the command with terminal_read."
             }),
         );
     }
@@ -90,14 +139,25 @@ mod tests {
     }
 
     #[test]
-    fn watch_description_explains_the_optional_session_limit() {
+    fn watch_description_says_there_is_no_limit_unless_the_person_set_one() {
         let watched = run(true);
         let description = watched["inputSchema"]["properties"]["watch"]["description"]
             .as_str()
             .expect("watch description");
         assert!(
-            description
-                .ends_with("A session may have a notice limit. Any limit applies between messages from the person.")
+            description.contains(
+                "There is no notice limit unless the person set one, and a set limit applies between messages from \
+                 the person or the parent session."
+            ),
+            "{description}"
+        );
+        // An agent over the limit learns that its command ran unwatched, and how to follow it.
+        assert!(
+            description.ends_with(
+                "Over the limit, the command still runs, and the result says \"watch\":\"refused\": read the command \
+                 with terminal_read."
+            ),
+            "{description}"
         );
     }
 

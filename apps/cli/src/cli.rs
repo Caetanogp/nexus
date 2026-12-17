@@ -95,6 +95,17 @@ impl Cmd<'_> {
     }
 }
 
+/// Whether this invocation is the standalone, read-only usage command.
+pub fn is_usage_command(argv: &[String]) -> bool {
+    is_usage(&parse_argv(argv))
+}
+
+fn is_usage(args: &Args) -> bool {
+    args.positionals
+        .first()
+        .is_some_and(|word| word == crate::usage::COMMAND)
+}
+
 pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
     // Hidden: the shell-completion helper `nexus completion <shell>` installs the glue that calls this.
     // It walks the local command catalog only — no config, no Gateway, no sign-in — so it runs first.
@@ -128,7 +139,11 @@ pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
         (Some(_), Some(at)) => argv[..at].iter().any(|arg| arg == "--json") || launcher_wants_json(&argv[at + 1..]),
         _ => args.has("json"),
     };
-    let saved = load_config(&ctx.config_path, &ctx.env_fn());
+    let saved = if is_usage(&args) {
+        Config::with_url(DEFAULT_URL)
+    } else {
+        load_config(&ctx.config_path, &ctx.env_fn())
+    };
     let mut config = saved.clone();
     config.ui_url = Some(ui_url(
         if saved.url.is_empty() { DEFAULT_URL } else { &saved.url },
@@ -287,6 +302,10 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return Ok(0);
     }
     let command = command.unwrap_or_default();
+
+    if command == crate::usage::COMMAND {
+        return crate::usage::command(&rest, args, json, ctx);
+    }
 
     // Update this CLI from the Gateway it talks to; needs no sign-in.
     if command == "update" {
@@ -826,6 +845,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "design-system" | "design-systems" => return design_systems::design_system_command(&rest, &cmd),
         // Skills: a person's own SKILL.md files, in versions that never change.
         "skills" | "skill" => return skills::skills_command(&rest, &cmd),
+        // Publish: skills and rules from any folder to the catalog, as a setup, without the desktop app.
+        "publish" => return crate::publish::publish_command(&rest, &cmd),
         // Instructions: yours and a project's, which Nexus gives every agent session it starts for you.
         "instructions" => return crate::instructions::instructions_command(&rest, &cmd),
         // Your organizations (Rust gateway): Personal first, then your companies; switch with a new token. And the
@@ -1400,8 +1421,9 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         granted.get("tenant"),
                     );
                     save_login(ctx, args, &saved)?;
-                    // A person signed in: under Gateway's device trust, this computer registers now, as the desktop
-                    // app does. A failure here never fails the sign-in.
+                    // A person signed in: under Gateway's device trust, or as the person's first device under
+                    // approvals, this computer registers now, as the desktop app does. A failure here never fails the
+                    // sign-in.
                     let had_key = crate::device_key::kept_in(ctx, url).is_some();
                     let registered = crate::this_computer::register(
                         &cli_client_with_timeout(url, saved.api_key.as_deref(), Duration::from_secs(30)),
@@ -1409,6 +1431,7 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         url,
                         &crate::devices::device_name(ctx),
                         crate::session_log::allow_local_cache(),
+                        true,
                     );
                     // What Gateway said holds for the next runs, which then ask nothing until it changes.
                     if saved.api_key.is_some() {
@@ -1481,6 +1504,12 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                                 registration: crate::this_computer::Registration::Trusted { trust, .. },
                                 ..
                             }) if !trust.waits_for_opt_in()
+                        ) || matches!(
+                            &registered,
+                            Ok(crate::this_computer::Registered {
+                                registration: crate::this_computer::Registration::FirstDevice,
+                                ..
+                            })
                         );
                         if let Some(hint) = trusted
                             .then(|| crate::devices_serve::sign_in_hint(ctx, style))

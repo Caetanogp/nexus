@@ -18,12 +18,11 @@ impl Workspace {
         if view.id != thread {
             return;
         }
-        // A server's session: its dev server is the server's, checked through an SSH forward. A cloud machine's
-        // previews come from its Cloud panel only.
+        // A server's or a cloud machine's session: its dev server is the machine's, checked through an SSH forward.
         let machines = crate::machines::get();
         let server = match machines.machine_of(&thread) {
             None => None,
-            Some(machine) if machines.is_server(&machine) => {
+            Some(machine) if machines.forwards_previews(&machine) => {
                 Some(crate::side::browser::server_preview::ServerPreview::new(&machine).opener)
             }
             Some(_) => {

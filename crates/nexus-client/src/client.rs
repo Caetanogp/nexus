@@ -323,6 +323,9 @@ impl Client {
         if let Some(client) = &self.options.client {
             request = request.header(crate::CLIENT_HEADER, client);
         }
+        if method == Method::GET && crate::profile::is_catalog_install(path) {
+            request = request.header("cache-control", "no-store");
+        }
         if path == "/v1/agents/access" {
             request = request.header(
                 nexus_agents::AGENT_LAUNCHERS_HEADER,
@@ -472,13 +475,20 @@ impl Client {
         body: Option<Value>,
     ) -> Result<Value> {
         let body = body.map(|body| Bytes::from(serde_json::to_vec(&body).unwrap_or_default()));
+        let install = crate::profile::is_catalog_install(path).then(|| method.clone());
         let exchange = self.exchange(method, path, extra, body).await?;
         let text = String::from_utf8_lossy(&exchange.body);
         if !(200..300).contains(&exchange.status) {
             return Err(failed_answer_after(exchange.status, &text, retry_after(&exchange.headers)).into());
         }
         let headers: Vec<(String, String)> = self.options.headers.iter().chain(extra).cloned().collect();
-        parse_answer(exchange.status, &text, &headers)
+        let answer = parse_answer(exchange.status, &text, &headers)?;
+        if let Some(method) = install
+            && !crate::profile::install_status(&method, exchange.status, &answer)
+        {
+            return Err(crate::Transport::Other("Unexpected catalog install response.".into()).into());
+        }
+        Ok(answer)
     }
 
     pub async fn get(&self, path: &str) -> Result<Value> {
@@ -643,6 +653,19 @@ mod tests {
         let (key, rest) = take_key(&[("idempotency-key".into(), " ".into())]);
         assert_eq!(key, None, "an empty key is no key");
         assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn catalog_install_preview_uses_the_account_without_caching() {
+        let mut options = ClientOptions::new("https://gateway.example.test");
+        options.api_key = Some("fixture".into());
+        let path = crate::profile::catalog_install("maya", "kit");
+        let request = Client::new(options)
+            .request(&Method::GET, &path, &[], None, None)
+            .build()
+            .expect("build install preview");
+        assert_eq!(request.headers()["authorization"], "Bearer fixture");
+        assert_eq!(request.headers()["cache-control"], "no-store");
     }
 
     /// The header names every agent this client sets up, OpenCode included: Gateway answers only the rows it names.

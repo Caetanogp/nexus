@@ -3,7 +3,7 @@
 //! those settles it, the start is refused, with the names, before any session is saved. A project that is a
 //! repository works as before.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

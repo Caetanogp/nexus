@@ -36,6 +36,10 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   chat to the app window. `NEXUS_DESKTOP_SHOW_PANEL=1` opens it at launch. It opens at login if
   you turn that on in Settings › App. An older Nexus install (0.10.x and before) shares the shortcut and the login
   item. On Linux the shortcut goes through X11 (XWayland on Wayland).
+- Lets you grant or revoke folder trust after adding a project.
+  For shared projects, choose **Folder trust…** from the project's menu to open **This computer**.
+  If no folder is linked, choose **Use existing folder…**, then change **Trust this folder**.
+  Choosing a folder does not grant trust. If the trust check fails, use **Retry trust check**.
 - Runs Code sessions on this computer (Claude Code or Codex): starts one in a project, sends to it, stops it, and
   answers its questions to use a tool. One app owns the sessions at a time. While another app holds them (an older
   Nexus install still running), this build only reads them and says so. Take over, then quit the other app: this
@@ -118,14 +122,19 @@ An explicit navigation choice cancels an automatic return route while the pages 
 Signing out, changing identity or credentials, or quitting releases these owners. Full Workbench detachment,
 Home/cloud browsers, Servo, sign-in popups and process restart remain outside this slice. Native CEF acceptance is pending.
 
-Local Code Files can also move into a separate window and return.
+Code Files can also move into a separate window and return, and so can Commands.
+Both work for a session on this computer, on a server or on a cloud machine.
+A machine session's window closes when the sign-in changes, or when the session or its machine is removed.
+While the machine sleeps or its connection is down, the window says so and stays open.
+It reads again when the machine answers. Opening or showing the window does not wake the machine.
+Saving a file or typing in a command does, as in the main window. Unsaved edits move with the window.
 Transfers preserve filters, expanded folders, Show all, file/line selection, preview mode, image zoom and PDF page.
 Fresh views reread the original session folder. Open in editor keeps that folder/path/line and uses the current saved editor.
 Agent completion refreshes detached file lists, including after the source window closes.
 Files and Browser return independently, including when their shared destination waits for Account or local store readiness.
 Identity or source changes retire pending reads and controls. Quit releases both tools without reopening source windows.
 HTML/video previews rebuild; playback position and embedded navigation continuity remain separate gaps.
-Home/cloud/remote/new-session Files, Commands, whole Workbench and process restart remain excluded. Native and media acceptance remain pending.
+Home and new-session Files, whole Workbench and process restart remain excluded. Native and media acceptance remain pending.
 
 Local Code browser tools and approvals stay with the authenticated local store and session that issued the call.
 Another store cannot take over a browser or answer its request, even when session IDs match.
@@ -318,7 +327,8 @@ It records CPU, resident memory, disk I/O, page faults and the system's memory a
 ### Diagnose a frozen window
 
 GPUI draws every frame on the app's main thread. When work there runs long, the window stops drawing, and KDE or
-GNOME marks it "Not Responding" as soon as a move or a resize asks it for an answer.
+GNOME marks it "Not Responding" as soon as a move or a resize asks it for an answer. macOS shows the spinning wait
+cursor over it.
 
 - **Is there a stall?** The watchdog (`../../crates/nexus-desktop-services/src/watchdog.rs`) logs a line for each stall:
   `UI thread stalled 4400 ms; longest span: …`. Every build logs stalls of 250 ms or more in the first minute after
@@ -336,9 +346,24 @@ GNOME marks it "Not Responding" as soon as a move or a resize asks it for an ans
 
   It prints a timeline (which code ran, and whether the thread was running, asleep or waiting on the disk) and the
   app's functions found most often on the stack. A shipped build is stripped, so the samples hold addresses only. The
-  names come from an unstripped binary with the same build id: a local `target/{release,fast,dist,debug}` build,
-  gpui-dev's builder (`~/.local/state/gpui-dev/checkout/target/release`), or `--binary <path>`.
+  names come from a file with the same build id. For a release, that is its debug file: download
+  `nexus-desktop-<version>-linux-x86_64.debug.tar.xz` from the release, and unpack it beside the binary or pass
+  `--binary <path>/nexus-desktop-gpui.debug`. For a local build, it is an unstripped binary: a
+  `target/{release,fast,dist,debug}` build, gpui-dev's builder (`~/.local/state/gpui-dev/checkout/target/release`),
+  or `--binary <path>`. `eu-addr2line -e nexus-desktop-gpui.debug <address>` names one address the same way.
   Each run saves its samples, so `report` can name them again later with another binary.
+- **What ran, on macOS?** The same commands work. `ui_stacks.py` samples with `sample`, which is part of macOS and
+  needs no root, even for the signed app. It names the code with `atos` (the Xcode command line tools). `sample` adds
+  the samples up instead of keeping their order, so the report has no timeline: it lists the app's functions found
+  most often on the stack while the thread was busy. The names come from the release's `.dSYM`, matched by the
+  binary's UUID. Download `nexus-desktop-<version>-macos-<arch>.dSYM.tar.xz` and unpack it under your home folder,
+  for example in `~/Downloads`. Spotlight indexes each `.dSYM` by UUID, and macOS's own tools look there too:
+  Activity Monitor's "Sample Process", `sample`, `spindump` and the crash reports in Console then name the app's
+  frames, with no script at all. Or pass `--binary <path>/nexus-desktop-gpui.dSYM`. Do not put the `.dSYM` inside
+  `Nexus.app`: that breaks the app's signature. For a local build, `cargo build` with
+  `CARGO_PROFILE_<PROFILE>_SPLIT_DEBUGINFO=packed` leaves a `.dSYM` beside the binary in `target/`, which the script
+  finds. `atos -o nexus-desktop-gpui.dSYM -l <load address> -i <address>` names one address the same way. For the
+  order of the samples, `sudo spindump <pid> 10 10 -timeline` keeps it.
 
 ## Package it
 

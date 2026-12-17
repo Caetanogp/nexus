@@ -116,6 +116,23 @@ fn says_what_the_steps_did_exploring_first() {
 }
 
 #[test]
+fn a_summary_in_another_language_translates_each_phrase_before_the_count() {
+    let words = |text: &'static str| match text {
+        "used # tools" => "usou # ferramentas".to_string(),
+        "ran a command" => "rodou um comando".to_string(),
+        "Thought" => "Pensou".to_string(),
+        other => other.to_string(),
+    };
+    let tools = [Step::call("mcp__a__b"), Step::call("mcp__c__d")];
+    assert_eq!(fold_summary_in(&tools, &words), "Usou 2 ferramentas");
+    assert_eq!(
+        fold_summary_in(&[bash(), Step::call("mcp__a__b"), Step::call("mcp__c__d")], &words),
+        "Rodou um comando, usou 2 ferramentas"
+    );
+    assert_eq!(fold_summary_in(&[thought()], &words), "Pensou");
+}
+
+#[test]
 fn counts_the_failures() {
     assert_eq!(fold_failures(&[bash(), failed("Bash")]), 1);
     assert_eq!(fold_facts(&[bash(), failed("Bash")]), "2 steps · 1 failed");

@@ -167,7 +167,9 @@ impl Workspace {
             .harness_machine()
             .and_then(|id| self.servers.iter().find(|server| server.id == id))
             .map(|server| server.ssh.clone());
-        let command = super::harness::install_command(agent, self.gateway.url(), ssh.as_deref());
+        let Some(command) = super::harness::install_command(agent, self.gateway.url(), ssh.as_deref()) else {
+            return div().into_any_element();
+        };
         let key: setup::FixKey = format!("launch:install:{}", agent.as_str()).into();
         let running = matches!(setup::state::run_state(&key, cx), Some(setup::Run::Running));
         let step = TerminalStep {

@@ -5,18 +5,20 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
 
+use super::caller::Caller;
 use super::{Host, Outside};
 
 /// The largest request line.
-const LIMIT: u64 = 256 * 1024;
-/// Connections served at once.
-const MAX_CONNECTIONS: usize = 8;
+const LIMIT: u64 = nexus_workbench::app_socket::LIMIT;
+/// Connections served at once. An agent sends several calls at once, and a call can wait on the person, so the cap is
+/// high. Its job is to bound the threads, not to refuse calls.
+const MAX_CONNECTIONS: usize = 64;
 
 /// The socket's path: in the person's runtime folder when the system has one (Linux), else in the app's data folder.
 /// The background service's socket lives beside it. The app's identifier keeps a development build apart
@@ -64,33 +66,86 @@ pub fn listen(path: &Path, outside: Arc<Outside>, host: Arc<dyn Host>) -> Result
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
-    std::thread::spawn(move || serve(listener, outside, host, stopped));
+    std::thread::spawn(move || {
+        // A caller that left early has no one to tell: its error goes nowhere.
+        serve(listener, stopped, move |stream| {
+            let _ = answer(&outside, &*host, stream);
+        })
+    });
     Ok(Listening {
         path: path.to_path_buf(),
         stop,
     })
 }
 
-fn serve(listener: UnixListener, outside: Arc<Outside>, host: Arc<dyn Host>, stop: Arc<AtomicBool>) {
-    let active = Arc::new(AtomicUsize::new(0));
-    for connection in listener.incoming() {
+/// Accepts connections on `listener` until `stop` is set, and answers each on its own thread, at most
+/// [`MAX_CONNECTIONS`] at once. At the cap the loop stops accepting until a connection ends: a new connection waits in
+/// the system's queue, and is answered then. None is closed unanswered.
+fn serve<F>(listener: UnixListener, stop: Arc<AtomicBool>, answer: F)
+where
+    F: Fn(UnixStream) + Clone + Send + 'static,
+{
+    let slots = Arc::new(Slots::default());
+    loop {
+        if !slots.take(&stop) {
+            return;
+        }
+        let connection = listener.accept();
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(stream) = connection else {
+        let Ok((stream, _)) = connection else {
+            slots.give_back();
             // Out of file descriptors, say: accept fails at once again, so wait instead of spinning a core.
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            active.fetch_sub(1, Ordering::SeqCst);
-            continue;
-        }
-        let (outside, host, active) = (outside.clone(), host.clone(), active.clone());
+        let (answer, slots) = (answer.clone(), slots.clone());
         std::thread::spawn(move || {
-            let _ = answer(&outside, &*host, stream);
-            active.fetch_sub(1, Ordering::SeqCst);
+            let _slot = Slot(&slots);
+            answer(stream);
         });
+    }
+}
+
+/// The connections being answered, and a wake-up for the accept loop when one ends.
+#[derive(Default)]
+struct Slots {
+    active: Mutex<usize>,
+    freed: Condvar,
+}
+
+impl Slots {
+    /// Waits until fewer than [`MAX_CONNECTIONS`] are answered, then takes a place. False when `stop` is set first.
+    fn take(&self, stop: &AtomicBool) -> bool {
+        let mut active = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *active >= MAX_CONNECTIONS {
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            active = self
+                .freed
+                .wait_timeout(active, Duration::from_millis(200))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        *active += 1;
+        true
+    }
+
+    fn give_back(&self) {
+        let mut active = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *active = active.saturating_sub(1);
+        self.freed.notify_one();
+    }
+}
+
+/// A connection's place, given back when its answer ends, even one that panics.
+struct Slot<'a>(&'a Slots);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.give_back();
     }
 }
 
@@ -109,10 +164,27 @@ fn answer(outside: &Outside, host: &dyn Host, mut stream: UnixStream) -> Result<
         return Err("Request too large.".into());
     }
     let reply = match serde_json::from_str::<Value>(&line) {
-        Ok(request) => outside.handle(host, &request),
+        Ok(request) => outside.handle_from(host, &request, &Caller::of_pid(peer_pid(&stream))),
         Err(_) => super::error("bad_request", "Send one JSON object on one line."),
     };
     writeln!(stream, "{reply}").map_err(|error| error.to_string())
+}
+
+/// The process id of the process that connected `stream`: `SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS. None
+/// when the system does not say.
+fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
+        .ok()
+        .map(|credentials| credentials.pid());
+    #[cfg(target_os = "macos")]
+    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid).ok();
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    let pid: Option<i32> = {
+        let _ = stream;
+        None
+    };
+    pid.and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0)
 }
 
 #[cfg(test)]
@@ -154,6 +226,97 @@ mod tests {
         assert!(!path.exists());
         assert!(UnixStream::connect(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every place is held by a call that waits. One more connection waits for a place and is answered once one ends,
+    /// never closed unanswered, and no more than the cap are answered at once.
+    #[test]
+    fn a_connection_over_the_cap_waits_and_is_answered() {
+        #[derive(Default)]
+        struct Counts {
+            running: usize,
+            most: usize,
+            started: usize,
+            release: bool,
+        }
+        let dir = std::env::temp_dir().join(format!("nexus-outside-cap-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("s.sock");
+        let listener = UnixListener::bind(&path).expect("bind");
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new((Mutex::new(Counts::default()), Condvar::new()));
+        let (stopped, seen) = (stop.clone(), state.clone());
+        let server = std::thread::spawn(move || {
+            serve(listener, stopped, move |stream| {
+                let mut line = String::new();
+                let read = BufReader::new(&stream).read_line(&mut line);
+                let (lock, changed) = &*seen;
+                let mut counts = lock.lock().expect("counts");
+                counts.running += 1;
+                counts.most = counts.most.max(counts.running);
+                counts.started += 1;
+                changed.notify_all();
+                let (mut counts, _) = changed
+                    .wait_timeout_while(counts, Duration::from_secs(20), |counts| !counts.release)
+                    .expect("counts");
+                counts.running -= 1;
+                drop(counts);
+                if read.is_ok() {
+                    let _ = writeln!(&stream, "{}", line.trim());
+                }
+            })
+        });
+        let call = |n: usize| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let mut stream = UnixStream::connect(&path).expect("connect");
+                stream.set_read_timeout(Some(Duration::from_secs(30))).expect("timeout");
+                writeln!(stream, "{n}").expect("write");
+                let mut line = String::new();
+                BufReader::new(stream).read_line(&mut line).map(|_| line)
+            })
+        };
+        let mut calls: Vec<_> = (0..MAX_CONNECTIONS).map(call).collect();
+        let (lock, changed) = &*state;
+        let counts = lock.lock().expect("counts");
+        let (counts, _) = changed
+            .wait_timeout_while(counts, Duration::from_secs(20), |counts| {
+                counts.started < MAX_CONNECTIONS
+            })
+            .expect("counts");
+        assert_eq!(counts.started, MAX_CONNECTIONS, "every place taken");
+        drop(counts);
+        // One more, while every place is taken: it waits, unanswered and open.
+        calls.push(call(MAX_CONNECTIONS));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !calls[MAX_CONNECTIONS].is_finished(),
+            "the call over the cap was closed"
+        );
+        assert_eq!(lock.lock().expect("counts").started, MAX_CONNECTIONS);
+        lock.lock().expect("counts").release = true;
+        changed.notify_all();
+        for (n, call) in calls.into_iter().enumerate() {
+            let reply = call
+                .join()
+                .expect("call")
+                .unwrap_or_else(|error| panic!("call {n}: {error}"));
+            assert_eq!(reply, format!("{n}\n"));
+        }
+        let counts = lock.lock().expect("counts");
+        assert_eq!((counts.most, counts.started), (MAX_CONNECTIONS, MAX_CONNECTIONS + 1));
+        drop(counts);
+        stop.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&path);
+        server.join().expect("server");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The socket names the process at the other end: here, this test process.
+    #[test]
+    fn the_socket_names_the_connecting_process() {
+        let (ours, _theirs) = UnixStream::pair().expect("pair");
+        assert_eq!(peer_pid(&ours), Some(std::process::id()));
     }
 
     fn tools_list() -> &'static str {

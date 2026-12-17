@@ -93,13 +93,10 @@ impl Workspace {
     pub(super) fn merge_subsession(&mut self, child: String, cx: &mut Context<Self>) {
         let title = self.subsession_title(&child);
         self.subsession_call("wb_subsession_merge", child, cx, move |this, answer, cx| {
-            let note = match answer
-                .and_then(|value| serde_json::from_value::<MergeOutcome>(value).map_err(|e| e.to_string()))
-            {
-                Ok(outcome) => merge_note(&title, &outcome),
-                Err(error) => refused_note(&title, &error),
-            };
-            this.composer.set_note(Some(note.into()), cx);
+            match answer.and_then(|value| serde_json::from_value::<MergeOutcome>(value).map_err(|e| e.to_string())) {
+                Ok(outcome) => this.composer.set_note(Some(merge_note(&title, &outcome).into()), cx),
+                Err(error) => this.composer.pass_note(refused_note(&title, &error), cx),
+            }
         });
     }
 
@@ -120,7 +117,7 @@ impl Workspace {
                         );
                     }
                 }
-                Err(error) => this.composer.set_note(Some(refused_note(&title, &error).into()), cx),
+                Err(error) => this.composer.pass_note(refused_note(&title, &error), cx),
             }
         });
     }
@@ -142,10 +139,9 @@ impl Workspace {
                         cx,
                     );
                 }
-                Err(error) => this.composer.set_note(
-                    Some(format!("Couldn\u{2019}t discard \u{201c}{title}\u{201d}: {error}").into()),
-                    cx,
-                ),
+                Err(error) => this
+                    .composer
+                    .pass_note(format!("Couldn\u{2019}t discard \u{201c}{title}\u{201d}: {error}"), cx),
             },
         );
     }

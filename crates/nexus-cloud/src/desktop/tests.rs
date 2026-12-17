@@ -11,6 +11,16 @@ fn times_parse_as_unix_ms() {
     assert_eq!(parse_time("yesterday"), None);
 }
 
+/// A build with its own host connects over SSH, which installs that host; a release build may use the relay.
+#[test]
+fn only_a_release_host_goes_through_the_relay() {
+    assert!(relays(&Source::release("https://d.test", "1.0.0+abc", Some("key"))));
+    assert!(relays(&Source::release("https://d.test", "1.0.0+abc", None)));
+    assert!(!relays(&Source::Local {
+        path: PathBuf::from("/app/nexus-host"),
+    }));
+}
+
 /// An app started from the Dock has no Homebrew folder on `PATH`: its `gh` is found in a usual install folder, and
 /// plain `gh` (looked up on `PATH`) is what is left when no folder has one.
 #[cfg(unix)]
@@ -129,6 +139,44 @@ fn the_agent_is_told_where_it_runs_in_a_few_plain_lines() {
         !AGENT_INSTRUCTIONS.contains("<!--"),
         "it would end the app's block early"
     );
+}
+
+/// Gateway's machine names its size as `size` or, as boat does, `type`; its specs are `vcpu` and `memoryGB` when
+/// it sends them.
+#[test]
+fn gateway_machine_reads_its_size_and_specs() {
+    let machine = GatewayMachine::from_json(&json!({ "id": "cm_1", "type": "xlarge", "vcpu": 16, "memoryGB": 32 }))
+        .expect("a machine");
+    assert_eq!(
+        (machine.size.as_str(), machine.vcpu, machine.memory_gb),
+        ("xlarge", Some(16), Some(32))
+    );
+    let machine =
+        GatewayMachine::from_json(&json!({ "id": "cm_2", "size": "small", "type": "large" })).expect("a machine");
+    assert_eq!(
+        (machine.size.as_str(), machine.vcpu, machine.memory_gb),
+        ("small", None, None)
+    );
+    // Specs that are not a positive whole number count as absent.
+    let machine = GatewayMachine::from_json(&json!({ "id": "cm_3", "vcpu": "8", "memoryGB": 0 })).expect("a machine");
+    assert_eq!((machine.vcpu, machine.memory_gb), (None, None));
+}
+
+/// The view's label comes from the size and specs, never the session's title.
+#[test]
+fn a_cloud_machine_is_labelled_by_its_size_and_specs() {
+    let setting = CloudSetting {
+        size: "large".into(),
+        vcpu: Some(8),
+        memory_gb: Some(16),
+        title: Some("Fix the login".into()),
+        ..CloudSetting::default()
+    };
+    let info = CloudInfo::from(&setting);
+    assert_eq!(info.label(Room::Compact), "Cloud");
+    assert_eq!(info.label(Room::Wide), "Cloud · Large · 8 vCPU, 16 GB");
+    let json = serde_json::to_value(&info).unwrap_or_default();
+    assert_eq!((json["vcpu"].clone(), json["memoryGB"].clone()), (json!(8), json!(16)));
 }
 
 #[test]

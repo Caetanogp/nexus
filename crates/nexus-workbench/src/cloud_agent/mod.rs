@@ -17,6 +17,7 @@ mod antigravity;
 mod claude;
 mod codex;
 mod grok;
+mod local_acp;
 mod nexus;
 mod opencode;
 
@@ -74,6 +75,9 @@ pub trait CloudAgent: Sync {
     fn instructions(&self) -> Option<InstructionsFile>;
     /// The plan credential a cloud machine receives from this device.
     fn plan_sign_in(&self) -> Option<Kind>;
+    /// Whether the agent's plan signs in on each cloud machine with the agent's own device code, instead of a
+    /// credential from this device ([`signs_in_on_machine`]).
+    fn device_sign_in(&self) -> bool;
     /// The first-run marks a cloud machine's setup sets for the agent; None: the agent needs none.
     fn first_run(&self) -> Option<FirstRun>;
 }
@@ -83,6 +87,7 @@ pub fn cloud_agent(agent: SessionAgent) -> &'static dyn CloudAgent {
     match agent.kind() {
         SessionKind::Coding(coding) => coding_cloud_agent(coding),
         SessionKind::Nexus => &Nexus,
+        SessionKind::Acp => &crate::local_acp::Acp,
     }
 }
 
@@ -123,13 +128,20 @@ pub fn plan_sign_in_env(agent: SessionAgent) -> Option<&'static str> {
     cloud_agent(agent).plan_sign_in()?.env_names().next()
 }
 
+/// Whether a cloud session with `agent` paid by `via` signs in on its machine first, with the agent's own device code
+/// ([`CloudAgent::device_sign_in`]). Only the person's plan does: Team API runs through Nexus.
+pub fn signs_in_on_machine(agent: SessionAgent, via: Via) -> bool {
+    via == Via::Subscription && cloud_agent(agent).device_sign_in()
+}
+
+/// How long a cloud session waits for the sign-in on its machine. A device code lasts 15 minutes.
+pub const DEVICE_SIGN_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use nexus_agents::Agent;
 
-    const CODEX_ON_A_PLAN: &str = "Codex on Cloud runs on Team API. Your ChatGPT plan can't sign in on a cloud machine, \
-                                   so its sign-in stays on this computer.";
     const ANTIGRAVITY: &str = "Antigravity doesn't run on Cloud. It runs on your Google AI plan only, and that plan's sign-in stays on this \
          computer.";
 
@@ -157,8 +169,14 @@ mod tests {
             assert_eq!(nexus.refused(via), None);
             assert_eq!(antigravity.refused(via), Some(ANTIGRAVITY));
         }
+        // Since 2026-12-16 Codex runs on the ChatGPT plan too: the machine signs in with Codex's device code.
         assert_eq!(codex.refused(Via::Nexus), None);
-        assert_eq!(codex.refused(Via::Subscription), Some(CODEX_ON_A_PLAN));
+        assert_eq!(codex.refused(Via::Subscription), None);
+        assert!(signs_in_on_machine(SessionAgent::Codex, Via::Subscription));
+        assert!(!signs_in_on_machine(SessionAgent::Codex, Via::Nexus));
+        for agent in [SessionAgent::Claude, SessionAgent::Nexus, SessionAgent::Antigravity] {
+            assert!(!signs_in_on_machine(agent, Via::Subscription), "{agent:?}");
+        }
         assert_eq!(opencode.refused(Via::Nexus), None);
         assert_eq!(opencode.refused(Via::Subscription), Some(OPENCODE_ON_A_PLAN));
 
@@ -252,6 +270,6 @@ mod tests {
         for line in body.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
             assert!(!line.contains('{'), "a CloudAgent method has a default body: {line}");
         }
-        assert_eq!(body.matches("fn ").count(), 5, "the trait's methods were not read");
+        assert_eq!(body.matches("fn ").count(), 6, "the trait's methods were not read");
     }
 }

@@ -629,6 +629,7 @@ mod tests {
             kind: nexus_workbench::event::BackgroundKind::Shell,
             title: "cargo test".into(),
             started_at: None,
+            waits: true,
         }];
         assert!(active(&summary));
         summary.background.clear();

@@ -1453,6 +1453,7 @@ fn counts_every_node_but_the_lead_by_how_it_stands() {
         CrewCounts {
             agents_running: 1,
             shells_running: 1,
+            kept_running: 0,
             needs: 0,
             done: 0,
             failed: 1,
@@ -1492,7 +1493,8 @@ fn a_kept_terminal_command_is_a_running_shell_and_a_plain_one_is_not() {
             "python3 -m http.server 8130 --bind 127.0.0.1"
         )
     );
-    assert_eq!(crew.counts.shells_running, 1);
+    // It runs, and nobody waits on it.
+    assert_eq!((crew.counts.kept_running, crew.counts.shells_running), (1, 0));
     // The same call without `keep_running` is a command of the turn: no node.
     let mut log = Log::new();
     let plain = fold_crew(&serving(&mut log, "k", false, running, false), SessionAgent::Claude);
@@ -1504,7 +1506,7 @@ fn a_kept_terminal_command_that_never_started_or_already_ended_is_not_running() 
     let end = |answer: &str, is_error: bool| {
         let mut log = Log::new();
         let crew = fold_crew(&serving(&mut log, "k", true, answer, is_error), SessionAgent::Claude);
-        (node(&crew, "k").status, crew.counts.shells_running)
+        (node(&crew, "k").status, crew.counts.kept_running)
     };
     assert_eq!(end(r#"{"id":"t","exitCode":0}"#, false), (Done, 0));
     assert_eq!(end(r#"{"id":"t","exitCode":2}"#, false), (Failed, 0));
@@ -1524,6 +1526,68 @@ fn a_terminal_stop_ends_the_command_it_names_and_no_other() {
     };
     assert_eq!(stop("term-1"), Stopped);
     assert_eq!(stop("term-2"), Running);
+}
+
+fn watching(log: &mut Log) -> Vec<StoredEvent> {
+    vec![
+        log.tool(
+            1,
+            "w",
+            TERMINAL_RUN_CALL,
+            json!({ "command": "cargo nextest run", "request_id": "r", "watch": true }),
+        ),
+        log.result(2, "w", r#"{"id":"term-6","status":"running","exitCode":null}"#, false),
+    ]
+}
+
+#[test]
+fn a_watched_terminal_command_is_a_running_shell_until_its_notice_comes() {
+    let mut log = Log::new();
+    let mut events = watching(&mut log);
+    let crew = fold_crew(&events, SessionAgent::Claude);
+    let shell = node(&crew, "w");
+    assert_eq!(
+        (shell.kind, shell.status, shell.title.as_str()),
+        (AgentKind::Shell, Running, "cargo nextest run")
+    );
+    assert_eq!(crew.counts.shells_running, 1);
+
+    // Another command's notice leaves it running; its own ends it, as the notice says.
+    let notice = |id: &str, how: &str| WbEvent::Notice {
+        text: format!("The watched command \"cargo nextest run\" ({id}) {how}. Read its output with terminal_read."),
+    };
+    events.push(log.at(3, notice("term-5", "exited with code 0")));
+    assert_eq!(node(&fold_crew(&events, SessionAgent::Claude), "w").status, Running);
+    for (how, status) in [
+        ("exited with code 0", Done),
+        ("exited with code 101", Failed),
+        ("was stopped", Stopped),
+    ] {
+        let mut ended = events.clone();
+        ended.push(log.at(4, notice("term-6", how)));
+        let crew = fold_crew(&ended, SessionAgent::Claude);
+        assert_eq!(
+            (node(&crew, "w").status, crew.counts.shells_running),
+            (status, 0),
+            "{how}"
+        );
+    }
+}
+
+#[test]
+fn a_read_that_saw_a_watched_command_end_ends_it() {
+    let read = |id: &str, answer: &str| {
+        let mut log = Log::new();
+        let mut events = watching(&mut log);
+        events.push(log.tool(3, "r", "mcp__nexus_app__terminal_read", json!({ "id": id })));
+        events.push(log.result(4, "r", answer, false));
+        node(&fold_crew(&events, SessionAgent::Claude), "w").status
+    };
+    let answer = |code: &str| format!(r#"{{"terminal":{{"id":"term-6","exitCode":{code}}},"output":""}}"#);
+    assert_eq!(read("term-6", &answer("null")), Running);
+    assert_eq!(read("term-6", &answer("0")), Done);
+    assert_eq!(read("term-6", &answer("2")), Failed);
+    assert_eq!(read("term-7", &answer("0")), Running);
 }
 
 // crew: controls
@@ -1729,6 +1793,11 @@ fn labels_the_pill_and_the_time() {
     assert_eq!(pill_label(&counts(2, 0, 2)), "2 agents running");
     assert_eq!(pill_label(&counts(1, 1, 2)), "1 agent and 1 command running");
     assert_eq!(pill_label(&counts(0, 1, 1)), "1 command running");
+    let server_and_test = CrewCounts {
+        kept_running: 1,
+        ..counts(0, 1, 2)
+    };
+    assert_eq!(pill_label(&server_and_test), "1 command running");
     assert_eq!(pill_label(&counts(0, 0, 3)), "3 tasks");
     assert_eq!(pill_label(&counts(0, 0, 1)), "1 task");
     assert_eq!(elapsed(12_400), "12s");

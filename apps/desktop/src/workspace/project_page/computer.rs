@@ -1,7 +1,8 @@
 //! The This computer tab (design `pag_8x0WthVvlrT8`, board S5): the person's own settings for the project here, admin
 //! or not. Its folder (the project's own copy) with which repositories are cloned in it, where its new sessions run,
-//! whether agents trust the folder and share memory from it, and how the sidebar shows it. The window reads and
-//! changes them (`project_settings_here.rs`); the page only draws them.
+//! the setup each new session's worktree runs here (`computer_setup.rs`, boards TC2 and TC3), whether agents trust the
+//! folder and share memory from it, and how the sidebar shows it. The window reads and changes them
+//! (`project_settings_here.rs`); the page only draws them.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
@@ -34,6 +35,9 @@ impl ProjectPage {
         if let Some(runs) = here.runs {
             column = column.child(self.render_runs(runs, palette, cx));
         }
+        if let (true, Some(local)) = (gateway, here.locals.first()) {
+            column = column.child(self.render_here_setup(local, palette, cx));
+        }
         column
             .child(self.render_agents(&here, palette, cx))
             .child(self.render_sidebar_part(&here, palette, cx))
@@ -46,6 +50,19 @@ impl ProjectPage {
             let Some(id) = gateway else {
                 return div();
             };
+            let existing_id = id.clone();
+            let existing = small_button(
+                "project-here-existing",
+                Some(Lucide::Folder),
+                "Use existing folder…",
+                false,
+                true,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let id = existing_id.clone();
+                this.here_do(window, cx, move |_, _, _, _, cx| Here::change_folder(&id, cx));
+            }));
             let set_up = primary_small(
                 "project-here-set-up",
                 Some(Lucide::Download),
@@ -64,9 +81,9 @@ impl ProjectPage {
                 None,
                 empty_box(
                     "project-here-none",
-                    "Not on this computer yet",
-                    "Its repositories are cloned into one folder for this project. Other projects keep their own copies.",
-                    Some(set_up.into_any_element()),
+                    "No folder linked on this computer",
+                    "Choose an existing folder or clone this project's repositories. Then choose whether agents can trust the folder.",
+                    Some(v_flex().child(existing).child(set_up).into_any_element()),
                     palette,
                 ),
                 palette,
@@ -211,27 +228,25 @@ impl ProjectPage {
                 .child(label)
         };
         let (here_id, cloud_id) = (id.clone(), id);
+        let on_here = option(
+            "project-here-runs-here",
+            Lucide::Laptop,
+            "On this computer",
+            !runs.cloud,
+            true,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            let id = here_id.clone();
+            this.here_do(window, cx, move |workspace, _, _, _, cx| {
+                Here::set_runs(workspace, &id, false, cx)
+            });
+        }));
         let segmented = h_flex()
             .debug_selector(|| "project-here-runs".into())
             .p(px(2.))
             .gap(px(2.))
             .rounded_full()
             .bg(palette.hover)
-            .child(
-                option(
-                    "project-here-runs-here",
-                    Lucide::Laptop,
-                    "On this computer",
-                    !runs.cloud,
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let id = here_id.clone();
-                    this.here_do(window, cx, move |workspace, _, _, _, cx| {
-                        Here::set_runs(workspace, &id, false, cx)
-                    });
-                })),
-            )
             .child({
                 let enabled = runs.blocked.is_none();
                 option(
@@ -249,7 +264,8 @@ impl ProjectPage {
                         });
                     }))
                 })
-            });
+            })
+            .child(on_here);
         section(
             section_head("New sessions run", None, None, palette),
             None,
@@ -270,7 +286,8 @@ impl ProjectPage {
     fn render_agents(&self, here: &Here, palette: Palette, cx: &mut Context<Self>) -> Div {
         let trust_locked = here.trusted.is_none() || here.trust_saving;
         let trusted = here.trusted.unwrap_or(false);
-        let switch = crate::pages::ui::switch("project-here-trust", trusted, trust_locked, palette);
+        let switch = crate::pages::ui::switch("project-here-trust", trusted, trust_locked, palette)
+            .debug_selector(|| "project-here-trust".into());
         let switch = if trust_locked {
             switch
         } else {
@@ -284,10 +301,40 @@ impl ProjectPage {
             "project-here-trust-row",
             Lucide::Shield,
             "Trust this folder",
-            Some("Agents use the project's own settings here without asking.".into()),
+            Some(
+                if here.trusted.is_none() && !here.trust_reading {
+                    "Could not check this folder's trust. Try again."
+                } else {
+                    "Agents use the project's own settings here without asking."
+                }
+                .into(),
+            ),
             palette,
         )
-        .child(switch);
+        .child(switch)
+        .when(here.trusted.is_none(), |row| {
+            row.child(
+                small_button(
+                    "project-here-trust-retry",
+                    None,
+                    if here.trust_reading {
+                        "Checking trust…"
+                    } else {
+                        "Retry trust check"
+                    },
+                    false,
+                    !here.trust_reading,
+                    palette,
+                )
+                .when(!here.trust_reading, |button| {
+                    button.on_click(cx.listener(|this, _, window, cx| {
+                        this.here_do(window, cx, |workspace, row, gateway, _, cx| {
+                            Here::read(workspace, row, gateway, cx)
+                        });
+                    }))
+                }),
+            )
+        });
         let memory_locked = here.memory.is_none() || here.memory_saving;
         let choices = CHOICES.map(|(sharing, key, label, detail)| {
             let on = here.memory == Some(sharing);

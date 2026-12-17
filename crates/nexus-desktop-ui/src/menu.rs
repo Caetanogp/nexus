@@ -87,7 +87,8 @@ pub fn menu_item_hover(style: StyleRefinement, palette: Palette) -> StyleRefinem
 /// The opacity of a part that is drawn but unavailable, as other unavailable controls in the app.
 pub const UNAVAILABLE: f32 = 0.4;
 
-pub fn menu_label(label: &'static str, palette: Palette) -> impl IntoElement {
+pub fn menu_label(label: impl Into<SharedString>, palette: Palette) -> impl IntoElement {
+    let label: SharedString = label.into();
     div()
         .px(px(10.))
         .pt(px(6.))
@@ -133,6 +134,17 @@ pub fn menu_row_still(
     palette: Palette,
 ) -> Stateful<Div> {
     menu_row_content(id, label, hint, picked, None, palette)
+}
+
+/// [`menu_row_still`] with a mark before its label, for an unavailable row in a menu whose rows have marks.
+pub fn menu_row_still_marked(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    mark: AnyElement,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, hint, false, Some(mark), palette)
 }
 
 fn menu_row_content(

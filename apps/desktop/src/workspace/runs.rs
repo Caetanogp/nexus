@@ -7,6 +7,7 @@
 //! and opens the Code store.
 
 use crate::workspace::gateway_access::AccountApp;
+use nexus_desktop_services::org_rename;
 use std::rc::Rc;
 
 use gpui_kit::{App, AppContext as _, Context, Window};
@@ -84,7 +85,11 @@ impl Workspace {
         inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
         self.load_diff_comments(cx);
         match &self.runner {
-            Some(runner) => runner.set_scope(scope.as_str()),
+            Some(runner) => {
+                runner.set_scope(scope.as_str());
+                self.set_mcp_setup_target(runner, scope.as_str(), cx);
+            }
+
             None => self.try_run_code(window, cx),
         }
         // While the runner's start opens the store, the start brings the schema up to date. A second writer here
@@ -113,6 +118,8 @@ impl Workspace {
             }
         }
         self.refresh_code(cx);
+        // Agents an update stopped with the person's confirmation go on now that this scope's runner is here.
+        self.continue_confirmed_update_agents(cx);
     }
 
     /// Try the store's lock once, and run the Code sessions here when it is taken. With the app shell, the store opens
@@ -144,6 +151,7 @@ impl Workspace {
             self.read_agents_here(cx);
             return;
         };
+        self.set_mcp_setup_target(&runner, &scope, cx);
         self.runner = Some(runner);
         self._take_over = None;
         // This computer's sessions can be asked who controlled them now (`controlled_from.rs`), and a tool request
@@ -155,6 +163,17 @@ impl Workspace {
             account.update_workspace_services(true);
         }
         read_only::took_over(window, cx);
+    }
+
+    pub(super) fn set_mcp_setup_target(&self, runner: &CodeRunner, scope: &str, cx: &App) {
+        let target = self
+            .account_gateway()
+            .zip(self.org_scope.account(cx))
+            .and_then(|(gateway, account)| {
+                let matches_scope = scope == format!("{}|{}", gateway.url(), account.org);
+                (matches_scope && !account.org_name.is_empty()).then(|| (gateway, account.org_name.clone()))
+            });
+        runner.set_mcp_setup_target(scope, target);
     }
 
     /// Another window started the runner (`windows.rs`): this one runs the sessions too, no longer read-only.
@@ -224,6 +243,7 @@ impl Workspace {
             // The window that started it, by its draft view: not every window that waits on a start.
             CodeEvent::Created { draft, .. } | CodeEvent::StartFailed { draft, .. } => {
                 self.code_form.starting.as_ref() == Some(draft)
+                    || self.cloud_ui.starts.going(draft)
                     || self.local_mode.starts.contains_key(draft)
                     || matches!(&self.view, View::Code(view) if view.is_draft() && view.id == *draft)
             }
@@ -304,8 +324,11 @@ impl Workspace {
     pub(super) fn refresh_code(&mut self, cx: &mut Context<Self>) {
         let _span = crate::watchdog::span("Workspace::refresh_code");
         self.update_code_blocker();
+        // The service connected, the files went or the session opened: a held send goes (`held_send.rs`).
+        self.held_send_check(cx);
         self.refresh_code_overview(cx);
         self.read_code_transcript(cx);
+        super::session_result_body::discard_revoked(self, cx);
         if self.stream_changed(cx) {
             cx.notify();
         }
@@ -323,6 +346,12 @@ impl Workspace {
         for event in events {
             match event {
                 CodeEvent::Changed | CodeEvent::Streamed => {}
+                // The machine took a message: the session's own state follows, and its queue row goes
+                // (`cloud_outgoing.rs`).
+                CodeEvent::Sent(id) => {
+                    self.cloud_ui.sent(&id);
+                    self.cloud_ui.outgoing.answered(&id);
+                }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
                 // The draft view takes the session's id in place; with it closed, the session only joins the list.
@@ -333,17 +362,24 @@ impl Workspace {
                     self.release_pending_first_provider(&draft, cx);
                     if self.code_form.starting.as_ref() == Some(&draft) {
                         self.code_form.starting = None;
-                        if let Some(start) = self.cloud_ui.starting.take() {
-                            self.place_project_start(&start);
-                        }
                         self.clear_first_provider(cx);
                         // Started from a sidebar project with no repository: the session is filed there.
                         self.file_new_chat(&id);
+                    }
+                    if let Some(started) = self.cloud_ui.starts.take(&draft) {
+                        self.place_project_start(&started.start);
+                        self.started_in_cloud(&id);
+                        if let Some(home) = started.home.clone() {
+                            self.groups.groups.file(&id, Some(home));
+                            self.save_groups();
+                        }
+                        self.cloud_ui.starts.made(&id, started);
                     }
                     // Started from a section's "+": it goes in that section, even with New session opened again since.
                     self.file_section_start(&draft, &id);
                     if self.pending_created(&draft, &id, cx) {
                         self.rename_draft(&draft, &id, cx);
+                        self.code_state.held_send.renamed(&draft, &id);
                     }
                     self.refresh_code(cx);
                 }
@@ -392,7 +428,9 @@ impl Workspace {
                     attachments,
                     error,
                 } => {
+                    self.cloud_ui.outgoing.answered(&thread_id);
                     self.code_state.voice.unsent(&thread_id, cx);
+                    self.cloud_ui.unsent(&thread_id);
                     self.unsent(&thread_id, text, attachments, error, window, cx)
                 }
                 CodeEvent::StartFailed { draft, error } => {
@@ -400,15 +438,13 @@ impl Workspace {
                     self.code_state.voice.unsent(&draft, cx);
                     // Another window's start, or one already answered, is not this one's.
                     let ours = self.code_form.starting.as_ref() == Some(&draft);
-                    if ours && (self.cloud_ui.starting.is_some() || self.start_upload_unsettled()) {
-                        self.fail_start_upload(window, cx);
-                    }
-                    let start = if ours {
+                    if ours {
                         self.code_form.starting = None;
-                        self.cloud_ui.starting.take()
-                    } else {
-                        None
-                    };
+                    }
+                    let cloud = self.cloud_ui.starts.take(&draft);
+                    if cloud.is_some() || self.start_upload_unsettled(&draft) {
+                        self.fail_start_upload(&draft, window, cx);
+                    }
                     let provider_start = self.local_mode.starts.remove(&draft).flatten();
                     self.release_pending_first_provider(&draft, cx);
                     if ours
@@ -428,41 +464,238 @@ impl Workspace {
                         continue;
                     }
                     // Gateway refused the start: back to this computer, message kept (`cloud_default.rs`).
-                    let refused = start.as_ref().and_then(|start| start.run.take_refused());
-                    if ours && let Some(line) = refused {
+                    let refused = cloud.as_ref().and_then(|cloud| cloud.start.run.take_refused());
+                    if let Some(line) = refused {
+                        let start = cloud.map(|cloud| cloud.start);
                         self.project_start_refused(&draft, start, line, window, cx);
                         continue;
                     }
-                    if self.pending_failed(&draft, &error) {
+                    if let Some(cloud) = cloud {
+                        let error = crate::cloud::words::start_failure(&cloud.start, &error);
+                        // With another session open, its row and a notice say so, and its messages wait in it.
+                        if !self.pending_failed(&draft, &error) {
+                            let title = crate::cloud::words::session_title(&cloud.start.new.text);
+                            self.show_notice(
+                                super::cloud_starts::failed_text(&title, &error),
+                                None,
+                                nexus_desktop_core::notice::NOTICE,
+                                cx,
+                            );
+                        }
+                        self.cloud_ui.starts.add(super::cloud_starts::Starting {
+                            failed: Some(error.into()),
+                            ..cloud
+                        });
+                    } else if self.pending_failed(&draft, &error) {
                         self.start_waits_for_sign_in(&draft, &error, cx);
                     } else {
-                        // Its view is closed (another session is open): its messages are not lost with it.
-                        match start {
-                            Some(start) => {
-                                self.keep_failed_start(&start, window, cx);
-                                self.composer.set_note(
-                                    Some(format!("{error} Your messages are kept in New session.").into()),
-                                    cx,
-                                );
-                            }
-                            None => self.composer.set_note(Some(error.into()), cx),
-                        }
+                        self.composer.set_note(Some(error.into()), cx);
                     }
                 }
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
+                // Its note passes: it answers one action, not what the person writes.
                 CodeEvent::Failed(error) => {
                     // A queued chip's Send now or take back that failed can be pressed again.
                     if let View::Code(view) = &mut self.view {
                         view.dock.acting.clear();
                     }
-                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                    self.composer.pass_note(error, cx);
                 }
             }
         }
+        super::cloud_saved::SavedStarts::sync(self);
         self.refresh_code(cx);
         // A request for a secret opened or closed (`secret_card.rs`); a consent prompt shows at the next draw.
         self.follow_secret_request(window, cx);
         self.dock_request_changed(cx);
         cx.notify();
     }
+}
+
+/// Stop on a session that runs on a server or a cloud machine: "Stopping…" until its turn ends (`code_stop.rs`).
+impl Workspace {
+    /// Stop the open Code session's turn. On a server or a cloud machine, the composer says "Stopping…" until the
+    /// session's list says the turn ended, or until `STOP_CONFIRM` passes.
+    pub(super) fn stop_code_turn(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(runs) = self.runs(&id) else {
+            return;
+        };
+        // This computer's runner stops the turn at once.
+        if !matches!(runs, Runs::There(_)) {
+            runs.interrupt(id);
+            return;
+        }
+        let pressed = std::time::Instant::now();
+        // A stop of this session already on its way: nothing is sent twice.
+        if !self.code_state.stops.press(&id, pressed) {
+            return;
+        }
+        let Some(answer) = runs.interrupt_answered(id.clone()) else {
+            return;
+        };
+        let answered = id.clone();
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = answer
+                    && this.code_state.stops.mark(&answered).is_some()
+                {
+                    this.code_state.stops.failed(&answered);
+                    if matches!(&this.view, View::Code(view) if view.id == answered) {
+                        this.composer.pass_note(error, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        let deadline = cx
+            .background_executor()
+            .timer(nexus_desktop_core::agent_children::STOP_CONFIRM);
+        cx.spawn(async move |this, cx| {
+            deadline.await;
+            let _ = this.update(cx, |this, cx| {
+                this.code_state.stops.expired(&id, pressed);
+                this.show_code_stop(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        self.show_code_stop(cx);
+        cx.notify();
+    }
+
+    /// The session list landed: a stopped session's mark goes, and the composer shows the open session's stop.
+    pub(super) fn settle_code_stops(&mut self, cx: &mut Context<Self>) {
+        let running: std::collections::HashSet<&str> = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| session.status == crate::code::Status::Running)
+            .map(|session| session.id.as_str())
+            .collect();
+        self.code_state
+            .stops
+            .read_with(std::time::Instant::now(), |id| running.contains(id));
+        self.show_code_stop(cx);
+    }
+
+    /// The composer's note for the open session's stop (`code_stop::stop_note`).
+    fn show_code_stop(&mut self, cx: &mut Context<Self>) {
+        let mark = match &self.view {
+            View::Code(view) => self.code_state.stops.mark(&view.id),
+            _ => None,
+        };
+        let current = self.composer.state(cx).note.as_deref();
+        if let Some(note) = super::code_stop::stop_note(mark, current) {
+            self.composer.set_note(note, cx);
+        }
+    }
+}
+
+/// An organization renamed its handle: bring its local sessions and sidebar back under the new one. The rules and the
+/// moves live in `nexus_desktop_services::org_rename`; this runs them after an account read, off the UI thread.
+impl Workspace {
+    /// After an account read: find the organization's old handles, move their data to the current one, and record
+    /// its id with the handle. Gateway is asked about other handles only at the first sign-in with this build.
+    pub(super) fn follow_org_rename(
+        &mut self,
+        account: &crate::gateway::Account,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(org_id), Some(dirs)) = (account.org_id.clone(), org_rename::Dirs::app()) else {
+            return;
+        };
+        #[cfg(test)]
+        if self.account_view_fixture {
+            return;
+        }
+        let gateway = self.gateway.url().to_string();
+        let to = account.org.clone();
+        let person = account.person_id.clone();
+        let marker = self.gateway.marker();
+        let lookup = self.account_gateway();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let known = cx
+                .background_spawn({
+                    let (dirs, gateway, org_id, to) = (dirs.clone(), gateway.clone(), org_id.clone(), to.clone());
+                    async move { org_rename::previous(&dirs, &gateway, &org_id, &to) }
+                })
+                .await;
+            let mut from: Vec<String> = known.recorded.into_iter().collect();
+            // Every old handle got a definite answer. Only then is the new handle recorded: an unanswered lookup is
+            // asked again at the next sign-in.
+            let mut settled = true;
+            if known.first && !known.others.is_empty() {
+                match lookup {
+                    Some(lookup) => {
+                        for handle in known.others {
+                            let path = nexus_client::account::handle_redirect(&handle);
+                            match lookup.request_detailed(crate::gateway::Verb::Get, path, None).await {
+                                Ok(answer) => {
+                                    if answer.get("handle").and_then(|now| now.as_str()) == Some(to.as_str()) {
+                                        from.push(handle);
+                                    }
+                                }
+                                Err(error) if definite(&error) => {}
+                                Err(error) => {
+                                    log::warn!("org rename: Gateway did not say where {handle} went: {error}");
+                                    settled = false;
+                                }
+                            }
+                        }
+                    }
+                    None => settled = false,
+                }
+            }
+            let moved = cx
+                .background_spawn({
+                    let to = to.clone();
+                    async move {
+                        let mut moved = false;
+                        for from in from {
+                            let rename = org_rename::Rename {
+                                gateway: gateway.clone(),
+                                from,
+                                to: to.clone(),
+                                person: person.clone(),
+                                marker: marker.clone(),
+                            };
+                            let carried = org_rename::carry(&dirs, &rename);
+                            org_rename::carry_settings(&rename);
+                            moved |= carried.shown;
+                            settled &= carried.complete;
+                        }
+                        // A failed part keeps the old record (or none), so the next sign-in moves what is left.
+                        if settled && let Err(error) = org_rename::remember(&dirs, &gateway, &org_id, &to) {
+                            log::warn!("org rename: the handle was not recorded: {error}");
+                        }
+                        moved
+                    }
+                })
+                .await;
+            if moved {
+                this.update_in(cx, |this, window, cx| this.org_data_moved(&to, window, cx))
+                    .ok();
+            }
+        });
+        task.detach();
+    }
+
+    /// Data moved under `org`: read its sessions and its sidebar again, while the window still shows it.
+    fn org_data_moved(&mut self, org: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org_scope.account(cx).is_none_or(|account| account.org != org) {
+            return;
+        }
+        self.reload_groups(org);
+        self.open_code_store(org, window, cx);
+        cx.notify();
+    }
+}
+
+/// Gateway answered the old-handle lookup with a refusal that will not change on a retry: 404 (no redirect, or the
+/// route is off) and other 4xx but 429. A transport failure, 429 or 5xx is asked again at the next sign-in.
+fn definite(error: &nexus_client::error::Error) -> bool {
+    matches!(error, nexus_client::error::Error::Core(core) if (400..500).contains(&core.status) && core.status != 429)
 }

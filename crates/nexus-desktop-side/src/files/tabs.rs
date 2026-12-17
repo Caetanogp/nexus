@@ -97,6 +97,19 @@ impl Tabs {
         }
     }
 
+    /// Every open file, the preview tab's included.
+    pub(super) fn views(&self) -> Vec<Entity<FileView>> {
+        let preview = match &self.selection {
+            Selection::Preview(preview) => Some(&preview.file),
+            Selection::Tree | Selection::Document(_) => None,
+        };
+        self.documents
+            .iter()
+            .chain(preview)
+            .map(|file| file.view.clone())
+            .collect()
+    }
+
     fn document(&self, id: EntityId) -> Option<&OpenFile> {
         self.documents.iter().find(|file| file.view.entity_id() == id)
     }

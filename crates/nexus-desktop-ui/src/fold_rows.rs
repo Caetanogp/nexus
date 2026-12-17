@@ -118,6 +118,7 @@ pub fn tool_icon(name: &str) -> Lucide {
         "TodoWrite" => Lucide::ListTodo,
         "ExitPlanMode" => Lucide::Map,
         nexus_workbench::event::QUESTION_TOOL => Lucide::CircleQuestionMark,
+        name if name.starts_with("mcp__computer_use__") || name.starts_with("mcp__computer-use__") => Lucide::Monitor,
         name if name.starts_with("mcp__") => Lucide::Plug,
         _ => Lucide::Wrench,
     }

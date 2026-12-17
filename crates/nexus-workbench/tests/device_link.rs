@@ -1,9 +1,8 @@
 //! The device link's run side over a real workbench: a run attaches to its computer's link host, which hands it a
 //! phone's `command` and `watch` for its thread. The command runs once through the control loop's checks; the watch
 //! sends the control state and the session's events.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

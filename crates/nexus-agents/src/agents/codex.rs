@@ -20,8 +20,6 @@ static CODEX: AgentEntry = AgentEntry {
     },
     install: Install {
         command: "npm install -g @openai/codex",
-        // Later: npm only. A Homebrew copy (`brew upgrade codex`) needs a choice by the binary's path.
-        update: "npm i -g @openai/codex@latest",
         dirs: &[],
     },
     sign_in: SignIn {

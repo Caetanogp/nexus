@@ -109,6 +109,28 @@ fn a_link_to_a_local_path_names_a_file_and_a_web_link_does_not() {
 }
 
 #[test]
+fn an_address_or_a_port_is_no_file() {
+    // A web address with a port read as `name.ext:line` (`127.0.0.1:8765` like `main.rs:12`) and showed a file chip.
+    for target in [
+        "http://127.0.0.1:8765",
+        "http://127.0.0.1:8765/",
+        "http://localhost:8765",
+        "https://example.com:8080/a.rs",
+        "127.0.0.1",
+        "127.0.0.1:8765",
+        "127.0.0.1:8765/index.html",
+        "localhost:8765",
+    ] {
+        assert_eq!(link_reference(target), None, "link {target}");
+        assert_eq!(code_reference(target), None, "code {target}");
+    }
+    // Paths and lines that look close still name files.
+    assert_eq!(link_reference("main.rs:12"), file("main.rs", Some(12)));
+    assert_eq!(code_reference("src/v1.2.3/a.rs:4"), file("src/v1.2.3/a.rs", Some(4)));
+    assert_eq!(code_reference("logs/10.0.0.1.log"), file("logs/10.0.0.1.log", None));
+}
+
+#[test]
 fn office_documents_open_in_their_app_on_this_computer_and_the_rest_in_files() {
     assert_eq!(opens("reports/q4.xlsx", true), Opens::App);
     assert_eq!(opens("a.DOCX", true), Opens::App);

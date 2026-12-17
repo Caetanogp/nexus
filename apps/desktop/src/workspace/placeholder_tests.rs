@@ -1,7 +1,7 @@
 //! The composer's placeholder follows the view and the turn when the Workspace changes, not when the window draws.
 //! The Workspace here is never drawn: its window's root is an empty view.
 
-use crate::workspace::{PLACEHOLDER, View, Workspace, code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::{PLACEHOLDER, View, Workspace, machine_source::MachineSource};
 use gpui_kit::{AppContext, Context, Entity, IntoElement, Render, Task, TestAppContext, Window, div};
 use std::sync::Arc;
 
@@ -51,7 +51,7 @@ fn the_placeholder_follows_the_view_without_a_frame(cx: &mut TestAppContext) {
     window
         .update(cx, |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
-                workspace.view = View::Code(CodeView::new("s1".into(), window, cx));
+                workspace.view = View::Code(crate::workspace::code_view::new_code_view("s1".into(), window, cx));
                 cx.notify();
             })
         })

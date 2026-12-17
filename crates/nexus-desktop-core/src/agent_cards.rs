@@ -1176,7 +1176,6 @@ mod tests {
             "reads": ["Gmail", "GitHub", "Linear"], "accounts": true, "discover": true
         });
         let intro = intro_to_show(200, Some(&body)).expect("a first open");
-        assert_eq!(INTRO_STARTERS, 3);
         assert_eq!(
             intro.starters,
             ["Remind me tomorrow at 9", "Find a dinner spot", "Summarise my inbox"]

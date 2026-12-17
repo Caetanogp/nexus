@@ -6,7 +6,6 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 use crate::code::{Block, CodeProject};
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::runs::Runs;
 use crate::workspace::session_keys::tests::session;
@@ -55,7 +54,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
             }),
         );
         workspace.code_state.run_fixtures.insert("keys".into(), runs);
-        let mut view = CodeView::new("keys".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("keys".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace

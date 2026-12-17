@@ -54,12 +54,13 @@ pub(in crate::workspace) fn ran(node: &AgentNode, now: i64) -> String {
 }
 
 /// "Working · 14 steps · $0.19 · 1m 12s · opus · Explore".
-pub(in crate::workspace) fn facts(node: &AgentNode, status: &str, now: i64) -> String {
+/// `usd`: the session shows dollar figures (not on the person's plan, `Workspace::shows_usd`).
+pub(in crate::workspace) fn facts(node: &AgentNode, status: &str, now: i64, usd: bool) -> String {
     let steps = format!("{} {}", node.steps, if node.steps == 1 { "step" } else { "steps" });
     [
         Some(status.to_string()),
         Some(steps),
-        node.cost_usd.map(|cost| format!("${cost:.2}")),
+        node.cost_usd.filter(|_| usd).map(|cost| format!("${cost:.2}")),
         Some(ran(node, now)),
         node.model.clone(),
         node.role.clone(),
@@ -164,15 +165,6 @@ pub(in crate::workspace) fn ending(node: &AgentNode) -> Option<(&'static str, St
         _ => "How it ended",
     };
     Some((heading, text))
-}
-
-/// What the lead reads when a message is written in a sub-agent's view.
-pub(in crate::workspace) fn about(title: &str, text: &str) -> String {
-    let text = text.trim();
-    if text.is_empty() {
-        return String::new();
-    }
-    format!("About the sub-agent \"{title}\": {text}")
 }
 
 #[cfg(test)]

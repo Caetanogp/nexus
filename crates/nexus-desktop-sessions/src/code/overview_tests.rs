@@ -157,6 +157,7 @@ fn an_overview_keeps_live_background_work_for_active_and_archived_sessions() {
             kind: BackgroundKind::Shell,
             title: "Synthetic background work".into(),
             started_at: Some(1),
+            waits: true,
         }];
         crate::live_fields::noted(&thread.summary);
     }

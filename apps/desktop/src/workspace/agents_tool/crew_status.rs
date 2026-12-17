@@ -17,7 +17,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 
-/// What the top bar's pill shows. None while the session has no sub-agents and no background commands.
+/// What the top bar's pill shows. None unless the session's sub-agents run, or background commands that the agent
+/// waits on: once they end, the Agents tab keeps them and the bar lets the pill go. A command that is only kept running,
+/// such as a dev server, shows no pill.
 #[derive(Debug, PartialEq)]
 pub(super) struct Pill {
     /// "2 agents running", or "3 tasks" once all have ended.
@@ -30,9 +32,10 @@ pub(super) struct Pill {
 
 pub(super) fn pill(crew: &Crew) -> Option<Pill> {
     let counts = &crew.counts;
-    (counts.total > 0).then(|| Pill {
+    let running = counts.agents_running + counts.shells_running > 0;
+    running.then(|| Pill {
         label: crew_fold::pill_label(counts),
-        running: counts.agents_running + counts.shells_running > 0,
+        running,
         ring: model::waiting_hue(crew),
     })
 }
@@ -87,7 +90,7 @@ impl Workspace {
         Some((pill.label, short_count(&crew.counts).to_string()))
     }
 
-    /// The top bar's pill: a spinner and "2 agents running" while they work, a plain count once they are done, and a
+    /// The top bar's pill: a spinner and "2 agents running" while they work, gone once they are done, and a
     /// ring in the waiting agent's hue while one needs you. It opens the side pane on the Agents tab. A tight bar
     /// shows the count alone (`words` false); the tooltip says what it counts.
     pub(in crate::workspace) fn render_crew_pill(
@@ -794,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pill_counts_what_runs_then_what_ran() {
+    fn the_pill_counts_what_runs_and_goes_once_nothing_runs() {
         let mut crew = fold_crew(&[], SessionAgent::Claude);
         assert_eq!(pill(&crew), None);
         let label = |crew: &mut nexus_workbench::crew_fold::Crew, agents, shells, total| {
@@ -812,8 +815,12 @@ mod tests {
             Some(("1 agent and 1 command running".into(), true))
         );
         assert_eq!(label(&mut crew, 0, 1, 1), Some(("1 command running".into(), true)));
-        assert_eq!(label(&mut crew, 0, 0, 3), Some(("3 tasks".into(), false)));
-        assert_eq!(label(&mut crew, 0, 0, 1), Some(("1 task".into(), false)));
+        // Once all have ended, the bar lets the pill go: the Agents tab keeps them.
+        assert_eq!(label(&mut crew, 0, 0, 3), None);
+        assert_eq!(label(&mut crew, 0, 0, 1), None);
+        // Only a dev server runs: nobody waits on it.
+        crew.counts.kept_running = 1;
+        assert_eq!(pill(&crew), None);
     }
 
     #[test]

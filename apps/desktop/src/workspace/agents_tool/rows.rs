@@ -382,7 +382,7 @@ impl Workspace {
             node.summary.clone().or(node.last.as_ref().map(|s| s.text.clone()))
         };
         let meta = (!lead)
-            .then(|| match node.cost_usd {
+            .then(|| match node.cost_usd.filter(|_| self.shows_usd()) {
                 Some(cost) => Some(usd_flat(cost)),
                 None if live => Some(crew_fold::elapsed(
                     (node.ended_at.unwrap_or(crate::code::now_ms()) - node.started_at).max(0),

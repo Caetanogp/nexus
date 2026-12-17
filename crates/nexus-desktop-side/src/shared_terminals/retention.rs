@@ -16,11 +16,14 @@ pub struct RetainedSharedTerminals {
     inline_limit: f32,
     inline_selected: Option<String>,
     inline_initialized: bool,
-    show_history: bool,
+    tab: Tab,
     history_allowed: bool,
     delete_confirmation: Option<Vec<String>>,
     focus_output: Option<String>,
     pending_input: Rc<std::cell::RefCell<Vec<crate::code_run::Answer<Value>>>>,
+    inputs: std::cell::RefCell<HashMap<String, input::SharedQueue>>,
+    follows_echo: bool,
+    opening: Option<Entry>,
     entries: Vec<Entry>,
     selected: Option<String>,
     collapsed: HashSet<String>,
@@ -30,6 +33,7 @@ pub struct RetainedSharedTerminals {
     expanded: bool,
     busy: bool,
     error: Option<String>,
+    list_error: Option<String>,
     monitor: bool,
     read_only: bool,
     registry_revision: u64,
@@ -69,28 +73,42 @@ impl SharedTerminals {
         (self.dispatch)(thread, op, args, self.presentation_guard())
     }
 
-    pub(super) fn output_sender(&self, execution: String) -> Rc<dyn Fn(&str, Value)> {
+    /// What command `execution`'s screen sends it: typing and sizes, in order (`input.rs`).
+    pub(super) fn output_sender(&self, execution: String, cx: &App) -> Rc<dyn Fn(&str, Value)> {
+        // Admission belongs to this presentation; the resulting receipt belongs to the owner.
         let valid = self.presentation_guard();
-        let owner = self.owner_guard.clone();
-        let dispatch = self.dispatch.clone();
-        let thread = self.thread.clone();
-        let pending = self.pending_input.clone();
         let read_only = self.read_only;
-        Rc::new(move |op, mut args| {
+        let writer = self.writer(execution, cx);
+        Rc::new(move |op, args| {
             if read_only || !valid() {
                 return;
             }
-            args["id"] = json!(execution);
-            // Admission belongs to this presentation; the resulting receipt belongs to the owner.
-            pending
-                .borrow_mut()
-                .push(dispatch(thread.clone(), op.into(), args, owner.clone()));
+            writer.push(match (op, args["data"].as_str()) {
+                ("input", Some(data)) => input::Write::Input(data.into()),
+                _ => input::Write::Resize(args),
+            });
+        })
+    }
+
+    pub(super) fn writer(&self, execution: String, cx: &App) -> Rc<input::Writer> {
+        Rc::new(input::Writer {
+            dispatch: self.dispatch.clone(),
+            thread: self.thread.clone(),
+            owner: self.owner_guard.clone(),
+            queue: self.inputs.borrow_mut().entry(execution.clone()).or_default().clone(),
+            execution,
+            pending: self.pending_input.clone(),
+            echo: self.echo.clone(),
+            foreground: cx.foreground_executor().clone(),
+            background: cx.background_executor().clone(),
         })
     }
 
     pub fn retire(&mut self, cx: &mut Context<Self>) {
         self.presentation.store(false, Ordering::SeqCst);
         self.poll = None;
+        self.echo = None;
+        self._echo = None;
         self.polling = false;
         self.monitor = false;
         self._search_events = None;
@@ -133,11 +151,14 @@ impl SharedTerminals {
             inline_limit: std::mem::take(&mut self.inline_limit),
             inline_selected: std::mem::take(&mut self.inline_selected),
             inline_initialized: std::mem::take(&mut self.inline_initialized),
-            show_history: std::mem::take(&mut self.show_history),
+            tab: std::mem::take(&mut self.tab),
             history_allowed: std::mem::take(&mut self.history_allowed),
             delete_confirmation: std::mem::take(&mut self.delete_confirmation),
             focus_output: std::mem::take(&mut self.focus_output),
             pending_input: std::mem::take(&mut self.pending_input),
+            inputs: std::mem::take(&mut self.inputs),
+            follows_echo: self.echo.is_some(),
+            opening: std::mem::take(&mut self.opening),
             entries: std::mem::take(&mut self.entries),
             selected: std::mem::take(&mut self.selected),
             collapsed: std::mem::take(&mut self.collapsed),
@@ -147,6 +168,7 @@ impl SharedTerminals {
             expanded: std::mem::take(&mut self.expanded),
             busy: std::mem::take(&mut self.busy),
             error: std::mem::take(&mut self.error),
+            list_error: std::mem::take(&mut self.list_error),
             monitor: std::mem::take(&mut self.monitor),
             read_only: std::mem::take(&mut self.read_only),
             registry_revision: std::mem::take(&mut self.registry_revision),
@@ -183,11 +205,16 @@ impl SharedTerminals {
         view.inline_limit = saved.inline_limit;
         view.inline_selected = saved.inline_selected;
         view.inline_initialized = saved.inline_initialized;
-        view.show_history = saved.show_history;
+        view.tab = saved.tab;
         view.history_allowed = saved.history_allowed;
         view.delete_confirmation = saved.delete_confirmation;
         view.focus_output = saved.focus_output;
         view.pending_input = saved.pending_input;
+        view.inputs = saved.inputs;
+        if saved.follows_echo {
+            view.follow_echo(cx);
+        }
+        view.opening = saved.opening;
         view.entries = saved.entries;
         view.selected = saved.selected;
         view.collapsed = saved.collapsed;
@@ -197,6 +224,7 @@ impl SharedTerminals {
         view.expanded = saved.expanded;
         view.busy = saved.busy;
         view.error = saved.error;
+        view.list_error = saved.list_error;
         view.monitor = saved.monitor;
         view.read_only = saved.read_only;
         view.registry_revision = saved.registry_revision;
@@ -218,7 +246,7 @@ impl SharedTerminals {
             )
         });
         for (id, (display, cursor)) in saved.outputs {
-            let send = view.output_sender(id.clone());
+            let send = view.output_sender(id.clone(), cx);
             let terminal = cx.new(|cx| Terminal::restore_shared(display, send, cx));
             view.outputs.insert(id, Output { view: terminal, cursor });
         }

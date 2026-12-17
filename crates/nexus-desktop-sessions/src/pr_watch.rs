@@ -11,8 +11,9 @@
 //! ([`start_over_service`]): it reads the sessions from the store, as the windows do, and settles, wakes and tells a
 //! session through the service's commands.
 //!
-//! It watches the sessions of the person's own servers too (`machines/pull_sessions.rs`): this computer's `gh` reads
-//! their pull requests by the repository's name, and the server's host takes the watch's changes to them.
+//! It watches the sessions of the person's own servers and cloud machines too (`machines/pull_sessions.rs`): this
+//! computer's `gh` reads their pull requests by the repository's name, and the machine's host takes the watch's
+//! changes to them.
 //!
 //! The windows show what it last read ([`known`]), as the Nexus app's windows keep `wb:pull`: the Workbench's pull
 //! request section (`workspace/pull_card.rs`) and the sidebar's dot ([`needs_you`]). Its actions are the Nexus app's
@@ -28,6 +29,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 use nexus_desktop_core::notify::{Moment, Notifier};
 use nexus_desktop_core::settings::Settings;
+use nexus_pull_requests::aggregate::Aggregate;
 use nexus_pull_requests::watch::{Changed, PullWatch, Shell, Watches, on_workbench};
 use nexus_workbench::Workbench;
 use nexus_workbench::event::ThreadSummary;
@@ -45,6 +47,8 @@ pub use nexus_pull_requests::over_service::OverService as Service;
 struct Known {
     watch: PullWatch,
     summary: Option<Arc<nexus_pull_requests::summary::Summary>>,
+    /// All of the session's pull requests in one mark, worked out when the watch changes, not in a frame.
+    aggregate: Option<Arc<Aggregate>>,
 }
 
 struct Held {
@@ -132,13 +136,13 @@ impl Shell for GpuiShell {
         held().workbench.read().ok()?.clone()
     }
 
-    /// This computer's sessions, and the SSH servers' (`machines/pull_sessions.rs`).
+    /// This computer's sessions, and the servers' and cloud machines' (`machines/pull_sessions.rs`).
     fn threads(&self) -> Option<Vec<ThreadSummary>> {
         let mut threads = match service() {
             Some(service) => service.threads().ok(),
             None => self.workbench()?.threads().ok(),
         }?;
-        threads.extend(crate::machines::get().ssh_sessions());
+        threads.extend(crate::machines::get().machine_sessions());
         Some(threads)
     }
 
@@ -149,10 +153,10 @@ impl Shell for GpuiShell {
         }
     }
 
-    /// A server session's repository: the watch reads its pull request by name, with this computer's `gh`.
+    /// A machine session's repository: the watch reads its pull request by name, with this computer's `gh`.
     fn repository(&self, thread_id: &str) -> Option<nexus_pull_requests::remote::Repository> {
         crate::machines::get()
-            .ssh_session(thread_id)
+            .machine_session(thread_id)
             .map(|(_, _, repository)| repository)
     }
 
@@ -169,7 +173,7 @@ impl Shell for GpuiShell {
 
     fn wake(&self, thread_id: &str) -> Changed {
         let machines = crate::machines::get();
-        if let Some((machine, thread, _)) = machines.ssh_session(thread_id) {
+        if let Some((machine, thread, _)) = machines.machine_session(thread_id) {
             return machines.pull_wake(&machine, &thread);
         }
         match service() {
@@ -180,8 +184,9 @@ impl Shell for GpuiShell {
 
     fn check_failed(&self, thread_id: &str, name: &str, url: Option<&str>) -> Changed {
         if let Some(machine) = server_of(thread_id) {
-            let args = json!({ "threadId": thread_id, "name": name, "url": url });
-            return crate::machines::get().pull_change(&machine, "wb_check_failed", args);
+            // Only the person's hooks want it, and a machine has none: they run here (`machines/hooks.rs`).
+            crate::machines::get().check_failed(&machine, thread_id, name, url);
+            return Box::pin(async { Ok(()) });
         }
         match service() {
             Some(service) => service.check_failed(thread_id, name, url),
@@ -233,6 +238,24 @@ impl Shell for GpuiShell {
         }
     }
 
+    /// A machine session's branches are read on its machine (`wb_pushed_branches`), which a sleeping cloud machine
+    /// does not wake for (`machines/pull_sessions.rs`).
+    fn pushed_branches(&self, thread_id: &str) -> nexus_pull_requests::watch::Branches {
+        let machines = crate::machines::get();
+        if let Some((machine, thread, _)) = machines.machine_session(thread_id) {
+            return machines.pushed_branches(&machine, &thread.id);
+        }
+        let read = match service() {
+            Some(service) => service.pushed_branches(thread_id),
+            None => self
+                .workbench()
+                .ok_or_else(|| "The workbench is not open.".to_string())
+                .and_then(|workbench| workbench.pushed_branches(thread_id)),
+        };
+        let read = read.unwrap_or_default();
+        Box::pin(async move { read })
+    }
+
     fn agent_path(&self) -> String {
         crate::code_run::agent_env().remove("PATH").unwrap_or_default()
     }
@@ -244,10 +267,10 @@ impl Shell for GpuiShell {
     }
 }
 
-/// The SSH server that holds session `thread_id`; None for this computer's sessions.
+/// The server or cloud machine that holds session `thread_id`; None for this computer's sessions.
 fn server_of(thread_id: &str) -> Option<String> {
     crate::machines::get()
-        .ssh_session(thread_id)
+        .machine_session(thread_id)
         .map(|(machine, _, _)| machine)
 }
 
@@ -355,11 +378,19 @@ fn put(watch: PullWatch) -> bool {
         .status
         .as_ref()
         .map(|pull| Arc::new(nexus_pull_requests::summary::Summary::of(pull)));
+    let aggregate = Aggregate::of(&nexus_pull_requests::chip::session_pulls(&watch)).map(Arc::new);
     let changed = held().known.lock().is_ok_and(|mut known| {
         if known.get(&watch.thread_id).is_some_and(|known| known.watch == watch) {
             return false;
         }
-        known.insert(watch.thread_id.clone(), Known { watch, summary });
+        known.insert(
+            watch.thread_id.clone(),
+            Known {
+                watch,
+                summary,
+                aggregate,
+            },
+        );
         true
     });
     if changed && let Ok(mut listeners) = held().listeners.lock() {
@@ -392,6 +423,11 @@ pub fn summary(thread_id: &str) -> Option<(PullWatch, Arc<nexus_pull_requests::s
     let known = held().known.lock().ok()?;
     let known = known.get(thread_id)?;
     Some((known.watch.clone(), known.summary.clone()?))
+}
+
+/// All of the session's pull requests in one mark (`nexus_pull_requests::aggregate`); None before the watch read one.
+pub fn aggregate(thread_id: &str) -> Option<Arc<Aggregate>> {
+    held().known.lock().ok()?.get(thread_id)?.aggregate.clone()
 }
 
 /// Whether the session's pull request needs the person: a failed check, a review that asks for changes or a conflict
@@ -481,6 +517,28 @@ mod tests {
             Some(1_800),
             "a read with no time keeps the last one"
         );
+    }
+
+    #[test]
+    fn the_watch_keeps_its_pull_requests_in_one_mark() {
+        use nexus_pull_requests::badge::Badge;
+        let pull = |number: u64, state: &str| {
+            nexus_pull_requests::pull_request::parse(json!({
+                "number": number, "title": "Sample", "state": state, "isDraft": false,
+                "url": format!("https://github.com/example/repo/pull/{number}"), "mergeable": "MERGEABLE"
+            }))
+            .unwrap()
+        };
+        assert!(aggregate("pr-watch-aggregate").is_none());
+        put(PullWatch {
+            thread_id: "pr-watch-aggregate".into(),
+            status: Some(pull(3, "MERGED")),
+            pulls: vec![pull(3, "MERGED"), pull(2, "OPEN")],
+            ..PullWatch::default()
+        });
+        let all = aggregate("pr-watch-aggregate").unwrap();
+        assert_eq!(all.badge, Badge::Open, "one still open: not merged");
+        assert_eq!(all.count().as_deref(), Some("1/2"));
     }
 
     #[test]

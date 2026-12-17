@@ -78,6 +78,8 @@ pub(super) enum DialogEvent {
     OpenProject(String),
     /// A Settings page opens; the dialog closed unless it saves.
     OpenSettings { page: PageId, closed: bool },
+    /// Keep this draft open while the browser connects GitHub.
+    ConnectGithub,
     /// Local mode's "Make it on this computer": the window adds `folder` as a Code project, then calls `made_here`, or
     /// `folder_refused` with why it could not.
     MakeHere(PathBuf),
@@ -136,8 +138,9 @@ pub(super) struct NewProjectDialog {
     /// Git's last word on the running clone, for its chip.
     pub(super) clone_seen: Arc<Mutex<Option<(String, Option<u8>)>>>,
     pub(super) clone_task: Option<Task<()>>,
-    /// The repositories the person's GitHub sign-in reads, by `owner/name` (`Cloud::repos`): None until known.
-    seen: Option<Result<Vec<String>, SharedString>>,
+    /// The same repository list as the project menu, including whether it has every page.
+    pub(super) seen: super::cloud_view::GithubRead,
+    pub(super) github_waiting: bool,
     pub mode: Entity<ProjectsMode>,
     gateway: Option<Rc<dyn ProjectsGateway>>,
     restore: Option<FocusHandle>,
@@ -152,7 +155,7 @@ impl NewProjectDialog {
     /// person's GitHub repositories; unless it is a list, the dialog reads it again (`read_github_again`).
     pub fn new(
         who: Who,
-        seen: Option<Result<Vec<String>, SharedString>>,
+        seen: super::cloud_view::GithubRead,
         mode: Entity<ProjectsMode>,
         gateway: Option<Rc<dyn ProjectsGateway>>,
         window: &mut Window,
@@ -191,15 +194,6 @@ impl NewProjectDialog {
                 }));
             }
         }
-        // What the person's GitHub sign-in can read marks the repositories it can't (`project_create::access`).
-        // A stale "not connected" or failure is dropped while the read runs, so it shows nothing it no longer knows.
-        let mut seen = seen;
-        if read_github_again(&seen)
-            && let Some(read) = read_seen(cx)
-        {
-            seen = None;
-            tasks.push(read);
-        }
         // A finished or refused save from an earlier dialog is not this one's.
         mode.update(cx, |mode, _| mode.drop_create());
         name.update(cx, |state, cx| state.focus(window, cx));
@@ -224,6 +218,7 @@ impl NewProjectDialog {
             clone_seen: Arc::default(),
             clone_task: None,
             seen,
+            github_waiting: false,
             mode,
             gateway,
             restore,
@@ -270,7 +265,7 @@ impl NewProjectDialog {
     }
 
     /// Forget the save and give the focus back, unless it saves. True when the dialog may go.
-    fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.cloning() || !self.mode.update(cx, |mode, _| mode.drop_create()) {
             return false;
         }
@@ -280,7 +275,7 @@ impl NewProjectDialog {
         true
     }
 
-    /// Close (unless it saves), then open a Settings page: Repositories, or Cloud to connect GitHub.
+    /// Close unless it saves, then open a Settings page.
     pub fn open_settings(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
         let closed = self.let_go(window, cx);
         cx.emit(DialogEvent::OpenSettings { page, closed });
@@ -528,25 +523,4 @@ impl NewProjectDialog {
             self.close(window, cx);
         }
     }
-}
-
-/// Read what the person's GitHub sign-in lists, off the UI thread (`cloud_view::on_runtime`'s way).
-fn read_seen(cx: &mut Context<NewProjectDialog>) -> Option<Task<()>> {
-    let cloud = crate::cloud::get()?;
-    let (answer, answered) = futures::channel::oneshot::channel();
-    crate::code_run::runtime().spawn(async move {
-        let _ = answer.send(cloud.repos(None).await);
-    });
-    Some(cx.spawn(async move |this, cx| {
-        if let Ok(repos) = answered.await {
-            let _ = this.update(cx, |this, cx| {
-                this.seen = Some(
-                    repos
-                        .map(|repos| repos.into_iter().map(|repo| repo.name).collect())
-                        .map_err(SharedString::from),
-                );
-                cx.notify();
-            });
-        }
-    }))
 }

@@ -35,24 +35,27 @@ pub(super) struct Row<'a> {
     pub chip: Option<Chip>,
 }
 
+/// The chip of account `id` in a session that runs on `running` and is picked for `picked`.
+pub(super) fn chip_for(id: Option<&str>, running: Option<&str>, picked: Option<&str>) -> Option<Chip> {
+    match () {
+        _ if running == picked => None,
+        _ if id == running => Some(Chip::ThisTurn),
+        _ if id == picked => Some(Chip::NextTurn),
+        _ => None,
+    }
+}
+
 /// The rows for a session that runs on `running` (the live agent's account; the saved one when no agent runs) and is
 /// picked for `picked` (the saved account). They differ only while a pick waits for the next turn.
 pub(super) fn rows<'a>(choices: &[&'a PlanUsage], running: Option<&str>, picked: Option<&str>) -> Vec<Row<'a>> {
-    let waiting = running != picked;
     choices
         .iter()
         .map(|plan| {
             let account = plan.account.as_deref();
-            let chip = match () {
-                _ if !waiting => None,
-                _ if account == running => Some(Chip::ThisTurn),
-                _ if account == picked => Some(Chip::NextTurn),
-                _ => None,
-            };
             Row {
                 plan,
                 checked: account == picked,
-                chip,
+                chip: chip_for(account, running, picked),
             }
         })
         .collect()
@@ -169,27 +172,30 @@ pub(super) fn render(accounts: &Accounts<'_>, now: i64, palette: Palette, cx: &m
         .into_any_element()
 }
 
+/// Row `ix`'s chip. It fades in over `UI` when a pick starts to wait (`motion::fade_in`); the row redraws without it
+/// once the pick applies.
+pub(super) fn side_chip(ix: usize, chip: Chip, palette: Palette) -> AnyElement {
+    let (text, color) = match chip {
+        Chip::ThisTurn => ("This turn", palette.muted),
+        Chip::NextTurn => ("Next turn", palette.foreground),
+    };
+    let chip = div()
+        .flex_none()
+        .px(px(6.))
+        .rounded_full()
+        .border_1()
+        .border_color(palette.border)
+        .text_size(px(11.))
+        .text_color(color)
+        .child(text);
+    motion::fade_in(chip, SharedString::from(format!("usage-account-chip-{ix}-{text}"))).into_any_element()
+}
+
 /// One account: its name, its plan or chip, the check; then its 5-hour and weekly bars and when each resets.
 fn account_row(ix: usize, row: &Row<'_>, moves: bool, now: i64, palette: Palette) -> Stateful<Div> {
     let plan = row.plan;
     let limits: Vec<&Limit> = row_limits(plan).collect();
-    let chip = row.chip.map(|chip| {
-        let (text, color) = match chip {
-            Chip::ThisTurn => ("This turn", palette.muted),
-            Chip::NextTurn => ("Next turn", palette.foreground),
-        };
-        // Fades in over `UI` when a pick starts to wait (`motion::fade_in`); the row redraws without it once it applies.
-        let chip = div()
-            .flex_none()
-            .px(px(6.))
-            .rounded_full()
-            .border_1()
-            .border_color(palette.border)
-            .text_size(px(11.))
-            .text_color(color)
-            .child(text);
-        motion::fade_in(chip, SharedString::from(format!("usage-account-chip-{ix}-{text}"))).into_any_element()
-    });
+    let chip = row.chip.map(|chip| side_chip(ix, chip, palette));
     let side = chip.unwrap_or_else(|| {
         div()
             .flex_none()
@@ -249,9 +255,10 @@ fn account_row(ix: usize, row: &Row<'_>, moves: bool, now: i64, palette: Palette
         })
 }
 
-/// A limit's name and share left over a thin bar of what is left; amber when little is.
+/// A limit's name and share used over a thin bar of what is used; amber when little is left.
 fn meter(limit: &Limit, palette: Palette) -> Div {
-    let left = 100 - subscriptions::used_pct(limit);
+    let used = subscriptions::used_pct(limit);
+    let left = 100 - used;
     let color = if left <= LOW_LEFT {
         palette.warning
     } else {
@@ -269,14 +276,14 @@ fn meter(limit: &Limit, palette: Palette) -> Div {
                 .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(name)
-                .child(div().text_color(color).child(format!("{left}% left"))),
+                .child(div().text_color(color).child(format!("{used}% used"))),
         )
         .child(
             div().h(px(3.)).w_full().rounded(px(1.5)).bg(palette.selected).child(
                 div()
                     .h_full()
                     .rounded(px(1.5))
-                    .w(relative((left as f32 / 100.).clamp(0.02, 1.)))
+                    .w(relative((used as f32 / 100.).clamp(0.02, 1.)))
                     .bg(color),
             ),
         )

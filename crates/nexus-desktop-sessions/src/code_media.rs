@@ -12,6 +12,7 @@ use nexus_workbench::inline_media::{self, Loaded, MediaKind};
 use nexus_workbench::output_media;
 
 use crate::attachments::Attachment;
+pub mod copies;
 pub mod server;
 use server::ServerPlace;
 
@@ -130,6 +131,21 @@ pub async fn load(source: Source, path: String, kind: MediaKind) -> Media {
             .await;
             image_of(name, read)
         }
+    }
+}
+
+/// As [`load`], for a file the person opened (the Artifacts tab): a server's or cloud machine's video is copied here
+/// for the player ([`copies::copy_here`]), not left as a card.
+pub async fn load_to_open(source: Source, path: String, kind: MediaKind) -> Media {
+    match (&source, kind) {
+        (Source::Server(server), MediaKind::Video) => match copies::copy_here(server, &path).await {
+            Ok(file) => Media::Video {
+                size: file.metadata().ok().map(|meta| meta.len()),
+                file: Some(file),
+            },
+            Err(error) => Media::Failed(error),
+        },
+        _ => load(source, path, kind).await,
     }
 }
 

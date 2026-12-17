@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use super::{code_title, controlled_from, fork_points, session_share, working_times};
 
 pub(super) struct CodeSessionState {
+    pub(super) grants: code_title::grant_menu::Menu,
+    pub(super) card_input: super::card_input::CardInput,
     /// The open session's transcript, a view of its own (`code_view/transcript_view.rs`).
     pub(super) transcript: gpui_kit::Entity<super::code_view::CodeTranscript>,
     /// Running clocks, by session: they outlive the views that navigation replaces (`working_times.rs`).
@@ -28,6 +30,8 @@ pub(super) struct CodeSessionState {
     pub(super) code_page_seen: Option<(String, i64)>,
     /// How much the open Code session's top bar sheds to fit (`title_fit.rs`).
     pub(super) title_fit: code_title::title_fit::TitleFit,
+    /// The pull request chip's hover list (`pull_hover.rs`).
+    pub(super) pull_hover: super::pull_hover::PullHover,
     /// Which device controlled the open session lately, beside its title (`controlled_from.rs`).
     pub(super) controlled_from: controlled_from::ControlledFromState,
     /// The sub-agent line under each session's transcript, by session id: open or closed, Stop all asking, the row
@@ -37,14 +41,23 @@ pub(super) struct CodeSessionState {
     pub(super) voice: super::session_voice::SessionVoice,
     /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
     pub(super) gateway_tree: crate::code::cloud_children::GatewayTree,
+    /// The Stops pressed on sessions that run on a server or a cloud machine, until each turn ends (`code_stop.rs`).
+    pub(super) stops: nexus_desktop_core::agent_children::Stops,
+    /// A Code send pressed before its session or service was ready, held until it is (`held_send.rs`).
+    pub(super) held_send: super::held_send::HeldSend,
     /// Each session's or project's commands in tests, in place of the runner (`runs.rs`).
     #[cfg(test)]
     pub(super) run_fixtures: HashMap<String, super::runs::Runs>,
 }
 
 impl CodeSessionState {
-    pub(super) fn new(transcript: gpui_kit::Entity<super::code_view::CodeTranscript>) -> Self {
+    pub(super) fn new(
+        transcript: gpui_kit::Entity<super::code_view::CodeTranscript>,
+        window: &gpui_kit::Window,
+    ) -> Self {
         CodeSessionState {
+            grants: Default::default(),
+            card_input: super::card_input::CardInput::new(window),
             transcript,
             working_times: Default::default(),
             session_share: None,
@@ -55,10 +68,13 @@ impl CodeSessionState {
             diff_comments: HashMap::new(),
             code_page_seen: None,
             title_fit: Default::default(),
+            pull_hover: Default::default(),
             controlled_from: Default::default(),
             crew_lines: HashMap::new(),
             voice: Default::default(),
             gateway_tree: Default::default(),
+            stops: Default::default(),
+            held_send: Default::default(),
             #[cfg(test)]
             run_fixtures: HashMap::new(),
         }

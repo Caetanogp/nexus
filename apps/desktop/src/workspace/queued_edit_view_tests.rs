@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use crate::attachments::Attachment;
 use crate::code::{Block, CodeProject};
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::queued_edit::LEFT_QUEUE;
 use crate::workspace::runs::Runs;
@@ -62,7 +61,7 @@ fn workspace(store: bool, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut V
             }),
         );
         workspace.code_state.run_fixtures.insert("keys".into(), runs);
-        let mut view = CodeView::new("keys".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("keys".into(), window, cx);
         view.loaded = true;
         view.blocks = vec![
             Block::Queued {

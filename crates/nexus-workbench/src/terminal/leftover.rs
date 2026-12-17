@@ -15,7 +15,7 @@ use crate::{Live, Workbench, agents::TaskBook, event::TaskStatus};
 
 #[cfg(test)]
 #[path = "leftover_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 /// How many commands the notice names. The rest are counted.
 const NAMED: usize = 5;
@@ -91,7 +91,14 @@ impl Terminals {
     }
 }
 
-/// The notice the agent gets: the commands by name and id, and what to do. Never their output.
+/// What the notice says between who started the commands and their names.
+const STILL_RUNNING: &str = " still running after your turn ended: ";
+/// What ends the notice, after which commands to stop.
+const STOP_OR_TELL: &str = " with terminal_stop. Keep one running only when the person needs it, such as a server they \
+     asked for, and tell them.";
+
+/// The notice the agent gets: the commands by name and id, and what to do. Never their output. [`leftover_notice`]
+/// reads it back.
 pub(crate) fn format_notice(leftovers: &[Leftover]) -> String {
     let mut named: Vec<String> = leftovers
         .iter()
@@ -118,11 +125,94 @@ pub(crate) fn format_notice(leftovers: &[Leftover]) -> String {
         (true, true) => ("This command is", "it if you no longer need it"),
         (false, true) => ("These commands are", "each one you no longer need"),
     };
-    format!(
-        "{these} still running after your turn ended: {}. Stop {it} with terminal_stop. \
-         Keep one running only when the person needs it, such as a server they asked for, and tell them.",
-        named.join(", ")
-    )
+    format!("{these}{STILL_RUNNING}{}. Stop {it}{STOP_OR_TELL}", named.join(", "))
+}
+
+/// The notice of commands left running, read back from the transcript's `Notice` row, so the app can draw it as steps
+/// and not as the sentence the agent reads. History keeps only the text, so the app reads it here, beside the function
+/// that writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftoverNotice {
+    /// The commands the notice names, at least one.
+    pub commands: Vec<LeftoverCommand>,
+    /// How many more it only counts.
+    pub more: usize,
+}
+
+impl LeftoverNotice {
+    /// The first command's id. Each command is named at most once, so it tells one notice from another.
+    pub fn key(&self) -> &str {
+        self.commands.first().map_or("", |command| command.id.as_str())
+    }
+}
+
+/// One command of a [`LeftoverNotice`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftoverCommand {
+    /// The command's execution id.
+    pub id: String,
+    /// The name the agent saw, cleaned by [`notice_name`]; empty when it had none.
+    pub name: String,
+    /// The sub-agent that started it; empty when the notice does not name it.
+    pub subagent: Option<String>,
+}
+
+/// Reads a notice written by [`format_notice`]; None for any other text.
+pub fn leftover_notice(text: &str) -> Option<LeftoverNotice> {
+    let (who, rest) = text.trim().split_once(STILL_RUNNING)?;
+    if !matches!(
+        who,
+        "This command you started is" | "These commands you started are" | "This command is" | "These commands are"
+    ) {
+        return None;
+    }
+    let (mut rest, _) = rest.strip_suffix(STOP_OR_TELL)?.rsplit_once(". Stop ")?;
+    let mut notice = LeftoverNotice {
+        commands: Vec::new(),
+        more: 0,
+    };
+    loop {
+        if let Some(more) = rest.strip_suffix(" more").and_then(|count| count.parse().ok()) {
+            notice.more = more;
+            break;
+        }
+        let (name, id, after) = named_command(rest)?;
+        let (subagent, after) = if let Some(quoted) = after.strip_prefix(", started by sub-agent \"") {
+            let (title, after) = quoted.split_once('"')?;
+            (Some(title.to_string()), after)
+        } else if let Some(after) = after.strip_prefix(", started by a sub-agent") {
+            (Some(String::new()), after)
+        } else {
+            (None, after)
+        };
+        notice.commands.push(LeftoverCommand {
+            id: id.to_string(),
+            name: name.to_string(),
+            subagent,
+        });
+        if after.is_empty() {
+            break;
+        }
+        rest = after.strip_prefix(", ")?;
+    }
+    (!notice.commands.is_empty()).then_some(notice)
+}
+
+/// Reads a command as the notices write one, `"name" (id)` or its bare id: its name, its id, and the text after it. A
+/// name never holds a double quote ([`notice_name`]), so the first one after it closes it.
+pub(super) fn named_command(text: &str) -> Option<(&str, &str, &str)> {
+    let (name, id, after) = match text.strip_prefix('"') {
+        Some(quoted) => {
+            let (name, rest) = quoted.split_once("\" (")?;
+            let (id, after) = rest.split_once(')')?;
+            (name, id, after)
+        }
+        None => {
+            let end = text.find([',', ' ']).unwrap_or(text.len());
+            ("", &text[..end], &text[end..])
+        }
+    };
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then_some((name, id, after))
 }
 
 impl Workbench {

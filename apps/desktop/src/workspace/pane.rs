@@ -167,11 +167,10 @@ impl Render for Pane {
                 // A row the size of the pane, so a view that grows with `flex_1` fills it.
                 Region::Center => {
                     let _timed = crate::measure::renders::main();
-                    div()
-                        .flex()
-                        .size_full()
-                        .child(workspace.render_center(palette, window, cx))
-                        .into_any_element()
+                    workspace.prepare_cards();
+                    let center = workspace.render_center(palette, window, cx);
+                    workspace.finish_cards(window, cx);
+                    div().flex().size_full().child(center).into_any_element()
                 }
                 // Views of their own (`transcript/view.rs`, `code_view/transcript_view.rs`): no pane draws them.
                 Region::ChatTranscript | Region::CodeTranscript => unreachable!("a transcript is not a pane"),

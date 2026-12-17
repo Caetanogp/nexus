@@ -66,6 +66,7 @@ pub mod picker;
 pub mod plans;
 pub mod promotion_verbs;
 pub mod provider_keys;
+pub mod publish;
 pub mod recipes;
 pub mod recordings;
 pub mod routines;
@@ -91,6 +92,7 @@ pub mod tokens;
 mod tui;
 pub mod unanswered;
 pub mod update;
+mod usage;
 pub mod usage_signals;
 
 use std::cell::RefCell;

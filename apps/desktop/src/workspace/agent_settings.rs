@@ -150,6 +150,17 @@ const SETTINGS: &[Setting] = &[
         locked: never,
     },
     Setting {
+        id: "pin-prompt",
+        get: |_, _| json!(crate::paths::pin_prompt()),
+        set: |_, value, _, cx| {
+            crate::paths::save_pin_prompt(flag(value)?)?;
+            // The transcript draws in a view of its own, in every window.
+            cx.refresh_windows();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
         id: "notifications",
         get: |_, _| json!(nexus_desktop_core::notify_rules::sessions_on(&shared())),
         set: |workspace, value, _, cx| {

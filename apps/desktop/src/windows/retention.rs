@@ -71,10 +71,6 @@ impl<W: Copy + PartialEq, R> Primary<W, R> {
         self.window == Some(window)
     }
 
-    pub(super) fn has_window(&self) -> bool {
-        self.window.is_some()
-    }
-
     pub(super) fn needs_window(&self) -> bool {
         self.window.is_none() && self.saved.is_some()
     }

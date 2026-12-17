@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use nexus_workbench::orchestra;
+use nexus_workbench::{mcp_servers::CustomName, orchestra};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -41,6 +41,37 @@ pub fn values(vault: &Vault) -> Values {
         .unwrap_or_default()
 }
 
+/// Read credentials conservatively before a settings write.
+pub fn read_values_strict(vault: &Vault) -> Result<(Option<String>, Values), String> {
+    const UNREADABLE: &str = "Nexus could not read the saved MCP credentials. It stopped the save to preserve them.";
+    let original = vault.try_get(VAULT_ACCOUNT).map_err(|_| UNREADABLE)?;
+    let values = original
+        .as_deref()
+        .map(|text| serde_json::from_str(text).map_err(|_| UNREADABLE))
+        .transpose()?
+        .unwrap_or_default();
+    Ok((original, values))
+}
+
+/// An orphaned credential row belongs to neither the existing Settings servers nor a new server.
+pub fn owns_credentials(servers: &[McpServer], name: &str) -> bool {
+    servers
+        .iter()
+        .any(|server| server.plugin.is_none() && server.name == name)
+}
+
+pub fn check_credential_claim(servers: &[McpServer], saved: &Values, name: &str) -> Result<(), String> {
+    if saved
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case(name) && !owns_credentials(servers, key))
+    {
+        return Err(
+            "Saved credentials already use this name. Restore your settings or choose another server name.".into(),
+        );
+    }
+    Ok(())
+}
+
 /// Settings' `servers` as the app hands them to the background service (nexus-host's `local`), in each sign-in and
 /// after each save: the enabled ones, with their values from the keychain. The keychain is read only when an enabled
 /// server has a secret, as at an agent's start.
@@ -51,24 +82,19 @@ pub fn for_service(servers: &[McpServer], vault: &Vault) -> Handed {
 /// The saved values `servers` need: Settings' entry, read only when an enabled Settings server has a secret, and the
 /// plugins' own entry, read only when an enabled plugin has one.
 pub fn saved_for(servers: &[McpServer], vault: &Vault) -> Values {
-    let needs = |plugin: bool| {
-        servers
-            .iter()
-            .any(|s| s.enabled && !s.secrets.is_empty() && s.plugin.is_some() == plugin)
-    };
-    let mut saved = if needs(false) { values(vault) } else { Values::new() };
-    if needs(true) {
-        // A plugin's id is never a Settings server's name (`nexus_desktop_core::plugins::session::servers`).
-        saved.extend(nexus_desktop_core::plugins::session::values(vault));
+    let mut settings = None;
+    let mut plugins = None;
+    let mut saved = Values::new();
+    for server in servers.iter().filter(|s| s.active_custom() && !s.secrets.is_empty()) {
+        let source = match &server.plugin {
+            Some(_) => plugins.get_or_insert_with(|| nexus_desktop_core::plugins::session::values(vault)),
+            None => settings.get_or_insert_with(|| values(vault)),
+        };
+        if let Some((name, own)) = server.declared_values(source) {
+            saved.insert(name, own);
+        }
     }
     saved
-}
-
-fn valid_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn valid_variable(name: &str) -> bool {
@@ -90,22 +116,14 @@ fn valid_header(name: &str) -> bool {
 pub fn check(servers: &[McpServer]) -> Result<(), String> {
     let mut names = BTreeSet::new();
     for server in servers {
-        let name = &server.name;
-        if !valid_name(name) {
-            return Err(format!(
-                "“{name}” can't be a server's name: use letters, digits, - and _."
-            ));
+        let name = CustomName::parse(&server.name)?.as_str();
+        if server.plugin.is_some() {
+            return Err(format!("Settings cannot supply a plugin folder for {name}."));
         }
-        if !names.insert(name.to_lowercase()) {
+        if !names.insert(name.to_ascii_lowercase()) {
             return Err(format!("There are two servers named {name}."));
         }
-        // Nexus's own server for linked sessions, whose tools are pre-allowed by name (nexus_workbench::orchestra).
-        if name.eq_ignore_ascii_case(orchestra::SERVER) {
-            return Err(format!(
-                "{name} is the name of Nexus's own app tools. Choose another name."
-            ));
-        }
-        // Its token reaches the agent in this variable: no other server may name it, or expand it.
+        // The app token reaches the agent in this variable: no other server may name it, or expand it.
         let names_token = |text: &str| text.to_ascii_uppercase().contains(orchestra::TOKEN_VAR);
         if server.secrets.iter().any(|secret| names_token(secret))
             || server.args.iter().any(|arg| names_token(arg))
@@ -461,6 +479,25 @@ mod tests {
     }
 
     #[test]
+    fn release_secret_listing_requires_a_positive_owner_answer() {
+        let message = json!({"id":1,"method":"tools/list"});
+        for supported in [true, false] {
+            let relay = |request: &Value| {
+                assert_eq!(request["method"], nexus_workbench::secret_files::CAPABILITIES);
+                if supported {
+                    json!({"result":{"release":true}})
+                } else {
+                    json!({"error":{"code":-32601}})
+                }
+            };
+            let list = route(&message, gateway_tools, Some(&relay)).expect("tools");
+            let tools = list["result"]["tools"].as_array().expect("list");
+            assert_eq!(tools.iter().any(|tool| tool["name"] == "release_secret"), supported);
+            assert!(tools.iter().any(|tool| tool["name"] == "request_secret"));
+        }
+    }
+
+    #[test]
     fn without_the_app_socket_the_server_is_the_gateways_alone() {
         let list = route(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
@@ -528,12 +565,68 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_server_named_nexus_replaces_the_built_in() {
+    fn reserved_identity_never_reaches_the_builtin_constructor() {
         let mine = McpServer {
             name: "Nexus".into(),
             ..local()
         };
-        assert_eq!(builtin(&[mine], "/x", "https://gw.test", "nx_tok"), None);
+        let handoff = for_service(&[mine], &Vault::Memory(Default::default()));
+        assert!(builtin(&handoff.servers, "/x", "https://gw.test", "nx_tok").is_some());
+    }
+
+    #[test]
+    fn reserved_identity_does_not_move_secrets_on_rename_or_load() {
+        let vault = Vault::Memory(Default::default());
+        vault
+            .set(
+                VAULT_ACCOUNT,
+                r#"{"nexus":{"LINEAR_KEY":"legacy"},"linear":{"LINEAR_KEY":"ok"}}"#,
+            )
+            .expect("seed test credentials");
+        let legacy = McpServer {
+            name: "nexus".into(),
+            ..local()
+        };
+        let renamed = McpServer {
+            name: "notes".into(),
+            ..local()
+        };
+        let active = saved_for(&[legacy, local()], &vault);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active["linear"]["LINEAR_KEY"], "ok");
+        assert_eq!(values(&vault)["nexus"]["LINEAR_KEY"], "legacy");
+        assert!(merge(&[renamed], &values(&vault), &Values::new()).is_empty());
+    }
+
+    #[test]
+    fn reserved_identity_keeps_vault_sources_separate() {
+        let vault = Vault::Memory(Default::default());
+        vault
+            .set(
+                VAULT_ACCOUNT,
+                r#"{"linear":{"LINEAR_KEY":"settings"},"off":{"LINEAR_KEY":"disabled"}}"#,
+            )
+            .expect("seed test credentials");
+        vault.set(nexus_desktop_core::plugins::session::VAULT_ACCOUNT,
+            r#"{"linear":{"LINEAR_KEY":"stale"},"notes":{"LINEAR_KEY":"plugin"},"nexus":{"LINEAR_KEY":"reserved"}}"#).expect("seed test credentials");
+        let plugin = McpServer {
+            name: "notes".into(),
+            plugin: Some("/notes".into()),
+            ..local()
+        };
+        let reserved = McpServer {
+            name: "nexus".into(),
+            ..plugin.clone()
+        };
+        let off = McpServer {
+            name: "off".into(),
+            enabled: false,
+            ..local()
+        };
+        let active = saved_for(&[local(), plugin, reserved, off], &vault);
+        assert_eq!(active.len(), 2);
+        assert_eq!(active["linear"]["LINEAR_KEY"], "settings");
+        assert_eq!(active["notes"]["LINEAR_KEY"], "plugin");
     }
 
     #[test]
@@ -566,6 +659,39 @@ mod tests {
             }])
             .is_err()
         );
+    }
+
+    #[test]
+    fn reserved_identity_rejects_even_cli_and_disabled_servers() {
+        for name in [
+            "nexus",
+            "Nexus_Browser",
+            "nexus_app_terminal",
+            "nexus__fake",
+            "nexus_browser_browser",
+            "nexus_",
+        ] {
+            for enabled in [false, true] {
+                let server = McpServer {
+                    name: name.into(),
+                    enabled,
+                    command: Some("nexus".into()),
+                    args: vec!["mcp".into()],
+                    ..local()
+                };
+                assert!(check(&[server]).is_err(), "{name}");
+            }
+        }
+        for name in ["nexus_desktop", "nexus-notes", "nexusapp", "nexus2"] {
+            assert!(
+                check(&[McpServer {
+                    name: name.into(),
+                    ..remote()
+                }])
+                .is_ok(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

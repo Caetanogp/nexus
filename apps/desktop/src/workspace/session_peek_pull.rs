@@ -71,8 +71,9 @@ pub(super) fn body(
         })
         .collect();
     let pulls = nexus_pull_requests::chip::session_pulls(watch);
-    let all = (pulls.len() > 1).then(|| {
-        crate::workspace::pull_stack::pull_list(
+    // Every pull request of the session, as the top bar chip's hover lists them (`pull_hover.rs`).
+    let all = crate::workspace::pull_hover::lists(&pulls).then(|| {
+        crate::workspace::pull_stack::counted_pull_list(
             &pulls,
             Some(&pull.url),
             crate::workspace::pull_stack::Density::Compact,
@@ -199,6 +200,50 @@ pub(super) fn body(
         )
         .into_any_element();
     Some(card)
+}
+
+/// A parent's subsessions' pull requests: each subsession's title in the card's quiet voice, then its list, open ones
+/// first, as the parent's own list draws them. A subsession with an open one comes first.
+pub(super) fn children(children: &[super::pull_rollup::ChildPulls], palette: Palette) -> AnyElement {
+    let open = |kid: &&super::pull_rollup::ChildPulls| kid.pulls.iter().any(|pull| pull.state == "OPEN");
+    let ordered = children
+        .iter()
+        .filter(open)
+        .chain(children.iter().filter(|kid| !open(kid)));
+    v_flex()
+        .w_full()
+        .min_w(px(0.))
+        .gap(px(8.))
+        .text_size(px(12.))
+        .text_color(palette.muted)
+        .debug_selector(|| "session-peek-subsession-pulls".into())
+        .children(ordered.map(|kid| {
+            let selector = format!("session-peek-subsession-{}", kid.id);
+            v_flex()
+                .min_w(px(0.))
+                .gap(px(2.))
+                .debug_selector(move || selector)
+                // The subsession's title, as a stack's "Stack of N" heads its rows.
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(palette.faint)
+                        .child(kid.title.clone()),
+                )
+                .child(
+                    crate::workspace::pull_stack::pull_list(
+                        &kid.pulls,
+                        None,
+                        crate::workspace::pull_stack::Density::Compact,
+                        palette,
+                        None,
+                    )
+                    .mx(px(-6.)),
+                )
+        }))
+        .into_any_element()
 }
 
 /// One status line: a 12px still mark, then muted text. A state to read, not an action.

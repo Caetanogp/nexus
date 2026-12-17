@@ -136,6 +136,22 @@ impl ServerPlace {
     /// host with `file-preview-pieces` sends an image or PDF in pieces; one without `file-previews` reads it as text
     /// (`wb_file_read`), as the Nexus app's `file-view.tsx` reads it.
     pub async fn preview(&self, path: &str) -> Result<(nexus_workbench::output_files::Preview, bool), String> {
+        self.read_file(path, false).await
+    }
+
+    /// File `path` for a copy on this computer (`wb_file_preview` with `copy`): the preview's read, and an Office
+    /// file's bytes. A host older than `copy` ignores it and answers [`Status::Unsupported`] for an Office file.
+    ///
+    /// [`Status::Unsupported`]: nexus_workbench::output_files::Status::Unsupported
+    pub async fn copy(&self, path: &str) -> Result<nexus_workbench::output_files::Preview, String> {
+        Ok(self.read_file(path, true).await?.0)
+    }
+
+    async fn read_file(
+        &self,
+        path: &str,
+        copy: bool,
+    ) -> Result<(nexus_workbench::output_files::Preview, bool), String> {
         let thread = self.thread()?;
         if !self
             .machines
@@ -156,6 +172,9 @@ impl ServerPlace {
                 if let Some(offset) = offset {
                     args["offset"] = offset.into();
                 }
+                if copy {
+                    args["copy"] = true.into();
+                }
                 let answer = self.call("wb_file_preview", args).await?;
                 serde_json::from_value(answer).map_err(|error| error.to_string())
             },
@@ -167,6 +186,26 @@ impl ServerPlace {
 }
 
 impl ServerPlace {
+    /// Whether the Files tool saves a session's file there: a session, on a host that takes `wb_file_write`.
+    pub fn writes(&self) -> bool {
+        self.thread.is_some()
+            && self
+                .machines
+                .has_feature(&self.machine, nexus_workbench::output_files::WRITE_FEATURE)
+    }
+
+    /// Save `text` over file `path`, only while it still holds `expected` (`wb_file_write`). The host checks that the
+    /// file is in the session's folder, and refuses text over the editing limit.
+    pub async fn write(&self, path: &str, expected: &str, text: &str) -> Result<(), String> {
+        let thread = self.thread()?;
+        self.call(
+            "wb_file_write",
+            json!({ "threadId": thread, "path": path, "expected": expected, "text": text }),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Whether the server's host reads an answer's images and videos (`wb_file_media`); one without it leaves them as
     /// links, as the Nexus app does (`useInlineMedia`).
     pub fn shows_media(&self) -> bool {

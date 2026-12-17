@@ -197,7 +197,7 @@ impl Render for Pill {
             .border_1()
             .border_color(palette.border)
             .text_color(palette.foreground)
-            .font_family("DM Sans")
+            .font_family(nexus_desktop_ui::tokens::UI_FONT)
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| this.hover(*hovered, window, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {

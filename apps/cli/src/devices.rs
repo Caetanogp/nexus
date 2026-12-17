@@ -560,6 +560,7 @@ fn trust_command(args: &[String], cmd: &Cmd) -> Result<i32> {
             &gateway,
             &device_name(cmd.ctx),
             crate::session_log::allow_local_cache(),
+            false,
         )
     });
     if cmd.json {

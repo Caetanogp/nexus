@@ -1,7 +1,7 @@
 //! A start from a review session through the MCP tool always shows its card, whatever the project's saved answer,
 //! and the card says it joins the review.
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 

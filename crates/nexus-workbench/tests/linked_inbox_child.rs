@@ -1,5 +1,5 @@
 //! `message_child` when the inbox rejects a write or a message.
-mod support;
+use crate::support;
 use nexus_workbench::event::{SessionAgent, WbEvent};
 use nexus_workbench::{MessageStatus, OrchCode, ThreadPatch};
 use rusqlite::{Connection, params};

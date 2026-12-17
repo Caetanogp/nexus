@@ -34,6 +34,8 @@ pub(super) struct Pty {
     writer: Mutex<Box<dyn std::io::Write + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
+    /// It runs a command (`wb_shell_open`'s `command`), not a prompt: the shell is the work while it runs.
+    command: bool,
     state: Mutex<State>,
     /// Moves on with each output and at the exit, for a read that waits.
     pub changed: watch::Sender<u64>,
@@ -164,6 +166,7 @@ impl Pty {
             writer: Mutex::new(writer),
             killer: Mutex::new(child.clone_killer()),
             pid,
+            command: start.command.is_some(),
             state: Mutex::new(State {
                 output: Output::new(start.buffer),
                 exited: false,
@@ -256,6 +259,29 @@ impl Pty {
         {
             eprintln!("nexus-workbench: shell: keeping the size: {error}");
         }
+    }
+
+    /// Whether something still runs in the shell: its command, a job in the foreground (a dev server, a build), or, on
+    /// Linux, a job in the background. A shell at its prompt with nothing started is not busy, and an ended one never
+    /// is. Elsewhere than unix it cannot tell, and says no.
+    pub(super) fn busy(&self) -> bool {
+        if self.state().exited {
+            return false;
+        }
+        if self.command {
+            return true;
+        }
+        let Some(pid) = self.pid else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            let foreground = self.master.lock().ok().and_then(|master| master.process_group_leader());
+            if foreground.is_some_and(|group| u32::try_from(group).ok() != Some(pid)) {
+                return true;
+            }
+        }
+        !session_members(pid).is_empty()
     }
 
     /// Hangs the shell up and ends its process group, then everything else in its session: an interactive shell puts

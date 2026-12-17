@@ -39,7 +39,9 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::clone::Checkout;
 use crate::clone::{self, GithubAuth, Progress};
+use crate::cloud_start::{Record, StartSteps, StepKind};
 use crate::event::Project;
+use crate::now_ms;
 use crate::project_env::{self, Secrets};
 
 mod siblings;
@@ -154,6 +156,8 @@ pub struct View {
     pub left_out: Vec<LeftOut>,
     /// Every repository the setup checks out, primary first, each with its folder and base branch. Empty when idle.
     pub repos: Vec<RepoView>,
+    /// The start's steps with their times ([`crate::cloud_start`]). None when the machine recorded none.
+    pub start: Option<StartSteps>,
 }
 
 /// A failure reason plus any complete, unshortened command output.
@@ -195,6 +199,9 @@ struct Saved {
     siblings: Vec<PathBuf>,
     #[serde(default)]
     left_out: Vec<LeftOut>,
+    /// The start's steps: a host that replaces this one midway goes on with them.
+    #[serde(default, skip_serializing_if = "Record::is_empty")]
+    start: Record,
 }
 
 #[derive(Default)]
@@ -225,6 +232,7 @@ struct Inner {
     /// Where the project's secrets come from, set by the host on a cloud machine.
     project_env: Option<Arc<dyn project_env::Source>>,
     failure_report: Option<FailureReport>,
+    start: Record,
 }
 
 /// The machine's setup: one per host. Cloned, it is the same.
@@ -268,6 +276,9 @@ impl Setup {
         } else {
             inner.sibling_paths = siblings;
             inner.left_out = left_out;
+        }
+        if let Some(saved) = &saved {
+            inner.start = saved.start.clone();
         }
         let start = match saved {
             Some(Saved {
@@ -317,6 +328,7 @@ impl Setup {
         if start.is_some() {
             inner.phase = Some(Phase::Cloning(Progress::stage("Finding the repository")));
         }
+        begin_at(&mut inner.start, start.as_ref());
         start
     }
 
@@ -475,6 +487,7 @@ impl Setup {
                 Start::Clone
             }
         };
+        begin_at(&mut inner.start, Some(&start));
         Some(start)
     }
 
@@ -500,13 +513,23 @@ impl Setup {
         inner.path = Some(path.to_path_buf());
         inner.cloned = true;
         inner.phase = Some(Phase::Setup);
+        inner.start.begin(StepKind::Setup, now_ms());
         save(&inner, "setup");
     }
 
     pub fn ready(&self, project_id: String) {
         let mut inner = self.inner();
         inner.phase = Some(Phase::Ready { project_id });
+        inner.start.begin(StepKind::Agent, now_ms());
         save(&inner, "ready");
+    }
+
+    /// The host has the machine's session: the start's last step ends. Nothing for a later session.
+    pub(crate) fn session_created(&self) {
+        let mut inner = self.inner();
+        if matches!(inner.phase, Some(Phase::Ready { .. })) && inner.start.end(now_ms()) {
+            save(&inner, "ready");
+        }
     }
 
     pub fn fail(&self, reason: String) {
@@ -519,6 +542,7 @@ impl Setup {
             });
         }
         inner.phase = Some(Phase::Failed { reason });
+        inner.start.end(now_ms());
         save(&inner, "failed");
     }
 
@@ -527,6 +551,7 @@ impl Setup {
         let mut inner = self.inner();
         eprintln!("nexus-workbench: the machine's setup was withdrawn: {why}");
         inner.phase = Some(Phase::Idle);
+        inner.start.clear();
         // Saved, not removed: the machine's preparation script holds the person's secrets back
         // until the setup is ready, failed or withdrawn.
         save(&inner, "withdrawn");
@@ -577,7 +602,7 @@ impl Setup {
 
     /// Where it stands, with `project` to read the ready one's project.
     pub fn view(&self, project: impl FnOnce(&str) -> Option<Project>) -> View {
-        let (phase, repo, left_out, repos) = {
+        let (phase, repo, left_out, repos, start) = {
             let inner = self.inner();
             let repos = inner.repo.iter().map(|repo| RepoView::of(repo, &inner.checkout));
             let siblings = inner
@@ -589,6 +614,7 @@ impl Setup {
                 inner.repo.clone(),
                 inner.left_out.clone(),
                 repos.chain(siblings).collect(),
+                inner.start.answer(now_ms()),
             )
         };
         let mut view = View {
@@ -601,6 +627,7 @@ impl Setup {
             resume: self.inner().resume.clone(),
             left_out: Vec::new(),
             repos: Vec::new(),
+            start: None,
         };
         if phase == Phase::Idle {
             return view;
@@ -608,6 +635,7 @@ impl Setup {
         view.repo = repo;
         view.left_out = left_out;
         view.repos = repos;
+        view.start = start;
         match phase {
             Phase::Idle => {}
             Phase::Cloning(progress) => {
@@ -630,6 +658,7 @@ impl Setup {
                         repo: None,
                         left_out: Vec::new(),
                         repos: Vec::new(),
+                        start: None,
                         ..view
                     };
                 }
@@ -640,6 +669,18 @@ impl Setup {
             }
         }
         view
+    }
+}
+
+/// The start's step a run begins with. None: nothing runs, and the steps stay as they are.
+fn begin_at(steps: &mut Record, start: Option<&Start>) {
+    match start {
+        Some(Start::Clone) => {
+            steps.clear();
+            steps.begin(StepKind::Code, now_ms());
+        }
+        Some(Start::SetupAt(_)) => steps.begin(StepKind::Setup, now_ms()),
+        None => {}
     }
 }
 
@@ -664,6 +705,7 @@ fn save(inner: &Inner, state: &str) {
         cloned: inner.cloned,
         siblings: inner.sibling_paths.clone(),
         left_out: inner.left_out.clone(),
+        start: inner.start.clone(),
     };
     let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
     if let Some(folder) = file.parent() {
@@ -1910,6 +1952,68 @@ mod tests {
             other.claim("acme/api", file, Arc::new(NoToken), &home),
             Some(Start::Clone)
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The start's steps follow the setup, outlive the host that began them, and end with the session.
+    #[test]
+    fn the_starts_steps_follow_the_setup_across_a_replaced_host() {
+        let home = dir("start-steps");
+        let file = home.join(".nexus/host/setup.json");
+        let steps = |setup: &Setup| -> Vec<(String, bool)> {
+            let start = setup.view(|id| Some(project(id))).start;
+            start
+                .map(|start| start.steps)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|step| (step.id, step.finished_at.is_some()))
+                .collect()
+        };
+        let are = |want: &[(&str, bool)]| -> Vec<(String, bool)> {
+            want.iter().map(|(id, done)| ((*id).to_string(), *done)).collect()
+        };
+        let first = Setup::default();
+        assert_eq!(steps(&first), are(&[]), "a machine with no setup");
+        first.claim("acme/web", file.clone(), Arc::new(NoToken), &home);
+        assert_eq!(steps(&first), are(&[("code", false)]));
+        let clone = home.join("web");
+        std::fs::create_dir_all(clone.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        first.setting_up(&clone);
+        assert_eq!(steps(&first), are(&[("code", true), ("setup", false)]));
+        first.fail("The project's setup script failed".into());
+        assert_eq!(steps(&first), are(&[("code", true), ("setup", true)]));
+        // Try again runs the script alone, so the code's step stays.
+        assert_eq!(first.restart(), Some(Start::SetupAt(clone.clone())));
+        assert_eq!(steps(&first), are(&[("code", true), ("setup", false)]));
+        first.ready("p1".into());
+
+        // Another host takes over before the first turn, as Gateway's hold allows.
+        let second = Setup::default();
+        assert_eq!(second.claim("acme/web", file.clone(), Arc::new(NoToken), &home), None);
+        assert_eq!(
+            steps(&second),
+            are(&[("code", true), ("setup", true), ("agent", false)])
+        );
+        second.session_created();
+        let done = are(&[("code", true), ("setup", true), ("agent", true)]);
+        assert_eq!(steps(&second), done);
+        let ended = second.view(|id| Some(project(id))).start.map(|start| start.steps);
+        second.session_created();
+        assert_eq!(
+            second.view(|id| Some(project(id))).start.map(|start| start.steps),
+            ended,
+            "a later session changes nothing"
+        );
+
+        // A setup an older host saved has no steps, and still loads.
+        let saved = std::fs::read_to_string(&file).unwrap_or_default();
+        let mut saved: serde_json::Value = serde_json::from_str(&saved).unwrap_or_else(|e| panic!("{e}"));
+        assert!(saved.as_object_mut().and_then(|saved| saved.remove("start")).is_some());
+        std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+        let older = Setup::default();
+        assert_eq!(older.claim("acme/web", file, Arc::new(NoToken), &home), None);
+        assert_eq!(older.ready_project().as_deref(), Some("p1"));
+        assert_eq!(steps(&older), are(&[]));
         let _ = std::fs::remove_dir_all(&home);
     }
 

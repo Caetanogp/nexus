@@ -27,6 +27,10 @@ pub enum SidebarEvent {
     OpenInbox,
     /// The Artifacts row.
     OpenLibrary,
+    /// A bot's row (the app's `sidebar_bots.rs`), by the bot's id.
+    OpenBot(String),
+    /// The Bots group's "+", or its "Make a bot" row: the New bot dialog.
+    NewBot,
     /// A chat's row.
     OpenChat(SessionSummary),
     /// The pointer rests on a chat's row: read the chat ahead.
@@ -48,6 +52,8 @@ pub enum SidebarEvent {
     ProjectHeadClicked,
     /// More's New section: a section under all the others, its name to type (`more.rs`).
     NewSection,
+    /// More's Resources: the page of what sessions hold on this computer.
+    OpenResources,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -118,6 +124,8 @@ pub struct Sidebar {
     pub more: crate::more::MoreMenu,
     /// The folds as last kept for the next start (`folds.rs`).
     pub saved_folds: crate::folds::Folds,
+    /// Which view the usage card at the foot shows, as the person picked it (`usage_card.rs`).
+    pub usage_card: crate::usage_card::UsageCard,
 }
 
 impl Sidebar {
@@ -162,6 +170,7 @@ impl Sidebar {
             history_hover_motion: Default::default(),
             more: Default::default(),
             saved_folds: Default::default(),
+            usage_card: crate::usage_card::UsageCard::load(),
         };
         // The folds the person left at the last quit.
         sidebar.apply_folds(&saved_folds);

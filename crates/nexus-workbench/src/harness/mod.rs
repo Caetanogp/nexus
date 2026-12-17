@@ -20,6 +20,7 @@ pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod grok;
+mod local_acp;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
 mod opencode_launch;
@@ -88,6 +89,8 @@ pub enum PlanDepth {
     Limits,
     /// Use the agent's cached reading if it normally starts an on-demand check.
     CachedOnly,
+    /// Read limits for a standalone report, with no tier update.
+    Report,
     /// The plan tier, as the CLI sends it on a session open.
     TierOnly,
 }
@@ -394,6 +397,7 @@ pub fn harness(agent: SessionAgent) -> &'static dyn Harness {
         #[cfg(feature = "grok")]
         SessionAgent::Grok => &nexus_agents::Grok,
         SessionAgent::Nexus => &Nexus,
+        SessionAgent::Acp => &crate::local_acp::Acp,
     }
 }
 
@@ -465,6 +469,7 @@ mod tests {
                 "claude-fable-5-1",
             ),
             SessionAgent::Codex => ("Codex", "Codex", "openai/gpt-6.1-terra", "gpt-6.1-terra"),
+            SessionAgent::Acp => ("Custom ACP", "Custom ACP session", "configured", "configured"),
             SessionAgent::Nexus => (
                 "Nexus",
                 "Nexus agent",
@@ -477,7 +482,7 @@ mod tests {
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => ("OpenCode", "OpenCode", "fake/model", "fake/model"),
         };
-        for agent in SessionAgent::ALL {
+        for agent in SessionAgent::ALL.into_iter().chain([SessionAgent::Acp]) {
             let (label, title, policy_id, native) = expected(agent);
             let harness = harness(agent);
             assert_eq!(harness.label(), label, "{agent:?}");
@@ -500,7 +505,7 @@ mod tests {
                 SessionAgent::Claude => &[Low, Medium, High, Xhigh, Max],
                 SessionAgent::Codex => &[Low, Medium, High, Xhigh, Max, Ultra],
                 SessionAgent::Antigravity => &[Low, Medium, High],
-                SessionAgent::Nexus => &[],
+                SessionAgent::Nexus | SessionAgent::Acp => &[],
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => &[Low, Medium, High],
                 #[cfg(feature = "opencode")]
@@ -516,7 +521,7 @@ mod tests {
             let (limits, tier, fork) = match agent {
                 SessionAgent::Claude | SessionAgent::Codex => (true, true, true),
                 SessionAgent::Antigravity => (true, false, true),
-                SessionAgent::Nexus => (false, false, false),
+                SessionAgent::Nexus | SessionAgent::Acp => (false, false, false),
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => (true, false, false),
                 #[cfg(feature = "opencode")]
@@ -577,7 +582,7 @@ mod tests {
                 SessionAgent::Opencode => true,
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => false,
-                SessionAgent::Antigravity | SessionAgent::Nexus => false,
+                SessionAgent::Antigravity | SessionAgent::Nexus | SessionAgent::Acp => false,
             };
             assert_eq!(harness(agent).session_features().steers_mid_turn, expected, "{agent:?}");
         }

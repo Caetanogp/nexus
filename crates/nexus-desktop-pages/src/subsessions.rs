@@ -1,11 +1,9 @@
 //! Settings › Subsessions. Device settings and the current account's saved project choices.
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use nexus_desktop_core::settings::{OrchestrationLimits, Settings};
+use nexus_desktop_core::settings::Settings;
 use nexus_workbench::WatchNoticeLimit;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::harness::harness;
@@ -17,9 +15,8 @@ use crate::desktop_settings::Changed;
 use crate::palette::Palette;
 
 mod default_computer;
-mod limits;
+mod runs_on;
 mod watch_notice;
-use limits::Limit;
 use watch_notice::WatchNoticeInput;
 
 #[cfg(test)]
@@ -31,6 +28,7 @@ pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window
         let mut page = SubsessionsPage::new(window, cx);
         // Signed in: the computer that runs local subsessions, which Gateway keeps.
         page.default_computer = account.map(|account| cx.new(|cx| default_computer::DefaultComputer::new(account, cx)));
+        page.read_cloud(cx);
         page._subscriptions
             .push(cx.observe_global_in::<Changed>(window, |this, window, cx| {
                 if this.device.is_some() && !this.saving {
@@ -64,17 +62,9 @@ pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window
     Some(view.into())
 }
 
-struct LimitInput {
-    kind: Limit,
-    number: Entity<InputState>,
-    slider: Entity<SliderState>,
-    problem: Option<String>,
-}
-
 struct SubsessionsPage {
     device: Option<DeviceCtx>,
     settings: Settings,
-    limits: Vec<LimitInput>,
     watch_notice: WatchNoticeInput,
     saving: bool,
     problem: Option<String>,
@@ -82,60 +72,19 @@ struct SubsessionsPage {
     checking_overrides: bool,
     service_restart_needed: bool,
     default_computer: Option<Entity<default_computer::DefaultComputer>>,
+    /// Why cloud machines can't start for the person, as Gateway said: "Where new sessions run" greys Cloud.
+    cloud_closed: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SubsessionsPage {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
-        let limits = Limit::ALL.map(|kind| {
-            let number = cx.new(|cx| InputState::new(window, cx).placeholder("No limit"));
-            let slider = cx.new(|_| SliderState::new().min(0.).max(kind.slider_max()).step(1.));
-            subscriptions.push(cx.subscribe_in(
-                &number,
-                window,
-                move |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_limit(kind, window, cx),
-                    InputEvent::Change => {
-                        this.limits[kind as usize].problem = None;
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            ));
-            subscriptions.push(cx.subscribe_in(
-                &slider,
-                window,
-                move |this: &mut Self, _, event: &SliderEvent, window, cx| match event {
-                    SliderEvent::Change(value) | SliderEvent::Release(value) => {
-                        if this.saving {
-                            return;
-                        }
-                        let value = f64::from(value.start());
-                        let row = &mut this.limits[kind as usize];
-                        row.problem = None;
-                        row.number
-                            .update(cx, |state, cx| state.set_value(value.to_string(), window, cx));
-                        if matches!(event, SliderEvent::Release(_)) {
-                            this.commit_limit(kind, window, cx);
-                        }
-                        cx.notify();
-                    }
-                },
-            ));
-            LimitInput {
-                kind,
-                number,
-                slider,
-                problem: None,
-            }
-        });
         let (watch_notice, subscription) = WatchNoticeInput::new(window, cx);
         subscriptions.push(subscription);
         Self {
             device: None,
             settings: Settings::default(),
-            limits: Vec::from(limits),
             watch_notice,
             saving: false,
             problem: None,
@@ -143,38 +92,18 @@ impl SubsessionsPage {
             checking_overrides: false,
             service_restart_needed: false,
             default_computer: None,
+            cloud_closed: None,
             _subscriptions: subscriptions,
         }
     }
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut App) {
         self.watch_notice.sync(&self.settings, window, cx);
-        let limits = self.settings.orchestration.as_ref();
-        for row in &mut self.limits {
-            if row.number.read(cx).focus_handle(cx).is_focused(window) {
-                continue;
-            }
-            let value = limits.and_then(|limits| row.kind.get(limits));
-            let text = value.map(|value| value.to_string()).unwrap_or_default();
-            if row.number.read(cx).value().as_ref() != text {
-                row.number.update(cx, |state, cx| state.set_value(text, window, cx));
-            }
-            row.slider.update(cx, |state, cx| {
-                state.set_value(row.kind.slider_value(value), window, cx);
-            });
-            row.problem = None;
-        }
     }
 
-    fn visible(&self) -> (bool, bool) {
-        let subsessions = self.settings.subsessions_on();
-        let limits = subsessions
-            && self
-                .settings
-                .orchestration
-                .as_ref()
-                .is_some_and(|limits| limits.limits_on);
-        (subsessions, limits)
+    /// Whether agents may start subsessions: the rows that depend on it show only then.
+    fn visible(&self) -> bool {
+        self.settings.subsessions_on()
     }
 
     fn locked(&self) -> bool {
@@ -205,7 +134,7 @@ impl SubsessionsPage {
             }) {
                 Ok(Some(limit)) => this.save_watch_notice_limit(limit, window, cx),
                 Ok(None) => cx.notify(),
-                Err(error) => eprintln!("nexus-desktop-gpui: could not refresh subsession limits: {error}"),
+                Err(error) => eprintln!("nexus-desktop-gpui: could not refresh subsession settings: {error}"),
             },
         );
         cx.notify();
@@ -227,34 +156,6 @@ impl SubsessionsPage {
             self.watch_notice.choose(&self.settings, window, cx)
         } else {
             None
-        }
-    }
-
-    /// Parse the field and move the thumb while keeping the exact typed value for storage.
-    fn read_limit(&mut self, kind: Limit, window: &mut Window, cx: &mut Context<Self>) -> Result<Option<f64>, String> {
-        let row = &mut self.limits[kind as usize];
-        let result = kind.parse(row.number.read(cx).value().as_ref());
-        row.problem = result.as_ref().err().cloned();
-        if let Ok(value) = &result {
-            row.slider
-                .update(cx, |state, cx| state.set_value(kind.slider_value(*value), window, cx));
-        }
-        cx.notify();
-        result
-    }
-
-    fn commit_limit(&mut self, kind: Limit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked() || !self.visible().1 {
-            return;
-        }
-        if let Ok(value) = self.read_limit(kind, window, cx)
-            && self.settings.orchestration.as_ref().and_then(|limits| kind.get(limits)) != value
-        {
-            self.save(
-                move |settings| kind.set(settings.orchestration.get_or_insert_with(Default::default), value),
-                window.window_handle(),
-                cx,
-            );
         }
     }
 
@@ -355,54 +256,19 @@ impl SubsessionsPage {
             .as_ref()
             .and_then(|result| result.as_ref().err())
             .map(|error| ui::error_line(error.clone(), palette));
+        let [runs_on, cloud_reason] = self.runs_on_rows(palette, cx);
         v_flex()
             .child(ui::group_head("When an agent hands off work", palette))
             .child(ui::group(
                 [
                     Some(ui::setting_row("Default for projects", detail, control, palette).into_any_element()),
+                    runs_on,
+                    cloud_reason,
                     overrides,
                 ],
                 palette,
             ))
             .children(error)
-            .into_any_element()
-    }
-
-    /// One limit: a slider for common values, and a field for any value.
-    fn limit_row(&self, row: &LimitInput, limits: &OrchestrationLimits, palette: Palette) -> AnyElement {
-        let locked = self.locked();
-        let value = row.kind.get(limits);
-        let control = h_flex()
-            .gap(px(12.))
-            .child(
-                div()
-                    .w(px(114.))
-                    .when(value.is_none(), |slider| slider.opacity(0.45))
-                    .child(Slider::new(&row.slider).horizontal().disabled(locked)),
-            )
-            .child(div().w(px(110.)).child(Input::new(&row.number).disabled(locked)));
-        let detail = row.problem.clone().unwrap_or_else(|| {
-            if value == Some(0.) {
-                row.kind.zero_detail()
-            } else {
-                row.kind.detail()
-            }
-        });
-        ui::setting_row(row.kind.label(), detail, control, palette).into_any_element()
-    }
-
-    /// The limits, grouped by what each one counts. Each group is a card under its own heading.
-    fn limit_groups(&self, palette: Palette) -> AnyElement {
-        let limits = self.settings.orchestration.clone().unwrap_or_default();
-        v_flex()
-            .children(Limit::GROUPS.map(|(head, kinds)| {
-                v_flex().child(ui::group_head(head, palette)).child(ui::group(
-                    kinds
-                        .iter()
-                        .map(|kind| Some(self.limit_row(&self.limits[*kind as usize], &limits, palette))),
-                    palette,
-                ))
-            }))
             .into_any_element()
     }
 
@@ -463,7 +329,7 @@ impl SubsessionsPage {
 impl Render for SubsessionsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
-        let (subsessions, limits) = self.visible();
+        let subsessions = self.visible();
         // The rows that depend on a switch open and close with `motion::reveal`, so the page never jumps.
         let open = subsessions && self.device.is_some();
         let main_switch = self.on_off(
@@ -499,26 +365,11 @@ impl Render for SubsessionsPage {
             Settings::set_cross_project_subsessions,
             cx,
         );
-        let limits_switch = self.on_off(
-            "subsessions-limits",
-            "Limits",
-            "Cap what subsessions can start, run and spend.",
-            limits,
-            |settings, on| {
-                settings
-                    .orchestration
-                    .get_or_insert_with(OrchestrationLimits::default)
-                    .limits_on = on;
-            },
-            cx,
-        );
         let dependent = v_flex()
             .child(ui::card_rule(palette))
             .child(other_agents)
             .child(ui::card_rule(palette))
             .child(other_projects)
-            .child(ui::card_rule(palette))
-            .child(limits_switch)
             .into_any_element();
         v_flex()
             .children(read_only_note(palette))
@@ -541,11 +392,6 @@ impl Render for SubsessionsPage {
                 "subsessions-default-computer",
                 open && self.default_computer.is_some(),
                 self.default_computer.clone().map(|view| view.into_any_element()),
-            ))
-            .child(crate::motion::reveal(
-                "subsessions-limit-groups",
-                open && limits,
-                Some(self.limit_groups(palette)),
             ))
             .child(self.watch_notice_row(palette, cx))
             .children(self.problem.clone().map(|problem| ui::error_line(problem, palette)))

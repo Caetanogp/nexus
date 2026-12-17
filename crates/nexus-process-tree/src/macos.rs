@@ -1,5 +1,6 @@
-//! macOS: the list of processes (`proc_listallpids`) and another process's environment (`sysctl(KERN_PROCARGS2)`).
-//! The kernel answers both for this user's processes; another user's process gives an error, and is left out.
+//! macOS: the list of processes (`proc_listallpids`), a process's start time and parent (`proc_pidinfo`), and another
+//! process's environment (`sysctl(KERN_PROCARGS2)`).
+//! The kernel answers these for this user's processes; another user's process gives an error, and is left out.
 #![allow(unsafe_code)]
 
 use std::ffi::c_int;
@@ -25,8 +26,14 @@ pub(crate) fn pids() -> Vec<u32> {
         .collect()
 }
 
-/// Microseconds since the epoch when `pid` started (`proc_pidinfo(PROC_PIDTBSDINFO)`).
+/// Microseconds since the epoch when `pid` started.
 pub(crate) fn start_time(pid: u32) -> Option<u64> {
+    let info = bsd_info(pid)?;
+    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+/// What the kernel knows of `pid` (`proc_pidinfo(PROC_PIDTBSDINFO)`): its start time and its parent, among others.
+pub(crate) fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     let pid = c_int::try_from(pid).ok()?;
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
@@ -36,8 +43,7 @@ pub(crate) fn start_time(pid: u32) -> Option<u64> {
         return None;
     }
     // SAFETY: the call filled the whole struct; a zeroed `proc_bsdinfo` is valid too.
-    let info = unsafe { info.assume_init() };
-    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+    Some(unsafe { info.assume_init() })
 }
 
 pub(crate) fn environ(pid: u32) -> Option<Vec<u8>> {

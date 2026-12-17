@@ -321,7 +321,7 @@ impl Workspace {
 mod tests {
     use super::{Selection, View, Workspace};
     use crate::palette::{Palette, ThemeChoice};
-    use crate::workspace::{code_view::CodeView, machine_source::MachineSource, message_text::MessageText};
+    use crate::workspace::{machine_source::MachineSource, message_text::MessageText};
     use gpui_kit::base::{TextSelection, TextSelectionLayer};
     use gpui_kit::prelude::*;
     use gpui_kit::{
@@ -371,7 +371,11 @@ mod tests {
                     window,
                     cx,
                 );
-                workspace.view = View::Code(CodeView::new("cite-test".into(), window, cx));
+                workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+                    "cite-test".into(),
+                    window,
+                    cx,
+                ));
                 workspace.draft.files.push(crate::attachments::persisted_attachment(
                     "notes.txt".into(),
                     None,

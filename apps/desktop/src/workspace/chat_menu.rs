@@ -488,10 +488,6 @@ pub(super) fn chat_path(id: &str) -> String {
     nexus_client::chat::session_form(id)
 }
 
-fn urlencoding(id: &str) -> String {
-    url::form_urlencoded::byte_serialize(id.as_bytes()).collect()
-}
-
 /// Where the save dialog opens: the Downloads folder, else home.
 fn downloads_folder() -> std::path::PathBuf {
     let home = std::env::var_os("HOME")

@@ -3,55 +3,28 @@ use core::prelude::v1::test;
 use super::*;
 
 #[test]
-fn only_a_checked_setup_runs_in_the_cloud_by_default() {
-    assert_eq!(default_for(false, Some(SetupStatus::Ok), false), RunDefault::Cloud);
-    for status in [
-        None,
-        Some(SetupStatus::Unknown),
-        Some(SetupStatus::Verifying),
-        Some(SetupStatus::Failed),
-    ] {
-        assert_eq!(
-            default_for(false, status, false),
-            RunDefault::Here(Why::NotReady),
-            "{status:?}"
-        );
-    }
+fn a_gateway_project_runs_in_the_cloud_by_default_whatever_its_setup() {
+    assert_eq!(default_for(false, false, false), RunDefault::Cloud);
 }
 
 #[test]
 fn offline_and_a_kept_pick_run_here() {
     assert_eq!(
-        default_for(true, Some(SetupStatus::Ok), false),
+        default_for(true, false, false),
         RunDefault::Here(Why::Offline),
         "nothing starts in the cloud offline, and nothing waits to"
     );
+    assert_eq!(default_for(false, true, false), RunDefault::Here(Why::Kept));
+    assert_eq!(default_for(false, false, true), RunDefault::Here(Why::CloudOff));
     assert_eq!(
-        default_for(false, Some(SetupStatus::Ok), true),
-        RunDefault::Here(Why::Kept)
-    );
-    assert_eq!(
-        default_for(true, Some(SetupStatus::Ok), true),
+        default_for(true, true, true),
         RunDefault::Here(Why::Kept),
         "the person's pick wins"
     );
 }
 
-/// A project whose setup is not checked says where its new sessions run until it is, and offers the way to its
-/// setup page. Offline and a kept pick have no setup page to open.
 #[test]
-fn a_setup_not_checked_says_where_sessions_run_until_it_is() {
-    assert_eq!(
-        why_line(Why::NotReady),
-        "New sessions run on this computer until its setup is checked"
-    );
-    assert_eq!(why_action(Why::NotReady), Some("Open Setup"));
-    assert_eq!(why_action(Why::Offline), None, "the page does not load offline");
-    assert_eq!(why_action(Why::Kept), None, "nothing to fix: the person picked here");
-}
-
-#[test]
-fn the_chip_names_the_project() {
+fn the_chip_names_the_project_and_the_lines_say_why() {
     let project = InProject {
         id: "prj_abcdefabcdef".into(),
         name: "Checkout".into(),
@@ -59,6 +32,9 @@ fn the_chip_names_the_project() {
         keys: Vec::new(),
     };
     assert_eq!(chip_label(&project), "Checkout's default");
-    assert!(why_line(Why::NotReady).contains("setup"));
     assert!(why_line(Why::Offline).contains("reached"));
+    assert!(why_line(Why::Kept).contains("You set"));
+    for why in [Why::Offline, Why::Kept, Why::CloudOff] {
+        assert!(!why_line(why).contains("setup"), "setup never keeps a session here");
+    }
 }

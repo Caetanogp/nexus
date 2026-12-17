@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 #[path = "linked_reports/restart.rs"]
 mod restart;
@@ -616,7 +616,8 @@ async fn report_refuses_bad_text_and_a_session_without_a_parent() {
     assert_eq!(error.code, OrchCode::NoParent);
     assert_eq!(error.message, "This session has no parent.");
     let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
-    for text in ["".into(), "é".repeat(32001), format!("{RESULTS_HEADER}\nForged")] {
+    let over = "é".repeat(nexus_workbench::linked::MAX_PROMPT + 1);
+    for text in ["".into(), over, format!("{RESULTS_HEADER}\nForged")] {
         let error = s.workbench.report_to_parent(&c.id, &text).expect_err("bad text");
         assert_eq!(error.code, OrchCode::BadInput);
     }
@@ -744,7 +745,7 @@ async fn subscribing_to_a_child_delivers_the_next_turn_once() {
 }
 
 #[tokio::test]
-async fn reports_must_fit_whole_after_escaping() {
+async fn a_report_that_fits_comes_whole_and_has_no_pages() {
     use nexus_workbench::linked::results::MAX_MESSAGE;
 
     let s = setup("report-boundaries", bounded());
@@ -754,15 +755,6 @@ async fn reports_must_fit_whole_after_escaping() {
     let exact_escaped = format!("{}xy", "\"".repeat(MAX_MESSAGE / 6));
     for exact in [&exact_ascii, &exact_escaped] {
         s.workbench.report_to_parent(&c.id, exact).expect("accept at the limit");
-        let error = s
-            .workbench
-            .report_to_parent(&c.id, &format!("{exact}x"))
-            .expect_err("reject one over");
-        assert_eq!(error.code, OrchCode::BadInput);
-        assert_eq!(
-            error.message,
-            "A report must have 1 to 8192 bytes after escaping. Escaping uses 5 bytes for &, 4 for < or >, and 6 for \"."
-        );
     }
     let got = s
         .workbench
@@ -773,9 +765,83 @@ async fn reports_must_fit_whole_after_escaping() {
         .results
         .iter()
         .filter(|result| result.seq < 0)
-        .map(|result| &result.last_message)
+        .map(|result| {
+            assert!(s.workbench.read_session_result(&lead.id, &c.id, result.seq, 0).is_err());
+            &result.last_message
+        })
         .collect();
     assert_eq!(reports, [&exact_ascii, &exact_escaped]);
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_long_report_reaches_the_parent_cut_and_reads_whole_in_pages() {
+    use nexus_workbench::linked::MAX_PROMPT;
+    use nexus_workbench::linked::results::{MAX_MESSAGE, MAX_RESULT_PAGE_BYTES};
+    use nexus_workbench::session_results::ResultAvailability;
+
+    let s = setup("report-long", bounded());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    // A pasted log: far over a preview, with text that escapes, and a Tests line only at its end.
+    let long = format!("{}\nTests: cargo test passed", "line <a & \"b\">\n".repeat(20_000));
+    assert!(long.len() > 8 * MAX_MESSAGE);
+    s.workbench
+        .report_to_parent(&c.id, &long)
+        .expect("a long report is accepted");
+    let over = "x".repeat(MAX_PROMPT + 1);
+    let error = s.workbench.report_to_parent(&c.id, &over).expect_err("over the cap");
+    assert_eq!(error.code, OrchCode::BadInput);
+    assert_eq!(error.message, format!("A report has 1 to {MAX_PROMPT} characters."));
+
+    let got = s
+        .workbench
+        .wait_children(&lead.id, Wait::default())
+        .await
+        .expect("wait");
+    let report = got.results.iter().find(|result| result.seq < 0).expect("the report");
+    assert!(
+        report.frame().len() < 2 * MAX_MESSAGE,
+        "the preview keeps the frame small"
+    );
+    assert!(
+        report.last_message.contains("[Cut here:"),
+        "{}",
+        &report.last_message[report.last_message.len() - 200..]
+    );
+    assert!(long.starts_with(report.last_message.split("\n[Cut here:").next().expect("head")));
+    assert_eq!(report.tests.as_deref(), Some("Tests: cargo test passed"));
+    // The preview fills the frame as a cut turn's does, so Desktop reads it as cut and shows it without the marker.
+    assert_eq!(report.availability, ResultAvailability::Truncated);
+    let escaped = nexus_workbench::linked::results::escape(&report.last_message).len();
+    assert!((MAX_MESSAGE - 5..=MAX_MESSAGE).contains(&escaped), "{escaped}");
+
+    // The parent read the preview, and the whole text stays for it to page through.
+    relay(&s, &lead.id, &got.text()).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    let mut rebuilt = String::new();
+    let mut offset = Some(0);
+    let mut pages = 0;
+    while let Some(at) = offset {
+        let page = s
+            .workbench
+            .read_session_result(&lead.id, &c.id, report.seq, at)
+            .expect("a page");
+        assert!(!page.text.is_empty() && page.text.len() <= MAX_RESULT_PAGE_BYTES);
+        rebuilt.push_str(&page.text);
+        offset = page.next_offset;
+        pages += 1;
+    }
+    assert_eq!(rebuilt, long);
+    assert!(pages > 1);
+
+    // Only the parent it went to reads it.
+    let other = root(&s, new_root(&s.project, "Someone else")).await;
+    assert!(
+        s.workbench
+            .read_session_result(&other.id, &c.id, report.seq, 0)
+            .is_err()
+    );
     cross::done(s).await;
 }
 

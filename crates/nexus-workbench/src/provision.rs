@@ -14,8 +14,16 @@
 //! - `gitCredential`: true (sent only then) asks the host to keep the token off the machine's disk when Gateway gave
 //!   the machine a push grant: no `gh auth login`, git asks the host's own helper, which gets a short-lived token from
 //!   Gateway for each push. A machine without a push grant signs `gh` in as before. An older host ignores it.
+//! - `personal`: the person's own instructions and skills ([`crate::personal_files`]), sent only then. Null leaves
+//!   the machine's copy as it is.
+//! - `planAccounts` (sent only with something to say): `[{ "agent", "id", "token" }]`, the extra plan accounts the
+//!   person picked for a session on this machine ([`PlanAccount`]). Each token goes to the account's own private file.
+//!   A null token removes the account. Accounts not named stay, because another device may have sent them. The report
+//!   names each id under [`PLAN_ACCOUNTS_REPORT`]; an older host reports none.
 
 use serde::{Deserialize, Serialize};
+
+use crate::event::SessionAgent;
 
 /// The host call's name.
 pub const CALL: &str = "host_provision";
@@ -25,6 +33,12 @@ pub const CALL: &str = "host_provision";
 /// message. While shared memory or the project's Memory is off the copy is empty. The host keeps it in its folder; an
 /// empty copy removes it. The call is idempotent.
 pub const MEMORY_CALL: &str = "host_memory";
+
+/// `host_memory_changes`: a cloud session's note changes made while no app was connected, one at a time and oldest
+/// first (`nexus_agent_memory::QueuedChange`). `{ "done": <id> | null }` removes the change the app is done with and
+/// answers `{ "scope", "next": <change> | null }`. `scope` is the machine's organization (`<gateway>|<org>`). The app
+/// asks at each connect, before it sends a fresh copy. An older host does not know the call.
+pub const MEMORY_CHANGES_CALL: &str = "host_memory_changes";
 
 /// The first line of the app's block in an agent's instructions file. The rest of the file is the person's.
 pub const BLOCK_BEGIN: &str =
@@ -47,6 +61,28 @@ pub struct HostProvision {
     /// Keep the GitHub token off the disk of a machine that has a push grant (the module's `gitCredential`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub git_credential: bool,
+    /// The person's own instructions and skills from this computer ([`crate::personal_files`]). Sent only then: null
+    /// leaves what an earlier connect wrote, and every agent with nothing removes it. An older host ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<crate::personal_files::PersonalFiles>,
+    /// The extra plan accounts picked for this machine's sessions (the module's `planAccounts`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_accounts: Vec<PlanAccount>,
+}
+
+/// The report's field for [`HostProvision::plan_accounts`]: `{ "<id>": "written" | "removed" | "none" | "failed" |
+/// "refused" }`.
+pub const PLAN_ACCOUNTS_REPORT: &str = "planAccounts";
+
+/// An extra plan account on a cloud machine ([`crate::accounts`]'s token account).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanAccount {
+    pub agent: SessionAgent,
+    /// [`crate::accounts::token_id`].
+    pub id: String,
+    /// The account's plan sign-in. None removes the account from the machine.
+    #[serde(default)]
+    pub token: Option<String>,
 }
 
 /// The person's GitHub sign-in and git identity.
@@ -74,6 +110,19 @@ impl std::fmt::Debug for HostProvision {
             .field("mcp", &presence(&self.mcp))
             .field("instructions", &presence(&self.instructions))
             .field("git_credential", &self.git_credential)
+            .field("personal", &self.personal)
+            .field("plan_accounts", &self.plan_accounts)
+            .finish()
+    }
+}
+
+/// The token shows only as there or not.
+impl std::fmt::Debug for PlanAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanAccount")
+            .field("agent", &self.agent)
+            .field("id", &self.id)
+            .field("token", &presence(&self.token))
             .finish()
     }
 }
@@ -106,9 +155,15 @@ mod tests {
             mcp: Some("{\"key\":\"mcp_secret\"}".into()),
             instructions: None,
             git_credential: false,
+            personal: None,
+            plan_accounts: vec![PlanAccount {
+                agent: SessionAgent::Claude,
+                id: "c_7".into(),
+                token: Some("account_secret".into()),
+            }],
         };
         let shown = format!("{provision:?}");
-        for secret in ["tok_secret", "env_secret", "mcp_secret"] {
+        for secret in ["tok_secret", "env_secret", "mcp_secret", "account_secret"] {
             assert!(!shown.contains(secret), "{shown}");
         }
         assert!(shown.contains("Ada"), "{shown}");
@@ -132,11 +187,28 @@ mod tests {
             serde_json::to_value(HostProvision::default()).unwrap_or_default(),
             json!({ "github": null, "agentEnv": null, "mcp": null, "instructions": null })
         );
+        let personal: HostProvision = serde_json::from_value(json!({
+            "personal": { "agents": [{ "agent": "claude", "instructions": "Mine", "skills": [
+                { "path": "a/SKILL.md", "text": "A" }
+            ] }] },
+        }))
+        .unwrap_or_default();
+        let agents = personal.personal.map(|p| p.agents).unwrap_or_default();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].instructions.as_deref(), Some("Mine"));
+        assert_eq!(agents[0].skills[0].path, "a/SKILL.md");
         let helper: HostProvision = serde_json::from_value(json!({ "gitCredential": true })).unwrap_or_default();
         assert!(helper.git_credential);
         assert_eq!(
             serde_json::to_value(helper).unwrap_or_default()["gitCredential"],
             json!(true)
+        );
+        let accounts = json!([{ "agent": "claude", "id": "c_7", "token": "t" }, { "agent": "claude", "id": "c_8", "token": null }]);
+        let picked: HostProvision = serde_json::from_value(json!({ "planAccounts": accounts })).unwrap_or_default();
+        assert_eq!(picked.plan_accounts.len(), 2);
+        assert_eq!(
+            serde_json::to_value(picked).unwrap_or_default()["planAccounts"],
+            accounts
         );
     }
 }

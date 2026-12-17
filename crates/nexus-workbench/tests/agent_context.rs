@@ -1,7 +1,7 @@
 //! The person's agent context at a session's start ([`nexus_workbench::Host::agent_context`]): the workbench asks the
 //! host for it before each launch, for the agent that starts, and a notice the host answers lands in the transcript
 //! before the agent's turn ends. A host with nothing to say adds nothing.
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::{Limits, NewThread};

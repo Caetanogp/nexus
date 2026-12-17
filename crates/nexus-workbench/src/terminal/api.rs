@@ -77,6 +77,16 @@ impl Workbench {
             return Err("terminal_not_found".into());
         }
         let mode = record.summary.permission_mode;
+        // Claude Code may have received a one-time allow before the switch to Auto.
+        // Keep terminal review until that call returns.
+        let requires_review = !human
+            && mode == PermissionMode::Auto
+            && self.live(thread).is_some_and(|live| {
+                live.state()
+                    .terminal_review_due
+                    .values()
+                    .any(|review| review.matches(op, &args))
+            });
         let terminals = &self.inner.terminals;
         if op == "list" {
             let entries = terminals.history(&scope, thread)?;
@@ -124,6 +134,14 @@ impl Workbench {
                 object.insert("command".into(), json!("Interactive shell"));
             }
             let entry = terminals.stage(&scope, thread, self.folder(thread)?, &args)?;
+            // Checked before the state lock: the budget sits under the registry's lock, taken before an entry's. A
+            // retry of a staged command asks again; one that started already answers from its receipt below.
+            let wants_watch = watch
+                && !human
+                && op == "run"
+                && mode != PermissionMode::Plan
+                && entry.state().info.status == "awaitingUser";
+            let watch_refused = wants_watch && !self.admit_watch(thread);
             {
                 let mut state = entry.state();
                 // A retry reads the receipt. Current permissions cannot rewrite a launched or ended command.
@@ -141,14 +159,22 @@ impl Workbench {
                 // Marked when staged, so a command the person approves in Ask first mode keeps it. A shell the agent
                 // opens is one the person may type into, so it keeps the person's pager.
                 state.info.agent_written = !human && !state.info.interactive;
-                state.watch.requested = watch && !human && op == "run";
+                // A refused watch is never requested, so no reader expects a notice for it (`pending_watch_command`).
+                state.watch.requested = wants_watch && !watch_refused;
+                state.info.watched = state.watch.requested;
                 state.keep_running = keep_running && !human;
+                // Nobody but the person waits on a command they started; their shell waits on them.
+                state.info.waits = if human {
+                    state.info.interactive
+                } else {
+                    !state.keep_running
+                };
                 state.info.decision_source = Some(
                     if human {
                         "person"
                     } else if mode == PermissionMode::BypassPermissions {
                         "fullAccess"
-                    } else if mode == PermissionMode::Auto {
+                    } else if mode == PermissionMode::Auto && !requires_review {
                         "auto"
                     } else {
                         "requiresApproval"
@@ -165,7 +191,7 @@ impl Workbench {
                 }
                 entry.persist(&state, "authorized")?;
             }
-            if !matches!(op, "request_user" | "stage_shell") && (human || mode.allows_unasked()) {
+            if !matches!(op, "request_user" | "stage_shell") && (human || (mode.allows_unasked() && !requires_review)) {
                 let marked = self.terminal_marks_commits().await;
                 if !valid() {
                     return Err("terminal_not_found".into());
@@ -176,7 +202,12 @@ impl Workbench {
                     process::start(&entry, human, &self.config().shell, None, marked, send_token.as_deref()),
                 )?;
             }
-            return Ok(json!(entry.view(human)));
+            let mut view = json!(entry.view(human));
+            if watch_refused {
+                view["watch"] = json!("refused");
+                view["watchNote"] = json!(watch::WATCH_REFUSED);
+            }
+            return Ok(view);
         }
         let entry = terminals.find(&scope, thread, &text(&args, "id", 128)?)?;
         if op == "submissions" {
@@ -242,12 +273,21 @@ impl Workbench {
                 "terminal_external_process: The provider owns this process. Use its original activity controls.".into(),
             );
         }
+        if op == "move" {
+            if !human {
+                return Err("terminal_user_action_required".into());
+            }
+            let waits = args["waits"]
+                .as_bool()
+                .ok_or("terminal_invalid_arguments: waits must be true or false.")?;
+            return Ok(json!(entry.move_to(waits)?));
+        }
         if op == "execute" {
             if !human {
                 return Err("terminal_user_action_required".into());
             }
             if args.get("command").is_some() {
-                let command = text(&args, "command", 32_000)?;
+                let command = command_text(&args)?;
                 let mut state = entry.state();
                 if state.info.status != "awaitingUser" {
                     return Err("terminal_already_started".into());
@@ -304,6 +344,7 @@ impl Workbench {
             }
             op if LEASE_WRITES.contains(&op) => {
                 if !human {
+                    let mode = if requires_review { PermissionMode::Default } else { mode };
                     agent_write(&state, mode, &args)?;
                 }
                 let data = if op == "interrupt" {

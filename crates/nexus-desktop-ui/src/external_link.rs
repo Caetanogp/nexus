@@ -10,7 +10,8 @@
 //! every `TextView::new` in this module.
 
 use gpui_kit::component::text::{TextView, TextViewState};
-use gpui_kit::{App, ClickEvent, Entity, MouseButton, SharedString, Window};
+use gpui_kit::{App, ClickEvent, ElementId, Entity, ImageSource, MouseButton, SharedString, Window};
+use std::sync::Arc;
 
 /// What a link may open: a web page or a new mail.
 pub const LINK: &[&str] = &["http", "https", "mailto"];
@@ -82,11 +83,20 @@ fn open_with(link: &str, schemes: &[&str], cx: &App) {
 /// A text view whose links open through [`open`]. It opens on the clicks gpui-base's own fallback opens on: a left
 /// or middle click, a key, or a tap that is not a long press.
 pub fn text_view(state: &Entity<TextViewState>) -> TextView {
-    TextView::new(state).on_link_click(|href, event, _, cx| {
-        if opens(event) {
-            open(href, cx);
-        }
-    })
+    TextView::new(state).on_link_click(open_clicked_link)
+}
+
+/// Selectable Markdown for messages from other sessions. Embedded images never load automatically.
+pub fn message_markdown(id: impl Into<ElementId>, source: SharedString) -> TextView {
+    TextView::markdown(id, source)
+        .on_link_click(open_clicked_link)
+        .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+}
+
+fn open_clicked_link(href: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
+    if opens(event) {
+        open(href, cx);
+    }
 }
 
 fn opens(event: &ClickEvent) -> bool {
@@ -103,6 +113,61 @@ pub type LinkHandler = std::sync::Arc<dyn Fn(&SharedString, &ClickEvent, &mut Wi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
+    use gpui_kit::http_client::{FakeHttpClient, Response};
+    use gpui_kit::{InteractiveElement, Modifiers, ParentElement, Render, Styled, TestAppContext, div, point, px};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MessageProbe;
+
+    impl Render for MessageProbe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div().id("blocked-link").debug_selector(|| "blocked-link".into()).child(message_markdown(
+                        "file",
+                        "[Open document](file:///fixture/private.txt)".into(),
+                    )),
+                )
+                .child(
+                    div().id("allowed-link").debug_selector(|| "allowed-link".into()).child(message_markdown(
+                        "web",
+                        "[Open reference](https://example.invalid/reference)".into(),
+                    )),
+                )
+                .child(message_markdown(
+                    "images",
+                    "![External image](https://example.invalid/fixture.png)\n\n<img src=\"https://example.invalid/inline.png\" alt=\"Inline image\">".into(),
+                ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn message_markdown_blocks_image_requests_and_file_links(cx: &mut TestAppContext) {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let sent = requests.clone();
+        let http = FakeHttpClient::create(move |_| {
+            sent.fetch_add(1, Ordering::Relaxed);
+            async { Ok(Response::builder().status(404).body(Default::default()).unwrap()) }
+        });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_http_client(http);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| MessageProbe);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let blocked = cx.debug_bounds("blocked-link").unwrap();
+        let allowed = cx.debug_bounds("allowed-link").unwrap();
+        let label = point(px(5.), px(6.));
+        cx.simulate_click(blocked.origin + label, Modifiers::none());
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_click(allowed.origin + label, Modifiers::none());
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.invalid/reference"));
+        assert_eq!(requests.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn web_and_mail_links_open() {

@@ -1,6 +1,6 @@
 //! What each coding agent can do, computed from the code that does it: its entry (`nexus_agents`), its launch on
 //! this machine (`LocalAgentT`, through `agent_launch`) and this CLI's usage readers. No value here is declared per
-//! agent. It lives in this crate because the conversation-file reader (`antigravity_usage`) is this crate's.
+//! agent. The usage reporting field describes the standalone CLI launchers.
 //!
 //! `kit/fixtures/agent-capabilities.json` holds these values with the entry's facts that kit's `AGENT_CATALOG`
 //! copies. A test here writes it, and `kit/src/agent-capabilities.test.ts` holds the catalog to it.
@@ -68,7 +68,7 @@ pub fn agent_ids(has: impl Fn(&Capabilities) -> bool, sep: &str) -> String {
 
 /// The conversation-file reader when the run uses it ([`antigravity_usage::counts_from_conversation`]), else
 /// OpenTelemetry when the agent's launch exports to the session ([`exports_to_session`]).
-fn usage_reporting(agent: Agent) -> Option<UsageSource> {
+pub(crate) fn usage_reporting(agent: Agent) -> Option<UsageSource> {
     if antigravity_usage::counts_from_conversation(agent) {
         return Some(UsageSource::ConversationDb);
     }
@@ -83,7 +83,7 @@ fn usage_reporting(agent: Agent) -> Option<UsageSource> {
 fn exports_to_session(agent: Agent) -> bool {
     const CORE: &str = "https://gateway.invalid";
     const SESSION: &str = "ags_capabilities";
-    let usage = format!("{CORE}/v1/agents/sessions/{SESSION}/usage");
+    let usage = format!("{CORE}{}", nexus_client::agent_routes::session_usage(SESSION));
     let (args, env) = agent_launch(
         agent,
         LaunchOptions {

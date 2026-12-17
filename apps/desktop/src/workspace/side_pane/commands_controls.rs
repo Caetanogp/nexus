@@ -78,7 +78,7 @@ impl Workspace {
                         return;
                     }
                     if let Err(error) = this.detach_commands(window, cx) {
-                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                        this.composer.pass_note(error, cx);
                     }
                     cx.notify();
                 },

@@ -1,7 +1,8 @@
-//! The top bar's one meter, as the Nexus app draws it (`workbench/context-meter.tsx`): what the
-//! session has cost and how full its context is, as one pill (`$3.42 ▬ 38%`). A click opens the session's facts: the
-//! cost, the context window (used and left), who pays, the agent, model, effort and permissions. It reads the session's
-//! summary (`cost_usd`, `context_tokens` and `context_window`, as the agent reports them), as the Nexus app does.
+//! The top bar's context meter: how full the session's context is, as a short bar and its share (`▬ 38%`). The bar
+//! shows no money. A click opens the session's facts: the cost (and the running turn's), the context window (used and
+//! left), who pays, the agent, model, effort and permissions. It reads the session's summary (`cost_usd`,
+//! `context_tokens` and `context_window`, as the agent reports them), as the Nexus app does. The Agents tab has the cost
+//! too. A session on the person's plan shows no dollar figure anywhere: its card says the plan pays instead.
 //!
 //! Context shares use the shared rules; the loaded log supplies estimates, never exact billing figures.
 //!
@@ -95,44 +96,43 @@ impl Workspace {
                 .is_some_and(|cold| crate::code::now_ms() < cold + COLD_REPAINT_MS)
     }
 
-    /// The pill's words: the session's cost, and while a turn runs, its cost so far ("$0.42 this turn").
-    pub(in crate::workspace) fn meter_texts(&self, session: &CodeSession) -> (String, Option<String>) {
-        let turn = match &self.view {
+    /// Whether the open session shows dollar figures: not on the person's plan, whose usage the composer's gauge shows.
+    pub(in crate::workspace) fn shows_usd(&self) -> bool {
+        !self.code_session().is_some_and(|session| session.plan_billed())
+    }
+
+    /// The running turn's cost so far ("$0.42 this turn"), for the card, while a turn of `session` runs.
+    fn turn_cost_line(&self, session: &CodeSession) -> Option<String> {
+        match &self.view {
             View::Code(view) if view.id == session.id && self.code_running() => {
                 view.turn_cost.filter(|cost| *cost > 0.)
             }
             _ => None,
         }
-        .map(|cost| format!("{} this turn", usd_rounded_cents(cost)));
-        (usd_rounded_cents(session.cost_usd), turn)
+        .map(|cost| format!("{} this turn", usd_rounded_cents(cost)))
     }
 
-    /// The pill, with its card under it while open. A tight bar leaves out the turn's cost (`with_turn`).
+    /// The pill, with its card under it while open. A tight bar leaves out the share's words (`with_percent`); the bar
+    /// and the tooltip keep it.
     pub(super) fn render_meter(
         &self,
         session: &CodeSession,
-        with_turn: bool,
+        with_percent: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = matches!(self.overlay.code_top(), Some(TopPanel::Meter(id)) if *id == session.id);
         let share = share(session.context);
         let id = session.id.clone();
-        // The amount as a quiet text button: the context share moved into the card and
-        // the tooltip, so the bar holds one number.
-        // While a turn runs, its cost so far shows beside the session's, so the bar still ticks mid-turn.
-        let (cost, turn) = self.meter_texts(session);
-        let turn = turn.filter(|_| with_turn);
-        let tip = match share {
-            Some((_, percent)) => format!("Session cost {cost} · context {percent}%"),
-            None => format!("Session cost {cost}"),
-        };
+        let tip = meter_tip(share, session.plan_billed());
         let clock = self.cache_clock(session);
         let pill = h_flex()
             .id("code-meter")
+            .debug_selector(|| "code-meter".into())
             .flex_none()
             .h(px(28.))
             .px(px(8.))
+            .gap(px(6.))
             .rounded(px(6.))
             .when(open, |pill| pill.bg(palette.selected))
             .text_size(px(12.))
@@ -159,8 +159,12 @@ impl Workspace {
                 },
                 move |this, _, cx| this.toggle_meter(&id, cx),
             )
-            .child(cost)
-            .children(turn.map(|turn| div().ml(px(6.)).text_color(palette.faint).child(format!("· {turn}"))));
+            .child(meter_bar(
+                share.map_or(0., |(share, _)| share),
+                px(METER_WIDTH),
+                palette,
+            ))
+            .children(meter_words(share).filter(|_| with_percent));
         div()
             .relative()
             .child(pill)
@@ -229,18 +233,27 @@ impl Workspace {
                     cx.notify();
                 }
             }))
-            .child(
-                v_flex()
-                    .gap(px(4.))
-                    .child(head("Cost", usd_rounded_cents(session.cost_usd)))
-                    .child(quiet(if session.saved_provider {
-                        "The saved provider handles billing. This session sends no usage to Nexus Gateway.".into()
-                    } else if session.via == Via::Subscription {
-                        "Your plan pays for model calls; this is the agent's estimate.".into()
-                    } else {
-                        "Reported by the agent. Gateway billing is in Usage.".into()
-                    })),
-            );
+            .when(session.plan_billed(), |card| {
+                card.child(quiet(
+                    "Your plan pays for this session. The usage gauge by the composer shows how much of it is left."
+                        .into(),
+                ))
+            })
+            .when(!session.plan_billed(), |card| {
+                card.child(
+                    v_flex()
+                        .gap(px(4.))
+                        .child(head("Cost", usd_rounded_cents(session.cost_usd)))
+                        .children(self.turn_cost_line(session).map(quiet))
+                        .child(quiet(if session.saved_provider {
+                            "The saved provider handles billing. This session sends no usage to Nexus Gateway.".into()
+                        } else if session.via == Via::Subscription {
+                            "Your plan pays for model calls; this is the agent's estimate.".into()
+                        } else {
+                            "Reported by the agent. Gateway billing is in Usage.".into()
+                        })),
+                )
+            });
         card = match (session.context, share(session.context)) {
             (Some((tokens, size)), Some((share, percent))) => card.child(
                 v_flex()
@@ -325,6 +338,28 @@ impl Workspace {
     }
 }
 
+/// The bar's track width in the top bar.
+pub(in crate::workspace) const METER_WIDTH: f32 = 24.;
+
+/// The pill's words: the share, "38%"; None until the agent reports its context.
+pub(in crate::workspace) fn meter_words(share: Option<(f32, u32)>) -> Option<String> {
+    share.map(|(_, percent)| format!("{percent}%"))
+}
+
+/// The pill's tooltip, before the cache's part: what the bar measures. A session on the person's plan (`plan`) names no
+/// cost: its dollar figure is only an API-price estimate the plan does not charge.
+fn meter_tip(share: Option<(f32, u32)>, plan: bool) -> String {
+    let context = match share {
+        Some((_, percent)) => format!("Context {percent}% full"),
+        None => "Context not reported yet".into(),
+    };
+    if plan {
+        format!("{context} · your plan pays for this session · click for details")
+    } else {
+        format!("{context} · click for cost and details")
+    }
+}
+
 /// A track with its filled share: at least a sliver, so a fresh session's bar still reads as one.
 fn meter_bar(share: f32, width: impl Into<Length>, palette: Palette) -> Div {
     div()
@@ -343,7 +378,7 @@ fn meter_bar(share: f32, width: impl Into<Length>, palette: Palette) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{cache_line, cache_tip, share};
+    use super::{cache_line, cache_tip, meter_tip, meter_words, share};
     use crate::code::Transcript;
     use nexus_workbench::event::{CacheWrites, WbEvent};
     use nexus_workbench::prompt_cache::{FIVE_MINUTES_MS, ONE_HOUR_MS};
@@ -402,6 +437,38 @@ mod tests {
         let read = Transcript::of(vec![(1, 1_000_000, usage(11_520, None))]);
         assert_eq!(cache_line(&read.cache, 1_000_000), None);
         assert_eq!(cache_tip(&read.cache, 1_000_000), None);
+    }
+
+    #[test]
+    fn the_pill_says_the_context_share_and_no_money() {
+        assert_eq!(meter_words(share(Some((76_000, 200_000)))).as_deref(), Some("38%"));
+        assert_eq!(meter_words(None), None);
+        assert_eq!(
+            meter_tip(share(Some((76_000, 200_000))), false),
+            "Context 38% full · click for cost and details"
+        );
+        assert_eq!(
+            meter_tip(None, false),
+            "Context not reported yet · click for cost and details"
+        );
+        for tip in [meter_tip(None, false), meter_tip(share(Some((1, 2))), false)] {
+            assert!(!tip.contains('$'), "{tip}");
+        }
+    }
+
+    #[test]
+    fn a_plan_session_meters_its_context_not_dollars() {
+        assert_eq!(
+            meter_tip(share(Some((38_000, 100_000))), true),
+            "Context 38% full · your plan pays for this session · click for details"
+        );
+        assert_eq!(
+            meter_tip(None, true),
+            "Context not reported yet · your plan pays for this session · click for details"
+        );
+        for tip in [meter_tip(None, true), meter_tip(share(Some((1, 2))), true)] {
+            assert!(!tip.contains('$') && !tip.contains("cost"), "{tip}");
+        }
     }
 
     #[test]

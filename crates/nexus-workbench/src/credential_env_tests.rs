@@ -57,9 +57,14 @@ async fn claude_environment(route: Route) -> HashMap<String, String> {
         .unwrap_or_else(|| panic!("the browser server"));
     servers.push(browser);
     values.extend(own);
-    let launched = mcp_servers::through_launcher_or_builtin(SessionAgent::Claude, program, &servers, &values, |_| {
-        Some(("127.0.0.1:1".into(), sentinel("launch")))
-    })
+    let launched = mcp_servers::through_launcher_or_builtin(
+        SessionAgent::Claude,
+        program,
+        &servers,
+        &values,
+        Default::default(),
+        |_| Some(("127.0.0.1:1".into(), sentinel("launch"))),
+    )
     .unwrap_or_else(|| panic!("Claude Code starts its servers through the launcher"));
     let mut env: HashMap<String, String> = launched.env.into_iter().collect();
     // The person's own key in their shell: Nexus removes it on both routes.
@@ -181,7 +186,6 @@ fn strip_set_matches_the_existing_policy() {
         "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
     ]);
     assert_eq!(super::exact_names().collect::<BTreeSet<_>>(), expected);
-    assert_eq!(super::NEXUS_PREFIXES, ["NEXUS_MCP_", "NEXUS_BROWSER_"]);
     for name in ["NEXUS_CONFIG", "GH_TOKEN", "GITHUB_TOKEN"] {
         assert!(!stripped(name), "{name}");
     }

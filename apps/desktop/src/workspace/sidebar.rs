@@ -1,9 +1,9 @@
 //! The sidebar, as the Nexus app draws it (Nexus UI's `shell.tsx` with the desktop's `DesktopSidebar`, v5 tokens in
-//! `ui/src/app/app/v5/shell.css`): the organization, the places (the Assistant first with an agent API, then New
-//! session, Search, Inbox and Artifacts), the projects and Recents (`sidebar_groups.rs`), and the person at the foot.
-//! It is a card on the window's ground, 8 px in from the window's edges (Frost, `frost.rs`), with no border, and slides
-//! shut and open (Cmd+B, or Ctrl+B). A hairline sets the groups off from the places only while the groups are
-//! scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
+//! `ui/src/app/app/v5/shell.css`): the organization, the places (the Assistant first with an agent API and no Bots
+//! group, then New session, Search, Inbox and Artifacts), the projects and Recents (`sidebar_groups.rs`), and the
+//! person at the foot. It is a card on the window's ground, 8 px in from the window's edges (Frost, `frost.rs`), with
+//! no border, and slides shut and open (Cmd+B, or Ctrl+B). A hairline sets the groups off from the places only while
+//! the groups are scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
 
 use crate::workspace::MenuTrigger;
 use crate::workspace::glass::FloatingGround;
@@ -110,11 +110,13 @@ impl SidebarFrame {
 /// A session's state as a shape (`composer::status_marks`); the box it is drawn in.
 pub(super) use nexus_desktop_composer::status_marks::status_mark;
 pub(super) use nexus_desktop_sidebar::rows::{
-    CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_NAME_SHARE, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count,
-    group_head, group_head_frame, hint, icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note,
-    place_row, place_row_with, render_skeleton, row_mark, row_tip, session_name_tag, session_state_word, shortcut_hint,
-    small_button, state_slot, state_text, state_word, thread_row, thread_row_marked,
+    CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count, group_head,
+    group_head_frame, hint, icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note, place_row,
+    place_row_with, render_skeleton, row_mark, session_name_tag, session_state_word, shortcut_hint, small_button,
+    state_slot, state_word, thread_row, thread_row_marked,
 };
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::rows::{ROW_NAME_SHARE, row_tip, state_text};
 pub(super) use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 
 /// The new-chat shortcut as this platform writes it.
@@ -139,6 +141,8 @@ impl Workspace {
             SidebarEvent::OpenSearch => self.open_palette(window, cx),
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
+            SidebarEvent::OpenBot(id) => self.open_bot(id, cx),
+            SidebarEvent::NewBot => self.open_new_bot(window, cx),
             SidebarEvent::OpenChat(chat) => self.open(chat, window, cx),
             SidebarEvent::PreloadChat(id) => self.preload_chat(id, cx),
             SidebarEvent::LoadArchived => self.load_archived(cx),
@@ -170,6 +174,7 @@ impl Workspace {
                 cx.notify();
             }
             SidebarEvent::NewSection => self.new_section(None, window, cx),
+            SidebarEvent::OpenResources => self.open_resources(window, cx),
         }
     }
 
@@ -327,8 +332,9 @@ impl Workspace {
                     .px(px(8.))
                     .gap(px(1.))
                     // The Assistant first, above New session, with the Nexus mark and its state (brand v5 A21). Only
-                    // with an agent API, as the Nexus app's `sidebar-places.tsx` (`agent/gate.tsx`).
-                    .when(self.assistant_available(), |places| {
+                    // with an agent API, as the Nexus app's `sidebar-places.tsx` (`agent/gate.tsx`). While the window
+                    // shows bots, the Bots group takes its place; its shortcut and the palette still open it.
+                    .when(self.assistant_available() && !self.bots_shown(cx), |places| {
                         let row = self.assistant.row;
                         places.child(
                             place_row_with(
@@ -350,11 +356,7 @@ impl Workspace {
                             chat_selected,
                             palette,
                         )
-                        // Online teammates take the hint's place, as the web's home row puts them in its `meta`.
-                        .map(|row| match self.render_online_stack(palette, cx) {
-                            Some(stack) => row.child(stack),
-                            None => row.child(shortcut_hint(NEW_HINT, palette)),
-                        })
+                        .child(shortcut_hint(NEW_HINT, palette))
                         .on_click(sb.ask(SidebarEvent::NewSession)),
                     )
                     // Search, third among the places; the same palette the head's icon opens.
@@ -393,7 +395,7 @@ impl Workspace {
                         .on_click(sb.ask(SidebarEvent::OpenLibrary))
                     }))
                     // More, last: Find a session and the sidebar's other less used tools (sidebar crate, `more.rs`).
-                    .child(sb.render_more_row(palette))
+                    .child(sb.render_more_row(palette, self.working_here()))
                     // In select mode the places can't be picked: they step back (`sidebar_select.rs`).
                     .when(selecting, |places| places.opacity(0.4)),
             )
@@ -422,6 +424,24 @@ impl Workspace {
                     // Its moving marks are drawn over the sidebar, not in this list (`sidebar_marks.rs`).
                     .children(sb.marks.clone().collect(|| {
                         let mut groups = Vec::new();
+                        // Bots first, above the projects, while the window shows them (`sidebar_bots.rs`).
+                        if !self.filtering(sb)
+                            && let Some(bots) = self.org_scope.bots.as_ref()
+                        {
+                            let open = match &self.view {
+                                View::Bot(page) => Some(page.read(cx).id().to_string()),
+                                _ => None,
+                            };
+                            groups.extend(super::sidebar_bots::group(
+                                self,
+                                bots,
+                                open.as_deref(),
+                                sb,
+                                palette,
+                                window,
+                                cx,
+                            ));
+                        }
                         // The sidebar's order: the sections, then one group per project. The chats in no project
                         // and the sessions in the empty workspace are in the default section (`session_sections.rs`).
                         groups.push(self.render_projects(sb, palette, window, cx).into_any_element());
@@ -456,7 +476,7 @@ impl Workspace {
             // stay.
             .children(
                 (!selecting && self.account_gateway().is_some())
-                    .then(|| self.render_sidebar_budget(palette, cx))
+                    .then(|| self.render_sidebar_budget(sb, palette, cx))
                     .flatten(),
             )
             .children(
@@ -602,7 +622,7 @@ impl Workspace {
             .filter(|project| project.empty_workspace)
             .flat_map(|project| project.sessions.iter())
             .filter(|session| {
-                let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                let open = self.session_open(session);
                 session.shown_aside(now, open).is_none()
             })
             .collect()
@@ -642,7 +662,7 @@ impl Workspace {
                         .sessions
                         .iter()
                         .filter(|session| {
-                            let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                            let open = self.session_open(session);
                             session.shown_aside(now_ms, open).is_none()
                         })
                         .collect();
@@ -657,7 +677,18 @@ impl Workspace {
             .filter(|(_, sessions)| sessions.is_empty())
             .map(|(project, _)| project.id.as_str())
             .collect();
-        let (filed, mut listed) = super::session_sections::split(&self.groups.groups, listed);
+        // A cloud session not read yet is in the section it has once read (`sidebar_machines.rs`).
+        let unread = if filtering {
+            Default::default()
+        } else {
+            self.unread_by_section()
+        };
+        let (mut filed, mut listed) = super::session_sections::split(&self.groups.groups, listed);
+        for filed in &mut filed {
+            if let Some(unread) = unread.get(&filed.section.id) {
+                filed.sessions = self.with_unread(std::mem::take(&mut filed.sessions), unread);
+            }
+        }
         if filtering {
             listed.retain(|(project, sessions)| !sessions.is_empty() || found_empty.contains(project.id.as_str()));
         }
@@ -756,7 +787,7 @@ impl Workspace {
         let cloud: Vec<AnyElement> = if self.filtering(sb) {
             Vec::new()
         } else {
-            self.render_cloud_projects(sb, palette, cx)
+            self.render_cloud_projects(sb, palette, window, cx)
         };
         // The empty workspace is no project: its sessions are in the default section.
         let no_projects = self.projects.iter().all(|project| project.empty_workspace);
@@ -872,19 +903,44 @@ impl Workspace {
             let gateway = repo.gateway;
             // The order the person dragged them in; a search lists them as found. A Gateway group never moved here takes
             // its folder's order.
-            let active = if filtering {
-                repo.sessions
+            let order = if filtering {
+                Vec::new()
             } else if gateway {
-                let order = self
-                    .gateway_view(cx)
+                self.gateway_view(cx)
                     .map(|view| view.session_order(&repo))
-                    .unwrap_or_default();
-                super::session_order::arrange(repo.sessions, &order)
+                    .unwrap_or_default()
             } else {
-                super::session_order::arrange(repo.sessions, self.groups.groups.session_order(&project.id))
+                self.groups.groups.session_order(&project.id).to_vec()
+            };
+            // Cloud sessions on its repositories that are not read yet have their rows here too, in their places.
+            let unread = if filtering {
+                super::sidebar_machines::Unread::default()
+            } else {
+                let keys: Vec<String> = if gateway {
+                    // Every repository of the Gateway project.
+                    project
+                        .remotes
+                        .iter()
+                        .filter_map(|remote| super::repo_groups::repo_key(std::slice::from_ref(remote)))
+                        .collect()
+                } else {
+                    super::repo_groups::repo_key(&project.remotes).into_iter().collect()
+                };
+                self.unread_in(&keys, !repo.sessions.is_empty(), cx)
+            };
+            let active = self.with_unread(repo.sessions, &unread.sessions);
+            let active = if filtering {
+                active
+            } else {
+                let order = self.order_by_row(&order, &active);
+                super::session_order::arrange(active, &order)
             };
             // Rows do not move under the pointer, and glide when they move (`sidebar_hold.rs`). The count stays live.
-            let live = active.len();
+            // A row on its way out no longer counts.
+            let live = active
+                .iter()
+                .filter(|session| !sb.row_exits.leaving(&session.id))
+                .count();
             let moment = cx.background_executor().now();
             let active = if filtering {
                 active
@@ -908,23 +964,7 @@ impl Workspace {
                     .flat_map(|id| self.chats_in(&crate::project_groups::Home::Code(id.clone()), &chat_rows))
                     .collect()
             };
-            // Cloud sessions on this repository whose machine was not read yet: their rows file here too.
-            let waiting: Vec<&crate::machines::CloudView> = if filtering {
-                Vec::new()
-            } else if gateway {
-                // Every repository of the Gateway project.
-                project
-                    .remotes
-                    .iter()
-                    .filter_map(|remote| super::repo_groups::repo_key(std::slice::from_ref(remote)))
-                    .flat_map(|key| self.unread_cloud_machines_in(Some(&key), cx))
-                    .collect()
-            } else {
-                super::repo_groups::repo_key(&project.remotes)
-                    .map(|key| self.unread_cloud_machines_in(Some(&key), cx))
-                    .unwrap_or_default()
-            };
-            let total = live + filed.len() + waiting.len();
+            let total = live + filed.len() + unread.waiting;
             let menu_open = self.overlay.project_menu().map(String::as_str) == Some(project.id.as_str());
             let reveal = sb.project_hover_motion.get(&project.id).copied().unwrap_or_default();
             let expansion = if filtering {
@@ -1034,6 +1074,17 @@ impl Workspace {
                         },
                     )
                 });
+            // In select mode its round check takes the count's place and picks the project's sessions
+            // (`sidebar_select.rs`).
+            let check = self.group_check(
+                sb,
+                &project.id,
+                &project.name,
+                active.iter().map(|session| session.id.clone()).collect(),
+                palette,
+                cx,
+            );
+            let checked = check.is_some();
             let head = h_flex()
                 .id(SharedString::from(format!("project-{}", project.id)))
                 .debug_selector(|| format!("project-{}", project.id))
@@ -1079,16 +1130,19 @@ impl Workspace {
                     })
                 })
                 // The actions slide in on hover, so a press can land where "+" is going before its hitbox is there.
-                // This fixed zone, painted under them, keeps that press from folding the project instead.
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(px(8.))
-                        .w(px(action_width))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                )
+                // This fixed zone, painted under them, keeps that press from folding the project instead. In select
+                // mode the actions stay out, so the check holds still under the pointer.
+                .when(!checked, |row| {
+                    row.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(8.))
+                            .w(px(action_width))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    )
+                })
                 // A project just made or added scrolls the list to its head (sidebar crate, `reveal.rs`).
                 .children(sb.reveal.marker(
                     |key| key == project.id || members.iter().any(|member| member == key),
@@ -1119,8 +1173,10 @@ impl Workspace {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))
                 })
                 .when(project.pinned, |row| row.child(glyph(Lucide::Pin, palette.faint)))
+                // In select mode the group's check takes the count's place.
+                .when_some(check, |row, check| row.child(check))
                 // A project with no sessions has no count, and no empty space for one next to the actions.
-                .when(total > 0, |row| {
+                .when(total > 0 && !checked, |row| {
                     let selector = format!("project-count-{}", project.id);
                     row.child(
                         div()
@@ -1132,24 +1188,26 @@ impl Workspace {
                             .child(hint(total.to_string(), palette)),
                     )
                 })
-                .child({
-                    let frame = div().flex_none().overflow_hidden().child(actions);
-                    let reveal = if menu_open {
-                        super::folder_motion::Transition::settled(1.)
-                    } else {
-                        reveal
-                    };
-                    reveal.draw(frame, format!("project-actions-{}", project.id), move |frame, value| {
-                        // Cancel the row gap when closed, so the count rests at the original right edge.
-                        frame
-                            .w(px(action_width * value))
-                            .ml(px(-8. * (1. - value)))
-                            .opacity(value)
+                .when(!checked, |row| {
+                    row.child({
+                        let frame = div().flex_none().overflow_hidden().child(actions);
+                        let reveal = if menu_open {
+                            super::folder_motion::Transition::settled(1.)
+                        } else {
+                            reveal
+                        };
+                        reveal.draw(frame, format!("project-actions-{}", project.id), move |frame, value| {
+                            // Cancel the row gap when closed, so the count rests at the original right edge.
+                            frame
+                                .w(px(action_width * value))
+                                .ml(px(-8. * (1. - value)))
+                                .opacity(value)
+                        })
                     })
                 })
                 .when(menu_open, |head| {
                     if gateway {
-                        head.child(self.render_gateway_menu(project, palette, cx))
+                        head.child(self.render_gateway_menu(project, &ids, palette, window, cx))
                     } else {
                         head.child(self.render_project_actions(
                             project,
@@ -1227,14 +1285,9 @@ impl Workspace {
                         })
                         .collect();
                     let rows = super::session_tree::nest(rows, palette);
-                    let waiting: Vec<AnyElement> = if expansion.visible() && gateway {
-                        // A Gateway group's cloud sessions load on their own: skeleton rows, or one line with Retry.
-                        self.render_waiting_gateway(&project.id, waiting, palette, cx)
-                    } else if expansion.visible() {
-                        waiting
-                            .into_iter()
-                            .map(|machine| self.cloud_row(machine, 24., palette, cx).into_any_element())
-                            .collect()
+                    let waiting: Vec<AnyElement> = if expansion.visible() {
+                        // The cloud sessions it has no name for load on their own: a grey row, or a line with Retry.
+                        self.render_unnamed(&project.id, &unread, palette, cx)
                     } else {
                         Vec::new()
                     };
@@ -1272,7 +1325,7 @@ impl Workspace {
             let height = if empty {
                 ROW
             } else {
-                (filed.len() + waiting.len() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
+                (filed.len() + unread.unnamed_rows() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
             };
             // Under its sessions, the project's foot takes a session dropped there, as its head does.
             let foot = v_flex()
@@ -1499,7 +1552,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let cancel = menu_row("project-delete-cancel", Lucide::X, tr("Cancel"), palette)
+        // Buttons, not menu rows: a row's icon and full-width hover read as a stray red block beside Cancel.
+        let cancel = crate::pages::ui::ghost_button("project-delete-cancel", tr("Cancel"), palette)
             .debug_selector(|| "project-delete-cancel".into())
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
@@ -1507,9 +1561,8 @@ impl Workspace {
             }));
         let delete = {
             let (name, ids) = (name.to_string(), ids.to_vec());
-            menu_row("project-delete-confirm", Lucide::Trash, tr("Delete"), palette)
+            crate::pages::ui::danger_button("project-delete-confirm", tr("Delete"), palette)
                 .debug_selector(|| "project-delete-confirm".into())
-                .text_color(palette.destructive)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.delete_project(name.clone(), ids.clone(), cx);
@@ -1531,7 +1584,16 @@ impl Workspace {
                     .text_color(palette.muted)
                     .child(tr(super::project_delete::WHAT_HAPPENS)),
             )
-            .child(h_flex().gap(px(6.)).justify_end().child(cancel).child(delete))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .justify_end()
+                    .px(px(4.))
+                    .pt(px(4.))
+                    .pb(px(4.))
+                    .child(cancel)
+                    .child(delete),
+            )
     }
 
     /// Removes the project from each computer that has it, then says how that went.

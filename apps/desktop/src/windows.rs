@@ -72,6 +72,7 @@ pub fn reach(event: &CodeEvent) -> Reach {
     match event {
         // Every window: only the one that shared the session with Keep updated holds it.
         CodeEvent::Changed
+        | CodeEvent::Sent(_)
         | CodeEvent::Agents(_)
         | CodeEvent::Access { .. }
         | CodeEvent::Streamed
@@ -275,7 +276,11 @@ fn install_quit_handler(machines: Arc<crate::machines::Machines>, cx: &mut App) 
         crate::workspace::files_detach::quit(cx);
         crate::workspace::commands_detach::quit(cx);
         for (_, workspace) in windows(cx) {
-            workspace.update(cx, |workspace, cx| workspace.discard_private_terminals(cx));
+            workspace.update(cx, |workspace, cx| {
+                // The cloud sessions still starting go on at the next launch.
+                crate::workspace::SavedStarts::flush(workspace);
+                workspace.discard_private_terminals(cx)
+            });
         }
         // Typing saved less than a second ago is not lost (`workspace/drafts.rs`).
         let drafts = crate::workspace::flush_composer_drafts(cx);
@@ -876,7 +881,7 @@ pub fn install_update(confirmed: &[nexus_workbench::update_restart::Session], cx
                 // The agents stop before the installer or the new copy starts: the Windows installer replaces this
                 // copy's files.
                 if let Some(runner) = &runner {
-                    runner.shutdown();
+                    runner.shutdown_for_update();
                 }
                 match relaunch.start() {
                     Ok(()) => cx.quit(),

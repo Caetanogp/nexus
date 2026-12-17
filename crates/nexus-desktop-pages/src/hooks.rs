@@ -1,7 +1,7 @@
-//! Settings › Hooks (the Nexus app's `hooks-settings.tsx`): a shell command run when a Code session event
-//! happens on this computer, and each hook's last runs. The hooks are `settings.json`'s, saved through
+//! Settings › Hooks (the Nexus app's `hooks-settings.tsx`): a shell command run on a Code session event, and
+//! each hook's last runs. It runs on this computer, for the sessions here and those on cloud machines and servers. The hooks are `settings.json`'s, saved through
 //! nexus-desktop-core (`Settings::set_hooks`) only while this build owns the store. The rules and the runner are
-//! nexus-workbench's `hooks`, which runs them where the sessions run. An organization can turn them all off
+//! nexus-workbench's `hooks`. An organization can turn them all off
 //! (`HooksEnabled`): the list then stays, read-only.
 
 use chrono::TimeZone;
@@ -17,6 +17,10 @@ use crate::palette::Palette;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
+
+/// Where the hooks of the sessions that do not run here run.
+const MACHINES: &str = "Hooks also run for cloud and server sessions while the app is open: on this computer, in the \
+                        project's folder here, or in an empty folder if it has none.";
 
 /// The lines of a run's output shown under it.
 const SHOWN_LINES: usize = 3;
@@ -103,8 +107,13 @@ fn run_lines(run: &HookRun) -> (String, String) {
         .map(|at| at.format("%b %-d, %H:%M").to_string())
         .unwrap_or_default();
     let output = nexus_workbench::hooks::last_lines(&run.output, SHOWN_LINES);
+    let place = if run.on_machine() {
+        " · cloud or server session"
+    } else {
+        ""
+    };
     (
-        format!("{when} · {}", run.outcome()),
+        format!("{when} · {}{place}", run.outcome()),
         if output.is_empty() { "No output.".into() } else { output },
     )
 }
@@ -260,13 +269,14 @@ impl Render for HooksPage {
             .w_full()
             .child(ui::lead(
                 format!(
-                    "Run a shell command when a Code session on this computer finishes a turn, needs you, merges, is \
-                     snoozed or archived, or fails a check. It runs in the session's folder with NEXUS_SESSION_ID and \
-                     the other NEXUS_ variables, and stops after its timeout ({DEFAULT_TIMEOUT_SECS} seconds unless \
-                     you set one)."
+                    "Run a shell command when a Code session finishes a turn, needs you, merges, is snoozed or \
+                     archived, or fails a check. It runs on this computer, in the session's folder, with \
+                     NEXUS_SESSION_ID and the other NEXUS_ variables, and stops after its timeout \
+                     ({DEFAULT_TIMEOUT_SECS} seconds unless you set one)."
                 ),
                 palette,
             ))
+            .child(ui::note(MACHINES, palette))
             .children(read_only_note(palette))
             .children((!enabled).then(|| owned_note(OFF_BY_POLICY, palette)))
             .child(ui::section_head("Hooks", palette));
@@ -336,6 +346,11 @@ mod tests {
         let (head, output) = run_lines(&run);
         assert!(head.ends_with("· timed out"), "{head}");
         assert_eq!(output, "two\nthree\nfour");
+        let there = HookRun {
+            thread_id: "m1/t".into(),
+            ..run
+        };
+        assert!(run_lines(&there).0.ends_with("· timed out · cloud or server session"));
     }
 
     #[test]

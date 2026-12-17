@@ -1,4 +1,4 @@
-//! Exact local Commands admission and fresh attached presentations.
+//! Exact Commands admission and fresh attached presentations.
 use super::{Tool, Workspace};
 use crate::{side::shared_terminals::SharedTerminals, workspace::commands_detach as detach};
 use gpui_kit::prelude::*;
@@ -39,22 +39,22 @@ impl Workspace {
         }
         let session = self
             .selected_commands_session()
-            .ok_or("Move to window is available for a local Code session's Commands.")?
+            .ok_or("Move to window is available for a Code session's Commands.")?
             .to_string();
         detach::revoke_stale(cx);
         let key = self
             .commands_key(&session, cx)
-            .ok_or("This local session source is not ready.")?;
+            .ok_or("This session's Commands are not ready.")?;
         if detach::moving(&key, cx) {
             detach::focus(&key, cx);
             return Ok(());
         }
         // Focusing an already-qualified retained owner needs no replacement runner.
-        // New ownership still requires concrete matching local Runs.
+        // New ownership still requires concrete matching local Runs, or the session's machine.
         let origin = self.commands_origin(&session, window.window_handle().window_id(), cx)?;
         let key = origin.key.clone();
         if self.side.shared_keys.get(&session) != Some(&key) {
-            return Err("Open Commands for this session's original local source first.".into());
+            return Err("Open this session's Commands first.".into());
         }
         let commands = self
             .side

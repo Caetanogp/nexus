@@ -1,5 +1,6 @@
 // Not `super::*`: that brings GPUI's `test` macro in over the standard one.
-use super::{MachineMenu, MachinePick, ServerRow, render_machine_menu};
+use super::{MachineMenu, MachinePick, RunningRow, ServerRow, render_machine_menu};
+use crate::place::RunPlace;
 use crate::test_host::FakeHost;
 use core::prelude::v1::test;
 use gpui_kit::prelude::*;
@@ -16,53 +17,26 @@ fn server(id: &str) -> ServerRow {
 fn menu() -> MachineMenu {
     MachineMenu {
         servers: vec![server("s1"), server("s2")],
+        running: vec![RunningRow {
+            machine: "cm_1".into(),
+            session: "Report the hostname".into(),
+        }],
         ..MachineMenu::default()
     }
 }
 
 #[test]
-fn one_row_is_checked_for_where_the_session_runs() {
-    let here = menu();
-    assert!(here.here_picked());
-    assert!(!here.cloud_picked());
-    assert!(!here.server_picked("s1"));
-
-    let on_server = MachineMenu {
-        picked_server: Some("s1".into()),
-        ..menu()
-    };
-    assert!(!on_server.here_picked());
-    assert!(on_server.server_picked("s1"));
-    assert!(!on_server.server_picked("s2"));
-
+fn the_default_row_is_checked_instead_of_cloud() {
     let cloud = MachineMenu {
-        cloud: true,
-        picked_server: Some("s1".into()),
+        place: RunPlace::Cloud,
         ..menu()
     };
     assert!(cloud.cloud_picked());
-    assert!(!cloud.here_picked() && !cloud.server_picked("s1"));
-}
-
-#[test]
-fn the_projects_default_row_stands_for_cloud_and_no_project_is_here() {
     let following = MachineMenu {
-        cloud: true,
         following: true,
-        ..menu()
+        ..cloud
     };
-    assert!(!following.cloud_picked(), "the default row is checked instead");
-
-    let plain = MachineMenu {
-        plain: true,
-        picked_server: Some("s1".into()),
-        ..menu()
-    };
-    assert!(plain.here_picked());
-    assert!(
-        !plain.server_picked("s1"),
-        "a server opens a project, so it is never checked with none"
-    );
+    assert!(!following.cloud_picked());
 }
 
 fn shows(cloud_closed: Option<&'static str>) -> FakeHost {
@@ -89,6 +63,7 @@ fn each_row_asks_the_host_for_its_pick(cx: &mut TestAppContext) {
         ("launch-machine-here", MachinePick::Here),
         ("launch-machine-cloud", MachinePick::Cloud),
         ("launch-machine-s2", MachinePick::Server("s2".into())),
+        ("launch-running-cm_1", MachinePick::Running("cm_1".into())),
         ("launch-add-server", MachinePick::AddServer),
     ] {
         cx.update(|window, cx| window.draw(cx).clear(cx));

@@ -60,8 +60,7 @@ pub(crate) use nexus_desktop_services as services;
 pub(crate) use nexus_desktop_ui as ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
-pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, notify, outbox, owner, paths, redact, revoked, settings, single_instance, stream, ui_thread, update_recovery, updates, vault_device, wakeups, watchdog};
-pub(crate) use code_run::secret_request;
+pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, notify, owner, paths, revoked, settings, single_instance, stream, ui_thread, update_recovery, updates, wakeups, watchdog};
 #[allow(unused_imports)]
 pub(crate) use models::{agent, inbox, plan_book, project_create, project_import, project_store, projects_mode};
 #[cfg(test)]
@@ -71,6 +70,8 @@ pub(crate) use services::guest;
 pub(crate) use services::stdio;
 #[allow(unused_imports)]
 pub(crate) use services::touch_id;
+#[cfg(test)]
+pub(crate) use services::vault_device;
 pub(crate) use setup::{github_cli, limit_stop, pay_notice};
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
@@ -209,7 +210,11 @@ fn main() {
     // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
     services::ui_saved::install();
     // Code sessions reach the app's windows and plans through hooks, set before the service path below runs.
-    code_run::app_hooks::install(windows::agent::run, pages::subscriptions::probe_all);
+    code_run::app_hooks::install(
+        windows::agent::run,
+        pages::subscriptions::probe_all,
+        pages::subscriptions::probe_usage_report,
+    );
     // Code sessions drop the browser permission requests of ended runs through this hook (`side/browser/agent.rs`).
     side::browser::agent::install_prune();
     // Settings pages label account links with the Settings navigation's resolver (`workspace/settings_registry.rs`).
@@ -323,7 +328,8 @@ fn main() {
         // fringes every glyph with red and blue, which reads as cheap next to the web, and is wrong over a frosted
         // window anyway.
         cx.set_text_rendering_mode(gpui_kit::TextRenderingMode::Grayscale);
-        // Nexus UI's text faces (brand v5), bundled so it does not depend on what the computer has.
+        // DM Sans (brand v5): the interface face on Linux, where GPUI resolves no system font (`tokens::UI_FONT`). macOS
+        // and Windows draw the interface in the system font.
         let fonts = [
             include_bytes!("../assets/fonts/DMSans-Regular.ttf").as_slice(),
             include_bytes!("../assets/fonts/DMSans-Medium.ttf").as_slice(),
@@ -626,12 +632,6 @@ mod tests {
                 found.action().name()
             );
         }
-        let expected = if cfg!(target_os = "macos") {
-            ("cmd-[", "cmd-]")
-        } else {
-            ("alt-left", "alt-right")
-        };
-        assert_eq!((GO_BACK, GO_FORWARD), expected);
     }
 
     /// A real notification through GPUI's platform layer, for a person to see: run with

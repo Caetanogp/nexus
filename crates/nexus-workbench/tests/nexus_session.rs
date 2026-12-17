@@ -1,7 +1,7 @@
 //! Sessions of Nexus's own agent (`nexus __agent`), run by the stand-in `fake-nexus`: its tools show as Claude Code
 //! names them, its approvals go through the workbench's, and the permission mode sets what runs without asking.
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, ThreadStatus, WbEvent};
 use support::*;

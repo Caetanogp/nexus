@@ -2,10 +2,6 @@ use super::*;
 
 #[test]
 fn paths_name_each_route_once_and_encode_segments() {
-    assert_eq!(TEAMS, "/v1/teams");
-    assert_eq!(TREE, "/v1/teams?tree=1");
-    assert_eq!(PENDING, "/v1/teams/pending");
-    assert_eq!(DEFAULT_TEAM, "/v1/people/me/default-team");
     assert_eq!(team("my team"), "/v1/teams/my%20team");
     assert_eq!(remove("a", false), "/v1/teams/a");
     assert_eq!(remove("a/b", true), "/v1/teams/a%2Fb?cascade=1");

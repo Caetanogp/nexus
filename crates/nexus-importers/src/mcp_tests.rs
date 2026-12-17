@@ -92,3 +92,9 @@ http_headers = { "X-Team" = "v" }
     assert!(servers[1].2[0].contains("TRACKER_TOKEN"));
     assert!(from_toml("not = [toml").is_empty());
 }
+
+#[test]
+fn legacy_scan_never_converts_sse_to_http() {
+    let value = json!({"mcpServers":{"docs":{"type":"sse","url":"https://docs.example/mcp"}}});
+    assert!(from_json(&value).is_empty());
+}

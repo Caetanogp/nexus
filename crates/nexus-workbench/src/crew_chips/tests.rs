@@ -53,14 +53,17 @@ fn chips_of(rows: &[Row], id: &'static str) -> Vec<String> {
 #[test]
 fn tells_the_root_to_send_a_message_and_a_session_below_it_to_write_to_the_root() {
     let paused = crew(|id, facts| facts.crew_paused = id != "alone");
-    assert_eq!(chips_of(&paused, "lead"), ["Paused · send a message to continue"]);
+    assert_eq!(
+        chips_of(&paused, "lead"),
+        ["Paused: no new results for a while · send a message to continue"]
+    );
     assert_eq!(
         chips_of(&paused, "a"),
-        ["Paused · write to the session you started, «lead title», to continue"]
+        ["Paused: no new results for a while · write to the session you started, «lead title», to continue"]
     );
     assert_eq!(
         chips_of(&paused, "b"),
-        ["Paused · write to the session you started, «lead title», to continue"]
+        ["Paused: no new results for a while · write to the session you started, «lead title», to continue"]
     );
     let spent = crew(|id, facts| {
         if id == "lead" || id == "b" {

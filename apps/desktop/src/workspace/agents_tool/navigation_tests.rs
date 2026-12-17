@@ -1,6 +1,6 @@
 //! Exercise panel navigation against the real workspace without starting an agent or reading a store.
 use super::*;
-use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, VisualTestContext, point, px};
 
@@ -20,7 +20,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
             cx,
         );
         workspace._code_poll = Task::ready(());
-        let mut view = CodeView::new("navigation-test".into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view("navigation-test".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session("navigation-test");

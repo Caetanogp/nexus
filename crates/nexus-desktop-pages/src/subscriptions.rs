@@ -13,6 +13,9 @@
 //! workbench. "Having trouble?" offers the vendor's login in a terminal, with the shared login scripts.
 
 pub mod account_controls;
+pub mod cloud_step;
+#[cfg(test)]
+mod cloud_step_tests;
 pub mod login;
 #[cfg(test)]
 mod removal_tests;
@@ -31,9 +34,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::accounts;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
 use nexus_workbench::plans::{self, Limit, PlanUsage};
 use nexus_workbench::process::{self, Spawn};
+use nexus_workbench::usage;
 
 use super::{DeviceCtx, Load};
 
@@ -50,7 +53,11 @@ const BOOK_TICK: Duration = Duration::from_secs(1);
 
 /// Whose plan an agent runs on.
 pub fn vendor(agent: SessionAgent) -> &'static str {
-    agent.coding().map_or("Nexus", |agent| agent.entry().identity.plan)
+    match agent.kind() {
+        nexus_workbench::event::SessionKind::Coding(agent) => agent.entry().identity.plan,
+        nexus_workbench::event::SessionKind::Nexus => "Nexus",
+        nexus_workbench::event::SessionKind::Acp => "Unavailable",
+    }
 }
 
 /// Who pays a session on the person's own plan (`Your Google AI plan`), as its facts and the agent switch name it.
@@ -219,7 +226,7 @@ fn plan_env(agent: SessionAgent) -> HashMap<String, String> {
 }
 
 /// The agent's profile, whose settings are shared with each new extra account.
-fn agent_home(agent: SessionAgent) -> PathBuf {
+fn agent_home(agent: SessionAgent) -> Option<PathBuf> {
     accounts::profile_dir(agent, &home(), &|name| std::env::var(name).ok())
 }
 
@@ -335,45 +342,50 @@ pub fn probe_each(
     progress: futures::channel::mpsc::UnboundedSender<Progress>,
     allow_live_probe: bool,
 ) -> Result<(), String> {
-    use futures::StreamExt;
-    let root = accounts_root();
-    let mut logins = vec![];
-    let mut probes = vec![];
-    for agent in nexus_desktop_agents::plan_agents() {
-        let Some(program) = find(agent) else { continue };
-        if let Some(root) = root.as_deref() {
-            adopt_profiles(root, agent);
-        }
-        let env = plan_env(agent);
-        let ids = root
-            .as_deref()
-            .map(|root| accounts::list(root, agent))
-            .unwrap_or_default();
-        for account in std::iter::once(None).chain(ids.into_iter().map(Some)) {
-            let dir = match (&account, &root) {
-                (Some(id), Some(root)) => accounts::dir(root, agent, id).ok(),
-                _ => None,
-            };
-            let probe = PlanProbe {
-                program: program.clone(),
-                env: env.clone(),
-                account: account.clone(),
-                dir,
-                cwd: None,
-            };
-            let depth = if harness(agent).reads_plan_on_demand() && !allow_live_probe {
-                PlanDepth::CachedOnly
-            } else {
-                PlanDepth::Limits
-            };
-            if let Some(read) = harness(agent).read_plan(probe, depth) {
-                logins.push((agent, account));
-                probes.push(read);
-            }
+    probe_each_with(progress, allow_live_probe, Profiles::Discover)
+}
+
+#[derive(Clone, Copy)]
+enum Profiles {
+    Discover,
+    Existing,
+}
+
+impl Profiles {
+    fn prepare(
+        self,
+        agents: impl IntoIterator<Item = SessionAgent>,
+        find: impl FnMut(SessionAgent) -> Option<PathBuf>,
+        adopt: impl FnMut(&Path, SessionAgent),
+        env: impl FnMut(SessionAgent) -> HashMap<String, String>,
+        root: Option<&Path>,
+        allow_live_probe: bool,
+    ) -> usage::PlanReads {
+        match self {
+            Self::Discover => usage::prepare(agents, find, adopt, env, root, allow_live_probe),
+            Self::Existing => usage::prepare_desktop_report(agents, find, env, root),
         }
     }
+}
+
+fn probe_each_with(
+    progress: futures::channel::mpsc::UnboundedSender<Progress>,
+    allow_live_probe: bool,
+    profiles: Profiles,
+) -> Result<(), String> {
+    use futures::StreamExt;
+    let root = accounts_root();
+    let reads = profiles.prepare(
+        nexus_desktop_agents::plan_agents(),
+        find,
+        adopt_profiles,
+        plan_env,
+        root.as_deref(),
+        allow_live_probe,
+    );
     let runtime = runtime()?;
-    let mut slots: Vec<Option<PlanUsage>> = vec![None; probes.len()];
+    let (logins, mut running) = reads.into_parts();
+    let mut slots: Vec<Option<PlanUsage>> = vec![None; logins.len()];
     let send = |slots: &[Option<PlanUsage>]| {
         let mut read: Vec<PlanUsage> = slots.iter().flatten().cloned().collect();
         // Read each time: Make active during the check changes the active account, and the page has marked the
@@ -388,11 +400,6 @@ pub fn probe_each(
         });
     };
     send(&slots);
-    let mut running: futures::stream::FuturesUnordered<_> = probes
-        .into_iter()
-        .enumerate()
-        .map(|(index, probe)| async move { (index, probe.await) })
-        .collect();
     runtime.block_on(async {
         while let Some((index, plan)) = running.next().await {
             slots[index] = Some(plan);
@@ -406,7 +413,10 @@ pub fn probe_each(
 /// with a work and a personal login sees both and picks one. Listing chooses nothing, and a profile the
 /// person removed stays removed.
 fn adopt_profiles(root: &Path, agent: SessionAgent) {
-    for profile in accounts::discover(agent, &home(), &agent_home(agent), &[]) {
+    let Some(profile_home) = agent_home(agent) else {
+        return;
+    };
+    for profile in accounts::discover(agent, &home(), &profile_home, &[]) {
         if let Err(error) = accounts::adopt(root, agent, &profile) {
             eprintln!("nexus-desktop-gpui: could not list {}: {error}", profile.display());
         }
@@ -573,8 +583,17 @@ pub fn chosen_by_person(agent: SessionAgent) -> bool {
 /// Every login's reading once all have answered: [`probe_each`] without its progress. The workbench's `rotate` reads
 /// it (`code_run.rs`).
 pub fn probe_all() -> Result<Vec<PlanUsage>, String> {
+    probe_all_with(Profiles::Discover)
+}
+
+/// Plan readings for the agent report, using the logins Nexus already knows.
+pub fn probe_usage_report() -> Result<Vec<PlanUsage>, String> {
+    probe_all_with(Profiles::Existing)
+}
+
+fn probe_all_with(profiles: Profiles) -> Result<Vec<PlanUsage>, String> {
     let (send, progress) = futures::channel::mpsc::unbounded();
-    probe_each(send, false)?;
+    probe_each_with(send, false, profiles)?;
     // `probe_each` dropped its sender, so the stream ends after the last reading it sent.
     Ok(futures::executor::block_on_stream(progress)
         .last()
@@ -694,40 +713,37 @@ fn finish_sign_out(logout: &Spawn) -> Result<(), String> {
 fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String> {
     let Some(id) = id else { return sign_out_original(agent) };
     let root = accounts_root().ok_or("This computer has no app data folder.")?;
-    // A linked profile is the person's own: Remove forgets it here and never signs it out.
-    if accounts::linked(&root, agent, &id).is_some() {
-        return accounts::remove(&root, agent, &id);
-    }
-    let dir = accounts::dir(&root, agent, &id)?;
-    // A removal's account id comes from a plan reading, and only Claude Code's and Codex's carry one; both have a
-    // sign-out. An agent without one keeps no login to sign out here.
-    if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
-        let mut env = plan_env(agent);
-        if let Some(variable) = accounts::account_variable(agent) {
-            env.insert(variable.into(), dir.to_string_lossy().into_owned());
-        }
-        let logout = Spawn {
-            program,
-            args: args.iter().map(|arg| arg.to_string()).collect(),
-            env,
-            cwd: dir,
-        };
-        // A sign-out that fails or hangs does not keep the folder.
-        runtime()?.block_on(async {
-            match process::spawn(&logout) {
-                Ok(mut child) => {
-                    if tokio::time::timeout(Duration::from_secs(10), child.wait())
-                        .await
-                        .is_err()
-                    {
-                        log::warn!("signing {id} out did not end; removing it anyway");
-                    }
-                }
-                Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
+    accounts::remove_with_sign_out(&root, agent, &id, |dir| {
+        // A removal's account id comes from a plan reading, and only Claude Code's and Codex's carry one; both have a
+        // sign-out. An agent without one keeps no login to sign out here.
+        if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
+            let mut env = plan_env(agent);
+            if let Some(variable) = accounts::account_variable(agent) {
+                env.insert(variable.into(), dir.to_string_lossy().into_owned());
             }
-        });
-    }
-    accounts::remove(&root, agent, &id)
+            let logout = Spawn {
+                program,
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                env,
+                cwd: dir.to_path_buf(),
+            };
+            // A sign-out that fails or hangs does not keep the folder.
+            runtime()?.block_on(async {
+                match process::spawn(&logout) {
+                    Ok(mut child) => {
+                        if tokio::time::timeout(Duration::from_secs(10), child.wait())
+                            .await
+                            .is_err()
+                        {
+                            log::warn!("signing {id} out did not end; removing it anyway");
+                        }
+                    }
+                    Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
+                }
+            });
+        }
+        Ok(())
+    })
 }
 
 // ---------------------------------------------------------------- the state
@@ -739,6 +755,7 @@ type Remove =
     Rc<dyn Fn(SessionAgent, Option<String>, Option<String>) -> LocalBoxFuture<'static, Result<Removed, String>>>;
 /// Tells the app the settings changed (`DeviceCtx::settings_saved`).
 type SettingsSaved = Rc<dyn Fn(&nexus_desktop_core::settings::Settings, &mut App)>;
+type ReadCodeAccess = Rc<dyn Fn(&App) -> super::CodeAccess>;
 
 /// The work `Plans` hands off the UI thread. Tests give it their own, so no agent runs and no file changes.
 #[derive(Clone)]
@@ -747,6 +764,8 @@ pub struct Backend {
     remove: Remove,
     /// The sign-in's work ([`sign_in::Ops`]).
     sign_in: sign_in::Ops,
+    /// The cloud approval's work ([`cloud_step::Ops`]).
+    cloud: cloud_step::Ops,
 }
 
 impl Backend {
@@ -758,6 +777,7 @@ impl Backend {
                 Box::pin(off_thread(move || remove_login(agent, id, replacement)))
             }),
             sign_in: sign_in::Ops::local(),
+            cloud: cloud_step::Ops::local(),
         }
     }
 }
@@ -770,10 +790,17 @@ impl gpui::Global for FixtureBackend {}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn fixture_backend(cx: &mut App) {
+    fixture_cloud_backend(cloud_step::Ops::inert(), cx);
+}
+
+/// [`fixture_backend`], with the cloud approval's work given.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fixture_cloud_backend(cloud: cloud_step::Ops, cx: &mut App) {
     cx.set_global(FixtureBackend(Backend {
         probe: Rc::new(|_| Box::pin(async { Ok(()) })),
         remove: Rc::new(|_, _, _| panic!("unexpected login removal")),
         sign_in: sign_in::Ops::inert(),
+        cloud,
     }));
 }
 
@@ -817,6 +844,7 @@ fn signed_out(plan: &PlanUsage) -> PlanUsage {
 /// The plan accounts on this computer and what is being done to them. It draws nothing: the Agents and plans page
 /// reads it and calls its actions.
 pub struct Plans {
+    code: Option<ReadCodeAccess>,
     settings_saved: SettingsSaved,
     backend: Backend,
     pub plans: Load<Vec<PlanUsage>>,
@@ -857,6 +885,8 @@ pub struct Plans {
     pub removed: HashMap<String, u64>,
     /// What the last removal did, under its agent's card. The next action on the card clears it.
     pub removed_note: Option<(SessionAgent, String)>,
+    /// Claude's cloud approvals ([`cloud_step`]).
+    pub cloud: cloud_step::CloudApprovals,
 }
 
 impl Plans {
@@ -870,6 +900,7 @@ impl Plans {
                 .map(|fixture| fixture.0.clone())
                 .unwrap_or(backend);
             let mut plans = Plans::with(ctx.settings_saved.clone(), backend);
+            plans.code = Some(ctx.code.clone());
             plans.check(cx);
             plans.refresh_loop(cx);
             plans
@@ -879,6 +910,7 @@ impl Plans {
     /// Nothing read yet, and nothing running.
     fn with(settings_saved: SettingsSaved, backend: Backend) -> Plans {
         Plans {
+            code: None,
             settings_saved,
             backend,
             plans: Load::Loading,
@@ -901,6 +933,7 @@ impl Plans {
             removal_errors: HashMap::new(),
             removed: HashMap::new(),
             removed_note: None,
+            cloud: cloud_step::CloudApprovals::default(),
         }
     }
 
@@ -917,6 +950,7 @@ impl Plans {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             let (send, mut progress) = futures::channel::mpsc::unbounded();
+            let started = std::time::Instant::now();
             let done = probe(send);
             while let Some(read) = progress.next().await {
                 let open = this.update(cx, |page, cx| {
@@ -934,8 +968,7 @@ impl Plans {
                     }
                     page.waiting = read.waiting();
                     // An older or limitless reading does not replace newer limits (`plan_book.rs`).
-                    crate::plan_book::learn(read.fresh());
-                    page.plans = Load::Ready(crate::plan_book::shown(&plans));
+                    page.plans = Load::Ready(crate::plan_book::checked(read.fresh(), plans, started));
                     cx.notify();
                 });
                 if open.is_err() {
@@ -952,6 +985,7 @@ impl Plans {
                     Err(error) if !matches!(page.plans, Load::Ready(_)) => page.plans = Load::Failed(error.into()),
                     Err(error) => page.problem = Some(error),
                 }
+                page.read_cloud(cx);
                 if std::mem::take(&mut page.recheck) {
                     page.check(cx);
                 }
@@ -1168,6 +1202,9 @@ impl Plans {
                     )),
                     None => {}
                 }
+                if self.forget_cloud(&key, removal.account.clone(), cx) {
+                    note.push_str(" Cloud sessions no longer use it.");
+                }
                 self.removed.insert(key.clone(), self.check_seq);
                 self.removed_note = Some((removal.agent, note));
                 cx.spawn(async move |this, cx| {
@@ -1231,6 +1268,12 @@ impl Plans {
         self.busy = true;
         self.problem = None;
         let login = (plan.agent, plan.account.clone());
+        let projects = self.code.as_ref().and_then(|code| code(cx).projects);
+        let boundary = projects
+            .as_ref()
+            .and_then(|projects| projects.begin_plan_usage_reset(login.0, &login.1))
+            .unwrap_or_else(nexus_workbench::plan_book::ResetBoundary::capture);
+        crate::plan_book::begin_reset(login.0, &login.1, boundary);
         cx.spawn(async move |this, cx| {
             let used = off_thread(move || {
                 let program = find(SessionAgent::Codex).ok_or("Codex is not on this computer.")?;
@@ -1242,13 +1285,22 @@ impl Plans {
                 ))
             })
             .await;
+            if used.is_ok() {
+                crate::plan_book::forget_before(login.0, &login.1, boundary);
+                if let Some(projects) = projects {
+                    projects.forget_plan_usage(login.0, login.1, boundary);
+                }
+            } else {
+                crate::plan_book::cancel_reset(login.0, &login.1, boundary);
+                if let Some(projects) = projects {
+                    projects.cancel_plan_usage_reset(login.0, &login.1, boundary);
+                }
+            }
             this.update(cx, |page, cx| {
                 page.busy = false;
                 match used {
                     Ok(note) => {
                         page.reset_attempts.remove(&key);
-                        // The reset cleared the login's limits in their window: what was known no longer holds.
-                        crate::plan_book::forget(login.0, login.1);
                         page.reset_note = Some((key, note.into()));
                     }
                     // The attempt stays, so pressing again retries it.
@@ -1332,6 +1384,10 @@ pub fn starts_open(plan: &PlanUsage) -> bool {
 pub fn tightest(plan: &PlanUsage) -> Option<&Limit> {
     plan.limits.iter().max_by_key(|limit| used_pct(limit))
 }
+
+#[cfg(test)]
+#[path = "subscriptions/probe_tests.rs"]
+mod probe_tests;
 
 #[cfg(test)]
 mod tests {

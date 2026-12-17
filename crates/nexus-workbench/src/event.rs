@@ -22,10 +22,13 @@ pub enum SessionAgent {
     Opencode,
     #[cfg(feature = "grok")]
     Grok,
+    /// Local profile dispatch tag. A bare tag cannot identify a session on the legacy wire.
+    #[serde(skip)]
+    Acp,
 }
 
 impl SessionAgent {
-    /// Every agent, in the order the app lists them.
+    /// Built-in session agents, in the order the app lists them.
     pub const ALL: [SessionAgent; 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize] = [
         SessionAgent::Claude,
         SessionAgent::Codex,
@@ -42,6 +45,7 @@ impl SessionAgent {
             SessionAgent::Claude => "claude",
             SessionAgent::Codex => "codex",
             SessionAgent::Nexus => "nexus",
+            SessionAgent::Acp => "acp",
             SessionAgent::Antigravity => "antigravity",
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => "opencode",
@@ -50,6 +54,7 @@ impl SessionAgent {
         }
     }
 
+    /// Parse an agent id on built-in request and storage paths. ACP requires a local profile.
     pub fn parse(value: &str) -> Option<SessionAgent> {
         match value {
             "claude" => Some(SessionAgent::Claude),
@@ -77,6 +82,7 @@ impl SessionAgent {
             SessionAgent::Claude => SessionKind::Coding(nexus_agents::Agent::Claude),
             SessionAgent::Codex => SessionKind::Coding(nexus_agents::Agent::Codex),
             SessionAgent::Nexus => SessionKind::Nexus,
+            SessionAgent::Acp => SessionKind::Acp,
             SessionAgent::Antigravity => SessionKind::Coding(nexus_agents::Agent::Antigravity),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
@@ -87,16 +93,20 @@ impl SessionAgent {
 
     /// Whether Nexus offers this agent for local sessions on this platform.
     pub fn supported_on_current_platform(self) -> bool {
-        self.coding().is_none_or(|agent| {
-            agent
-                .entry()
-                .session
-                .supports_platform(nexus_agents::Platform::current())
-        })
+        self != Self::Acp
+            && self.coding().is_none_or(|agent| {
+                agent
+                    .entry()
+                    .session
+                    .supports_platform(nexus_agents::Platform::current())
+            })
     }
 
     /// Why Nexus refuses to start this agent locally, if it does.
     pub fn local_launch_refusal(self) -> Option<String> {
+        if self == Self::Acp {
+            return Some(crate::local_acp::LOCAL_ONLY.into());
+        }
         self.coding()
             .and_then(|agent| agent.entry().platform_refusal(nexus_agents::Platform::current()))
     }
@@ -113,21 +123,21 @@ impl SessionAgent {
             .and_then(|agent| agent.entry().session.permission_settings)
     }
 
-    /// The coding agent it is, whose facts `nexus-agents` holds. None: Nexus's own agent.
+    /// The coding agent it is, when it belongs to the catalog.
     pub fn coding(self) -> Option<nexus_agents::Agent> {
         match self.kind() {
             SessionKind::Coding(coding) => Some(coding),
-            SessionKind::Nexus => None,
+            SessionKind::Nexus | SessionKind::Acp => None,
         }
     }
 }
 
-/// What a session agent is: a coding agent of the catalog, or Nexus's own agent. A session agent that is neither, such
-/// as a custom ACP agent, needs a new kind and a [`crate::harness::Harness`] of its own.
+/// Which route owns a session agent's capabilities and launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionKind {
     Coding(nexus_agents::Agent),
     Nexus,
+    Acp,
 }
 
 impl TryFrom<nexus_agents::Agent> for SessionAgent {
@@ -390,7 +400,19 @@ impl Worktree {
     }
 }
 
+/// Whether a session runs on the person's plan subscription: through the agent's own sign-in, with no API key of a
+/// provider and no billing provider of the agent's own. Its dollar cost is then only the agent's estimate at API prices,
+/// which the person does not pay, so the app shows the plan's usage instead.
+pub fn plan_billed(agent: SessionAgent, via: Via, provider: bool) -> bool {
+    via == Via::Subscription && !provider && agent.configured_provider().is_none()
+}
+
 impl ThreadSummary {
+    /// [`plan_billed`] for this session.
+    pub fn plan_billed(&self) -> bool {
+        plan_billed(self.agent, self.via, self.provider.is_some())
+    }
+
     /// When the person last acted on it, as [`ThreadSummary::acted_at`]; its creation when an older host sent none.
     pub fn acted(&self) -> i64 {
         self.acted_at.unwrap_or(self.created_at)
@@ -575,8 +597,9 @@ pub struct ThreadSummary {
     /// Its turn is over and a background sub-agent (or a turn its agent owes) still holds it. Never stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_background: bool,
-    /// What its agent left running past its turn: background sub-agents and commands, oldest first, at most
-    /// [`BACKGROUND_LISTED`]. Filled only while no turn runs. Never stored. An older host omits it.
+    /// What its agent left running past its turn: background sub-agents and commands, at most [`BACKGROUND_LISTED`].
+    /// What the agent waits on ([`BackgroundWork::waits`]) comes first, then oldest first. Filled only while no turn
+    /// runs. Never stored. An older host omits it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background: Vec<BackgroundWork>,
     /// How many things it left running in all: more than `background` lists past [`BACKGROUND_LISTED`]. Never stored.
@@ -695,8 +718,14 @@ impl ThreadSummary {
 pub struct LimitStop {
     /// When the limit resets, epoch milliseconds; None when the agent did not say.
     pub resets_at: Option<i64>,
-    /// The session continues by itself at `resets_at`: the person chose "Continue at reset".
+    /// The session continues by itself at `resets_at`: on by default when the plan says when, until the person turns
+    /// it off.
     pub scheduled: bool,
+}
+
+/// A flag an older host does not send, whose absence means true.
+pub(crate) fn yes() -> bool {
+    true
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -904,7 +933,7 @@ pub enum SetupStatus {
     Done,
     /// Exited with another code, or could not start.
     Failed,
-    /// Ran past [`crate::setup::TIMEOUT`] and was stopped.
+    /// Printed nothing for [`crate::setup::SILENCE`], or ran past a hook's timeout, and was stopped.
     TimedOut,
     /// Stopped by the person ([`crate::Workbench::stop_setup`]).
     Stopped,
@@ -924,6 +953,10 @@ pub struct BackgroundWork {
     /// When this agent process saw it start (ms since 1970). None when it started before the process knew of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
+    /// The agent waits on it: its end wakes the agent. False for a command that only runs, such as a dev server
+    /// (`terminal/waits.rs`). An older host sends none: true.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub waits: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1020,6 +1053,14 @@ pub enum WbEvent {
         relation: InboxRelation,
         text: String,
         at: i64,
+        /// The agent the sender ran when it wrote: the message keeps its logo once that session is deleted. None in
+        /// a message an older workbench logged, and for an agent with no id on the wire.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "inbox::known_agent"
+        )]
+        agent: Option<SessionAgent>,
     },
     /// The sender rewrote inbox message `inbox_id` while it waited: the agent gets `text`.
     InboxEdited {
@@ -1384,6 +1425,20 @@ pub struct CacheWrites {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_plan_sign_in_with_no_key_is_plan_billed() {
+        use super::plan_billed;
+        assert!(plan_billed(SessionAgent::Claude, Via::Subscription, false));
+        assert!(
+            !plan_billed(SessionAgent::Claude, Via::Nexus, false),
+            "Nexus credits are paid in dollars"
+        );
+        assert!(
+            !plan_billed(SessionAgent::Claude, Via::Subscription, true),
+            "a provider's key is paid in dollars"
+        );
+    }
     use serde_json::json;
 
     fn stored_summary() -> ThreadSummary {
@@ -1422,8 +1477,8 @@ mod tests {
 
     /// Each variant's place in [`SessionAgent::ALL`]. The match lists every variant, so a new one does not build here
     /// until it has a place, and `PLACES` counts the arms.
-    fn place(agent: SessionAgent) -> usize {
-        match agent {
+    fn place(agent: SessionAgent) -> Option<usize> {
+        Some(match agent {
             SessionAgent::Claude => 0,
             SessionAgent::Codex => 1,
             SessionAgent::Nexus => 2,
@@ -1432,7 +1487,8 @@ mod tests {
             SessionAgent::Opencode => 4,
             #[cfg(feature = "grok")]
             SessionAgent::Grok => 4 + cfg!(feature = "opencode") as usize,
-        }
+            SessionAgent::Acp => return None,
+        })
     }
     const PLACES: usize = 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize;
 
@@ -1440,9 +1496,9 @@ mod tests {
     #[test]
     fn session_agent_all_lists_every_variant() {
         assert_eq!(SessionAgent::ALL.len(), PLACES);
+        assert_eq!(place(SessionAgent::Acp), None);
         for (index, agent) in SessionAgent::ALL.into_iter().enumerate() {
-            assert_eq!(place(agent), index);
-            assert_eq!(SessionAgent::ALL[place(agent)], agent);
+            assert_eq!(place(agent), Some(index));
         }
     }
 
@@ -1492,6 +1548,7 @@ mod tests {
             SessionAgent::Claude => SessionKind::Coding(nexus_agents::Agent::Claude),
             SessionAgent::Codex => SessionKind::Coding(nexus_agents::Agent::Codex),
             SessionAgent::Nexus => SessionKind::Nexus,
+            SessionAgent::Acp => SessionKind::Acp,
             SessionAgent::Antigravity => SessionKind::Coding(nexus_agents::Agent::Antigravity),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
@@ -1521,6 +1578,7 @@ mod tests {
             kind: BackgroundKind::Agent,
             title: "Explore the repo".into(),
             started_at: Some(5),
+            waits: true,
         }];
         pushed.background_total = 31;
         pushed.at_depth_limit = true;
@@ -1551,6 +1609,8 @@ mod tests {
                 can_remember: false,
                 cross_project: false,
                 review: None,
+                location: None,
+                cloud: false,
             }],
             ..LiveFields::default()
         };
@@ -1839,6 +1899,7 @@ mod tests {
             kind: BackgroundKind::Shell,
             title: "npm run dev".into(),
             started_at: Some(5),
+            waits: true,
         }];
         let busy = serde_json::to_value(&summary).unwrap_or_default();
         assert_eq!(

@@ -9,7 +9,6 @@ use serde_json::Value;
 use super::super::{Scope, Tool};
 use super::*;
 use crate::workspace::View;
-use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 
 const ID: &str = "server-session";
@@ -55,7 +54,7 @@ fn fixture<'a>(
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.code = None;
         workspace.runner = None;
-        workspace.view = View::Code(CodeView::new(ID.into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(ID.into(), window, cx));
         workspace.side.terminal_factory = TerminalSet::for_view_test;
         workspace.side.server_set_factory = TerminalSet::server_for_view_test;
         workspace.side.server_shells = shells;
@@ -223,5 +222,72 @@ fn a_session_here_keeps_its_shell_here(cx: &mut TestAppContext) {
         let set = workspace.ensure_terminal(window, cx).expect("a shell here");
         assert!(!set.read(cx).on_a_server());
         assert_eq!(workspace.side.terminal_key(), std::env::temp_dir());
+    });
+}
+
+/// [`fixture`]'s cloud session, its machine asleep.
+fn asleep(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    use crate::workspace::cloud_asleep::tests;
+    tests::take_asked();
+    let (workspace, cx) = fixture(Some("box"), opens, cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.cloud_machines = vec![tests::asleep("box", ID)];
+        workspace.side.terminals.clear();
+        // Drawn as a signed-in person sees it.
+        workspace.auth = crate::workspace::Auth::SignedIn;
+        if let View::Code(view) = &mut workspace.view {
+            view.loaded = true;
+        }
+        cx.notify();
+    });
+    workspace.update_in(cx, |_, window, _| window.activate_window());
+    (workspace, cx)
+}
+
+#[gpui_kit::test]
+fn a_sleeping_sessions_tabs_and_new_terminal_open_no_shell_and_ask_for_no_wake(cx: &mut TestAppContext) {
+    let (workspace, cx) = asleep(cx);
+    for tool in [Tool::Terminal, Tool::Changes, Tool::Files, Tool::Agents] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.pick_tool(tool, window, cx));
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, _| {
+            assert!(workspace.side.terminals.is_empty(), "{tool:?}")
+        });
+    }
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_side_terminal(window, cx);
+        assert!(workspace.side.showing(Tool::Terminal), "the tab says why");
+        workspace.run_in_side_terminal("npm run dev", None, window, cx);
+        assert!(workspace.side.terminals.is_empty());
+        workspace.side.bottom_beta = true;
+        assert!(workspace.open_bottom_panel(true, window, cx).is_none());
+        assert!(workspace.side.terminals.is_empty());
+    });
+    assert!(crate::workspace::cloud_asleep::tests::take_asked().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_sleeping_sessions_commands_tab_offers_wake(cx: &mut TestAppContext) {
+    let (workspace, cx) = asleep(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.pick_tool(Tool::Terminal, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let wake = cx.debug_bounds("cloud-wake-tab").expect("Wake in the tab");
+    cx.simulate_click(wake.center(), gpui_kit::Modifiers::none());
+    assert_eq!(crate::workspace::cloud_asleep::tests::take_asked(), ["box"]);
+}
+
+/// A tab with something to show keeps it: a web page needs no machine, a page the machine serves does.
+#[gpui_kit::test]
+fn only_a_page_of_the_machines_own_waits_for_it(cx: &mut TestAppContext) {
+    let (workspace, cx) = asleep(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.pick_tool(Tool::Browser, window, cx);
+        let browser = workspace.side.browser().cloned().expect("a browser");
+        assert!(!workspace.side_needs_machine(Tool::Browser, cx), "a blank tab");
+        browser.update(cx, |browser, cx| browser.open("http://localhost:3000/", window, cx));
+        assert!(workspace.side_needs_machine(Tool::Browser, cx));
     });
 }

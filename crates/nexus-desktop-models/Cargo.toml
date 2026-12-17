@@ -23,6 +23,8 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# A bot run's events from Gateway's stored history (`bots_runs.rs`), read with its page type.
+nexus-cloud = { path = "../nexus-cloud" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 futures = "=0.3.34"

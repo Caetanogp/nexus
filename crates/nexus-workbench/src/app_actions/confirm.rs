@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::{Action, Owned, run_store, store};
 use crate::Workbench;
@@ -28,18 +29,24 @@ pub struct ActionRequest {
     pub detail: String,
 }
 
+pub mod mcp;
+
 struct Waiting {
     caller: String,
     scope: String,
     action: &'static Action,
     args: Value,
     request: ActionRequest,
+    order: u64,
 }
 
 /// The requests waiting for the person, oldest first.
 #[derive(Default)]
 pub(crate) struct Requests {
     waiting: Vec<Waiting>,
+    additions: Vec<mcp::Pending>,
+    mcp_results: Vec<mcp::desktop::Receipt>,
+    next_order: u64,
 }
 
 /// What the card asks for `action` with `args`, found before anything waits: a target the caller may not touch, or
@@ -58,6 +65,57 @@ fn card(workbench: &Workbench, caller: &str, action: &Action, args: &Value) -> R
     }
 }
 
+impl Requests {
+    fn next_order(&mut self) -> u64 {
+        self.next_order += 1;
+        self.next_order
+    }
+
+    fn active(&mut self, now: Instant) -> &[Waiting] {
+        self.remove_expired(now);
+        &self.waiting
+    }
+
+    fn full_for(&mut self, caller: &str, now: Instant) -> bool {
+        let store = self.active(now).iter().filter(|w| w.caller == caller).count();
+        let additions = self.additions.iter().filter(|p| p.caller() == caller).count();
+        store + additions >= MAX_WAITING
+    }
+
+    fn enqueue(
+        &mut self,
+        caller: &str,
+        scope: String,
+        action: &'static Action,
+        (question, detail): (String, String),
+        now: Instant,
+        args: Value,
+    ) -> Result<String, OrchError> {
+        if self.full_for(caller, now) {
+            return Err(OrchError::new(
+                OrchCode::BadInput,
+                format!("{MAX_WAITING} requests already wait for the person. Wait for their answers."),
+            ));
+        }
+        let id = format!("r_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let order = self.next_order();
+        self.waiting.push(Waiting {
+            caller: caller.into(),
+            scope,
+            action,
+            args,
+            order,
+            request: ActionRequest {
+                id: id.clone(),
+                action: action.id.into(),
+                question,
+                detail,
+            },
+        });
+        Ok(id)
+    }
+}
+
 impl Workbench {
     fn app_requests(&self) -> std::sync::MutexGuard<'_, Requests> {
         self.inner.app_requests.lock().unwrap_or_else(|p| p.into_inner())
@@ -71,28 +129,14 @@ impl Workbench {
         args: Value,
     ) -> Result<Value, OrchError> {
         let (question, detail) = card(self, caller, action, &args)?;
-        let id = format!("r_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-        {
-            let mut requests = self.app_requests();
-            if requests.waiting.iter().filter(|w| w.caller == caller).count() >= MAX_WAITING {
-                return Err(OrchError::new(
-                    OrchCode::BadInput,
-                    format!("{MAX_WAITING} requests already wait for the person. Wait for their answers."),
-                ));
-            }
-            requests.waiting.push(Waiting {
-                caller: caller.into(),
-                scope: self.config().scope,
-                action,
-                args,
-                request: ActionRequest {
-                    id: id.clone(),
-                    action: action.id.into(),
-                    question,
-                    detail,
-                },
-            });
-        }
+        let id = self.app_requests().enqueue(
+            caller,
+            self.config().scope,
+            action,
+            (question, detail),
+            Instant::now(),
+            args,
+        )?;
         self.emit_summary(caller);
         Ok(json!({
             "status": "pending",
@@ -103,12 +147,7 @@ impl Workbench {
 
     /// The requests session `thread_id` has waiting, oldest first: its summary's `actionRequests`.
     pub(crate) fn app_action_requests(&self, thread_id: &str) -> Vec<ActionRequest> {
-        self.app_requests()
-            .waiting
-            .iter()
-            .filter(|w| w.caller == thread_id && self.in_scope(&w.scope))
-            .map(|w| w.request.clone())
-            .collect()
+        self.visible_app_actions(thread_id)
     }
 
     /// The person's answer to request `request` of session `thread_id`: approve runs the action, as the agent asked
@@ -125,7 +164,7 @@ impl Workbench {
             requests.waiting.remove(at)
         };
         self.emit_summary(thread_id);
-        let action = waiting.action;
+        let Waiting { action, args, .. } = waiting;
         if !approve {
             let refusal = OrchError::new(
                 OrchCode::Declined,
@@ -134,7 +173,7 @@ impl Workbench {
             self.tell_agent(thread_id, request, &json!({"status": "refused", "error": refusal}));
             return Ok(json!({"status": "declined"}));
         }
-        match run_store(self, &Owned::new(self), action, &waiting.args) {
+        match run_store(self, &Owned::new(self), action, &args) {
             Ok(outcome) => {
                 let title = self.record(thread_id).map(|r| r.summary.title).unwrap_or_default();
                 self.tell_app_action(thread_id, &title, action, &outcome.result, None);
@@ -151,7 +190,7 @@ impl Workbench {
 
     /// The answer to request `request`, for session `thread_id`'s agent. An agent that is not running finds it in the
     /// transcript.
-    fn tell_agent(&self, thread_id: &str, request: &str, answer: &Value) {
+    pub(super) fn tell_agent(&self, thread_id: &str, request: &str, answer: &Value) {
         let text = format!("The answer to your app action request {request}: {answer}");
         // `steer_notice` needs Tokio; without it the notice stays in the transcript.
         if tokio::runtime::Handle::try_current().is_ok() && self.steer_notice(thread_id, &text).is_ok() {

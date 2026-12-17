@@ -241,7 +241,7 @@ impl Workspace {
                         }),
                         cx,
                     ),
-                    SessionAction::CopyBranch(branch) => cx.write_to_clipboard(ClipboardItem::new_string(branch)),
+                    SessionAction::CopyBranch(branch) => crate::ui::clipboard::write(branch, cx),
                     SessionAction::Stop => self.stop(window, cx),
                     SessionAction::Snooze(at) => self.change_session(
                         args(UpdateArgs {
@@ -302,9 +302,8 @@ impl Workspace {
         }
         let text = self.composer.text.read(cx).value();
         if text.trim().is_empty() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some("Write the prompt first: the link carries it.".into())
-            });
+            self.composer
+                .pass_note("Write the prompt first: the link carries it.", cx);
             cx.notify();
             return;
         }
@@ -322,18 +321,16 @@ impl Workspace {
             self.code_form.model.as_deref(),
         );
         cx.write_to_clipboard(ClipboardItem::new_string(written.link));
-        self.composer.set_note(
-            Some(if written.cut {
-                format!(
-                    "Prompt link copied. It keeps the prompt's first {} characters.",
-                    crate::links::MAX_PROMPT
-                )
-                .into()
-            } else {
-                "Prompt link copied".into()
-            }),
-            cx,
-        );
+        let copied: SharedString = if written.cut {
+            format!(
+                "Prompt link copied. It keeps the prompt's first {} characters.",
+                crate::links::MAX_PROMPT
+            )
+            .into()
+        } else {
+            "Prompt link copied".into()
+        };
+        self.composer.pass_note(copied, cx);
         cx.notify();
     }
 
@@ -584,6 +581,8 @@ pub(super) fn view_state(view: &View) -> Value {
         View::Settings(section) => json!({"kind": "settings", "section": settings_address(*section)}),
         View::Page(page) => json!({"kind": "page", "page": page.web_path()}),
         View::Pull(_) => kind("pull_request"),
+        View::Resources(_) => kind("resources"),
+        View::Bot(_) => kind("bot"),
     }
 }
 

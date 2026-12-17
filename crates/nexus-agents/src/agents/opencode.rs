@@ -21,7 +21,6 @@ static OPENCODE: AgentEntry = AgentEntry {
     // https://opencode.ai/docs/
     install: Install {
         command: "curl -fsSL https://opencode.ai/install | bash",
-        update: "opencode upgrade",
         dirs: &[".opencode/bin"],
     },
     // https://opencode.ai/docs/cli/#auth
@@ -29,8 +28,8 @@ static OPENCODE: AgentEntry = AgentEntry {
         login: "opencode auth login",
         login_status: "opencode auth list",
         logout: "opencode auth logout",
-        status_args: None,
-        status_timeout: std::time::Duration::ZERO,
+        status_args: Some(&["auth", "list", "--format", "json", "--standalone"]),
+        status_timeout: std::time::Duration::from_secs(5),
         status_min_version: None,
         status_sign_in_prompt: None,
         token_var: None,
@@ -38,7 +37,7 @@ static OPENCODE: AgentEntry = AgentEntry {
     billing: Billing {
         configured_provider: Some("OpenCode provider"),
         gateway: None,
-        accepts_subscription_usage: false,
+        accepts_subscription_usage: true,
         plan_overrides: &[],
     },
     // https://opencode.ai/docs/config/

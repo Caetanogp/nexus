@@ -262,6 +262,20 @@ impl Engine {
         }
     }
 
+    pub async fn answer_remote_control(
+        &self,
+        accept: bool,
+        signed_in_at: Option<i64>,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"accept": accept, "signedInAt": signed_in_at});
+                Self::relay(remote, "wb_remote_control_answer", args).await
+            }
+            None => self.api.answer_remote_control(accept, signed_in_at).await,
+        }
+    }
+
     /// The commands on the app's own workbench.
     pub fn here(api: Arc<Api>) -> Engine {
         Engine {
@@ -654,10 +668,27 @@ impl Engine {
     pub async fn queue_edit(&self, thread_id: String, seq: i64, text: String) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "seq": seq, "text": text });
+                let args = json!({"threadId": thread_id, "seq": seq, "text": text});
                 Self::relay::<Value>(remote, "wb_queue_edit", args).await.map(drop)
             }
             None => self.api.queue_edit(thread_id, seq, text).await,
+        }
+    }
+
+    pub async fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<Image>,
+        files: Vec<nexus_workbench::attachments::FileInput>,
+    ) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"threadId": thread_id, "seq": seq, "text": text, "images": images, "files": files});
+                Self::relay::<Value>(remote, "wb_queue_edit", args).await.map(drop)
+            }
+            None => self.api.queue_edit_attached(thread_id, seq, text, images, files).await,
         }
     }
 
@@ -722,6 +753,36 @@ impl Engine {
                 .await
                 .map(drop),
             None => self.api.worktree_remove_orphan(path).await,
+        }
+    }
+
+    /// Removes a worktree's build output, unless its agent runs. The bytes freed.
+    pub async fn worktree_clear_output(&self, path: &str) -> Result<u64, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_worktree_clear_output", json!({ "path": path })).await,
+            None => self.api.worktree_clear_output(path).await,
+        }
+    }
+
+    /// Stops one command of a session and what it started, never the session's agent.
+    pub async fn process_stop(&self, thread_id: &str, pid: u32) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                Self::relay::<Value>(remote, "wb_process_stop", json!({ "threadId": thread_id, "pid": pid }))
+                    .await
+                    .map(drop)
+            }
+            None => self.api.process_stop(thread_id, pid).await,
+        }
+    }
+
+    /// Why each live session stays loaded, and when the idle stop ends it.
+    pub async fn idle_holds(
+        &self,
+    ) -> Result<std::collections::HashMap<String, nexus_workbench::idle_hold::Hold>, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_idle_holds", json!({})).await,
+            None => self.api.idle_holds().await,
         }
     }
 
@@ -821,13 +882,16 @@ impl Engine {
         }
     }
 
+    /// Adds the folder at `path` for an agent's tool: the project keeps the trust question.
     pub async fn project_add(&self, path: String) -> Result<Project, String> {
-        self.project_add_guarded(path, None).await
+        self.project_add_guarded(path, false, None).await
     }
 
+    /// Adds the folder at `path`; `own` when the person picked it in the app, which trusts a project never answered.
     pub async fn project_add_guarded(
         &self,
         path: String,
+        own: bool,
         valid: Option<&(dyn Fn() -> bool + Send + Sync)>,
     ) -> Result<Project, String> {
         if valid.is_some_and(|valid| !valid()) {
@@ -836,8 +900,10 @@ impl Engine {
             );
         }
         match &self.service {
-            Some(remote) => Self::relay_guarded(remote, "wb_project_add", json!({ "path": path }), valid).await,
-            None => self.api.project_add(path).await,
+            Some(remote) => {
+                Self::relay_guarded(remote, "wb_project_add", json!({ "path": path, "own": own }), valid).await
+            }
+            None => self.api.project_add(path, own).await,
         }
     }
 
@@ -924,6 +990,22 @@ impl Engine {
         }
     }
 
+    /// Read a result on the original store, while the caller's source is current.
+    pub async fn result_snapshot(
+        &self,
+        args: Value,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Value, String> {
+        let name = nexus_workbench::session_results::snapshot::CALL;
+        if !valid() {
+            return Err("The result's original source is unavailable.".into());
+        }
+        match &self.service {
+            Some(remote) => Self::relay_guarded(remote, name, args, Some(valid)).await,
+            None => self.api.call(name, args).await,
+        }
+    }
+
     /// A session's latest `limit` events, oldest first (`wb_thread_page` with no `beforeSeq`).
     pub async fn latest_events(&self, thread_id: String, limit: usize) -> Result<Vec<StoredEvent>, String> {
         match &self.service {
@@ -992,6 +1074,23 @@ impl Engine {
                 Self::relay(remote, "wb_project_setup_set", args).await
             }
             None => self.api.project_setup_set(project_id, script).await,
+        }
+    }
+
+    /// Keep `run` as folder `folder`'s last setup run (`nexus_workbench::folder_setup`).
+    pub async fn folder_setup_run_set(
+        &self,
+        folder: String,
+        run: nexus_workbench::folder_setup::FolderRun,
+    ) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "folder": folder, "run": run });
+                Self::relay::<Value>(remote, "wb_folder_setup_run_set", args)
+                    .await
+                    .map(drop)
+            }
+            None => self.api.folder_setup_run_set(folder, run).await,
         }
     }
 

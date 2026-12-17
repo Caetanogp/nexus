@@ -4,11 +4,20 @@
 //! The stand-ins record what they were started with (`FAKE_LAUNCH_RECORD`); the requests here are written by hand, so
 //! each check meets exactly the bytes it is about.
 
+#[cfg(unix)]
+#[path = "orchestra/check_usage.rs"]
+mod check_usage;
 #[path = "orchestra/model_alias.rs"]
 mod model_alias;
+#[path = "orchestra/read_session_result.rs"]
+mod read_session_result;
 #[path = "orchestra/session_choice.rs"]
 mod session_choice;
-mod support;
+#[path = "orchestra/session_place.rs"]
+mod session_place;
+#[path = "orchestra/start_account.rs"]
+mod start_account;
+use crate::support;
 
 #[cfg(unix)]
 #[tokio::test]
@@ -449,12 +458,24 @@ async fn a_body_with_no_length_is_refused() {
 }
 
 #[tokio::test]
-async fn a_body_over_128_kib_is_refused_unread() {
+async fn a_body_over_the_cap_is_refused_unread() {
     let lead = lead("too-large").await;
     let at = &lead.at;
     // Nothing of it is sent: the length alone refuses it.
-    let head = good_head(at, 128 * 1024 + 1);
+    let head = good_head(at, nexus_workbench::orchestra::http::MAX_BODY as usize + 1);
     assert_eq!(exchange(at.port, &raw("POST", &at.path, &head, "")).await.status, 413);
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn a_body_with_a_pasted_spec_is_read() {
+    let lead = lead("large-body").await;
+    // A call that carries a long pasted text: well over the old 128 KiB cap.
+    let mut call = ping();
+    call["params"] = json!({"spec": "a pasted spec line\n".repeat(20_000)});
+    let answer = post(&lead.at, &call).await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(rpc(&answer)["id"], 1);
     done(lead).await;
 }
 
@@ -505,39 +526,25 @@ async fn a_chunked_body_is_refused() {
     done(lead).await;
 }
 
+/// An agent sends several tool calls at once (starts beside a wait). Six held open together all get through, and a
+/// ping still does.
 #[tokio::test]
-async fn a_request_takes_no_place_in_flight_before_its_body_is_read() {
-    // The fifth tool call's 429 is `http::tests`: four calls held open at once need a slow tool, and there is none.
-    let lead = lead_with(
-        "in-flight",
-        Timing {
-            body: Duration::from_secs(10),
-            ..timing()
-        },
-        "Plan the release",
-    )
-    .await;
-    let at = &lead.at;
-    // More requests than the cap, authenticated, whose bodies are still on their way.
+async fn six_tool_calls_held_open_at_once_all_get_through() {
+    let lead = lead_with("parallel-calls", timing(), "relay Plan the release").await;
+    let s = &lead.s;
+    let b = start(s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
     let mut held = Vec::new();
     for _ in 0..6 {
-        let mut stream = TcpStream::connect(("127.0.0.1", at.port))
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        stream
-            .write_all(&raw("POST", &at.path, &good_head(at, 50), ""))
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        held.push(stream);
+        held.push(open_wait(&lead.at, &[&b.id], None).await);
     }
-    // None of them takes a place: a tool call, a cancel and a ping all go through.
-    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "list_sessions", "arguments": {}}});
-    assert_eq!(rpc(&post(at, &call).await)["result"]["isError"], false);
-    let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 9}});
-    assert_eq!(post(at, &cancel).await.status, 202);
-    assert_eq!(rpc(&post(at, &ping()).await)["result"], json!({}));
+    assert_eq!(rpc(&post(&lead.at, &ping()).await)["result"], json!({}));
     drop(held);
+    until("the waits are dropped", || {
+        thread(&s.workbench, &lead.id).waits_on.is_empty()
+    })
+    .await;
+    s.workbench.interrupt(&b.id).unwrap_or_else(|e| panic!("{e}"));
+    end_relay(s, &lead.id).await;
     done(lead).await;
 }
 
@@ -751,6 +758,7 @@ async fn assert_app_tools(s: &Setup, case: &str, crew: bool, report: bool) {
     let mut expected: Vec<_> = names
         .iter()
         .filter(|name| !nexus_workbench::orchestra::tools::ASKS.contains(name))
+        .filter(|name| !matches!(**name, "terminal_run" | "terminal_open" | "terminal_input"))
         .map(|name| format!("mcp__nexus_app__{name}"))
         .collect();
     let mut allowed: Vec<_> = launch
@@ -1094,6 +1102,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 assert_eq!(launch.args[at_server - 1], "-c");
                 assert_eq!(launch.args.last().map(String::as_str), Some("app-server"));
             }
+            SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
@@ -1106,6 +1115,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__start_session",
                 "mcp__nexus_app__message_session",
                 "mcp__nexus_app__wait_sessions",
+                "mcp__nexus_app__read_session_result",
                 "mcp__nexus_app__list_sessions",
                 "mcp__nexus_app__list_projects",
                 "mcp__nexus_app__stop_session",
@@ -1119,6 +1129,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__inbox_edit",
                 "mcp__nexus_app__inbox_read",
                 "mcp__nexus_app__list_schedules",
+                "mcp__nexus_app__check_usage",
             ]
         );
         assert_eq!(at.token.len(), 64);
@@ -1216,6 +1227,7 @@ async fn end_to_end(name: &str, agent: SessionAgent) {
         SessionAgent::Claude => "Message 1 of this session.",
         SessionAgent::Codex => "Message 1 of this thread.",
         SessionAgent::Nexus => "You said:",
+        SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "grok")]

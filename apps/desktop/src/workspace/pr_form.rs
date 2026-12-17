@@ -3,6 +3,13 @@
 //! pushes the branch and opens its pull request into the worktree's base (or, once open, pushes to it), with the
 //! person's GitHub CLI sign-in. The base is the worktree's, as in the Nexus app; it has no draft switch, and neither does
 //! the core's call. "Write it" drafts the title and description from the branch (`write_it.rs`).
+//! "Git…" on its left opens the git panel, which the bar has no button for.
+//!
+//! A session on a server or a cloud machine sends the same call to its machine (`git_relay.rs`): the commit and push run
+//! in the machine's worktree, with the machine's git and GitHub sign-in.
+
+#[path = "git_relay.rs"]
+mod git_relay;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::v_flex;
@@ -15,7 +22,8 @@ use crate::github_cli::{self, Block};
 use crate::palette::Palette;
 use crate::setup;
 use crate::workspace::Workspace;
-use crate::workspace::code_dock::menu_box;
+use crate::workspace::code_dock::{menu_box, menu_item_hover};
+use crate::workspace::runs::Runs;
 use crate::workspace::write_it::write_button;
 
 pub(in crate::workspace) struct PrForm {
@@ -78,9 +86,10 @@ enum Retry {
     Write,
 }
 
-/// The create failed with `error`: setup when it is the GitHub CLI's (`Block::of_text`), else a failure.
-fn submit_problem(error: String) -> Problem {
-    match Block::of_text(&error) {
+/// The create failed with `error`: setup when it is this computer's GitHub CLI (`Block::of_text`), else a failure. A
+/// machine's GitHub CLI is not this computer's to set up: its error shows as it is (`here` false).
+fn submit_problem(error: String, here: bool) -> Problem {
+    match Block::of_text(&error).filter(|_| here) {
         Some(block) => Problem::Setup(block),
         None => Problem::Failed {
             text: error.into(),
@@ -129,8 +138,8 @@ fn short_base(name: &str) -> &str {
     name.split_once('/').map_or(name, |(_, rest)| rest)
 }
 
-/// What the button will do, in the Nexus app's words.
-fn hint(branch: &str, base: Option<&str>, open: bool, word: &str) -> String {
+/// What the button will do, in the Nexus app's words. `here`: with this computer's sign-in, else the machine's.
+fn hint(branch: &str, base: Option<&str>, open: bool, word: &str, here: bool) -> String {
     let cli = if word == "merge request" {
         "GitLab CLI"
     } else {
@@ -141,10 +150,25 @@ fn hint(branch: &str, base: Option<&str>, open: bool, word: &str) -> String {
     } else {
         format!("opens a {word} into {}", base.unwrap_or("its base"))
     };
-    format!("Commits, pushes {branch} and {what}, with your {cli} sign-in.")
+    let whose = if here { "your" } else { "the machine's" };
+    format!("Commits, pushes {branch} and {what}, with {whose} {cli} sign-in.")
+}
+
+/// Whether the form may send to `here` (this computer's runner) or not (a machine): a session on a server or a cloud
+/// machine never goes to this computer's runner, which does not hold its folder.
+fn reaches(on_machine: bool, here: bool) -> bool {
+    !(on_machine && here)
 }
 
 impl Workspace {
+    /// Where the git panel's and the form's commands for session `id` go: this computer's runner, or the session's
+    /// machine ([`reaches`]).
+    pub(in crate::workspace) fn git_runs(&self, id: &str) -> Option<Runs> {
+        let on_machine = self.session_by_id(id)?.machine.is_some();
+        self.runs(id)
+            .filter(|runs| reaches(on_machine, matches!(runs, Runs::Here(_))))
+    }
+
     /// Open the pull request form for session `id`, its title the session's.
     pub(in crate::workspace) fn open_pr_form(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.session_by_id(id) else {
@@ -177,13 +201,13 @@ impl Workspace {
             drafting: false,
             _subscriptions: vec![submit],
         });
-        // The base it goes into, from the worktree's state.
-        match self.runner.clone() {
-            Some(runner) => {
-                let answer = GitCall::State.send(&runner, id.to_string(), None);
+        // The base it goes into, from the worktree's state: here, or on the session's machine.
+        match self.git_runs(id) {
+            Some(runs) => {
+                let answer = GitCall::State.send_on(&runs, id.to_string(), None);
                 let id = id.to_string();
                 cx.spawn(async move |this, cx| {
-                    let Ok(Ok(GitAnswer::Git(git))) = answer.await else {
+                    let Ok(GitAnswer::Git(git)) = answer.await else {
                         return;
                     };
                     let _ = this.update(cx, |this, cx| {
@@ -274,18 +298,21 @@ impl Workspace {
         ) else {
             return;
         };
-        let Some(runner) = self.runner.clone() else {
-            return;
-        };
         if form.working {
             return;
         }
-        form.working = true;
-        form.problem = None;
         let id = form.id.clone();
-        let answer = call.send(&runner, id.clone(), None);
+        let Some(runs) = self.git_runs(&id) else {
+            return;
+        };
+        let here = matches!(runs, Runs::Here(_));
+        if let Some(form) = self.pr_form.as_mut() {
+            form.working = true;
+            form.problem = None;
+        }
+        let answer = call.send_on(&runs, id.clone(), None);
         cx.spawn(async move |this, cx| {
-            let answer = answer.await.unwrap_or_else(|_| Err("It was cancelled.".into()));
+            let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
                 match answer {
                     Ok(_) => {
@@ -297,7 +324,7 @@ impl Workspace {
                     Err(error) => match this.pr_form.as_mut() {
                         Some(form) if form.id == id => {
                             form.working = false;
-                            let problem = submit_problem(error);
+                            let problem = submit_problem(error, here);
                             if let Problem::Setup(block) = &problem {
                                 let block = block.clone();
                                 form.problem = Some(problem);
@@ -306,7 +333,7 @@ impl Workspace {
                                 form.problem = Some(problem);
                             }
                         }
-                        _ => this.composer.set_note(Some(error.into()), cx),
+                        _ => this.composer.pass_note(error, cx),
                     },
                 }
                 cx.notify();
@@ -408,8 +435,10 @@ impl Workspace {
         let busy = matches!(session.status, Status::Running | Status::NeedsYou);
         // While the GitHub CLI's fix is the way on, it is the form's one white button; the form submits after it.
         let setup = matches!(&form.problem, Some(Problem::Setup(block)) if block.runs_here());
-        let can =
-            self.runner.is_some() && !form.working && !busy && !setup && !form.title.read(cx).value().trim().is_empty();
+        let form_runs = self.git_runs(&session.id);
+        let here = !matches!(form_runs, Some(Runs::There(_)));
+        let runs = form_runs.is_some();
+        let can = runs && !form.working && !busy && !setup && !form.title.read(cx).value().trim().is_empty();
         let problem = self.render_pr_problem(form.problem.as_ref(), open, word, palette, cx);
         let label = |text: &'static str| div().text_size(px(12.)).text_color(palette.muted).child(text);
         let field = |child: AnyElement| {
@@ -456,6 +485,7 @@ impl Workspace {
                 form.base.as_deref(),
                 open,
                 word,
+                here,
             )))
             .children(problem)
             .child(
@@ -463,9 +493,30 @@ impl Workspace {
                     .flex()
                     .justify_end()
                     .gap(px(4.))
+                    // The git panel, on the left: the bar has no branch button.
+                    .child({
+                        let id = session.id.clone();
+                        div()
+                            .id("pr-git")
+                            .mr_auto()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.))
+                            .text_size(px(13.))
+                            .text_color(palette.muted)
+                            .cursor_pointer()
+                            .hover(|style| menu_item_hover(style, palette))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pr_form = None;
+                                this.toggle_git_panel(&id, cx);
+                            }))
+                            .child("Git…")
+                    })
                     .child({
                         let reason = self.account_control_reason();
-                        let write = reason.is_none() && self.runner.is_some() && !form.drafting;
+                        let write = reason.is_none() && runs && !form.drafting;
                         write_button("pr-write", form.drafting, write, reason, palette).when(write, |button| {
                             button.on_click(cx.listener(|this, _, window, cx| this.write_pr(window, cx)))
                         })
@@ -481,20 +532,42 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        Block, GitCall, Problem, Retry, failed_title, hint, pull_request_call, setup_doing, short_base, submit_problem,
+        Block, GitCall, Problem, Retry, failed_title, hint, pull_request_call, reaches, setup_doing, short_base,
+        submit_problem,
     };
     use nexus_workbench::source_host::Host;
 
     #[test]
+    fn a_machine_sessions_push_goes_to_its_machine_never_to_this_computer() {
+        assert!(reaches(false, true), "this computer's session, on its runner");
+        assert!(reaches(true, false), "a server or cloud session, on its machine");
+        assert!(
+            !reaches(true, true),
+            "this computer does not hold a machine session's folder"
+        );
+    }
+
+    #[test]
     fn a_missing_or_signed_out_github_cli_is_setup_and_anything_else_a_failure() {
         let signed_out = Host::GitHub.error("To get started with GitHub CLI, please run:  gh auth login");
-        assert_eq!(submit_problem(signed_out), Problem::Setup(Block::SignedOut));
+        assert_eq!(
+            submit_problem(signed_out.clone(), true),
+            Problem::Setup(Block::SignedOut)
+        );
         assert!(matches!(
-            submit_problem(Host::GitHub.needs("Opening a pull request")),
+            submit_problem(Host::GitHub.needs("Opening a pull request"), true),
             Problem::Setup(Block::Missing(_))
         ));
+        // A machine's GitHub CLI is the machine's: no setup line for this computer, its words as they are.
+        assert!(matches!(
+            submit_problem(signed_out, false),
+            Problem::Failed {
+                retry: Retry::Submit,
+                ..
+            }
+        ));
         assert_eq!(
-            submit_problem("! [rejected] main -> main (fetch first)".into()),
+            submit_problem("! [rejected] main -> main (fetch first)".into(), true),
             Problem::Failed {
                 text: "! [rejected] main -> main (fetch first)".into(),
                 retry: Retry::Submit
@@ -535,12 +608,16 @@ mod tests {
         assert_eq!(short_base("origin/main"), "main");
         assert_eq!(short_base("main"), "main");
         assert_eq!(
-            hint("ada/x", Some("main"), false, "pull request"),
+            hint("ada/x", Some("main"), false, "pull request", true),
             "Commits, pushes ada/x and opens a pull request into main, with your GitHub CLI sign-in."
         );
         assert_eq!(
-            hint("x", None, true, "merge request"),
+            hint("x", None, true, "merge request", true),
             "Commits, pushes x and updates its merge request, with your GitLab CLI sign-in."
+        );
+        assert_eq!(
+            hint("x", None, true, "pull request", false),
+            "Commits, pushes x and updates its pull request, with the machine's GitHub CLI sign-in."
         );
     }
 }

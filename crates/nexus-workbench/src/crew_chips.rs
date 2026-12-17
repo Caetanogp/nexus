@@ -207,7 +207,8 @@ pub fn crew_chips(facts: &Facts, place: &Place) -> Vec<Chip> {
         } else if facts.crew_tripped {
             "Spend cap reached".into()
         } else {
-            "Paused".into()
+            // The loop guard ([`crate::Limits::loop_guard`]) is the one limit that pauses a tree.
+            "Paused: no new results for a while".into()
         };
         chips.push(Chip {
             kind: ChipKind::Paused,

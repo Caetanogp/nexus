@@ -3,12 +3,12 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_agent_memory::Sharing;
-use nexus_workbench::claude_trust::ClaudeTrust;
 use serde_json::json;
 
 use super::claude_trust::trust_reply;
 use super::overlay::OverlaySlot;
 use super::project_memory_menu::{CHOICES, radio, selected, sharing_reply, value_label};
+use super::project_trust_row::{TrustRow, trust_row};
 use super::sidebar::{hint, menu_row_with_icon_color};
 use super::{Workspace, glyph, menu_item_hover};
 use crate::i18n::tr;
@@ -36,6 +36,9 @@ impl Workspace {
         if self.claude_trust.saving.contains(&id) {
             return;
         }
+        // Do not show a cached decision while a fresh read is pending or has failed.
+        self.claude_trust.read.remove(&id);
+        self.claude_trust.menu_answers.remove(&id);
         let Some(runs) = self.runs(&id) else {
             return;
         };
@@ -48,8 +51,9 @@ impl Workspace {
                 if let Ok(answer) = answer {
                     this.claude_trust.menu_answers.insert(task_id.clone());
                     this.claude_trust.read.insert(task_id, answer);
-                    cx.notify();
                 }
+                // Failure must redraw the retry action too.
+                cx.notify();
             })
             .ok();
         });
@@ -84,29 +88,62 @@ impl Workspace {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        if self.project_trust_saving(ids) {
-            return Some(
-                trust_row(Lucide::Shield, tr("Saving…"), palette.icon)
-                    .debug_selector(|| "project-trust".into())
-                    .cursor_default()
-                    .opacity(0.6)
-                    .on_click(|_, _, cx| cx.stop_propagation()),
-            );
-        }
+    ) -> Option<AnyElement> {
         let answered: Vec<_> = ids
             .iter()
             .filter(|id| self.claude_trust.menu_answers.contains(*id))
             .cloned()
             .collect();
-        let answers = answered.iter().filter_map(|id| self.claude_trust.read.get(id));
-        let (trusted, label) = trust_action(answers)?;
-        let ids = ids.to_vec();
-        let (icon, color) = if trusted {
-            (Lucide::ShieldAlert, palette.warning)
-        } else {
-            (Lucide::ShieldOff, palette.icon)
+        let answers = answered
+            .iter()
+            .filter_map(|id| self.claude_trust.read.get(id))
+            .map(|answer| answer.trusted);
+        let Some(action) = trust_row(self.project_trust_saving(ids), answers) else {
+            if ids.is_empty() {
+                return None;
+            }
+            let reading = ids.iter().any(|id| self.claude_trust.menu_reading.contains_key(id));
+            let ids = ids.to_vec();
+            return Some(
+                trust_row_element(
+                    Lucide::Shield,
+                    tr(if reading {
+                        "Checking trust…"
+                    } else {
+                        "Trust unavailable. Retry"
+                    }),
+                    palette.icon,
+                )
+                .debug_selector(|| "project-trust-retry".into())
+                .when(reading, |row| row.cursor_default().opacity(0.6))
+                .when(!reading, |row| {
+                    row.cursor_pointer().hover(|style| menu_item_hover(style, palette))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !reading {
+                        this.read_project_menu_trust(&ids, cx);
+                    }
+                }))
+                .into_any_element(),
+            );
         };
+        let (icon, color) = match action {
+            TrustRow::Saving => {
+                return Some(
+                    trust_row_element(Lucide::Shield, tr(action.label()), palette.icon)
+                        .debug_selector(|| "project-trust".into())
+                        .cursor_default()
+                        .opacity(0.6)
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .into_any_element(),
+                );
+            }
+            TrustRow::Trust => (Lucide::ShieldAlert, palette.warning),
+            TrustRow::Untrust => (Lucide::ShieldOff, palette.icon),
+        };
+        let trusted = action.writes()?;
+        let ids = ids.to_vec();
 
         let state = window.use_keyed_state(
             SharedString::from(format!("project-trust-focus-{lead}")),
@@ -124,7 +161,7 @@ impl Workspace {
         let row = state.read(cx);
         let focused = row.handle.is_focused(window);
         Some(
-            trust_row(icon, tr(label), color)
+            trust_row_element(icon, tr(action.label()), color)
                 .cursor_pointer()
                 .hover(|style| menu_item_hover(style, palette))
                 .debug_selector(move || {
@@ -141,7 +178,8 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.set_menu_project_trust(&ids, &answered, trusted, cx);
-                })),
+                }))
+                .into_any_element(),
         )
     }
 
@@ -222,14 +260,14 @@ impl Workspace {
                         Ok(saved) => {
                             this.claude_trust.memory.read.insert(id, saved);
                             // Notes never move on their own: say so, and where to move them.
-                            this.composer.set_note(
-                                Some(tr("Move existing notes in Settings › This computer › Shared memory.")),
+                            this.composer.pass_note(
+                                tr("Move existing notes in Settings › This computer › Shared memory."),
                                 cx,
                             );
                         }
                         Err(error) => {
                             let note = tr("Memory did not change: {error}").replace("{error}", &error);
-                            this.composer.edit(cx, |composer, _| composer.note = Some(note.into()));
+                            this.composer.pass_note(note, cx);
                         }
                     }
                 }
@@ -349,19 +387,9 @@ impl Workspace {
     }
 }
 
-fn trust_row(icon: Lucide, label: SharedString, color: Hsla) -> Stateful<Div> {
+fn trust_row_element(icon: Lucide, label: SharedString, color: Hsla) -> Stateful<Div> {
     let text = div().debug_selector(|| label.to_string()).child(label);
     menu_row_with_icon_color("project-trust", icon, text, color)
-}
-
-fn trust_action<'a>(answers: impl Iterator<Item = &'a ClaudeTrust>) -> Option<(bool, &'static str)> {
-    let mut answers = answers.peekable();
-    answers.peek()?;
-    if answers.any(|answer| answer.trusted != Some(true)) {
-        Some((true, "Trust project"))
-    } else {
-        Some((false, "Untrust project"))
-    }
 }
 
 #[cfg(test)]

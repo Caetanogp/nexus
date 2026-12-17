@@ -1,10 +1,13 @@
 //! The parser on the transcripts recorded on 2026-11-17, and the runner on fake logins: shell scripts that print what
 //! the real ones print. No network, and no real configuration folder.
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
+#[cfg(unix)]
 use futures::channel::mpsc::UnboundedReceiver;
 use nexus_workbench::event::SessionAgent;
 

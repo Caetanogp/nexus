@@ -6,8 +6,9 @@
 //!
 //! The watch (`pr_watch.rs`) reads the pull request and pushes each change; this reads what it last pushed, and asks it
 //! to read once when a session first shows. The words are `nexus_pull_requests::card`'s, shared with the Nexus app's
-//! `pull-watch.ts`. A session on a person's own server shows here too: this computer's watch reads its pull request
-//! (`machines/pull_sessions.rs`). A cloud session shows nothing here.
+//! `pull-watch.ts`. A session on a person's own server or cloud machine shows here too: this computer's watch reads its
+//! pull request by the repository's name (`machines/pull_sessions.rs`), once this computer has read the machine's
+//! sessions.
 
 use std::collections::{HashMap, HashSet};
 
@@ -46,18 +47,25 @@ pub(super) struct PullCard {
     busy: bool,
     /// Why the last action failed, and for which session.
     problem: Option<(String, String)>,
+    /// Each parent session's pull requests with its subsessions' (`pull_rollup.rs`), for its row and its card.
+    pub(super) rollups: super::pull_rollup::PullRollups,
     _changes: Option<Task<()>>,
 }
 
 impl PullCard {
-    /// Draws the window again each time a session's watch changes: the section and the sidebar's dot read it.
+    /// Draws the window again each time a session's watch changes: the section and the sidebar's dot read it, and the
+    /// parents' roll-ups are worked out again.
     pub(super) fn new(cx: &mut Context<Workspace>) -> PullCard {
         let mut changes = crate::pr_watch::subscribe();
         let task = cx.spawn(async move |this, cx| {
             while changes.next().await.is_some() {
                 // A burst of changes draws once.
                 while changes.try_recv().is_ok() {}
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let drawn = this.update(cx, |this, cx| {
+                    this.roll_up_pulls();
+                    cx.notify();
+                });
+                if drawn.is_err() {
                     break;
                 }
             }
@@ -94,6 +102,12 @@ fn shows_check(state: &str, quiet: usize, whole: bool) -> bool {
     !check_is_quiet(state) || !folds_checks(quiet) || whole
 }
 
+/// Whether this computer's watch reads a session's pull request: a session of this computer, or one on a server or
+/// cloud machine whose sessions this computer has read (`read_there`).
+fn reads_pull(on_machine: bool, read_there: bool) -> bool {
+    !on_machine || read_there
+}
+
 /// Whether the section starts open: when something needs fixing.
 fn starts_open(fix: bool, kept: Option<(bool, bool)>) -> bool {
     match kept {
@@ -103,19 +117,38 @@ fn starts_open(fix: bool, kept: Option<(bool, bool)>) -> bool {
 }
 
 impl Workspace {
-    /// The session shown, on this computer or on an SSH server, whose pull request the section reads.
+    /// Works out each parent's roll-up again, from the listed sessions and the watch's last reads: after a watch
+    /// changed and after the session list landed. Whether any changed.
+    pub(super) fn roll_up_pulls(&mut self) -> bool {
+        let members = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| !session.archived)
+            .map(|session| super::pull_rollup::Member {
+                id: &session.id,
+                parent: session.parent.as_deref(),
+                title: &session.title,
+            });
+        self.pull_card.rollups.rebuild(members)
+    }
+
+    /// The session shown, on this computer, a server or a cloud machine, whose pull request the section reads.
     fn pull_session(&self) -> Option<String> {
         let View::Code(view) = &self.view else {
             return None;
         };
         let session = self.session_by_id(&view.id)?;
-        self.watches_pull(&session).then(|| session.id.clone())
+        self.watches_pull(session).then(|| session.id.clone())
     }
 
-    /// Whether this computer's watch reads `session`'s pull request: one of its own, or an SSH server's. A cloud
-    /// session's runs on its machine.
+    /// Whether this computer's watch reads `session`'s pull request ([`reads_pull`]).
     pub(super) fn watches_pull(&self, session: &crate::code::CodeSession) -> bool {
-        session.machine.is_none() || self.machine_source.ssh_session(&session.id).is_some()
+        let on_machine = session.machine.is_some();
+        reads_pull(
+            on_machine,
+            on_machine && self.machine_source.machine_session(&session.id).is_some(),
+        )
     }
 
     /// Asks the watch to read the shown session's pull request, once each time another session shows (the Nexus app's
@@ -506,12 +539,7 @@ impl Workspace {
                 actions.child(
                     h_flex()
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_color(p.muted)
-                                .child(card::agent_watch_note(watch.wakes, host)),
-                        )
+                        .child(div().flex_1().text_color(p.muted).child(card::agent_watch_note(host)))
                         .child(
                             ui::ghost_button("pull-card-agent-off", "Turn off", p).when(!busy, |button| {
                                 button.on_click(cx.listener(move |this, _, _, cx| {
@@ -544,19 +572,7 @@ impl Workspace {
                         .build(window, cx)
                     })
                     .child(ui::switch("pull-card-switch", on, busy, p))
-                    .child(
-                        h_flex()
-                            .min_w(px(0.))
-                            .flex_wrap()
-                            .gap_x(px(6.))
-                            .child("Send on its own")
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(p.muted)
-                                    .child(card::wakes_left(watch.wakes)),
-                            ),
-                    ),
+                    .child(div().min_w(px(0.)).child("Send on its own")),
             );
         } else {
             bar = bar.child(div().flex_1());
@@ -590,7 +606,20 @@ enum PullAction {
 
 #[cfg(test)]
 mod tests {
-    use super::{review_is_long, shows_check, starts_open};
+    use super::{reads_pull, review_is_long, shows_check, starts_open};
+
+    #[test]
+    fn the_card_reads_this_computers_sessions_and_the_machine_sessions_it_has_read() {
+        assert!(reads_pull(false, false), "a session on this computer");
+        assert!(
+            reads_pull(true, true),
+            "a server or cloud session this computer has read"
+        );
+        assert!(
+            !reads_pull(true, false),
+            "a cloud machine not read since it slept: its saved link shows instead"
+        );
+    }
 
     #[test]
     fn failed_and_running_checks_always_show_and_more_than_two_quiet_ones_fold() {

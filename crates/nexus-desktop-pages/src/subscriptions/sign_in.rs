@@ -147,7 +147,8 @@ impl Ops {
             add: Rc::new(|agent| {
                 Box::pin(super::off_thread(move || {
                     let root = super::accounts_root().ok_or("This computer has no app data folder.")?;
-                    accounts::add(&root, agent, &super::agent_home(agent))
+                    let home = super::agent_home(agent).ok_or("This agent manages its own accounts.")?;
+                    accounts::add(&root, agent, &home)
                 }))
             }),
             forget: Rc::new(|agent, id| {
@@ -601,6 +602,8 @@ impl Plans {
         };
         let name = login_name(&plan);
         let active = plan.active;
+        // A Claude account goes on to its cloud approval (`cloud_step.rs`).
+        self.after_sign_in(&plan, cx);
         self.merge(plan);
         if only && !active {
             // Busy until the choice is saved, so nothing else changes the settings meanwhile.

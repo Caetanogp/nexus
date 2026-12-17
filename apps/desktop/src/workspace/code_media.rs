@@ -23,6 +23,7 @@ use crate::palette::Palette;
 const MEDIA_WIDTH: f32 = 560.;
 const MEDIA_HEIGHT: f32 = 360.;
 
+#[cfg(test)]
 pub(super) use nexus_desktop_code_view::sent_images::SentImages;
 
 impl Workspace {

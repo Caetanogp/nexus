@@ -79,6 +79,14 @@ impl Host for GpuiHost {
     fn show(&self, notice: Notice) {
         crate::notify::nexus(notice);
     }
+
+    fn heard(&self, kind: &str, machine: &str, thread: &str) -> bool {
+        nexus_desktop_core::session_echo::heard().take(kind, machine, thread, std::time::Instant::now())
+    }
+
+    fn hears_any(&self) -> bool {
+        nexus_desktop_core::session_echo::heard().any(std::time::Instant::now())
+    }
 }
 
 static RUNNING: OnceLock<(Arc<PathNotices>, Arc<GpuiHost>)> = OnceLock::new();

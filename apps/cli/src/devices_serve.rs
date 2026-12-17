@@ -506,7 +506,10 @@ fn ready(cmd: &Cmd) -> Result<(String, DeviceKey)> {
     let say = |line: &str| ctx.io.err(&cmd.style.dim(line));
     let device = match crate::device_key::stored(ctx, &cmd.config.url)? {
         Some(device) => Some(device),
-        None => crate::this_computer::for_run(ctx, &cmd.config.url, &token, &say),
+        None => match crate::this_computer::for_run(ctx, &cmd.config.url, &token, &say) {
+            Some(device) => Some(device),
+            None => offer_first_device(cmd)?,
+        },
     };
     let Some(device) = device else {
         return Err(CliError::hint(
@@ -516,6 +519,38 @@ fn ready(cmd: &Cmd) -> Result<(String, DeviceKey)> {
         .into());
     };
     Ok((token, device))
+}
+
+/// No key, under approvals, and the person has no trusted or revoked device: offer to make this computer their first
+/// device, as `nexus devices pair` would, instead of stopping. Only a person at the terminal is asked, and only a yes
+/// registers: end of input or a read error is a no. None when it is not the first device, or the answer is no.
+fn offer_first_device(cmd: &Cmd) -> Result<Option<DeviceKey>> {
+    let ctx = cmd.ctx;
+    if !ctx.interactive || cmd.json {
+        return Ok(None);
+    }
+    let directory = cmd.core.get("/v1/devices")?;
+    if !crate::this_computer::is_first_device(&directory) {
+        return Ok(None);
+    }
+    let question = "This computer is not paired, and you have no trusted device yet. Make it your first trusted device now? [Y/n] ";
+    if !ctx.io.write(question) {
+        cmd.out(question);
+    }
+    let answer = ctx.io.read_line().map(|line| line.trim().to_lowercase());
+    if !matches!(answer.as_deref(), Some("" | "y" | "yes")) {
+        return Ok(None);
+    }
+    let gateway = &cmd.config.url;
+    let outcome =
+        crate::this_computer::pair_first_device(&cmd.core, ctx, gateway, &crate::devices::device_name(ctx), &directory);
+    crate::this_computer::note(ctx, gateway, &outcome);
+    if outcome.is_ok()
+        && let Some(line) = crate::this_computer::sign_in_line(cmd.style, &outcome, false)
+    {
+        cmd.out(line);
+    }
+    Ok(outcome?.key)
 }
 
 fn serve(cmd: &Cmd) -> Result<i32> {

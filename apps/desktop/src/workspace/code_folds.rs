@@ -15,37 +15,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 pub(super) use crate::ui::fold_rows::{INDENT, earlier_row, thought_body, thought_box, thought_head};
-pub use nexus_desktop_sessions::code_folds::{
-    Head, Key, Moving, Place, changed_indices, event_seq, fold_keys, head_row, in_run, layout, stable_key,
-};
+#[cfg(test)]
+pub use nexus_desktop_sessions::code_folds::in_run;
+pub use nexus_desktop_sessions::code_folds::{Head, Key, Place, event_seq, head_row, stable_key};
 
-use super::code_view::CodeView;
 use super::{View, Workspace};
 use crate::palette::Palette;
-
-impl CodeView {
-    /// Lay the runs out again, and have the list measure the blocks whose place changed.
-    pub fn relayout(&mut self) {
-        let old_keys = fold_keys(&self.blocks, &self.starts);
-        self.relayout_from(&old_keys);
-    }
-
-    /// Lay the runs out again after `self.blocks` and `self.starts` changed from `old_keys`.
-    pub fn relayout_from(&mut self, old_keys: &[Option<i64>]) {
-        let places = layout(&self.blocks, &self.starts, &self.fold_open, &self.fold_all);
-        let new_keys = fold_keys(&self.blocks, &self.starts);
-        self.fold_moving.note(old_keys, &self.folds, &new_keys, &places);
-        for ix in changed_indices(old_keys, &self.folds, &new_keys, &places) {
-            self.list.remeasure_items(ix..ix + 1);
-        }
-        self.folds = places;
-    }
-
-    /// Block `key`'s rail depth while its card or fold eases it in or out; `None` at rest.
-    pub fn fold_motion(&self, key: i64) -> Option<u8> {
-        self.fold_moving.depth(key)
-    }
-}
 
 impl Workspace {
     /// Open or close the card or fold `key`, now `open` or closed.

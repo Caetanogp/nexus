@@ -83,6 +83,8 @@ pub enum Stop {
     },
     FreeStart,
     CreditsOut,
+    /// Nothing pays for Nexus usage yet: no plan, credits or card. An owner sets up billing.
+    BillingOff,
     /// A charge that couldn't be collected, or a disputed one: the only red ✕ here.
     PaymentFailed,
     ConfirmPayment,
@@ -145,6 +147,8 @@ pub fn stop_of(refusal: &str) -> Option<Stop> {
         Stop::FreeStart
     } else if starts("Your Nexus credits don't cover this call") {
         Stop::CreditsOut
+    } else if starts(crate::pay_notice::BILLING_OFF_REFUSAL) {
+        Stop::BillingOff
     } else if starts("A payment didn't go through") || starts("A payment on the card was disputed") {
         Stop::PaymentFailed
     } else if starts("The bank wants you to confirm a payment") {
@@ -255,6 +259,12 @@ pub fn words(stop: &Stop, org: &str) -> Words {
             Tone::Limit,
             "Buy credits",
             BillingBlock::CreditsOut,
+        ),
+        Stop::BillingOff => billing(
+            format!("{org} hasn't set up billing for Nexus usage."),
+            Tone::Fixable,
+            "Set up billing",
+            BillingBlock::Billing,
         ),
         Stop::PaymentFailed => billing(
             format!("A payment for {org} didn't go through."),

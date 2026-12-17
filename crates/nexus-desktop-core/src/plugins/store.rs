@@ -63,7 +63,7 @@ pub fn read(folder: &Path) -> Result<Manifest, InstallError> {
 /// names of Settings' MCP servers. The approval is the caller's: a new install starts unapproved.
 pub fn install(plugins_dir: &Path, source: &Path, taken: &[String]) -> Result<Installed, InstallError> {
     let manifest = read(source)?;
-    if taken.contains(&manifest.id) {
+    if taken.iter().any(|name| name.eq_ignore_ascii_case(&manifest.id)) {
         return Err(InstallError::NameTaken(manifest.id));
     }
     std::fs::create_dir_all(plugins_dir)?;
@@ -249,6 +249,10 @@ mod tests {
         .expect("bad");
         assert!(matches!(install(&plugins, &bad, &[]), Err(InstallError::Manifest(_))));
         let source = plugin(&root, "acme-notes", "2.0.0");
+        assert!(matches!(
+            install(&plugins, &source, &["Acme-Notes".into()]),
+            Err(InstallError::NameTaken(_))
+        ));
         let taken = install(&plugins, &source, &["acme-notes".into()]);
         assert!(matches!(taken, Err(InstallError::NameTaken(id)) if id == "acme-notes"));
         assert!(list(&plugins).0.is_empty());

@@ -53,11 +53,13 @@ hyper = { version = "=1.12.0", features = ["server", "http1"], optional = true }
 hyper-util = { version = "=0.1.21", features = ["tokio", "server"], optional = true }
 http-body-util = { version = "=0.1.5", optional = true }
 bytes = { version = "=1.12.1", optional = true }
+# The fake Gateway's `/connect` (feature `fake`): nexus-remote's version.
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"], optional = true }
 
 [features]
 default = []
 # `fake`: a boat API in memory (src/fake.rs), for this crate's tests and the `fake-boat` binary.
-fake = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
+fake = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes", "dep:tokio-tungstenite"]
 
 [dev-dependencies]
 # The tests run against the fake boat server.

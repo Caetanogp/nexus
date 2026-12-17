@@ -238,6 +238,15 @@ impl Store {
         pending(&self.db, thread_id, limit, true)
     }
 
+    /// The messages carried by one logged prompt.
+    pub(crate) fn inbox_delivered_by(&self, thread_id: &str, seq: i64) -> Result<Vec<InboxRow>> {
+        let mut query = self.db.prepare_cached(&format!(
+            "select {COLUMNS} from inbox where thread_id = ?1 and state = 'delivered' and delivered_seq = ?2 order by id"
+        )).map_err(sql)?;
+        let rows = query.query_map(params![thread_id, seq], read_row).map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
     /// The oldest messages available to an agent that calls inbox_read during its turn.
     pub(crate) fn inbox_pullable(&self, thread_id: &str, limit: usize) -> Result<Vec<InboxRow>> {
         pending(&self.db, thread_id, limit, false)

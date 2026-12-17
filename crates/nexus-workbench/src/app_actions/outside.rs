@@ -31,6 +31,9 @@ impl Workbench {
                 format!("No action has the id {id}. Run nexus app find."),
             ));
         };
+        if matches!(action.runs, Runs::Mcp(_)) {
+            return Ok(super::mcp::outside());
+        }
         let tell = |result: &Value, undo: Option<String>| {
             self.inner.host.emit(crate::Emit::AppAction(Notice {
                 thread_id: String::new(),

@@ -5,6 +5,12 @@ _version: 2
 "How Nexus looks, and what it sends when something breaks.":
   es: "Cómo se ve Nexus y qué envía cuando algo falla."
   pt-BR: "Como o Nexus aparece e o que ele envia quando algo dá errado."
+"usually about {minutes} min":
+  es: "normalmente unos {minutes} min"
+  pt-BR: "geralmente cerca de {minutes} min"
+"Starting {agent}":
+  es: "Iniciando {agent}"
+  pt-BR: "Iniciando {agent}"
 "Theme":
   es: "Tema"
   pt-BR: "Tema"
@@ -134,6 +140,9 @@ _version: 2
 "No matches":
   es: "Sin resultados"
   pt-BR: "Nenhum resultado"
+"The session, its history and its cloud machine go away for everyone. Its branch and pull request stay on GitHub.":
+  es: "La sesión, su historial y su máquina en la nube desaparecen para todos. Su rama y su pull request se quedan en GitHub."
+  pt-BR: "A sessão, o histórico e a máquina na nuvem somem para todos. O branch e o pull request ficam no GitHub."
 "No sessions yet":
   es: "Todavía no hay sesiones"
   pt-BR: "Ainda não há sessões"
@@ -149,6 +158,9 @@ _version: 2
 "New section":
   es: "Nueva sección"
   pt-BR: "Nova seção"
+"Resources":
+  es: "Recursos"
+  pt-BR: "Recursos"
 "Move to section":
   es: "Mover a sección"
   pt-BR: "Mover para seção"
@@ -350,9 +362,12 @@ _version: 2
 "Working":
   es: "Trabajando"
   pt-BR: "Trabalhando"
-"In background · {count}":
-  es: "En segundo plano · {count}"
-  pt-BR: "Em segundo plano · {count}"
+"Waiting on 1 task":
+  es: "Espera 1 tarea"
+  pt-BR: "Aguardando 1 tarefa"
+"Waiting on {count} tasks":
+  es: "Espera {count} tareas"
+  pt-BR: "Aguardando {count} tarefas"
 "In background":
   es: "En segundo plano"
   pt-BR: "Em segundo plano"
@@ -407,6 +422,21 @@ _version: 2
 "Clear the rows shown":
   es: "Quitar la selección de las filas visibles"
   pt-BR: "Desmarcar as linhas visíveis"
+"Clear {group}":
+  es: "Quitar la selección de {group}"
+  pt-BR: "Desmarcar {group}"
+"Select the session in {group}":
+  es: "Seleccionar la sesión de {group}"
+  pt-BR: "Selecionar a sessão de {group}"
+"Select all {count} in {group}":
+  es: "Seleccionar las {count} de {group}"
+  pt-BR: "Selecionar as {count} de {group}"
+"All in Archived":
+  es: "Todas las archivadas"
+  pt-BR: "Todas as arquivadas"
+"Restore from the archive":
+  es: "Restaurar del archivo"
+  pt-BR: "Restaurar do arquivo"
 "Delete 1 session?":
   es: "¿Eliminar 1 sesión?"
   pt-BR: "Excluir 1 sessão?"
@@ -464,12 +494,58 @@ _version: 2
 "Move to":
   es: "Mover a"
   pt-BR: "Mover para"
+"Move to…":
+  es: "Mover a…"
+  pt-BR: "Mover para…"
 "Cloud":
   es: "Nube"
   pt-BR: "Nuvem"
 "a server":
   es: "un servidor"
   pt-BR: "um servidor"
+"has a copy of {project}":
+  es: "tiene una copia de {project}"
+  pt-BR: "tem uma cópia de {project}"
+"Another session's machine":
+  es: "La máquina de otra sesión"
+  pt-BR: "A máquina de outra sessão"
+"Shares the cloud machine of “{session}”":
+  es: "Comparte la máquina en la nube de “{session}”"
+  pt-BR: "Compartilha a máquina na nuvem de “{session}”"
+"Runs on: {place}":
+  es: "Se ejecuta en: {place}"
+  pt-BR: "Roda em: {place}"
+"1 repository":
+  es: "1 repositorio"
+  pt-BR: "1 repositório"
+"{count} repositories":
+  es: "{count} repositorios"
+  pt-BR: "{count} repositórios"
+"No copy here · opens on {place}":
+  es: "Sin copia aquí · se abre en {place}"
+  pt-BR: "Sem cópia aqui · abre em {place}"
+"Shares its machine, in a worktree of its own":
+  es: "Comparte su máquina, en un worktree propio"
+  pt-BR: "Compartilha a máquina dela, em um worktree próprio"
+# New session's "Runs on" menu.
+"Runs on":
+  es: "Se ejecuta en"
+  pt-BR: "Roda em"
+"A machine of its own. Keeps running when you close the laptop":
+  es: "Una máquina propia. Sigue en marcha cuando cierras la laptop"
+  pt-BR: "Uma máquina própria. Continua rodando quando você fecha o notebook"
+"Stops when this Mac sleeps or Nexus quits":
+  es: "Se detiene cuando esta Mac entra en reposo o Nexus se cierra"
+  pt-BR: "Para quando este Mac é suspenso ou o Nexus fecha"
+"Stops when this computer sleeps or Nexus quits":
+  es: "Se detiene cuando esta computadora entra en reposo o Nexus se cierra"
+  pt-BR: "Para quando este computador é suspenso ou o Nexus fecha"
+"Add a server…":
+  es: "Agregar un servidor…"
+  pt-BR: "Adicionar um servidor…"
+"Running machines":
+  es: "Máquinas en marcha"
+  pt-BR: "Máquinas em execução"
 "On {name}":
   es: "En {name}"
   pt-BR: "Em {name}"
@@ -491,6 +567,9 @@ _version: 2
 "Asleep":
   es: "Dormida"
   pt-BR: "Dormindo"
+"Offline":
+  es: "Sin conexión"
+  pt-BR: "Sem conexão"
 "Retrying…":
   es: "Reintentando…"
   pt-BR: "Tentando de novo…"
@@ -512,6 +591,192 @@ _version: 2
 "Some attachments are unavailable. {errors}":
   es: "Algunos adjuntos no están disponibles. {errors}"
   pt-BR: "Alguns anexos não estão disponíveis. {errors}"
+# A cloud machine on its way (crates/nexus-desktop-sessions/src/cloud/words.rs). A machine is feminine in both.
+"Restarting on a bigger machine":
+  es: "Reiniciando en una máquina más grande"
+  pt-BR: "Reiniciando em uma máquina maior"
+"Waking the machine":
+  es: "Activando la máquina"
+  pt-BR: "Despertando a máquina"
+"The machine did not start":
+  es: "La máquina no se inició"
+  pt-BR: "A máquina não iniciou"
+"Starting a machine":
+  es: "Iniciando una máquina"
+  pt-BR: "Iniciando uma máquina"
+"Starting the session":
+  es: "Iniciando la sesión"
+  pt-BR: "Iniciando a sessão"
+"Creating":
+  es: "Creando"
+  pt-BR: "Criando"
+"Connecting":
+  es: "Conectando"
+  pt-BR: "Conectando"
+"Preparing":
+  es: "Preparando"
+  pt-BR: "Preparando"
+"Installing Nexus":
+  es: "Instalando Nexus"
+  pt-BR: "Instalando o Nexus"
+"Starting Nexus":
+  es: "Iniciando Nexus"
+  pt-BR: "Iniciando o Nexus"
+"Ready":
+  es: "Lista"
+  pt-BR: "Pronta"
+"Not connected to this machine yet.":
+  es: "Todavía no hay conexión con esta máquina."
+  pt-BR: "Ainda não há conexão com esta máquina."
+# The Workbench's Commands tab.
+"No commands running":
+  es: "No hay comandos en ejecución"
+  pt-BR: "Nenhum comando em execução"
+"New shell":
+  es: "Nuevo shell"
+  pt-BR: "Novo shell"
+"Commands the agent runs show here.":
+  es: "Aquí aparecen los comandos que ejecuta el agente."
+  pt-BR: "Os comandos que o agente executa aparecem aqui."
+"Commands the agent runs show here. Open a shell of your own with New shell.":
+  es: "Aquí aparecen los comandos que ejecuta el agente. Abre tu propio shell con Nuevo shell."
+  pt-BR: "Os comandos que o agente executa aparecem aqui. Abra um shell seu com Novo shell."
+"Commands the agent runs show here once the session starts. Open a shell of your own with New shell.":
+  es: "Aquí aparecen los comandos que ejecuta el agente cuando la sesión inicia. Abre tu propio shell con Nuevo shell."
+  pt-BR: "Os comandos que o agente executa aparecem aqui quando a sessão iniciar. Abra um shell seu com Novo shell."
+# A transcript's folded work (nexus_workbench::work_folds::fold_summary_in). The phrases join with ", " and the
+# first letter is capitalized, so each starts lowercase. "#" is the count.
+"explored a file":
+  es: "exploró un archivo"
+  pt-BR: "explorou um arquivo"
+"explored # files":
+  es: "exploró # archivos"
+  pt-BR: "explorou # arquivos"
+"ran a command":
+  es: "ejecutó un comando"
+  pt-BR: "executou um comando"
+"ran # commands":
+  es: "ejecutó # comandos"
+  pt-BR: "executou # comandos"
+"edited a file":
+  es: "editó un archivo"
+  pt-BR: "editou um arquivo"
+"edited # files":
+  es: "editó # archivos"
+  pt-BR: "editou # arquivos"
+"wrote a file":
+  es: "escribió un archivo"
+  pt-BR: "escreveu um arquivo"
+"wrote # files":
+  es: "escribió # archivos"
+  pt-BR: "escreveu # arquivos"
+"searched once":
+  es: "buscó una vez"
+  pt-BR: "buscou uma vez"
+"searched # times":
+  es: "buscó # veces"
+  pt-BR: "buscou # vezes"
+"fetched a page":
+  es: "cargó una página"
+  pt-BR: "carregou uma página"
+"fetched # pages":
+  es: "cargó # páginas"
+  pt-BR: "carregou # páginas"
+"searched the web":
+  es: "buscó en la web"
+  pt-BR: "pesquisou na web"
+"searched the web # times":
+  es: "buscó en la web # veces"
+  pt-BR: "pesquisou na web # vezes"
+"updated the plan":
+  es: "actualizó el plan"
+  pt-BR: "atualizou o plano"
+"updated the plan # times":
+  es: "actualizó el plan # veces"
+  pt-BR: "atualizou o plano # vezes"
+"used a tool":
+  es: "usó una herramienta"
+  pt-BR: "usou uma ferramenta"
+"used # tools":
+  es: "usó # herramientas"
+  pt-BR: "usou # ferramentas"
+"Thought":
+  es: "Pensó"
+  pt-BR: "Pensou"
+"{failed} failed":
+  es: "{failed} con error"
+  pt-BR: "{failed} com erro"
+"Used 1 tool":
+  es: "Usó 1 herramienta"
+  pt-BR: "Usou 1 ferramenta"
+"Used {count} tools":
+  es: "Usó {count} herramientas"
+  pt-BR: "Usou {count} ferramentas"
+# The budget card at the sidebar's foot.
+"Your budget":
+  es: "Tu presupuesto"
+  pt-BR: "Seu orçamento"
+"left for you":
+  es: "disponible para ti"
+  pt-BR: "disponível para você"
+"used of {limit}":
+  es: "usado de {limit}"
+  pt-BR: "usado de {limit}"
+"spent this month":
+  es: "gastado este mes"
+  pt-BR: "gasto este mês"
+"No limit of your own":
+  es: "Sin límite propio"
+  pt-BR: "Sem limite próprio"
+"resets {day}":
+  es: "se renueva el {day}"
+  pt-BR: "renova em {day}"
+"{month} {day}":
+  es: "{day} {month}"
+  pt-BR: "{day} de {month}"
+"Jan":
+  es: "ene"
+  pt-BR: "jan"
+"Feb":
+  es: "feb"
+  pt-BR: "fev"
+"Mar":
+  es: "mar"
+  pt-BR: "mar"
+"Apr":
+  es: "abr"
+  pt-BR: "abr"
+"May":
+  es: "may"
+  pt-BR: "mai"
+"Jun":
+  es: "jun"
+  pt-BR: "jun"
+"Jul":
+  es: "jul"
+  pt-BR: "jul"
+"Aug":
+  es: "ago"
+  pt-BR: "ago"
+"Sep":
+  es: "sep"
+  pt-BR: "set"
+"Oct":
+  es: "oct"
+  pt-BR: "out"
+"Nov":
+  es: "nov"
+  pt-BR: "nov"
+"Dec":
+  es: "dic"
+  pt-BR: "dez"
+# The Workbench head's pill while it does not follow the agent.
+"Resume following":
+  es: "Volver a seguir"
+  pt-BR: "Voltar a acompanhar"
+"Resume following · {count} new":
+  es: "Volver a seguir · {count} nuevas"
+  pt-BR: "Voltar a acompanhar · {count} novas"
 "Retry attachments":
   es: "Reintentar adjuntos"
   pt-BR: "Tentar anexos de novo"
@@ -572,9 +837,6 @@ _version: 2
 "Send now":
   es: "Enviar ahora"
   pt-BR: "Enviar agora"
-"Send now: the agent reads it at its next step ({keys})":
-  es: "Enviar ahora: el agente lo lee en su siguiente paso ({keys})"
-  pt-BR: "Enviar agora: o agente lê na próxima etapa ({keys})"
 "Reply to the agent":
   es: "Responde al agente"
   pt-BR: "Responda ao agente"
@@ -641,6 +903,9 @@ _version: 2
 "Copy path":
   es: "Copiar ruta"
   pt-BR: "Copiar caminho"
+"Copy session ID":
+  es: "Copiar ID de la sesión"
+  pt-BR: "Copiar ID da sessão"
 "Open in Workbench":
   es: "Abrir en Workbench"
   pt-BR: "Abrir no Workbench"
@@ -701,6 +966,54 @@ _version: 2
 "Copy":
   es: "Copiar"
   pt-BR: "Copiar"
+"Copy preview":
+  es: "Copiar vista previa"
+  pt-BR: "Copiar prévia"
+"Result preview":
+  es: "Vista previa del resultado"
+  pt-BR: "Prévia do resultado"
+"Load full result":
+  es: "Cargar el resultado completo"
+  pt-BR: "Carregar resultado completo"
+"Loading full result…":
+  es: "Cargando el resultado completo…"
+  pt-BR: "Carregando resultado completo…"
+"Checking access…":
+  es: "Comprobando el acceso…"
+  pt-BR: "Verificando acesso…"
+"Retry Copy":
+  es: "Volver a intentar copiar"
+  pt-BR: "Tentar copiar novamente"
+"Markdown source":
+  es: "Código fuente Markdown"
+  pt-BR: "Código-fonte Markdown"
+"The full result could not load.":
+  es: "No se pudo cargar el resultado completo."
+  pt-BR: "Não foi possível carregar o resultado completo."
+"Update the Nexus host to load the full result.":
+  es: "Actualiza el host de Nexus para cargar el resultado completo."
+  pt-BR: "Atualize o host do Nexus para carregar o resultado completo."
+"This machine is asleep. Try again when it wakes.":
+  es: "Esta máquina está en reposo. Inténtalo de nuevo cuando se active."
+  pt-BR: "Esta máquina está suspensa. Tente novamente quando ela despertar."
+"Open child session":
+  es: "Abrir sesión secundaria"
+  pt-BR: "Abrir sessão filha"
+"Retry loading full result":
+  es: "Volver a cargar el resultado completo"
+  pt-BR: "Tentar carregar o resultado completo novamente"
+"The full result is unavailable.":
+  es: "El resultado completo no está disponible."
+  pt-BR: "O resultado completo não está disponível."
+"This result exceeds Desktop’s {size} MiB limit.":
+  es: "Este resultado supera el límite de {size} MiB de Desktop."
+  pt-BR: "Este resultado ultrapassa o limite de {size} MiB do Desktop."
+"Access to the full result was denied.":
+  es: "Se denegó el acceso al resultado completo."
+  pt-BR: "O acesso ao resultado completo foi negado."
+"Access to the full result is paused.":
+  es: "El acceso al resultado completo está en pausa."
+  pt-BR: "O acesso ao resultado completo está pausado."
 "The command's answer was lost.":
   es: "Se perdió la respuesta del comando."
   pt-BR: "A resposta do comando foi perdida."
@@ -960,3 +1273,87 @@ _version: 2
 "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.":
   es: "Una línea para escribir, con el proyecto, el modelo y el uso debajo. Desactivado: el cuadro clásico con su barra de herramientas."
   pt-BR: "Uma linha para digitar, com o projeto, o modelo e o uso abaixo. Desativado: a caixa clássica com sua barra de ferramentas."
+"Pin the prompt while scrolling":
+  es: "Fijar el mensaje al desplazarse"
+  pt-BR: "Fixar a mensagem ao rolar"
+"Scrolled up in a session, the message being answered stays at the top. Click it to go back to it.":
+  es: "Al subir en una sesión, el mensaje que se está respondiendo queda arriba. Haz clic en él para volver a él."
+  pt-BR: "Ao rolar para cima em uma sessão, a mensagem que está sendo respondida fica no topo. Clique nela para voltar a ela."
+"This session is no longer on its machine.":
+  es: "Esta sesión ya no está en su máquina."
+  pt-BR: "Esta sessão não está mais na máquina dela."
+"Waiting for the machine":
+  es: "Esperando la máquina"
+  pt-BR: "Aguardando a máquina"
+"Start again":
+  es: "Iniciar de nuevo"
+  pt-BR: "Iniciar de novo"
+"Try again":
+  es: "Intentar de nuevo"
+  pt-BR: "Tentar de novo"
+"Starting again uses a new machine.":
+  es: "Iniciar de nuevo usa una máquina nueva."
+  pt-BR: "Iniciar de novo usa uma máquina nova."
+"Attached files":
+  es: "Archivos adjuntos"
+  pt-BR: "Arquivos anexados"
+"The machine is starting. The message goes to the session once it is up.":
+  es: "La máquina se está iniciando. El mensaje llega a la sesión cuando esté lista."
+  pt-BR: "A máquina está iniciando. A mensagem vai para a sessão quando ela estiver pronta."
+"“{title}” didn't start. {error}":
+  es: "“{title}” no se inició. {error}"
+  pt-BR: "“{title}” não iniciou. {error}"
+"Trusted. {agent} loads this project's own settings from your next message.":
+  es: "Confiable. {agent} carga la configuración propia de este proyecto desde tu próximo mensaje."
+  pt-BR: "Confiável. O {agent} carrega as configurações próprias deste projeto a partir da sua próxima mensagem."
+"Kept off. You can change this from the project's menu in the sidebar.":
+  es: "Se mantienen desactivadas. Puedes cambiarlo desde el menú del proyecto en la barra lateral."
+  pt-BR: "Mantidas desativadas. Você pode mudar isso no menu do projeto na barra lateral."
+"{agent} uses only your own settings here":
+  es: "{agent} usa solo tu propia configuración aquí"
+  pt-BR: "O {agent} usa apenas as suas próprias configurações aqui"
+"This project has its own {found}. Trust it only if you trust what its repository contains.":
+  es: "Este proyecto tiene sus propios {found}. Confía en él solo si confías en lo que contiene su repositorio."
+  pt-BR: "Este projeto tem seus próprios {found}. Confie nele só se você confia no conteúdo do repositório."
+"Keep off":
+  es: "Mantener desactivadas"
+  pt-BR: "Manter desativadas"
+"Now on {account} · from this turn":
+  es: "Ahora en {account} · desde este turno"
+  pt-BR: "Agora em {account} · a partir deste turno"
+"Now on another account · from this turn":
+  es: "Ahora en otra cuenta · desde este turno"
+  pt-BR: "Agora em outra conta · a partir deste turno"
+"Claude account":
+  es: "Cuenta de Claude"
+  pt-BR: "Conta do Claude"
+"Active · works on Cloud":
+  es: "Activa · funciona en Cloud"
+  pt-BR: "Ativa · funciona no Cloud"
+"Active · Claude asks you to approve Cloud when you send":
+  es: "Activa · Claude te pide aprobar Cloud al enviar"
+  pt-BR: "Ativa · o Claude pede que você aprove o Cloud ao enviar"
+"Works on Cloud":
+  es: "Funciona en Cloud"
+  pt-BR: "Funciona no Cloud"
+"Wake":
+  es: "Despertar"
+  pt-BR: "Acordar"
+"Asleep · a message wakes it":
+  es: "Dormida · un mensaje la despierta"
+  pt-BR: "Dormindo · uma mensagem a acorda"
+"The machine is asleep. Changes show once it wakes.":
+  es: "La máquina está dormida. Los cambios se muestran cuando despierte."
+  pt-BR: "A máquina está dormindo. As mudanças aparecem quando ela acordar."
+"The machine is asleep. Files show once it wakes.":
+  es: "La máquina está dormida. Los archivos se muestran cuando despierte."
+  pt-BR: "A máquina está dormindo. Os arquivos aparecem quando ela acordar."
+"The machine is asleep. The page shows once it wakes.":
+  es: "La máquina está dormida. La página se muestra cuando despierte."
+  pt-BR: "A máquina está dormindo. A página aparece quando ela acordar."
+"The machine is asleep. Commands show once it wakes.":
+  es: "La máquina está dormida. Los comandos se muestran cuando despierte."
+  pt-BR: "A máquina está dormindo. Os comandos aparecem quando ela acordar."
+"The machine is asleep. Wake it to open a terminal.":
+  es: "La máquina está dormida. Despiértala para abrir una terminal."
+  pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::*;
 use crate::event::WbEvent;
 use crate::terminal::Execution;
+use crate::terminal::tests::test_terminals;
 
 /// A command the agent wrote and runs now, under its control.
 fn running(terminals: &Terminals, thread: &str, request: &str, command: &str) -> Arc<Execution> {
@@ -29,7 +30,7 @@ fn names(leftovers: &[Leftover]) -> Vec<String> {
 
 #[test]
 fn only_commands_the_agent_left_running_and_still_controls_are_named_and_each_once() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t", "other"]);
     let book = TaskBook::default();
     running(&terminals, "t", "a", "npm run dev");
     running(&terminals, "t", "b", "sleep 1").state().keep_running = true;
@@ -80,7 +81,7 @@ fn tool_result(call: &str, parent: &str) -> WbEvent {
 
 #[test]
 fn attribution_joins_the_tool_event_and_request_in_either_order() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t", "other"]);
 
     terminals.observe_command_parent("", &None, "t", &subagent_tool("early", "toolu_a"));
     let other = running(&terminals, "other", "early", "sleep 5");
@@ -99,7 +100,7 @@ fn attribution_joins_the_tool_event_and_request_in_either_order() {
 /// that sub-agent to the command that already holds the id.
 #[test]
 fn a_refused_conflicting_call_does_not_attribute_the_command_that_holds_its_request_id() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let mut book = TaskBook::default();
     let now = std::time::Instant::now();
     book.take(subagent_task("agent-sub", "toolu_sub", TaskStatus::Running), now);
@@ -123,7 +124,7 @@ fn a_refused_conflicting_call_does_not_attribute_the_command_that_holds_its_requ
 /// reuses the request id must not inherit that parent.
 #[test]
 fn a_call_that_never_reaches_stage_does_not_lend_its_parent_to_a_later_command() {
-    let ended = Terminals::default();
+    let ended = test_terminals("", &["t"]);
     ended.observe_command_parent(
         "",
         &None,
@@ -135,7 +136,7 @@ fn a_call_that_never_reaches_stage_does_not_lend_its_parent_to_a_later_command()
     assert_eq!(later.info().parent_agent_id, None);
 
     // A result for another call leaves this pending parent in place.
-    let open = Terminals::default();
+    let open = test_terminals("", &["t"]);
     open.observe_command_parent(
         "",
         &None,
@@ -147,7 +148,7 @@ fn a_call_that_never_reaches_stage_does_not_lend_its_parent_to_a_later_command()
     assert_eq!(inherited.info().parent_agent_id.as_deref(), Some("toolu_sub"));
 }
 
-fn subagent_task(task_id: &str, call: &str, status: TaskStatus) -> WbEvent {
+pub(in crate::terminal) fn subagent_task(task_id: &str, call: &str, status: TaskStatus) -> WbEvent {
     WbEvent::Task {
         task_id: task_id.into(),
         tool_use_id: Some(call.into()),
@@ -169,7 +170,7 @@ fn review_task(status: TaskStatus) -> WbEvent {
 #[test]
 fn a_subagents_command_is_named_only_after_the_subagent_ends() {
     for parent in ["toolu_a", "agent1"] {
-        let terminals = Terminals::default();
+        let terminals = test_terminals("", &["t"]);
         let mut book = TaskBook::default();
         let now = std::time::Instant::now();
         book.take(review_task(TaskStatus::Running), now);
@@ -263,8 +264,56 @@ fn the_notice_names_a_subagents_command_in_the_singular_and_the_plural() {
 }
 
 #[test]
+fn the_app_reads_every_notice_back() {
+    let read = |id: &str, name: &str, subagent: Option<&str>| LeftoverCommand {
+        id: id.into(),
+        name: name.into(),
+        subagent: subagent.map(str::to_string),
+    };
+    let back = |leftovers: &[Leftover]| leftover_notice(&format_notice(leftovers)).expect("its own notice");
+    // A command may hold what separates the notice's parts.
+    let tricky = "cd ~/a; b, (c). Stop it, 2 more";
+    for (leftovers, commands) in [
+        (
+            vec![leftover("cmd-1", "npm run dev")],
+            vec![read("cmd-1", "npm run dev", None)],
+        ),
+        (vec![leftover("cmd-1", "")], vec![read("cmd-1", "", None)]),
+        (
+            vec![leftover("cmd-1", tricky), leftover("cmd-2", "")],
+            vec![read("cmd-1", tricky, None), read("cmd-2", "", None)],
+        ),
+        (
+            vec![
+                started_by("cmd-1", "", Subagent::Unknown),
+                started_by("cmd-2", "cargo test", Subagent::Named("Review PR, then merge".into())),
+                leftover("cmd-3", "sleep 5"),
+            ],
+            vec![
+                read("cmd-1", "", Some("")),
+                read("cmd-2", "cargo test", Some("Review PR, then merge")),
+                read("cmd-3", "sleep 5", None),
+            ],
+        ),
+    ] {
+        assert_eq!(back(&leftovers), LeftoverNotice { commands, more: 0 });
+    }
+    let many: Vec<_> = (1..=7).map(|n| leftover(&format!("cmd-{n}"), "sleep")).collect();
+    let many = back(&many);
+    assert_eq!((many.commands.len(), many.more, many.key()), (5, 2, "cmd-1"));
+    for other in [
+        "",
+        "Compacted the conversation.",
+        "The watched command \"npm run dev\" (cmd-1) was stopped. Read its output with terminal_read.",
+        "This command you started is still running after your turn ended: ",
+    ] {
+        assert_eq!(leftover_notice(other), None, "{other}");
+    }
+}
+
+#[test]
 fn an_unknown_parent_is_called_a_subagent_and_not_its_tool_id() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let book = TaskBook::default();
     let command = running(&terminals, "t", "build", "sleep 5");
     terminals.observe_command_parent("", &None, "t", &subagent_tool("build", "toolu_01unknown"));

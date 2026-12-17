@@ -20,6 +20,10 @@ fn local(home: &Path, bin: &Path) -> Target {
             ("XDG_CONFIG_HOME".into(), home.join(".config").display().to_string()),
             ("CODEX_HOME".into(), home.join(".codex").display().to_string()),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            (
+                "GIT_CONFIG_GLOBAL".into(),
+                home.join(".gitconfig").display().to_string(),
+            ),
             ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
         ],
     }
@@ -63,6 +67,8 @@ async fn prepares_the_machine_and_keeps_secrets_off_the_command_line() {
         git_credential: false,
         claude_md: Some("# On a cloud machine\n\nSay the port.\n".into()),
         keep_agent_env: false,
+        personal: None,
+        plan_accounts: Vec::new(),
     };
     let fields = provision(&target, &first).await.unwrap_or_else(|e| panic!("{e}"));
     let root = home.join(".nexus/host");
@@ -177,6 +183,42 @@ async fn prepares_the_machine_and_keeps_secrets_off_the_command_line() {
     assert_eq!(read(&claude_md), format!("{broken}\n{block}"));
     ok_provision(&target, &again).await;
     assert_eq!(read(&claude_md), format!("{broken}\n{block}"));
+}
+
+/// While the machine sets its repository up, the script writes no secret, and says `wait`. It asks again every few
+/// seconds, so a machine whose setup is just over has no sign-in yet: Gateway starts the session in that gap, and the
+/// host must wait for `agent.env` (nexus-host's `gateway_plan_sign_in_tests.rs`).
+#[tokio::test]
+async fn a_machine_whose_setup_just_ended_has_no_sign_in_yet() {
+    let dir = Scratch::new("setup-hold");
+    let home = dir.path().join("home");
+    let root = home.join(".nexus/host");
+    std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    let target = local(&home, &stubs(dir.path()));
+    let cloud = r#"{"machineId":"m_1","setup":{"repo":"acme/web"}}"#;
+    std::fs::write(root.join("cloud.json"), cloud).unwrap_or_else(|e| panic!("{e}"));
+    let state = |state: &str| {
+        let saved = json!({ "repo": "acme/web", "state": state }).to_string();
+        std::fs::write(root.join("setup.json"), saved).unwrap_or_else(|e| panic!("{e}"));
+    };
+    let env = "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-held\n";
+    let setup = Provision {
+        agent_env: Some(env.into()),
+        ..Provision::default()
+    };
+
+    state("setup");
+    let fields = provision(&target, &setup).await.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(fields.get("provisioned").map(String::as_str), Some("wait"));
+    assert!(!root.join("agent.env").exists());
+
+    state("ready");
+    assert!(!root.join("agent.env").exists(), "the gap the launch must wait out");
+    let started = std::time::Instant::now();
+    while read(&root.join("agent.env")) != env {
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "never written");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 async fn ok_provision(target: &Target, provision_with: &Provision) -> std::collections::HashMap<String, String> {
@@ -352,6 +394,21 @@ async fn a_push_grant_keeps_the_github_token_off_the_disk() {
     assert_eq!(fields.get("github").map(String::as_str), Some("helper"));
     assert_eq!(fields.get("githubLogout"), None);
     assert_eq!(read(&home.join(".gitconfig")), git);
+
+    // A connector-only start must leave an independent machine login alone.
+    let login = dir.path().join("gh-token");
+    std::fs::write(&login, "independent\n").expect("machine login");
+    let connector = Provision {
+        git_credential: true,
+        ..Provision::default()
+    };
+    for setup in [&connector, &token] {
+        let fields = ok_provision(&target, setup).await;
+        assert_eq!(fields.get("github").map(String::as_str), Some("helper"));
+        assert_eq!(fields.get("githubLogout"), None);
+        assert_eq!(read(&login), "independent\n");
+        assert_eq!(calls(dir.path()).matches("--with-token").count(), logins);
+    }
 
     // The switch off: as before.
     let off = Provision {

@@ -38,6 +38,13 @@ struct HandoffAdmission {
     root: String,
 }
 
+struct StartedHandoff {
+    record: ThreadRecord,
+    caller: ThreadRecord,
+    children: Vec<ThreadRecord>,
+    account_lock: Option<crate::accounts::launch::LaunchLock>,
+}
+
 impl Workbench {
     /// Hands session `caller_id`'s work to a new session of `hand_off.agent` and archives `caller_id`.
     ///
@@ -63,7 +70,12 @@ impl Workbench {
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
-        let (record, caller, children) = self.admit_handoff(caller_id, &hand_off)?;
+        let StartedHandoff {
+            record,
+            caller,
+            children,
+            account_lock,
+        } = self.admit_handoff(caller_id, &hand_off)?;
         let id = record.summary.id.clone();
         let from = Sender::Session {
             thread_id: caller_id.into(),
@@ -85,6 +97,7 @@ impl Workbench {
         let native_id = record.native_id;
         let prompt = hand_off.prompt.trim().to_string();
         tokio::spawn(async move {
+            let _account_lock = account_lock;
             let start = async {
                 this.finish_archived_run(&old).await?;
                 if this.halt(&old)?.is_some() {
@@ -185,11 +198,7 @@ impl Workbench {
         })
     }
 
-    fn admit_handoff(
-        &self,
-        caller_id: &str,
-        hand_off: &HandOff,
-    ) -> Result<(ThreadRecord, ThreadRecord, Vec<ThreadRecord>), OrchError> {
+    fn admit_handoff(&self, caller_id: &str, hand_off: &HandOff) -> Result<StartedHandoff, OrchError> {
         let gate = self.settings_gate(caller_id);
         let _settings = gate.lock().unwrap_or_else(|p| p.into_inner());
         let mut trees = self.trees();
@@ -280,6 +289,14 @@ impl Workbench {
         };
         let id = record.summary.id.clone();
         let identity = self.inherited_sync_identity(&caller);
+        let account_lock = if same_agent && self.reader().account_is_pinned(&c.id)? {
+            c.account
+                .as_deref()
+                .map(|id| self.hold_start_account(c.agent, id))
+                .transpose()?
+        } else {
+            None
+        };
         let children = self.store().replace_for_handoff(&caller, &record, identity.as_ref())?;
         let key = if root == caller_id {
             let counters = trees.remove(&root).unwrap_or_default();
@@ -289,7 +306,12 @@ impl Workbench {
             root
         };
         trees.entry(key).or_default().starts += 1;
-        Ok((record, caller, children))
+        Ok(StartedHandoff {
+            record,
+            caller,
+            children,
+            account_lock,
+        })
     }
 
     // Let the current tool return and the agent finish its turn. Reap the owner before reusing its checkout,

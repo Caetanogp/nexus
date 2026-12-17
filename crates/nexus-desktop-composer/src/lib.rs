@@ -15,18 +15,22 @@ pub mod message_actions;
 pub mod message_editor;
 pub mod message_versions;
 pub mod parked_draft;
+mod passing_note;
 pub mod picker;
 pub mod sent_files;
 pub mod slash_menu;
 pub mod status_marks;
 pub mod strip;
+pub mod text_keys;
 pub mod tool_input;
 pub mod tool_rows;
+pub mod transcript;
 pub mod transcript_block;
 pub mod transcript_lines;
 pub mod user_message;
 
 pub use frame::{ComposerEvent, ComposerFrame, ComposerLayout, ComposerState, ComposerView};
+pub use passing_note::PASSING_NOTE_FOR;
 
 /// The composer's placeholder when nothing better is suggested.
 pub const PLACEHOLDER: &str = "Build anything, / for skills, @ for context";

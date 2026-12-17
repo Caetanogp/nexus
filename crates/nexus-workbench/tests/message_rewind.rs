@@ -1,5 +1,5 @@
 //! Conversation edits use synthetic Codex sessions; no installed agent or personal history is read.
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{Decision, SessionAgent, ThreadStatus, WbEvent};
 use nexus_workbench::store::Store;

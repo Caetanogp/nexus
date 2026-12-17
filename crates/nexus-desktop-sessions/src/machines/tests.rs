@@ -27,6 +27,7 @@ pub struct Host {
     pub setup: Vec<Value>,
     /// How many `wb_cloud_setup_retry` calls came.
     pub setup_retries: u32,
+    pub result_reads: usize,
     /// Project `p1`'s commands (`wb_project_scripts`, as a JSON list) and its setup script.
     pub scripts: Value,
     pub project_setup: Option<String>,
@@ -36,6 +37,8 @@ pub struct Host {
     pub memory: Vec<(Value, usize)>,
     /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
     pub refuse_memory: bool,
+    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
+    pub schedules: Vec<Value>,
     events: Vec<Value>,
     /// The newest connection's push channel: pushes go here, as to the machine the app talks to now.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -59,6 +62,8 @@ pub struct Fake {
     overviews: AtomicU32,
     /// What its hello says the host does.
     features: Vec<String>,
+    /// The host is older than Office copies.
+    old_copies: AtomicBool,
 }
 
 impl Fake {
@@ -77,6 +82,7 @@ impl Fake {
             release: tokio::sync::Notify::new(),
             overviews: AtomicU32::new(0),
             features: features.iter().map(|feature| feature.to_string()).collect(),
+            old_copies: AtomicBool::new(false),
         })
     }
 
@@ -257,10 +263,23 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             }
             Ok(preview)
         }
+        // A two-byte Office file: a host from before Office copies ignores `copy` and has no preview of it.
+        "wb_file_preview" if args["path"] == "deck.pptx" => {
+            let copied = args["copy"] == true && !fake.old_copies.load(Ordering::Relaxed);
+            Ok(json!({
+                "path": "/srv/api/deck.pptx", "mediaType": "text/plain", "size": 2, "outsideProject": false,
+                "text": null, "data": copied.then(|| base64_of(&[0, 7])), "truncated": false,
+                "status": if copied { "ready" } else { "unsupported" },
+                "offset": copied.then_some(0),
+            }))
+        }
         "wb_file_preview" => Ok(json!({
             "path": format!("/srv/api/{}", args["path"].as_str().unwrap_or_default()), "mediaType": "text/markdown",
             "size": 7, "outsideProject": false, "text": "# Notes", "data": null, "truncated": false, "status": "ready",
         })),
+        // A file that holds "old": a save from another text is refused, as `output_files::write` refuses it.
+        "wb_file_write" if args["expected"] == "old" => Ok(Value::Null),
+        "wb_file_write" => Err("This file changed on disk since it opened. Read it again, then make your edit.".into()),
         "wb_commit" => Ok(json!({
             "path": "/srv/api", "branch": "main", "branches": [], "repos": null, "upstream": null, "base": null,
             "uncommitted": { "files": 0, "insertions": 0, "deletions": 0 },
@@ -279,6 +298,29 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             host.scripts = args["scripts"].clone();
             Ok(host.scripts.clone())
         }
+        // Schedules, kept as nexus-workbench's `schedules` keeps them: a save changes only what the input says.
+        "wb_schedules" => Ok(Value::Array(host.schedules.clone())),
+        "wb_schedule_save" => {
+            let id = args["scheduleId"].clone();
+            let saved = host
+                .schedules
+                .iter_mut()
+                .find(|schedule| schedule["id"] == id)
+                .ok_or("That schedule no longer exists.")?;
+            saved["enabled"] = args["schedule"]["enabled"].clone();
+            if saved["enabled"] == false {
+                saved["nextRunAt"] = Value::Null;
+            }
+            Ok(saved.clone())
+        }
+        "wb_schedule_delete" => {
+            let before = host.schedules.len();
+            host.schedules.retain(|schedule| schedule["id"] != args["scheduleId"]);
+            if host.schedules.len() == before {
+                return Err("That schedule no longer exists.".into());
+            }
+            Ok(Value::Null)
+        }
         "wb_project_setup" => Ok(json!(host.project_setup)),
         "wb_project_setup_set" => {
             host.project_setup = args["script"].as_str().map(str::to_string);
@@ -286,11 +328,15 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         }
         // An older host: it does not know a project's pin and archive.
         "wb_project_update" => Err("Unknown command wb_project_update.".into()),
+        nexus_workbench::session_results::snapshot::CALL => {
+            host.result_reads += 1;
+            Err(format!("Unknown command {call}."))
+        }
         "wb_cloud_setup_retry" if !host.setup.is_empty() => {
             host.setup_retries += 1;
             Ok(host.setup[0].clone())
         }
-        "host_mcp_servers" | "host_app_reply" => {
+        "host_mcp_servers" | "host_app_reply" | "host_subsessions" => {
             host.handed.push((call.to_string(), args.clone()));
             Ok(Value::Null)
         }
@@ -461,15 +507,18 @@ fn a_server_sessions_notice_names_it_its_project_and_the_server() {
         { "id": "p1", "name": "nexus", "path": "/srv/nexus", "branch": null, "addedAt": 1 }
     ]))
     .expect("a project");
-    let (title, body) = notice_on(&threads, &projects, "build-box", "t1", "Finished after 38 s");
+    let (title, body) = notice_on(&threads, &projects, Some("build-box"), "t1", "Finished after 38 s");
     assert_eq!(title, "fix-auth-flaky \u{b7} nexus on build-box");
     assert_eq!(body, format!("Finished after 38 s\n{label}"));
     // A session the server has not pushed yet: still named by its server, with no agent line.
-    let (title, body) = notice_on(&threads, &projects, "build-box", "t9", "Finished");
+    let (title, body) = notice_on(&threads, &projects, Some("build-box"), "t9", "Finished");
     assert_eq!(
         (title.as_str(), body.as_str()),
         ("Untitled session \u{b7} on build-box", "Finished")
     );
+    // A cloud machine runs one session and is named after its first prompt: the title leaves it out.
+    let (title, _) = notice_on(&threads, &projects, None, "t1", "Finished");
+    assert_eq!(title, "fix-auth-flaky \u{b7} nexus");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -995,6 +1044,76 @@ async fn a_servers_file_previews_there_in_pieces() {
     assert_eq!(image.bytes(), Some(vec![1, 2, 3, 4, 5]));
     machines.shutdown();
     whole.shutdown();
+}
+
+/// An Office file is copied here from its machine; a host too old to send it gives a notice that says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_servers_office_file_copies_here_unless_its_host_is_too_old() {
+    use crate::code_media::copies::copy_here;
+    use nexus_workbench::output_files::{FEATURE, PIECES_FEATURE};
+    let fake = Fake::with_features(PROTOCOL, &[FEATURE, PIECES_FEATURE]);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("m1", "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let place = crate::code_media::server::ServerPlace {
+        machines: machines.clone(),
+        machine: "m1".into(),
+        thread: Some("t1".into()),
+        project: None,
+    };
+    let copy = copy_here(&place, "deck.pptx").await.expect("the copy");
+    assert_eq!(std::fs::read(&copy).expect("read the copy"), [0, 7]);
+    let _ = copy.parent().map(std::fs::remove_dir_all);
+    fake.old_copies.store(true, Ordering::Relaxed);
+    let error = copy_here(&place, "deck.pptx").await.expect_err("an older host");
+    assert!(error.contains("too old"), "{error}");
+    machines.shutdown();
+}
+
+/// The Files tool saves a server's or cloud machine's file through its host, only on a host that takes the call, and
+/// a change made there since the read is refused, not overwritten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_servers_file_saves_there_only_over_the_text_read() {
+    use nexus_workbench::output_files::{FEATURE, WRITE_FEATURE};
+    let fake = Fake::with_features(PROTOCOL, &[FEATURE, WRITE_FEATURE]);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("m1", "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let place = crate::code_media::server::ServerPlace {
+        machines: machines.clone(),
+        machine: "m1".into(),
+        thread: Some("t1".into()),
+        project: None,
+    };
+    assert!(place.writes());
+    place
+        .write("src/a.rs", "old", "new")
+        .await
+        .expect("saved over the text read");
+    let stale = place
+        .write("src/a.rs", "older", "lost")
+        .await
+        .expect_err("a changed file");
+    assert!(stale.contains("changed on disk"), "{stale}");
+    let project = crate::code_media::server::ServerPlace {
+        thread: None,
+        project: Some("p1".into()),
+        ..place
+    };
+    assert!(!project.writes(), "a project's files save in its sessions");
+    // A host without the call keeps its files read-only.
+    let fake = Fake::with_features(PROTOCOL, &[FEATURE]);
+    let older = self::machines(&fake);
+    older.sync(&settings(&[("m1", "me@box")]));
+    until("connected", || matches!(status(&older), Status::Connected { .. })).await;
+    let place = crate::code_media::server::ServerPlace {
+        machines: older.clone(),
+        thread: Some("t1".into()),
+        ..project
+    };
+    assert!(!place.writes());
+    machines.shutdown();
+    older.shutdown();
 }
 
 /// Events of a session Gateway holds up to `gateway`, shown as its Gateway-read first page, on a machine `fake` that

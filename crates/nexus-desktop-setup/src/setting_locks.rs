@@ -1,8 +1,7 @@
 //! A personal setting the organization locked: the row shows the lock and who locked it ("Locked by Ana Souza", drawn
 //! as [`locked::reason`]), its control does nothing, and what the setting decides follows the locked value. The locks
 //! come with the organization's settings (`GET /v1/orgs/settings`, `personalLocks`, read by
-//! `nexus_desktop_core::org_locks`); the window keeps the last read here, for every page. Gateway does not send the
-//! field yet, so nothing is locked until it does.
+//! `nexus_desktop_core::org_locks`); the window keeps the last read here, for every page.
 //!
 //! Every reader of a lockable switch goes through [`effective`]: crash reports through [`error_reports`] and
 //! [`save_error_reports`], other apps' conversations through [`local_history`].

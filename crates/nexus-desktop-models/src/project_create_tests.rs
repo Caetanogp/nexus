@@ -175,16 +175,22 @@ fn each_refusal_reads_as_a_sentence_about_it() {
 
 #[test]
 fn access_comes_from_what_the_person_s_github_lists() {
-    let seen = vec!["acme/web".to_string(), "Acme/Checkout".to_string()];
+    use nexus_cloud::desktop::{CloudRepo, RepositoryList};
+    let mut seen = RepositoryList {
+        repos: vec![CloudRepo {
+            name: "Acme/Checkout".into(),
+            url: "https://github.com/Acme/Checkout".into(),
+            private: true,
+            pushed_at: None,
+        }],
+        complete: true,
+    };
     assert_eq!(access("acme/checkout", Some(&seen)), Access::Readable);
     assert_eq!(access("acme/infra-secrets", Some(&seen)), Access::Unreadable);
     assert_eq!(access("acme/web", None), Access::Unknown, "no GitHub sign-in");
-    let full: Vec<String> = (0..SEEN_LIMIT).map(|n| format!("acme/r{n}")).collect();
-    assert_eq!(
-        access("acme/other", Some(&full)),
-        Access::Unknown,
-        "a full list may leave it out"
-    );
+    seen.complete = false;
+    assert_eq!(access("acme/checkout", Some(&seen)), Access::Readable);
+    assert_eq!(access("acme/infra-secrets", Some(&seen)), Access::Unknown);
 }
 
 #[test]

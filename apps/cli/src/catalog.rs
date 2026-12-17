@@ -201,11 +201,11 @@ pub const MEMBER_COMMANDS: Rows = &[
         "People in teams by email who have not joined yet (owners and admins)",
     ),
     (
-        "invite <email…> [--role admin] [--dry-run] [--yes]",
-        "Invite people by email; the sign-in provider sends each one (owners and admins)",
+        "invite <email…> [--role admin] [--dry-run] [--yes] [--add-seats]",
+        "Invite people by email; the sign-in provider sends each one (owners and admins); --add-seats buys missing seats",
     ),
     (
-        "invite --pending [--dry-run] [--yes]",
+        "invite --pending [--dry-run] [--yes] [--add-seats]",
         "Invite everyone in a team by email who has not joined yet",
     ),
     (
@@ -960,6 +960,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Your skills: SKILL.md files in versions that never change (export, delete), and promoting them to your organization or a team (library)",
             ),
             (
+                "publish <path> [--public]",
+                "Publish skills and a CLAUDE.md or AGENTS.md from any folder as a setup on your profile, with the lines that install it in Claude Code, Codex and Cursor",
+            ),
+            (
                 "policy show|set|test|controls|pause|limit|override|clear|connectors|connector|grants|review-events|agent-writes",
                 "Model access: allow and deny lists per organization, team and agent; which connectors members may use",
             ),
@@ -1092,6 +1096,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "agents setup <agent>",
                 "How to run an agent through Gateway, from its recipe: the limits first, then each step",
             ),
+            ("usage [agent] [--model M]", "Show quota for local agent subscriptions"),
             ("memory <command>", "Manage local shared memory for coding agents"),
             (
                 "recordings [list|show|path|frames]",
@@ -1341,6 +1346,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("--description", "A description"),
     ("--yes", "Confirm a change that deletes or sends more than one thing"),
+    (
+        "--add-seats",
+        "Buy the seats the invitations need without asking (owners and billing managers)",
+    ),
     ("--cascade", "Also delete every team under it"),
     ("--lead", "Add the person as a lead"),
     ("--home", "Make it the person's default team"),
@@ -1541,6 +1550,7 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "spend --person",
         "With calls, --csv or --jsonl: only this person's calls (a user id)",
     ),
+    ("usage --model", "Show quota for this model"),
     (
         "spend --model",
         "With calls, --csv or --jsonl: only this model; - for calls with none",
@@ -1796,6 +1806,15 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "The design system's name (default: the folder's package.json name, else the folder's own)",
     ),
     ("design-system --default", "Make it the default for new designs too"),
+    (
+        "publish --public",
+        "List it on your profile and in the catalog (default: unlisted, so only the link opens it)",
+    ),
+    (
+        "publish --slug",
+        "The setup's name in its link (default: the skill's name, or the folder's)",
+    ),
+    ("publish --title", "The title its page shows (default: the slug)"),
     (
         "skills --update",
         "Write a new version if you already have a skill of that name, unless the file is already its latest version",
@@ -2923,6 +2942,16 @@ pub fn command_catalog(version: &str) -> Value {
                 ],
             )
         }),
+        command(lit(
+            "publish",
+            "nexus publish <path> [--public] [--slug <slug>] [--title <title>]",
+            "Publish skills and rules to the Nexus catalog from any folder, as one setup: a SKILL.md, a skill folder, or a folder of skill folders (also skills/, .claude/skills/, .agents/skills/ and .cursor/skills/), with its CLAUDE.md or AGENTS.md as rules. Each skill is saved to your skills first. Unlisted unless --public; publishing again updates it. Anything that looks like a secret is refused. Prints the link and the lines that install it in Claude Code, Codex and Cursor",
+            &[
+                "nexus publish ./release-notes",
+                "nexus publish ~/.claude/skills/release-notes --public",
+                "nexus publish . --slug my-setup --title \"My setup\"",
+            ],
+        )),
         command(Literal {
             flags: Some(vec![]),
             after: vec![("subcommands", subcommands(merge_rows("routines", ROUTINE_COMMANDS)))],
@@ -3111,6 +3140,12 @@ pub fn command_catalog(version: &str) -> Value {
             "NEXUS_RUNNER_TOKEN=nxr_… nexus runner ./dispatch.sh --name aws-production --concurrency 4",
             "nexus runner help",
         ],
+    )));
+    commands.push(command(lit(
+        crate::usage::COMMAND,
+        crate::usage::SYNOPSIS,
+        "Show quota for local agent subscriptions without a Nexus sign-in. Antigravity needs a launcher that runs without PATH lookup.",
+        &["nexus usage", "nexus usage agy --model 'Gemini 4 Neon' --json"],
     )));
     commands.push(command(Literal {
         after: vec![(

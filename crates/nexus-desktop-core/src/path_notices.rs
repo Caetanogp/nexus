@@ -22,7 +22,8 @@
 //! shows a notice. Nexus GPUI's is its `path_notices.rs`, which runs the loop only while it owns the Code sessions
 //! store, so one app on a computer collects at a time.
 //!
-//! Code sessions keep their own notices ([`crate::notify`]): their moments are not on the path yet.
+//! Code sessions keep their own notices ([`crate::notify`]). Gateway's cloud session moments (`sessions.*`) do come this
+//! way; one the app already heard from its connected machine is skipped ([`crate::session_echo`], [`Host::heard`]).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -33,6 +34,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::secrets::Vault;
+use crate::session_echo::{SessionSource, session_kind};
 
 /// How often a registered device collects.
 pub const EVERY: Duration = Duration::from_secs(30);
@@ -59,6 +61,8 @@ pub struct Notice {
     /// per group on this computer ([`crate::notify_rules::organization_allowed`]). None when the catalogue does not
     /// name it.
     pub group: Option<String>,
+    /// The inbox item's id (`ntf_…`), Gateway's `eventId`; empty when it named none.
+    pub event_id: String,
 }
 
 /// Why a call failed, as far as the loop cares.
@@ -84,6 +88,15 @@ pub trait Host: Send + Sync {
     fn showing(&self) -> bool;
     /// Shows one notice as a system notification.
     fn show(&self, notice: Notice);
+    /// Whether the app already heard, from cloud machine `machine`, the moment of session `thread` that a notice of
+    /// `kind` is about ([`crate::session_echo`]). Gateway's copy is then skipped, and the heard moment is used up.
+    fn heard(&self, _kind: &str, _machine: &str, _thread: &str) -> bool {
+        false
+    }
+    /// Whether [`Host::heard`] can be true for any session now; when not, a session notice needs no lookup.
+    fn hears_any(&self) -> bool {
+        false
+    }
 }
 
 /// What the loop needs from Gateway; tests use a fake.
@@ -92,7 +105,15 @@ trait Gateway {
     async fn collect(&self, device: &str) -> Result<Vec<Notice>, Fail>;
     /// The catalogue: each kind's group, by kind (`GET /v1/notifications/kinds`).
     async fn kinds(&self) -> Result<HashMap<String, String>, Fail>;
+    /// The session inbox item `event_id` is about, read from the person's recent session items. None when it is not
+    /// there or the read failed: the notice then shows.
+    async fn session_source(&self, _event_id: &str) -> Option<SessionSource> {
+        None
+    }
 }
+
+/// Whether the app already heard a session's moment, by kind, machine and thread ([`Host::heard`]).
+type HeardFn<'a> = &'a (dyn Fn(&str, &str, &str) -> bool + Sync);
 
 /// The device's state for one sign-in: its id once registered, how many calls failed in a row, and the catalogue's
 /// groups once read.
@@ -107,11 +128,19 @@ struct Poller {
 impl Poller {
     /// One step: register when needed, then collect, showing each notice through `show` when `showing`. The wait
     /// before the next step.
-    async fn step(
+    #[cfg(test)]
+    async fn step(&mut self, gateway: &impl Gateway, token: &str, showing: bool, show: impl FnMut(Notice)) -> Duration {
+        self.step_heard(gateway, token, showing, None, show).await
+    }
+
+    /// [`Poller::step`], skipping a cloud session notice whose session `heard` says the app already heard. None: the
+    /// app hears no session now, so no lookup is made.
+    async fn step_heard(
         &mut self,
         gateway: &impl Gateway,
         token: &str,
         showing: bool,
+        heard: Option<HeardFn<'_>>,
         mut show: impl FnMut(Notice),
     ) -> Duration {
         if self.stopped {
@@ -145,6 +174,14 @@ impl Poller {
                         self.groups = gateway.kinds().await.ok();
                     }
                     for mut notice in notices {
+                        if let Some(heard) = heard
+                            && session_kind(&notice.kind)
+                            && !notice.event_id.is_empty()
+                            && let Some(source) = gateway.session_source(&notice.event_id).await
+                            && heard(&notice.kind, &source.machine, &source.thread)
+                        {
+                            continue;
+                        }
                         notice.group = self
                             .groups
                             .as_ref()
@@ -194,6 +231,7 @@ fn notice(item: &Value) -> Option<Notice> {
         opens: opens(&text("path")),
         kind: text("kind"),
         group: None,
+        event_id: text("eventId"),
     })
 }
 
@@ -253,6 +291,16 @@ impl Gateway for Live<'_> {
             .await
             .map_err(|error| fail_of(&error))?;
         Ok(groups(&answer))
+    }
+
+    async fn session_source(&self, event_id: &str) -> Option<SessionSource> {
+        let answer = self.0.get("/v1/notifications?group=my_sessions").await.ok()?;
+        answer
+            .get("items")?
+            .as_array()?
+            .iter()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(event_id))
+            .and_then(crate::session_echo::session_source)
     }
 }
 
@@ -333,8 +381,10 @@ impl PathNotices {
                     Some(token) => {
                         let showing = host.showing();
                         let _step = self.busy.lock().await;
+                        let heard = |kind: &str, machine: &str, thread: &str| host.heard(kind, machine, thread);
+                        let heard = host.hears_any().then_some(&heard as HeardFn<'_>);
                         let wait = poller
-                            .step(&Live(&client), &token, showing, |notice| {
+                            .step_heard(&Live(&client), &token, showing, heard, |notice| {
                                 if still_signed_in(host.key().as_deref(), &key) {
                                     host.show(notice)
                                 }
@@ -395,6 +445,7 @@ mod tests {
         registers: RefCell<VecDeque<Result<String, Fail>>>,
         collects: RefCell<VecDeque<Result<Vec<Notice>, Fail>>>,
         kinds: RefCell<VecDeque<Result<HashMap<String, String>, Fail>>>,
+        sources: HashMap<String, SessionSource>,
         calls: RefCell<Vec<String>>,
     }
 
@@ -413,6 +464,59 @@ mod tests {
             self.calls.borrow_mut().push("kinds".into());
             self.kinds.borrow_mut().pop_front().unwrap_or(Err(Fail::Other))
         }
+
+        async fn session_source(&self, event_id: &str) -> Option<SessionSource> {
+            self.calls.borrow_mut().push(format!("source {event_id}"));
+            self.sources.get(event_id).cloned()
+        }
+    }
+
+    /// A cloud session moment the app heard from its machine shows once: Gateway's copy is skipped. Another session's,
+    /// one whose item is gone, and any while the app hears no session show, the last with no lookup.
+    #[tokio::test]
+    async fn a_session_moment_the_app_heard_is_not_shown_again() {
+        let source = |machine: &str, thread: &str| SessionSource {
+            machine: machine.into(),
+            thread: thread.into(),
+        };
+        let fake = Fake {
+            sources: HashMap::from([
+                ("ntf_heard".to_string(), source("m1", "t1")),
+                ("ntf_other".to_string(), source("m1", "t2")),
+            ]),
+            ..Default::default()
+        };
+        fake.registers.borrow_mut().push_back(Ok("ndv_1".into()));
+        let session = |event: &str| Notice {
+            kind: "sessions.needs_you".into(),
+            event_id: event.into(),
+            ..notice(event)
+        };
+        let batch = || {
+            Ok(vec![
+                session("ntf_heard"),
+                session("ntf_other"),
+                session("ntf_gone"),
+                notice("Payment failed"),
+            ])
+        };
+        fake.collects.borrow_mut().extend([batch(), batch()]);
+        fake.kinds.borrow_mut().extend([Ok(HashMap::new())]);
+        let heard =
+            |kind: &str, machine: &str, thread: &str| kind == "sessions.needs_you" && machine == "m1" && thread == "t1";
+        let mut poller = Poller::default();
+        let mut shown = vec![];
+        poller
+            .step_heard(&fake, "tok", true, Some(&heard), |notice| shown.push(notice.title))
+            .await;
+        assert_eq!(shown, ["ntf_other", "ntf_gone", "Payment failed"]);
+        fake.calls.borrow_mut().clear();
+        shown.clear();
+        poller
+            .step_heard(&fake, "tok", true, None, |notice| shown.push(notice.title))
+            .await;
+        assert_eq!(shown.len(), 4, "the app hears no session: all show");
+        assert_eq!(*fake.calls.borrow(), ["collect ndv_1"], "no lookup");
     }
 
     fn notice(title: &str) -> Notice {
@@ -610,6 +714,7 @@ mod tests {
                 body: "3 model calls.".into(),
                 opens: Some("/app?next=%2Fusage%3Fmonth%3D2026-10".into()),
                 kind: "usage.month_report".into(),
+                event_id: "nev_1".into(),
                 group: None,
             })
         );

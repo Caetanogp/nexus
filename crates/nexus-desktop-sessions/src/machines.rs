@@ -9,7 +9,7 @@
 //! keeps what the windows show of each: its projects and sessions (`wb_overview`, then `wb:projects` and `wb:thread`)
 //! and the events of each session a window opened (`wb_thread_page`, then `wb:event`). A window reads them as it reads
 //! the store (`code.rs`), and sends its commands with [`Machines::call`]. Moments that need the person notify as this
-//! computer's do (`notify.rs`).
+//! computer's do (`notify.rs`), and run the person's hooks here (`machines/hooks.rs`).
 //!
 //! Cloud machines (kind `cloud`) are one more machine here: their sessions, calls and events go
 //! the same way, but their relay is the cloud machines' (`cloud.rs`, `nexus_cloud::desktop`), which wake them for a
@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::channel::oneshot;
+pub use nexus_desktop_core::machine_label::{CLOUD, Room, machine_label};
 use nexus_desktop_core::notify::AgentNames;
 use nexus_desktop_core::servers::ServerCheck;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
@@ -34,8 +35,14 @@ use serde_json::{Value, json};
 
 use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
+mod cloud_memory;
+mod hooks;
+mod machine_browser;
 mod server_tools;
+pub use hooks::{MachineHooks, Told};
+pub use machine_browser::machine_tabs;
 pub use server_tools::ServerTools;
+mod subsession_settings;
 
 #[cfg(test)]
 use crate::code::Block;
@@ -45,7 +52,8 @@ use crate::code::{self, CodeProject, CodeSession, Transcript};
 pub const HOST_VERSION: &str = env!("NEXUS_HOST_VERSION");
 
 /// Where this build's host comes from, checked with the updater's key this build carries (`None` in a keyless build,
-/// which skips the signature).
+/// which skips the signature, and installs the static `nexus-host` beside its executable when it has one:
+/// `nexus_remote::install::own_host`).
 pub fn host_source() -> Source {
     Source::app(HOST_VERSION, crate::updates::verification_key())
 }
@@ -74,7 +82,6 @@ pub struct ServerView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CloudView {
     pub id: String,
-    pub name: String,
     pub info: CloudInfo,
     pub status: Status,
     /// The latest step while it is created or woken, or the one that failed (`cloud_progress`).
@@ -84,6 +91,11 @@ pub struct CloudView {
 }
 
 impl CloudView {
+    /// What the app calls this machine: never its session's title ([`machine_label`](nexus_desktop_core::machine_label)).
+    pub fn label(&self, room: Room) -> String {
+        self.info.label(room)
+    }
+
     /// Whether `session` is this cloud machine's: Gateway's session id (`cs_…`) it carries, or the session on the
     /// machine (`t_…`) once its start learned it. The second is what finds the machine while it sleeps, before its
     /// threads are read.
@@ -96,12 +108,25 @@ impl CloudView {
 pub const NOT_HERE: &str =
     "Cloud sessions run in the Nexus app while it is open. Quit it, or take over from Code, to run them here.";
 
+/// Why a call to a cloud machine waits: the app has no connection to it yet.
+fn not_connected_yet() -> String {
+    nexus_desktop_ui::i18n::tr("Not connected to this machine yet.").into()
+}
+
+/// An upload's call that got no answer: the link dropped. It names the machine, not the server: clouds upload too.
+const ANSWER_LOST: &str = "The machine's answer was lost.";
+
+/// An upload's answer this app could not read.
+pub const UPLOAD_UNREAD: &str =
+    "The machine answered the upload in a form this app can't read. Update Nexus and try again.";
+
 /// How a server's connection is made: over SSH in the app, a stand-in in the tests.
 pub type Links = Arc<dyn Fn(&MachineSetting) -> Arc<dyn Link> + Send + Sync>;
 
 /// The servers, their connections and what the windows read of them.
 pub struct Machines {
     state: Mutex<State>,
+    result_revisions: crate::result_revisions::Revisions,
     listeners: Mutex<Vec<UnboundedSender<Changed>>>,
     logins: Logins,
     links: Links,
@@ -113,6 +138,8 @@ pub struct Machines {
     cloud: Mutex<Option<Cloud>>,
     /// The GitHub sign-in running on each cloud machine (`cloud:github`), its latest word.
     github: Mutex<HashMap<String, Value>>,
+    /// Codex's sign-in on each cloud machine (`cloud:codex`), its latest word: a new session's start card reads it.
+    codex: Mutex<HashMap<String, Value>>,
     /// The server a chat asked to sign in to Nexus (its error's button): Settings › Remote servers starts it.
     sign_in_asked: Mutex<Option<String>>,
     /// Each server's dev-server forwards, for its sessions' Browser (`machines/previews.rs`). Apart from the state's
@@ -120,6 +147,12 @@ pub struct Machines {
     previews: Mutex<HashMap<String, Arc<nexus_remote::forward::Forwards>>>,
     /// What answers the servers' agents' calls of the app's tools (`server_tools.rs`).
     server_tools: server_tools::ServerToolsCell,
+    /// Settings' subsession settings as last handed to the machines (`machines/subsession_settings.rs`).
+    subsessions: Mutex<Option<Value>>,
+    /// The features each host named at its last connect, for a sleeping cloud machine's controls (`features.rs`).
+    known_features: features::KnownFeatures,
+    /// What runs the person's hooks for the machines' sessions (`machines/hooks.rs`); unset: none runs.
+    hooks: OnceLock<Arc<MachineHooks>>,
     me: Weak<Machines>,
 }
 
@@ -176,11 +209,14 @@ struct SinceRead {
     projects_pushed: bool,
     projects: HashSet<String>,
     threads: HashSet<String>,
+    /// Events for the hooks whose session the read brings.
+    waiting: Vec<nexus_workbench::hooks::Fire>,
 }
 
 impl Server {
     /// Keep the connect's read of the projects and sessions, under what changed since it was asked for.
-    fn read_overview(&mut self, projects: Vec<Project>, threads: Vec<ThreadSummary>) {
+    /// Answers what the hooks are told of it.
+    fn read_overview(&mut self, projects: Vec<Project>, threads: Vec<ThreadSummary>) -> Vec<Told> {
         let since = self.since_read.take().unwrap_or_default();
         if !since.projects_pushed {
             let mut read = projects;
@@ -198,8 +234,14 @@ impl Server {
                 read.insert(id.clone(), thread.clone());
             }
         }
+        let mut told: Vec<Told> = read
+            .values()
+            .flat_map(|thread| self.told_changed(thread, false))
+            .collect();
         self.threads = read;
         self.read = true;
+        told.extend(self.told_waiting(since.waiting));
+        told
     }
 }
 
@@ -210,6 +252,8 @@ struct Followed {
     events: BTreeMap<i64, (i64, WbEvent)>,
     /// What Gateway's history held for it (a cloud machine's session, `history.rs`); None until asked, and on a server.
     history: Option<HistoryRead>,
+    /// Try again invalidates failures from the previous Gateway read's machine fallback.
+    history_attempt: u64,
     /// The first page arrived.
     loaded: bool,
     /// Reading it failed; read again once the server is connected again.
@@ -254,7 +298,12 @@ pub fn get() -> Arc<Machines> {
                     installer: installer(&machine.ssh),
                 }) as Arc<dyn Link>
             });
-            Machines::new(links, Backoff::default(), crate::code_run::runtime())
+            let machines = Machines::new(links, Backoff::default(), crate::code_run::runtime());
+            #[cfg(not(any(test, feature = "test-support")))]
+            if let Some(hooks) = MachineHooks::of_this_app() {
+                machines.set_hooks(hooks);
+            }
+            machines
         })
         .clone()
 }
@@ -285,6 +334,9 @@ struct MachineSink {
 
 impl Sink for MachineSink {
     fn push(&self, push: &Pushed) {
+        if machine_browser::heard(&self.machine, push) {
+            return;
+        }
         if let Some(machines) = self.machines.upgrade()
             && !machines.app_tool(&self.machine, push)
         {
@@ -295,8 +347,11 @@ impl Sink for MachineSink {
     fn status(&self, status: &Status) {
         if let Some(machines) = self.machines.upgrade() {
             // No lock of the state here: the relay may hold its own while it says its status.
-            if matches!(status, Status::Connected { .. }) {
+            if let Status::Connected { host, .. } = status {
+                machines.known_features.keep(&self.machine, &host.features);
                 machines.connected(&self.machine);
+            } else {
+                machines.result_revisions.disconnected(&self.machine);
             }
             if matches!(status, Status::Unreachable { .. } | Status::Closed) {
                 machines.close_previews(Some(&self.machine));
@@ -310,6 +365,7 @@ impl Machines {
     pub fn new(links: Links, backoff: Backoff, runtime: tokio::runtime::Handle) -> Arc<Machines> {
         Arc::new_cyclic(|me| Machines {
             state: Mutex::new(State::default()),
+            result_revisions: Default::default(),
             listeners: Mutex::new(Vec::new()),
             logins: Logins::default(),
             links,
@@ -318,9 +374,13 @@ impl Machines {
             gateway: Mutex::new(String::new()),
             cloud: Mutex::new(None),
             github: Mutex::new(HashMap::new()),
+            codex: Mutex::new(HashMap::new()),
             sign_in_asked: Mutex::new(None),
             previews: Mutex::new(HashMap::new()),
             server_tools: Mutex::default(),
+            subsessions: Mutex::new(None),
+            known_features: Default::default(),
+            hooks: OnceLock::new(),
             me: me.clone(),
         })
     }
@@ -358,9 +418,20 @@ impl Machines {
                     github.insert(machine.clone(), payload.clone());
                 }
             }
+            nexus_cloud::desktop::codex_sign_in::EVENT => {
+                if let Ok(mut codex) = self.codex.lock() {
+                    codex.insert(machine.clone(), payload.clone());
+                }
+            }
             _ => {}
         }
         self.changed(&machine);
+    }
+
+    /// The latest word of Codex's sign-in on cloud machine `machine` (`cloud:codex`): `{state: code, code, link,
+    /// expiresAt}`, `{state: done}` or `{state: failed, error}`. It stays until the next one.
+    pub fn codex_login(&self, machine: &str) -> Option<Value> {
+        self.codex.lock().ok()?.get(machine).cloned()
     }
 
     /// The latest word of the GitHub sign-in on cloud machine `machine` (`cloud:github`): `{state: code, code, link}`,
@@ -469,6 +540,7 @@ impl Machines {
             }
             // Removed, or at another address: its forwards reach the old one.
             self.close_previews(Some(&server.setting.id));
+            self.known_features.forget(&server.setting.id);
             self.logins.cancel(&server.setting.id);
             self.changed(&server.setting.id);
         }
@@ -537,7 +609,7 @@ impl Machines {
             Ok(state) => state
                 .servers
                 .iter()
-                .map(|server| (server.setting.id.clone(), server.setting.name.clone()))
+                .map(|server| (server.setting.id.clone(), machine_label(&server.setting, Room::Compact)))
                 .collect(),
             Err(_) => return Vec::new(),
         };
@@ -564,12 +636,10 @@ impl Machines {
     }
 
     /// Machine `machine`'s relay: a server's, or a cloud machine's once it has one.
-    fn remote(&self, machine: &str) -> Result<Remote, String> {
+    pub(crate) fn remote(&self, machine: &str) -> Result<Remote, String> {
         match self.caller(machine)? {
             Caller::Remote(remote) => Ok(remote),
-            Caller::Cloud(cloud, id) => cloud
-                .remote(&id)
-                .ok_or_else(|| "Not connected to this machine yet.".to_string()),
+            Caller::Cloud(cloud, id) => cloud.remote(&id).ok_or_else(not_connected_yet),
             Caller::Away => Err(NOT_HERE.into()),
         }
     }
@@ -631,7 +701,7 @@ impl Machines {
         saved
             .into_iter()
             .map(|(setting, read)| {
-                let (id, name) = (setting.id.clone(), setting.name.clone());
+                let id = setting.id.clone();
                 let (info, status, progress) = match &cloud {
                     Some(cloud) => {
                         let progress = cloud.progress(&id);
@@ -642,7 +712,6 @@ impl Machines {
                 };
                 CloudView {
                     id,
-                    name,
                     info: info.unwrap_or_else(|| CloudInfo::from(&Default::default())),
                     status,
                     progress,
@@ -768,6 +837,10 @@ impl Machines {
 
     /// [`Machines::read_page`] from the machine itself, over its relay.
     fn relay_page(&self, machine: &str, thread: &str, before: Option<i64>) {
+        self.relay_page_for(machine, thread, before, None);
+    }
+
+    fn relay_page_for(&self, machine: &str, thread: &str, before: Option<i64>, history_attempt: Option<u64>) {
         let (Ok(remote), Some(machines)) = (self.caller(machine), self.me.upgrade()) else {
             return;
         };
@@ -800,12 +873,7 @@ impl Machines {
                     }
                     // An older page that failed leaves what is shown alone; the session asks again when it opens again.
                     Err(_) if before.is_some() => followed.loading_older = false,
-                    // A catch-up after Gateway's history was shown leaves it shown.
-                    Err(_) if followed.loaded => {}
-                    Err(error) => {
-                        followed.loading = false;
-                        followed.error = Some(error);
-                    }
+                    Err(error) => followed.relay_failed(history_attempt, error),
                 }
             });
             machines.changed(&machine);
@@ -854,6 +922,7 @@ impl Machines {
         }
         self.with_server(machine, |server| server.since_read = Some(SinceRead::default()));
         self.hand_mcp_servers_to(machine);
+        self.hand_subsessions_to(machine);
         let machine = machine.to_string();
         self.runtime.spawn(async move {
             let Ok(overview) = remote.call("wb_overview", json!({})).await else {
@@ -862,16 +931,22 @@ impl Machines {
             };
             let projects = serde_json::from_value::<Vec<Project>>(overview["projects"].clone()).unwrap_or_default();
             let threads = serde_json::from_value::<Vec<ThreadSummary>>(overview["threads"].clone()).unwrap_or_default();
-            machines.with_server(&machine, |server| server.read_overview(projects, threads));
+            let told = machines.with_server(&machine, |server| server.read_overview(projects, threads));
+            machines.run_hooks(told.into_iter().flatten());
             machines.changed(&machine);
+            if machines.is_cloud(&machine) {
+                machines.refresh_memory(&machine).await;
+            }
         });
     }
 
     /// What server `machine` pushed: its projects, a session's summary, or a followed session's event.
     fn heard(&self, machine: &str, push: &Pushed, agents: &AgentNames) {
         let mut notify = None;
+        let mut told = Vec::new();
         let mut streamed = false;
         let known = self.with_server(machine, |server| match push.event.as_str() {
+            nexus_workbench::secret_files::CHANGED => true,
             "wb:projects" => {
                 if let Ok(projects) = serde_json::from_value::<Vec<Project>>(push.payload.clone()) {
                     server.projects = projects;
@@ -883,10 +958,7 @@ impl Machines {
             }
             "wb:thread" => {
                 if let Ok(thread) = serde_json::from_value::<ThreadSummary>(push.payload.clone()) {
-                    if let Some(since) = &mut server.since_read {
-                        since.threads.insert(thread.id.clone());
-                    }
-                    server.threads.insert(thread.id.clone(), thread);
+                    told = server.keep_thread(thread);
                 }
                 true
             }
@@ -894,6 +966,7 @@ impl Machines {
                 let Ok(stored) = serde_json::from_value::<StoredEvent>(push.payload.clone()) else {
                     return false;
                 };
+                let invalidated = self.result_revisions.event(machine, &stored);
                 if let Some(message) =
                     crate::notify::message(&stored.event, agents.read(&stored.thread_id, &stored.event).as_deref())
                     && let Some(moment) = crate::notify::moment_of(&stored.event)
@@ -902,13 +975,14 @@ impl Machines {
                     let buttons = crate::notify::buttons(&stored.event);
                     notify = Some((moment, stored.thread_id.clone(), title, body, buttons));
                 }
+                told.extend(server.told_event(&stored));
                 crate::stream::event(&stored.thread_id, &stored.event);
                 match server.followed.get_mut(&stored.thread_id) {
                     Some(followed) => {
                         followed.events.insert(stored.seq, (stored.at, stored.event));
                         true
                     }
-                    None => false,
+                    None => invalidated,
                 }
             }
             "wb:delta" => {
@@ -924,12 +998,27 @@ impl Machines {
         if streamed {
             self.tell(machine, true);
         }
+        self.run_hooks(told);
         if let Some((moment, thread, title, body, buttons)) = notify {
             crate::notify::show_moment(moment, Some(machine), &thread, &title, &body, buttons);
         }
         if known == Some(true) {
             self.changed(machine);
         }
+    }
+
+    pub(crate) fn result_revision(
+        &self,
+        machine: &str,
+        thread: &str,
+        seq: i64,
+    ) -> crate::services::browser_calls::Guard {
+        self.result_revisions.watch(machine, thread, seq)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn result_event_for_test(&self, machine: &str, event: &StoredEvent) {
+        self.result_revisions.event(machine, event);
     }
 
     /// Session `thread` on machine `machine`, as last read.
@@ -1032,9 +1121,10 @@ impl Machines {
         answered
     }
 
-    /// The person's action on a session's shared terminal on server `machine`, from the window that checked it: the
-    /// host's `host_terminal`, which it takes only over SSH, where the hello carried its token. A cloud machine has no
-    /// shared terminal, and its calls go through Gateway (`Cloud::call`), so this refuses it.
+    /// The person's action on a session's shared terminal on server or cloud machine `machine`, from the window that
+    /// checked it: the host's `host_terminal`, over SSH or through Gateway's relay (`Cloud::call`). A Commands pane's
+    /// poll does not wake a sleeping cloud machine ([`nexus_remote::activity::terminal_wakes`]): it waits for the
+    /// connection instead.
     pub fn terminal(
         &self,
         machine: &str,
@@ -1044,6 +1134,15 @@ impl Machines {
     ) -> oneshot::Receiver<Result<Value, String>> {
         let (answer, answered) = oneshot::channel();
         let remote = match self.caller(machine) {
+            Ok(Caller::Cloud(..))
+                if !nexus_remote::activity::terminal_wakes(op)
+                    && !self.has_feature(machine, nexus_workbench::terminal::FEATURE) =>
+            {
+                Err(not_connected_yet())
+            }
+            other => other,
+        };
+        let remote = match remote {
             Ok(remote) => remote,
             Err(error) => {
                 let _ = answer.send(Err(error));
@@ -1071,11 +1170,12 @@ impl Machines {
             |chunk| {
                 let answered = self.call(machine, "wb_attachment_chunk", json!(chunk));
                 async move {
-                    let value = answered
-                        .await
-                        .map_err(|_| "The server's answer was lost.".to_string())??;
-                    serde_json::from_value::<nexus_workbench::attachments::Progress>(value)
-                        .map_err(|error| error.to_string())
+                    let value = answered.await.map_err(|_| ANSWER_LOST.to_string())??;
+                    // An older or newer host: the parser's words go to the log, not to the person.
+                    serde_json::from_value::<nexus_workbench::attachments::Progress>(value).map_err(|error| {
+                        eprintln!("nexus-desktop: upload answer not read: {error}");
+                        UPLOAD_UNREAD.to_string()
+                    })
                 }
             },
             |upload_id| {
@@ -1084,12 +1184,7 @@ impl Machines {
                     "wb_attachment_cancel",
                     json!({ "uploadId": upload_id, "threadId": thread_id }),
                 );
-                async move {
-                    answered
-                        .await
-                        .map_err(|_| "The server's answer was lost.".to_string())?
-                        .map(drop)
-                }
+                async move { answered.await.map_err(|_| ANSWER_LOST.to_string())?.map(drop) }
             },
         )
         .await
@@ -1097,6 +1192,7 @@ impl Machines {
 
     /// Keeps what a call's answer says about the server's sessions.
     fn answered(&self, machine: &str, call: &str, thread: Option<&str>, value: &Value) {
+        let mut told = Vec::new();
         let kept = self.with_server(machine, |server| {
             // A project added or changed there joins its list at once; the server's `wb:projects` brings the same.
             if call.starts_with("wb_project_")
@@ -1123,15 +1219,13 @@ impl Machines {
             }
             match serde_json::from_value::<ThreadSummary>(value.clone()) {
                 Ok(summary) => {
-                    if let Some(since) = &mut server.since_read {
-                        since.threads.insert(summary.id.clone());
-                    }
-                    server.threads.insert(summary.id.clone(), summary);
+                    told = server.keep_thread(summary);
                     true
                 }
                 Err(_) => false,
             }
         });
+        self.run_hooks(told);
         if kept == Some(true) {
             self.changed(machine);
         }
@@ -1296,22 +1390,18 @@ fn clone_stage(progress: &Value) -> Option<(String, Option<u8>)> {
 }
 
 /// A server session's notification: its title (the session's name, its project and the server's name) and its body
-/// (`message`, then its agent and model).
+/// (`message`, then its agent and model). A cloud machine is not named: it runs this one session, and its name is the
+/// session's first prompt, so the title would say the session twice.
 fn remote_notice(server: &Server, thread_id: &str, message: &str) -> (String, String) {
-    notice_on(
-        &server.threads,
-        &server.projects,
-        &server.setting.name,
-        thread_id,
-        message,
-    )
+    let name = (!matches!(server.reach, Reach::Cloud)).then_some(server.setting.name.as_str());
+    notice_on(&server.threads, &server.projects, name, thread_id, message)
 }
 
-/// [`remote_notice`] from what the server pushed: its sessions, its projects and its name.
+/// [`remote_notice`] from what the server pushed: its sessions, its projects and the name to show, if any.
 fn notice_on(
     threads: &HashMap<String, ThreadSummary>,
     projects: &[Project],
-    server: &str,
+    server: Option<&str>,
     thread_id: &str,
     message: &str,
 ) -> (String, String) {
@@ -1322,7 +1412,7 @@ fn notice_on(
             .find(|project| project.id == session.project_id)
             .map(|project| project.name.as_str())
     });
-    let title = crate::notify::title(session, "", project, Some(server));
+    let title = crate::notify::title(session, "", project, server);
     let context = session.map(crate::notify::context);
     (title, crate::notify::body(message, context.as_deref()))
 }
@@ -1343,6 +1433,9 @@ pub use history::{HistoryRead, OMITTED};
 #[path = "machines/previews.rs"]
 mod previews;
 
+#[path = "machines/features.rs"]
+mod features;
+
 #[cfg(any(test, feature = "test-support"))]
 // Test code. With `test-support` and no `test`, the app's tests use some helpers here and the crate's own tests the rest.
 #[cfg_attr(not(test), allow(dead_code, unused_imports, clippy::disallowed_methods))]
@@ -1355,6 +1448,9 @@ mod sshd;
 
 #[path = "machines/pull_sessions.rs"]
 mod pull_sessions;
+
+#[path = "machines/editor_target.rs"]
+mod editor_target;
 
 /// A page as [`remote_page`] reads it: its events, whether events exist before it, and the commands report carried
 /// past it.

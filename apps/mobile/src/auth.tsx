@@ -28,6 +28,9 @@ import { DEFAULT_GATEWAY, movedSignIn, uiOrigin, uiPage } from "./links";
 import { useManagedConfig } from "./managed";
 import { needsManagedSwitch } from "./managed-config";
 import { revokePushDevice } from "./push-device";
+import { signInAgain } from "./sign-in-again";
+import { remoteControlConsent } from "./remote-control-consent-store";
+import { withdrawConsent } from "./server-consent";
 import { accountKey, shareInbox } from "./share-inbox-native";
 import { forgetAll, forgetCaches, load, remove, save } from "./store";
 import { tokenWatch } from "./token-watch";
@@ -65,7 +68,11 @@ type SignInStatus = { kind: "idle" } | { kind: "browser" | "finishing"; provider
  * `name` from Gateway. `name` is the person's, for a new chat's greeting: "" when the account has none. `user` is the
  * person's id, which binds what they share to Nexus to them (`share-inbox.ts`): "" when Gateway did not say.
  */
-export type Saved = { gateway: string; token: string; ui?: string; org?: string; orgName?: string; name?: string; user?: string; expiresAt?: string };
+export type Saved = { gateway: string; token: string; ui?: string; org?: string; orgName?: string; name?: string; user?: string; expiresAt?: string;
+  /** When the person signed in on this phone (RFC 3339), for Remote control's consent. An organization switch keeps it. */
+  signedInAt?: string;
+  /** How the person signed in, so "Sign in again" opens the same sheet. */
+  provider?: Provider };
 
 /** Whose the sign-in is, from Gateway's `me()`. */
 const personOf = (me: Parameters<typeof accountOf>[0]) => ({ ...accountOf(me), user: me.user?.id ?? "" });
@@ -108,6 +115,14 @@ interface Auth {
   /** The person's name, once Gateway has said it ("" when the account has none). */
   name?: string;
   expiresAt?: string;
+  /** When the person signed in on this phone, and how, when known. */
+  signedInAt?: string;
+  provider?: Provider;
+  /**
+   * Signs the same person in again, for a fresh sign-in: the device key and Remote control's consent stay. `false`
+   * when the person closed the sheet. Another account is refused.
+   */
+  signInAgain(provider: Provider): Promise<boolean>;
   /** Nexus UI's address (where the device sign-in's approval page was, else the Gateway's). */
   ui?: string;
   /** A Nexus UI page of the signed-in organization (`/app/<org><path>`), once the organization is known. */
@@ -270,11 +285,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!DEVELOPMENT_GATEWAY) throw new Error("A local development Gateway is not configured.");
     const granted = await connect(DEVELOPMENT_GATEWAY).pollDeviceLogin(deviceCode);
     const me = await connect(DEVELOPMENT_GATEWAY, granted.access_token).me();
-    await keep({ gateway: DEVELOPMENT_GATEWAY, token: granted.access_token, ...personOf(me), expiresAt: granted.expires_at });
+    await keep({ gateway: DEVELOPMENT_GATEWAY, token: granted.access_token, ...personOf(me), expiresAt: granted.expires_at, signedInAt: new Date().toISOString() });
   }, [keep]);
 
   const [signInStatus, setSignInStatus] = useState<SignInStatus>({ kind: "idle" });
   const signingIn = useRef(false);
+  /** The system sign-in sheet and the code exchange on `gateway`; `undefined` when the person closed the sheet. */
+  const authorize = useCallback(async (gateway: string, provider: Provider) => {
+    const verifier = bytesToBase64Url(Crypto.getRandomBytes(32));
+    const challenge = base64Url(
+      await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier, { encoding: Crypto.CryptoEncoding.BASE64 }),
+    );
+    const state = bytesToBase64Url(Crypto.getRandomBytes(16));
+    const redirect = appRedirect(Platform.OS, Platform.Version);
+    const result = await WebBrowser.openAuthSessionAsync(
+      authorizeUrl(gateway, { client: LABEL, redirect, challenge, state, provider }),
+      redirect,
+      { preferEphemeralSession: true, preferUniversalLinks: redirect !== APP_REDIRECT },
+    ).catch(() => {
+      throw new Error("Couldn't open sign-in. Try again.");
+    });
+    if (result.type === "cancel" || result.type === "dismiss") return undefined;
+    if (result.type !== "success") throw new Error("Couldn't open sign-in. Try again.");
+    const code = readCallback(result.url, state, redirect);
+    setSignInStatus({ kind: "finishing", provider });
+    return await withDeadline(
+      connect(gateway).exchangeAppCode(code, verifier, redirect).catch(() => {
+        throw new Error("Couldn't complete sign-in. Check your connection and try again.");
+      }),
+      SIGN_IN_STEP_MS,
+      NO_ANSWER,
+    );
+  }, []);
   const signIn = useCallback(async (provider: Provider) => {
     if (signingIn.current) return;
     signingIn.current = true;
@@ -282,30 +324,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSignInStatus({ kind: "browser", provider });
     try {
       const gateway = DEFAULT_GATEWAY;
-      const verifier = bytesToBase64Url(Crypto.getRandomBytes(32));
-      const challenge = base64Url(
-        await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier, { encoding: Crypto.CryptoEncoding.BASE64 }),
-      );
-      const state = bytesToBase64Url(Crypto.getRandomBytes(16));
-      const redirect = appRedirect(Platform.OS, Platform.Version);
-      const result = await WebBrowser.openAuthSessionAsync(
-        authorizeUrl(gateway, { client: LABEL, redirect, challenge, state, provider }),
-        redirect,
-        { preferEphemeralSession: true, preferUniversalLinks: redirect !== APP_REDIRECT },
-      ).catch(() => {
-        throw new Error("Couldn't open sign-in. Try again.");
-      });
-      if (result.type === "cancel" || result.type === "dismiss") return;
-      if (result.type !== "success") throw new Error("Couldn't open sign-in. Try again.");
-      const code = readCallback(result.url, state, redirect);
-      setSignInStatus({ kind: "finishing", provider });
-      const granted = await withDeadline(
-        connect(gateway).exchangeAppCode(code, verifier, redirect).catch(() => {
-          throw new Error("Couldn't complete sign-in. Check your connection and try again.");
-        }),
-        SIGN_IN_STEP_MS,
-        NO_ANSWER,
-      );
+      const granted = await authorize(gateway, provider);
+      if (!granted) return;
       await keepSignIn(
         {
           gateway,
@@ -315,6 +335,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Optional at runtime: `me()` fills it in when the exchange leaves it out.
           user: granted.user?.id,
           expiresAt: granted.expires_at,
+          signedInAt: new Date().toISOString(),
+          provider,
         },
         granted.tenant,
       );
@@ -322,7 +344,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signingIn.current = false;
       setSignInStatus({ kind: "idle" });
     }
-  }, [keepSignIn]);
+  }, [authorize, keepSignIn]);
+  // The same person again, signed in already (`sign-in-again.ts`): a new token, and the device stays as it is.
+  const renew = useCallback(async (provider: Provider) => {
+    const current = saved;
+    if (!current || signingIn.current) return false;
+    signingIn.current = true;
+    setSignInStatus({ kind: "browser", provider });
+    try {
+      return await signInAgain({
+        saved: current,
+        provider,
+        authorize: (chosen) => authorize(current.gateway, chosen),
+        keep: keepSignIn,
+        retire: async (token) => {
+          watch.retire(token);
+          await connect(current.gateway, token).logout().catch(() => undefined);
+        },
+        uiOrigin,
+        now: Date.now,
+      });
+    } finally {
+      signingIn.current = false;
+      setSignInStatus({ kind: "idle" });
+    }
+  }, [saved, authorize, keepSignIn, watch]);
 
   // The current sign-in, for an action a screen kept from an earlier render: the switch toast's Undo runs after the
   // switch it undoes, and its `switchOrg` must not ask with the token that switch revoked.
@@ -342,6 +388,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       orgName: saved?.orgName,
       name: saved?.name,
       expiresAt: saved?.expiresAt,
+      signedInAt: saved?.signedInAt,
+      provider: saved?.provider,
+      signInAgain: renew,
       ui: saved ? uiOf(saved) : undefined,
       uiLink: saved?.org ? (path) => uiPage(uiOf(saved), saved.org!, path) : undefined,
       notice,
@@ -357,9 +406,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (saved) watch.retire(saved.token);
         // This phone takes no more push for this sign-in, while its token still works.
         await revokePushDevice(artifacts);
+        // Signing out withdraws Remote control on this phone, on Gateway too, while the token and the key still work.
+        if (saved && remoteControlConsent.given()) {
+          await withdrawConsent(connect(saved.gateway, saved.token), saved.gateway).catch(() => undefined);
+        }
         await (saved && connect(saved.gateway, saved.token).logout().catch(() => undefined));
         // The device key for synced sessions goes too: the next person to sign in here pairs the phone afresh.
         await forgetDeviceKey().catch(() => undefined);
+        // So does Remote control's consent: the next person to sign in here is asked. Only this sign-out clears it, never
+        // a Gateway answer (an expired token keeps it, as it keeps the device key).
+        await remoteControlConsent.forget().catch(() => undefined);
         await forget(null);
       },
       async switchOrg(key) {
@@ -385,7 +441,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await connect(saved.gateway, saved.token).logout().catch(() => undefined);
       },
     }),
-    [core, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, keep, forget, connectDevelopment, watch],
+    [core, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, renew, keep, forget, connectDevelopment, watch],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

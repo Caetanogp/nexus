@@ -40,8 +40,8 @@ struct Leaving {
 }
 
 /// "Archive with subsessions"'s tooltip.
-pub(super) const ARCHIVE_TREE_TIP: &str =
-    "Stop what still runs, then archive this session and every subsession under it. Undo brings them all back.";
+pub(super) const ARCHIVE_TREE_TIP: &str = "Stop what still runs, then archive this session and every subsession under \
+     it. Undo brings back the ones on this computer and on servers. Cloud sessions are deleted with their machines.";
 
 impl Workspace {
     /// The sessions below `id` that are not archived, as this window knows them.
@@ -285,7 +285,7 @@ impl Workspace {
     /// The first failure, over the composer.
     fn note_failure(&mut self, failed: Option<String>, cx: &mut Context<Self>) {
         if let Some(error) = failed {
-            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+            self.composer.pass_note(error, cx);
         }
     }
 

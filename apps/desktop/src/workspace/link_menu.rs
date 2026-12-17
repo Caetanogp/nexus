@@ -55,11 +55,16 @@ impl Workspace {
         let session = match &self.view {
             // ChatBrowser registers a local preview target for Gateway chats too.
             View::Chat => Some(Session::Local),
-            View::Code(view) if !view.is_draft() => Some(if crate::machines::get().machine_of(&view.id).is_some() {
-                Session::Remote
-            } else {
-                Session::Local
-            }),
+            // A server's or a cloud machine's session opens its `localhost` through a forward (`server_preview.rs`).
+            View::Code(view) if !view.is_draft() => {
+                let machines = crate::machines::get();
+                let forwards = |machine: String| machines.forwards_previews(&machine);
+                Some(if machines.machine_of(&view.id).is_none_or(forwards) {
+                    Session::Local
+                } else {
+                    Session::Remote
+                })
+            }
             _ => None,
         };
         let ui = self.gateway.site_url();
@@ -112,8 +117,7 @@ impl Workspace {
                 }
             };
             menu.item(
-                PopupMenuItem::new("Copy link")
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                PopupMenuItem::new("Copy link").on_click(move |_, _, cx| crate::ui::clipboard::write(copy.clone(), cx)),
             )
         });
         let dismiss = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
@@ -129,7 +133,8 @@ impl Workspace {
         cx.notify();
     }
     /// A file chip's menu (`file_chips.rs`): Open in Files, Open in default app, Reveal in file manager, Copy path. The app and
-    /// the file manager are this computer's, so a server's session has only Files and the path.
+    /// the file manager are this computer's: a server's or cloud machine's file is copied here to open in its app, and
+    /// is not revealed.
     pub(super) fn open_file_menu(
         &mut self,
         reference: nexus_workbench::inline_media::FileReference,
@@ -138,9 +143,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let folder = self.reference_folder();
-        let openable = folder
-            .as_ref()
-            .is_some_and(|folder| nexus_workbench::output_files::openable(folder, &reference.path).is_ok());
+        let machine = self
+            .reference_machine()
+            .filter(|_| crate::code_media::copies::copyable(&reference.path));
+        let openable = machine.is_some()
+            || folder
+                .as_ref()
+                .is_some_and(|folder| nexus_workbench::output_files::openable(folder, &reference.path).is_ok());
         let previous = window.focused(cx);
         let weak = cx.entity().downgrade();
         let menu = PopupMenu::build(window, cx, move |mut menu, _, _| {
@@ -150,6 +159,7 @@ impl Workspace {
             let (files, app, reveal) = (weak.clone(), weak.clone(), weak.clone());
             let (to_files, to_app, to_reveal) = (reference.clone(), reference.path.clone(), reference.path.clone());
             let app_folder = folder.clone();
+            let app_machine = machine.clone();
             menu = menu.item(PopupMenuItem::new("Open in Files").on_click(move |_, window, cx| {
                 let reference = to_files.clone();
                 let _ = files.update(cx, |this, cx| {
@@ -160,6 +170,9 @@ impl Workspace {
                 move |_, _, cx| {
                     if let Some(folder) = &app_folder {
                         let _ = app.update(cx, |this, cx| this.open_reference_in_app(folder, &to_app, cx));
+                    } else if let Some(machine) = &app_machine {
+                        let (machine, path) = (machine.clone(), to_app.clone());
+                        let _ = app.update(cx, |this, cx| this.open_machine_file_in_app(machine, path, cx));
                     }
                 },
             ));
@@ -170,8 +183,7 @@ impl Workspace {
             }
             let path = reference.path.clone();
             menu.item(
-                PopupMenuItem::new("Copy path")
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))),
+                PopupMenuItem::new("Copy path").on_click(move |_, _, cx| crate::ui::clipboard::write(path.clone(), cx)),
             )
         });
         let dismiss = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {

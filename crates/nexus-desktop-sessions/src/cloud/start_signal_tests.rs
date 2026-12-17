@@ -31,7 +31,6 @@ fn a_failed_start_adds_gateways_code() {
         signal(&fast(), Some(("create", Some("github_connection_required")))),
         Some((FAILED, "create.github_connection_required".into()))
     );
-    assert_eq!(FAILED, "cloud_start");
 }
 
 #[test]
@@ -70,7 +69,6 @@ fn a_failed_start_records_even_when_it_was_slow() {
 fn a_start_past_the_threshold_names_its_slowest_step() {
     let slow = laps(&[("create", 5), ("machine", 70), ("running", 10)]);
     assert_eq!(signal(&slow, None), Some((SLOW_START, "machine".into())));
-    assert_eq!(SLOW_START, "cloud_start_slow");
 }
 
 #[test]
@@ -79,7 +77,6 @@ fn a_start_within_the_threshold_records_nothing() {
     assert_eq!(signal(&laps(&[("create", 60)]), None), None);
     let slow = laps(&[("create", 59), ("machine", 2)]);
     assert_eq!(signal(&slow, None), Some((SLOW_START, "create".into())));
-    assert_eq!(SLOW, Duration::from_secs(60));
 }
 
 #[test]

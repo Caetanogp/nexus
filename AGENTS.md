@@ -86,3 +86,4 @@ Read these before you change code:
 2. [ARCHITECTURE.md](ARCHITECTURE.md), then the guide of the app or crate you change, such as
    [apps/desktop/docs/code-guide.md](apps/desktop/docs/code-guide.md).
 3. [docs/README.md](docs/README.md): the index of every other doc.
+4. [.agent/README.md](.agent/README.md): agent skills, workflows, prompts and memory.

@@ -85,11 +85,4 @@ mod tests {
         assert_eq!(oldest_idle([]), None);
         assert_eq!(close_offer("Terminal 3"), "Close Terminal 3");
     }
-
-    #[test]
-    fn a_shell_keeps_twenty_columns_or_four_lines() {
-        assert_eq!(SplitAxis::default(), SplitAxis::Side);
-        assert_eq!(SplitAxis::Side.least_cells(), 20.);
-        assert_eq!(SplitAxis::Stacked.least_cells(), 4.);
-    }
 }

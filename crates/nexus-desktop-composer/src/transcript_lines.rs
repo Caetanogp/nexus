@@ -8,6 +8,7 @@ use gpui_kit::*;
 use nexus_desktop_sessions::now_line::Now;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::format;
+use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::message_text::MessageText;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
@@ -177,6 +178,14 @@ fn error_body(ix: usize, error: &str, detail: Option<&str>, palette: Palette) ->
                     .child(MessageText::new(("error-detail", ix), detail.to_string())),
             )
         })
+}
+
+/// The line where a session moved to another plan account. `name`: None when nothing here knows the account.
+pub fn now_on(name: Option<&str>) -> String {
+    match name {
+        Some(name) => tr("Now on {account} · from this turn").replace("{account}", name),
+        None => tr("Now on another account · from this turn").to_string(),
+    }
 }
 
 /// A notice as a divider: its text between two hairlines. The text has its own box, allowed to shrink: unboxed, it keeps

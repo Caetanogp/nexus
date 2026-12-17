@@ -1,0 +1,27 @@
+# Nexus Desktop's Resources page: what sessions hold on this computer (processes, memory, CPU, disk) and the actions
+# that free it. Its rules are plain functions; the app gives it the sessions and runs its actions.
+[package]
+name = "nexus-desktop-resources"
+description = "Nexus Desktop's Resources page: sessions and disk on this computer."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# The sampler, the per-session breakdown and the history.
+nexus-resources = { path = "../nexus-resources" }
+# Polling pace while no window has the focus (`wakeups::pace`).
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+# The worktrees as listed, and whether each can go (`cleanup::can_go`): the cleanup rules, not a second set.
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+log = { version = "=0.4.35", features = ["std"] }
+# The host's answers come later (`oneshot`), as the app's `code_run::Answer` does.
+futures = "=0.3.34"
+# The palette, tokens, glyphs and formatters the page draws with.
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+
+[dev-dependencies]
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }

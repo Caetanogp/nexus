@@ -24,6 +24,7 @@ pub mod pull_badge;
 pub mod pull_page;
 pub mod queue_hold;
 pub mod repo_groups;
+mod result_revisions;
 pub mod runs;
 pub mod service;
 pub mod transcript_reading;

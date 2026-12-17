@@ -1,8 +1,19 @@
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useDrawerStatus } from "expo-router/drawer";
 // Not React Native's: that one moves the composer in one step after the keyboard starts; this one follows it frame by frame.
 // It takes the same props (`behavior`, `keyboardVerticalOffset`).
 import { KeyboardAvoidingView, KeyboardController, KeyboardEvents } from "react-native-keyboard-controller";
+
+const DrawerOpen = createContext<boolean | undefined>(undefined);
+
+/**
+ * Tells the screens inside the drawer whether the sidebar is open. A screen outside the drawer (a full-screen page) has
+ * no sidebar over it, so it reads the drawer as closed: `useDrawerStatus` itself throws there.
+ */
+export function DrawerStatusProvider({ children }: { children: ReactNode }) {
+  const open = useDrawerStatus() === "open";
+  return <DrawerOpen.Provider value={open}>{children}</DrawerOpen.Provider>;
+}
 
 /**
  * Whether the screen under the drawer owns the keyboard. A keyboard raised while the sidebar is open is the sidebar's (its
@@ -13,7 +24,7 @@ import { KeyboardAvoidingView, KeyboardController, KeyboardEvents } from "react-
  * when the sidebar button opens the drawer, stays the screen's until it goes down.
  */
 export function useScreenOwnsKeyboard(): boolean {
-  const open = useDrawerStatus() === "open";
+  const open = useContext(DrawerOpen) ?? false;
   const opened = useRef(open);
   const [lent, setLent] = useState(false);
   useEffect(() => {

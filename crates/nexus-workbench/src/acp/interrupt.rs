@@ -1,7 +1,10 @@
-use super::{Driver, Out, Value, WbEvent, json};
+use super::{Driver, Out, PromptState, Value, WbEvent, json};
 
 impl Driver {
     pub(super) fn cancel(&mut self) -> Vec<Out> {
+        if self.profile.is_generic() && self.prompt_state == PromptState::Running {
+            self.prompt_state = PromptState::Stopping;
+        }
         let mut out = Vec::new();
         if let Some(session) = self.session.clone() {
             let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } });

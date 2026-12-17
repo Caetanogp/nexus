@@ -150,7 +150,7 @@ impl SideChat {
         .detach();
     }
     pub fn gateway_models(&mut self, models: &[crate::model::ModelChoice]) {
-        if self.summary.agent.coding().is_none() {
+        if self.summary.agent == SessionAgent::Nexus {
             self.models = models
                 .iter()
                 .filter(|m| m.usable)
@@ -479,6 +479,21 @@ impl SideChat {
             .into_any_element()
     }
 
+    /// The pointer came onto queued message `seq`'s chip, or left it: the chip under it opens. A drag opens none.
+    fn queued_hovered(&mut self, seq: i64, hovered: bool, cx: &mut Context<Self>) {
+        let next = if hovered && !cx.has_active_drag() {
+            Some(seq)
+        } else if self.hovered_queued == Some(seq) {
+            None
+        } else {
+            return;
+        };
+        if self.hovered_queued != next {
+            self.hovered_queued = next;
+            cx.notify();
+        }
+    }
+
     /// The queued messages over the composer, as the session's Queued chips: Send now, rewrite, or take back.
     pub(super) fn render_queued(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let queued: Vec<(i64, &str)> = self
@@ -494,6 +509,7 @@ impl SideChat {
         }
         let rewriting = self.rewrite.as_ref().map(|edit| edit.seq);
         let classic = !crate::paths::minimal_composer();
+        let dragging = cx.has_active_drag();
         let rows = queued.iter().enumerate().map(|(ix, &(seq, text))| {
             // The message rewritten in the composer keeps its place and says so; its ✕ cancels the rewrite.
             if rewriting == Some(seq) {
@@ -514,8 +530,8 @@ impl SideChat {
             }
             // While another message is rewritten, the rest of the queue rests: readable, and still.
             if rewriting.is_some() {
-                let resting =
-                    crate::ui::dock_pieces::queued_chip_led(("side-queued", ix), ix, text, None, p).cursor_default();
+                let resting = crate::ui::dock_pieces::queued_chip_led(("side-queued", ix), ix, text, None, false, p)
+                    .cursor_default();
                 return crate::motion::fade_to(resting, ("side-queued-resting", ix), RESTING_OPACITY)
                     .into_any_element();
             }
@@ -537,7 +553,14 @@ impl SideChat {
                     .into_any_element()
             });
             let target = p.hover;
-            let chip = crate::ui::dock_pieces::queued_chip_led(("side-queued", ix), ix, text, grip, p)
+            // Under the pointer the chip opens to its whole message, as the session's queue rows do. None opens
+            // while a row is dragged; a rewrite rests the queue above.
+            let open = !dragging
+                && !self.sending
+                && self.hovered_queued == Some(seq)
+                && crate::ui::dock_pieces::queue_opens(text);
+            let chip = crate::ui::dock_pieces::queued_chip_led(("side-queued", ix), ix, text, grip, open, p)
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.queued_hovered(seq, *hovered, cx)))
                 .when(self.sending, |chip| chip.opacity(0.5))
                 // The row a drop would land on lights up; the dragged row itself does not.
                 .drag_over::<QueuedDrag>(
@@ -548,54 +571,62 @@ impl SideChat {
                 .on_drop(
                     cx.listener(move |this, drag: &QueuedDrag, window, cx| this.drop_queued(drag, seq, window, cx)),
                 )
+                // The actions keep the chip's first line however far its words open.
                 .child(
-                    crate::ui::card_buttons::text_button(
-                        SharedString::from(format!("side-steer-{seq}")),
-                        "Send now",
-                        false,
-                        p,
-                    )
-                    .debug_selector(move || format!("side-steer-{seq}"))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Send now: the agent reads it at its next step")
-                            .build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.command(
-                            "wb_queue_steer",
-                            json!({"threadId":this.summary.id,"seq":seq}),
-                            false,
-                            None,
-                            window,
-                            cx,
+                    crate::ui::dock_pieces::queue_actions(crate::ui::dock_pieces::QUEUED_CHIP_LINE)
+                        .child(
+                            crate::ui::card_buttons::text_button(
+                                SharedString::from(format!("side-steer-{seq}")),
+                                "Send now",
+                                false,
+                                p,
+                            )
+                            .debug_selector(move || format!("side-steer-{seq}"))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "Send now: the agent reads it at its next step",
+                                )
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.command(
+                                    "wb_queue_steer",
+                                    json!({"threadId":this.summary.id,"seq":seq}),
+                                    false,
+                                    None,
+                                    window,
+                                    cx,
+                                )
+                            })),
                         )
-                    })),
-                )
-                .child(
-                    crate::ui::buttons::small_icon_button(
-                        SharedString::from(format!("side-edit-{seq}")),
-                        Lucide::Pencil,
-                        p,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| this.edit_queued(seq, edit.clone(), window, cx))),
-                )
-                .child(
-                    crate::ui::buttons::small_icon_button(
-                        SharedString::from(format!("side-cancel-{seq}")),
-                        Lucide::X,
-                        p,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.command(
-                            "wb_queue_cancel",
-                            json!({"threadId":this.summary.id,"seq":seq}),
-                            false,
-                            None,
-                            window,
-                            cx,
-                        );
-                        this.input.focus_handle(cx).focus(window, cx);
-                    })),
+                        .child(
+                            crate::ui::buttons::small_icon_button(
+                                SharedString::from(format!("side-edit-{seq}")),
+                                Lucide::Pencil,
+                                p,
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.edit_queued(seq, edit.clone(), window, cx)),
+                            ),
+                        )
+                        .child(
+                            crate::ui::buttons::small_icon_button(
+                                SharedString::from(format!("side-cancel-{seq}")),
+                                Lucide::X,
+                                p,
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.command(
+                                    "wb_queue_cancel",
+                                    json!({"threadId":this.summary.id,"seq":seq}),
+                                    false,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                                this.input.focus_handle(cx).focus(window, cx);
+                            })),
+                        ),
                 );
             // A message just saved fades its new words in.
             if fresh {

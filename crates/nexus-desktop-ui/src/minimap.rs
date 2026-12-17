@@ -89,6 +89,9 @@ pub struct Rail {
     pub window_top: f32,
     /// The indexes of the messages on screen.
     pub shown: Option<(usize, usize)>,
+    /// Where the screen's top and bottom are among the rows, with fractions (`minimap_span.rs`): the in-view pill
+    /// follows it continuously.
+    pub span: Option<(f32, f32)>,
 }
 
 impl Rail {
@@ -122,6 +125,7 @@ pub fn rail(list: &ListState, items: &[usize], end: usize, column: f32) -> Optio
         window_left: f32::from(viewport.left()) + left,
         window_top: f32::from(viewport.top()) + top,
         shown: shown(list, items, end),
+        span: crate::minimap_span::screen_span(list, items, end),
     })
 }
 

@@ -156,7 +156,7 @@ impl Agent {
 
 /// Whether a client sets this agent up on the person's machine: a local session it launches, or one it runs through a
 /// provider the person configures in Nexus. See [`Agent::setup_commands`].
-fn sets_up_locally(entry: &AgentEntry) -> bool {
+pub fn sets_up_locally(entry: &AgentEntry) -> bool {
     !entry.session.platforms.is_empty() && (entry.session.cli_launcher || entry.billing.configured_provider.is_some())
 }
 

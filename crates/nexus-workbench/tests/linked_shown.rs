@@ -2,7 +2,7 @@
 //! sends (`wb:thread`, recorded by the test host) carry each halt, and are sent again when one changes with no status
 //! change to carry it.
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{SessionAgent, ThreadStatus, WbEvent};
 use nexus_workbench::{Limits, Wait};

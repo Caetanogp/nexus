@@ -457,7 +457,6 @@ mod tests {
         );
     }
 
-    /// The same environment as `agentLaunch` in interfaces/src/agents.ts on the subscription route.
     #[test]
     fn subscription_keeps_claudes_own_login_and_reports_usage() {
         let (args, env) = agent_launch(
@@ -492,6 +491,7 @@ mod tests {
             map(&[
                 ("PATH", "/bin"),
                 ("ANTHROPIC_MODEL", "claude-opus-5-5"),
+                ("CLAUDE_CODE_ARTIFACT", "1"),
                 ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
                 ("OTEL_LOGS_EXPORTER", "otlp"),
                 ("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/json"),
@@ -504,7 +504,7 @@ mod tests {
         );
     }
 
-    /// Same as `agentLaunch` in interfaces/src/agents.ts: the opt-out leaves telemetry off, so Code Mode can run.
+    /// The opt-out leaves telemetry off so Code Mode can run.
     #[test]
     fn subscription_reports_no_usage_when_the_person_opts_out() {
         let (_, env) = agent_launch(
@@ -526,7 +526,14 @@ mod tests {
                 ]),
             },
         );
-        assert_eq!(env, map(&[("PATH", "/bin"), (CLAUDE_NO_USAGE_ENV, "1")]));
+        assert_eq!(
+            env,
+            map(&[
+                ("PATH", "/bin"),
+                (CLAUDE_NO_USAGE_ENV, "1"),
+                ("CLAUDE_CODE_ARTIFACT", "1")
+            ])
+        );
     }
 
     #[test]

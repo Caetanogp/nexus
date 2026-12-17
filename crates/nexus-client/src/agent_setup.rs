@@ -318,6 +318,7 @@ mod tests {
             installed: true,
             path: Some("/bin/claude".into()),
             version: None,
+            installation: None,
             login,
             plan: None,
         }
@@ -382,6 +383,7 @@ mod tests {
             installed: true,
             path: Some("/bin/agy".into()),
             version: None,
+            installation: None,
             login: None,
             plan: None,
         };

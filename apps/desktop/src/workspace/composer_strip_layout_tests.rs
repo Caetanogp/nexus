@@ -65,6 +65,22 @@ fn the_classic_composer_keeps_its_toolbar(cx: &mut TestAppContext) {
     crate::paths::set_minimal_composer_in_memory(true);
 }
 
+/// The line's buttons share one middle with attach and the text's last line.
+#[gpui_kit::test]
+fn the_lines_buttons_share_one_middle(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (host, cx) = home(cx);
+    draw_at(&host, 760., cx);
+    let middle = |bounds: Bounds<Pixels>| f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.;
+    let attach = bounds(cx, "composer-attach-icon");
+    let mic = bounds(cx, "mic-button");
+    assert!(
+        (middle(attach) - middle(mic)).abs() < 0.5,
+        "attach and the mic share one middle: {attach:?} {mic:?}"
+    );
+}
+
 /// A Home composer `760px` wide, with a long project and two plan accounts.
 fn home(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
@@ -220,4 +236,64 @@ fn the_halves_never_overlap(cx: &mut TestAppContext) {
             "at {width}px the plan chip shows"
         );
     }
+}
+
+/// Sets the composer's text, then draws enough frames for the box to measure it.
+fn type_text(host: &Entity<Host>, text: &'static str, cx: &mut VisualTestContext) {
+    let workspace = host.read_with(cx, |host, _| host.workspace.clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .composer
+            .text
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+    });
+    for _ in 0..4 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+}
+
+/// The minimal composer keeps one line while its text does. Once the text wraps, the text takes the box's whole width
+/// and the buttons a row under it, as long as there is text; empty, the box is one line again.
+#[gpui_kit::test]
+fn the_minimal_composer_stacks_once_its_text_wraps(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (host, cx) = home(cx);
+    draw_at(&host, 760., cx);
+    assert!(cx.debug_bounds("composer-line").is_some(), "one line at rest");
+    assert!(cx.debug_bounds("composer-stacked").is_none());
+
+    type_text(&host, "Fix the login", cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_some(),
+        "one line of text keeps the line"
+    );
+
+    type_text(&host, "First line\nsecond line\nthird line", cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_none(),
+        "wrapped text leaves the line"
+    );
+    let input = bounds(cx, "composer-input");
+    let row = bounds(cx, "composer-stacked-row");
+    let stack = bounds(cx, "composer-stacked");
+    assert!(row.top() >= input.bottom(), "the buttons sit under the text");
+    assert!(
+        input.size.width >= stack.size.width - px(16.5),
+        "the text takes the box's whole width: {input:?} in {stack:?}"
+    );
+
+    type_text(&host, "short again", cx);
+    assert!(
+        cx.debug_bounds("composer-stacked").is_some(),
+        "it stays stacked while there is text, so it does not flip as the person types"
+    );
+
+    type_text(&host, "", cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_some(),
+        "empty, it is one line again"
+    );
+    assert!(cx.debug_bounds("composer-stacked").is_none());
 }

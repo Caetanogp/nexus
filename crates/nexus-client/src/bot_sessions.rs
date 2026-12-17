@@ -67,6 +67,51 @@ pub struct CardSession {
     pub role: CardRole,
     #[serde(default)]
     pub attempt: Option<u32>,
+    /// Who pays for this session. None from a Gateway that does not say.
+    #[serde(default)]
+    pub payer: Option<CardPayer>,
+}
+
+/// Who pays for a session a card links to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardPayer {
+    /// The owner's own agent plan.
+    Plan,
+    /// The organization's Nexus budget.
+    Nexus,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a run waits or stopped, as Gateway puts it on the card.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunReason {
+    pub code: RunReasonCode,
+    /// With `PlanUsedUp`: when the allowance is back, in milliseconds since the epoch.
+    #[serde(default)]
+    pub until_ms: Option<i64>,
+    /// With `BudgetLimit`: whose limit it is (`person`, `team`, `organization` or `product`).
+    #[serde(default)]
+    pub level: Option<String>,
+    /// With `BudgetLimit`: the person's own limit, in micro-dollars.
+    #[serde(default)]
+    pub limit_micros: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunReasonCode {
+    /// The computer with the plan's sign-in is off.
+    WaitingForComputer,
+    /// No computer of the owner has the plan's sign-in.
+    NoPlan,
+    PlanUsedUp,
+    /// A budget refused the run.
+    BudgetLimit,
+    #[serde(other)]
+    Unknown,
 }
 
 /// A run as a chat shows it.
@@ -81,6 +126,9 @@ pub struct RunCard {
     pub bot_session_id: Option<String>,
     #[serde(default, deserialize_with = "objects")]
     pub sessions: Vec<CardSession>,
+    /// Why the run waits or stopped. A reason that does not read is dropped.
+    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
+    pub reason: Option<RunReason>,
 }
 
 /// `GET /v1/bots/{id}/sessions/{sessionId}`.

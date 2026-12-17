@@ -306,6 +306,13 @@ impl Terminal {
         }
     }
 
+    /// Send what the person types and the screen's sizes through `send` from now on.
+    pub(crate) fn send_through(&mut self, send: Rc<dyn Fn(&str, serde_json::Value)>) {
+        if let Some(attached) = &mut self.attached {
+            attached.send = send;
+        }
+    }
+
     pub(crate) fn retain_shared(&mut self) -> RetainedSharedTerminal {
         let attached = self.attached.take().expect("shared command display");
         self.retired = true;
@@ -674,6 +681,13 @@ impl Terminal {
         let mut processor: Processor = Processor::new();
         processor.advance(&mut *self.term.lock().expect("fixture terminal grid"), bytes);
         cx.notify();
+    }
+
+    /// The screen's text.
+    #[cfg(test)]
+    pub(crate) fn fixture_text(&self) -> String {
+        let term = self.term.lock().expect("fixture terminal grid");
+        term.renderable_content().display_iter.map(|cell| cell.cell.c).collect()
     }
 
     #[cfg(any(test, feature = "test-support"))]

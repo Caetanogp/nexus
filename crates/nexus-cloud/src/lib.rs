@@ -67,7 +67,11 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Api { message, code, .. } if message.is_empty() => write!(f, "The cloud provider refused: {code}."),
+            // No message of its own: the words for its code or status, never the bare code.
+            Error::Api { status, code, message } if message.is_empty() => f.write_str(
+                nexus_workbench::linked::cloud::words::refusal(*status, code)
+                    .unwrap_or("Can't reach the cloud machine right now. Try again in a moment."),
+            ),
             Error::Api { message, .. } => write!(f, "{message}"),
             Error::RateLimited {
                 next_start_at: Some(at),
@@ -397,6 +401,29 @@ mod tests {
             Error::Other("The Nexus host 0.9.0 is not available: HTTP 404".into()),
         ] {
             assert!(!stopping.heals(), "{stopping:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_without_words_never_reads_as_its_bare_code() {
+        let api = |status: u16, code: &str| {
+            Error::Api {
+                status,
+                code: code.into(),
+                message: String::new(),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            api(502, "sandbox_unreachable"),
+            "Cloud machines are having trouble right now. Try again later."
+        );
+        assert_eq!(
+            api(418, "sandbox_odd"),
+            "Can't reach the cloud machine right now. Try again in a moment."
+        );
+        for words in [api(502, "sandbox_unreachable"), api(418, "sandbox_odd")] {
+            assert!(!words.contains("sandbox_"), "{words}");
         }
     }
 

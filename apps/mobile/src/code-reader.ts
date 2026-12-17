@@ -12,9 +12,10 @@ import { followThread } from "@nexus/kit/synced-follow";
 import { gatewayKeyCopies, openSyncedEvent, type OpenedEvent, readLinkEvent, SyncedKeyError, type SyncedReader, ThreadKeys } from "@nexus/kit/synced-sessions";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useComputerLink } from "./use-computer-links";
+import { useComputerLink, useComputerLinks, useLinksVersion } from "./use-computer-links";
 import { AppState, Platform } from "react-native";
 import { commandFeed } from "./command-feed";
+import { findLinkComputer } from "./link-owner";
 import { latestTitle, mergeEvents, readerState, waitsOnYou, type ReaderState, type TitleState } from "./code-sessions";
 import { createDeviceKey, forgetDeviceKey, loadDeviceKey } from "./device-key";
 import { ensureGatewayDevice, needsGatewayRegistration, type PhoneDevice } from "./gateway-device";
@@ -30,13 +31,15 @@ const PENDING_POLL_MS = 3000;
 export const EVENTS_PAGE = 100;
 /** How often a list or session with a locked thread asks again for its key copy. */
 export const LOCKED_POLL_MS = 15_000;
-/** Timed reads in a row with no new copy before the timer stops: 10 minutes. */
+/** Timed reads in a row with no new copy before the timer slows to {@link LOCKED_SLOW_POLL_MS}: 10 minutes. */
 const LOCKED_POLL_ROUNDS = 40;
+/** How often a list asks for its locked threads' key copies after the fast rounds. */
+export const LOCKED_SLOW_POLL_MS = 60_000;
 /** A watch the computer does not know yet (`unknown_thread`) is asked for again this often, this many times. */
 export const WATCH_RETRY_MS = 5000;
 export const WATCH_RETRIES = 3;
 /** Titles opened at once on the list. */
-const TITLE_WORKERS = 4;
+const TITLE_WORKERS = 6;
 
 /** What the directory calls this phone until the person renames it. */
 export const DEVICE_NAME = Platform.OS === "android" ? "Android phone" : Platform.OS === "ios" && Platform.isPad ? "iPad" : "iPhone";
@@ -205,7 +208,9 @@ function threadKeys(core: Core, ready: Ready, threadId: string): ThreadKeys {
  * The threads this phone holds a key copy for, every page of `GET /v1/devices/{id}/keys`. Read again when the list
  * shows a thread no read covered, so a session synced since does not read as locked. A computer gives this phone its
  * copies later (after approval, or as it syncs), so while a listed thread is still locked it reads again on focus, back
- * in the foreground, and every {@link LOCKED_POLL_MS}; one read at a time, and none while every thread opens.
+ * in the foreground, and every {@link LOCKED_POLL_MS}, slowing to {@link LOCKED_SLOW_POLL_MS} after
+ * {@link LOCKED_POLL_ROUNDS} reads found nothing new; one read at a time, none in the background or off screen, and
+ * none while every thread opens.
  */
 export function useHeldThreads(core: Core, reader: SyncedReader | undefined, threads: readonly SyncedThread[]): Set<string> | undefined {
   const [state, setState] = useState<{ core: Core; deviceId: string; held: Set<string>; asked: Set<string> }>();
@@ -218,19 +223,23 @@ export function useHeldThreads(core: Core, reader: SyncedReader | undefined, thr
   const lockedNow = useRef(locked);
   lockedNow.current = locked;
   const reading = useRef(false);
-  // Reads in a row that found no new copy: the timer stops after LOCKED_POLL_ROUNDS (a teammate's thread never gets
-  // one); focus and the foreground ask again.
+  // Reads in a row that found no new copy: the timer slows after LOCKED_POLL_ROUNDS (a teammate's thread never gets
+  // one); focus and the foreground make it fast again.
   const idle = useRef(0);
+  const ask = useCallback(() => {
+    if (lockedNow.current && !reading.current && AppState.currentState === "active") setRound((n) => n + 1);
+  }, []);
   useFocusEffect(useCallback(() => {
-    const again = (fresh: boolean) => {
-      if (fresh) idle.current = 0;
-      if (lockedNow.current && !reading.current && idle.current < LOCKED_POLL_ROUNDS && AppState.currentState === "active") setRound((n) => n + 1);
+    let ticks = 0;
+    const tick = () => {
+      if (idle.current < LOCKED_POLL_ROUNDS || ++ticks % (LOCKED_SLOW_POLL_MS / LOCKED_POLL_MS) === 0) ask();
     };
-    again(true);
-    const timer = setInterval(() => again(false), LOCKED_POLL_MS);
-    const listener = AppState.addEventListener("change", (next) => { if (next === "active") again(true); });
+    idle.current = 0;
+    ask();
+    const timer = setInterval(tick, LOCKED_POLL_MS);
+    const listener = AppState.addEventListener("change", (next) => { if (next === "active") { idle.current = 0; ask(); } });
     return () => { clearInterval(timer); listener.remove(); };
-  }, []));
+  }, [ask]));
   useEffect(() => {
     if (!deviceId || (!pending && !round)) return;
     let live = true;
@@ -287,16 +296,35 @@ function titleCacheFor(core: Core, ready?: Ready) {
   if (!cache) { cache = new Map(); devices.set(identity, cache); }
   return cache;
 }
+/** Title reads in flight, by cache and `threadId:lastSeq`: a rerun joins one instead of asking again. */
+const titleReads = new WeakMap<TitleCache, Map<string, Promise<TitleState>>>();
+function readTitle(cache: TitleCache, core: Core, ready: Ready, thread: SyncedThread): Promise<TitleState> {
+  let reads = titleReads.get(cache);
+  if (!reads) { reads = new Map(); titleReads.set(cache, reads); }
+  const key = `${thread.threadId}:${thread.lastSeq}`;
+  let read = reads.get(key);
+  if (!read) {
+    read = openTitle(core, ready, thread).then((value) => {
+      const had = cache.get(thread.threadId);
+      if (value.state !== "failed" && (had?.lastSeq ?? -1) <= (thread.lastSeq ?? -1)) cache.set(thread.threadId, { lastSeq: thread.lastSeq, value });
+      return value;
+    }).finally(() => reads.delete(key));
+    reads.set(key, read);
+  }
+  return read;
+}
 
 /**
- * Opens the title of each thread `sealed` keeps, from its last event (every event carries it), a few at a time, newest
- * first. A title is read again only when its thread has a new last event.
+ * Opens the title of each thread `sealed` keeps, from its last event (every event carries it), a few at a time, running
+ * threads first, then newest first. A title is read again when its thread has a new last event; one that failed to read
+ * is also read again when `retry` changes (each new held set).
  */
-export function useTitles(core: Core, ready: Ready | undefined, threads: readonly SyncedThread[], sealed: (thread: SyncedThread) => boolean): Record<string, TitleState> {
+export function useTitles(core: Core, ready: Ready | undefined, threads: readonly SyncedThread[], sealed: (thread: SyncedThread) => boolean, retry?: unknown): Record<string, TitleState> {
   const titleCache = titleCacheFor(core, ready);
   const [opened, setOpened] = useState<{ owner: typeof titleCache; values: Record<string, TitleState> }>({ owner: titleCache, values: {} });
   const titles = opened.owner === titleCache ? opened.values : {};
-  const wanted = threads.filter(sealed);
+  const sealedThreads = threads.filter(sealed);
+  const wanted = [...sealedThreads.filter((thread) => thread.status === "running"), ...sealedThreads.filter((thread) => thread.status !== "running")];
   const signature = wanted.map((thread) => `${thread.threadId}:${thread.lastSeq}`).join(",");
   useEffect(() => {
     if (!ready) return;
@@ -305,10 +333,10 @@ export function useTitles(core: Core, ready: Ready | undefined, threads: readonl
     const work = async () => {
       for (let thread = queue.shift(); thread && live; thread = queue.shift()) {
         const cached = titleCache.get(thread.threadId);
-        const value = cached?.lastSeq === thread.lastSeq ? cached.value : await openTitle(core, ready, thread);
+        const value = cached?.lastSeq === thread.lastSeq ? cached.value : await readTitle(titleCache, core, ready, thread);
         if (!live) return;
-        if (value.state !== "failed") titleCache.set(thread.threadId, { lastSeq: thread.lastSeq, value });
-        setOpened((current) => ({ owner: titleCache, values: { ...(current.owner === titleCache ? current.values : {}), [thread.threadId]: value } }));
+        const id = thread.threadId;
+        setOpened((current) => current.owner === titleCache && current.values[id] === value ? current : { owner: titleCache, values: { ...(current.owner === titleCache ? current.values : {}), [id]: value } });
       }
     };
     void Promise.all(Array.from({ length: TITLE_WORKERS }, work));
@@ -317,7 +345,7 @@ export function useTitles(core: Core, ready: Ready | undefined, threads: readonl
     };
     // `signature` names the threads and their last events; `wanted` comes from it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [core, ready, signature]);
+  }, [core, ready, signature, retry]);
   return titles;
 }
 
@@ -356,6 +384,16 @@ export interface ThreadView {
    * not take it away. `undefined` while this phone checks.
    */
   keyHeld?: boolean;
+  /**
+   * The computer the session runs on. Its history names it; with no readable history, the device links find it
+   * (`link-owner.ts`).
+   */
+  computerId?: string;
+  /**
+   * A live device link carries the session: its computer accepted this phone's link and answered the watch with its
+   * control state. Commands then go over the link, so they need no key copy; the computer still checks each one.
+   */
+  linked: boolean;
   /** Loads again after a failed first load. */
   retry: () => void;
 }
@@ -364,7 +402,8 @@ export interface ThreadView {
  * One session: its last page from Gateway's history, opened; earlier pages on request; then its live part. While a
  * device link to its computer is live, the computer sends the events on it (no Gateway stream); otherwise Gateway's
  * stream follows, reopened after a drop. The follow restarts at once when the app returns to the foreground, so it
- * never waits out the follow's backoff.
+ * never waits out the follow's backoff. A phone with no copy of the session's key finds its computer over the links,
+ * and that computer's link sends the session readable.
  */
 export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: string): ThreadView {
   const [thread, setThread] = useState<SyncedThread>();
@@ -462,11 +501,45 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
     };
   }, [core, ready, threadId, attempt]);
 
+  const known = keyHeld?.threadId === threadId && keyHeld.keyVersion === (thread?.keyVersion ?? 0) ? keyHeld.held : undefined;
+  const keyHeldNow = useRef(false);
+  keyHeldNow.current = known === true;
+  // In the background nothing follows: links close there, and Gateway's stream must not open in their place.
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
+  useEffect(() => {
+    const listener = AppState.addEventListener("change", (next) => setForeground(next === "active"));
+    return () => listener.remove();
+  }, []);
+
   // The computer the session runs on, as its history names it: its device link carries the live session.
-  const computerId = useMemo(() => {
+  const named = useMemo(() => {
     const origin = latestTitle(events)?.origin;
     return origin?.kind === "computer" ? origin.computerId : undefined;
   }, [events]);
+  // No key copy here, so no history names it: the computers a link reaches say which one runs it.
+  const allLinks = useComputerLinks();
+  const [found, setFound] = useState<{ threadId: string; computerId: string }>();
+  const foundId = found?.threadId === threadId ? found.computerId : undefined;
+  const asks = !named && !foundId && known === false && foreground && !!allLinks;
+  useLinksVersion(asks ? allLinks : undefined);
+  const candidates = asks && allLinks ? allLinks.reachable().sort().join("\n") : "";
+  useEffect(() => {
+    if (!asks || !allLinks) return;
+    // Gateway's list of the computers whose link host is up, read once: they are asked too.
+    let live = true;
+    core.connectedComputers().then((answer) => {
+      if (live) allLinks.noteConnected(answer.computers.map((entry) => entry.computerId));
+    }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [core, asks, allLinks, threadId, attempt]);
+  useEffect(() => {
+    if (!asks || !allLinks || !candidates) return;
+    return findLinkComputer(allLinks, candidates.split("\n"), threadId, (computerId) => setFound({ threadId, computerId }));
+  }, [asks, allLinks, candidates, threadId]);
+  const computerId = named ?? foundId;
+
   const { links, status: linkStatus } = useComputerLink(computerId);
   // Once a link could not open, a computer that is trying again follows Gateway meanwhile instead of waiting.
   const failedLink = useRef(false);
@@ -475,15 +548,12 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
   // The computer ended this session's watch for good (section 10.8): Gateway's stream follows it instead.
   const [refused, setRefused] = useState<{ threadId: string; attempt: number }>();
   const watchRefused = refused?.threadId === threadId && refused.attempt === attempt;
-  // In the background nothing follows: links close there, and Gateway's stream must not open in their place.
-  const [foreground, setForeground] = useState(AppState.currentState === "active");
-  useEffect(() => {
-    const listener = AppState.addEventListener("change", (next) => setForeground(next === "active"));
-    return () => listener.remove();
-  }, []);
   const mode: "link" | "wait" | "gateway" = !foreground ? "wait"
     : linkStatus === "live" && !watchRefused ? "link"
       : linkStatus === "connecting" && !failedLink.current && !watchRefused ? "wait" : "gateway";
+  // The computer answered this phone's watch on the live link: it carries the session.
+  const [linkedTo, setLinkedTo] = useState<{ threadId: string; computerId: string; attempt: number }>();
+  const linked = mode === "link" && linkedTo?.threadId === threadId && linkedTo.computerId === computerId && linkedTo.attempt === attempt;
 
   /**
    * The live part. On a live device link: the computer's watch, after the last event held (it sends the gap), and no
@@ -506,7 +576,12 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
       let retry: ReturnType<typeof setTimeout> | undefined;
       let retries = 0;
       const watch = () => {
-        unwatch = links.watch(computerId, threadId, lastSeen.current, {
+        // With no key copy, the history held only sealed events: the computer sends the same page again, readable.
+        const after = keyHeldNow.current ? lastSeen.current : Math.min(lastSeen.current, (first.current ?? 0) - 1);
+        unwatch = links.watch(computerId, threadId, after, {
+          control: () => {
+            if (!signal.aborted) setLinkedTo({ threadId, computerId, attempt });
+          },
           events: (fresh) => {
             const opened = fresh.map(readLinkEvent);
             for (const event of opened) if (event.seq > lastSeen.current) lastSeen.current = event.seq;
@@ -597,7 +672,6 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
       .finally(() => setLoadingOlder(false));
   }, [core, threadId, loadingOlder]);
 
-  const known = keyHeld?.threadId === threadId && keyHeld.keyVersion === (thread?.keyVersion ?? 0) ? keyHeld.held : undefined;
   // No copy for this phone yet: a computer may give it one (after approval, or as it syncs). Ask now and then, and
   // load the session again when one is there.
   const waitsForCopy = known === false && !!keyHeld?.missing && !!ready && !!thread?.keyVersion;
@@ -616,5 +690,5 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
     }, LOCKED_POLL_MS);
     return () => clearInterval(timer);
   }, [core, threadId, readerId, version, waitsForCopy]);
-  return { thread, events, more, live, deleted, missing, error, loadingOlder, loadOlder, keyHeld: known, retry };
+  return { thread, events, more, live, deleted, missing, error, loadingOlder, loadOlder, keyHeld: known, computerId, linked, retry };
 }

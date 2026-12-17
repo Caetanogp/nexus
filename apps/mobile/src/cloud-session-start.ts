@@ -96,7 +96,7 @@ export function cloudPayers({ agent, entry, subscriptions, personalKey, picked }
   subscriptions: boolean;
   personalKey?: ProviderKeySummary;
   picked?: SessionPayer;
-}): { choices: SessionPayer[]; payer: SessionPayer | undefined } {
+}): { choices: SessionPayer[]; payer: SessionPayer | undefined; unavailable?: SessionPayer } {
   const gateway = entry && routeOf(entry, "gateway");
   const choices: SessionPayer[] = [];
   // OpenCode's configured provider is Nexus on Cloud, even though it has no Gateway route in agent access.
@@ -106,6 +106,17 @@ export function cloudPayers({ agent, entry, subscriptions, personalKey, picked }
   if (personalKey?.scope === "user" && personalKey.provider === gateway?.provider && !personalKey.unused &&
       (personalKey.state === undefined || personalKey.state === "valid")) choices.push("key");
 
+  // The person's own choice: a pick on this form, else a saved plan preference for an agent Cloud can run on a plan.
+  // When it is no longer offered (plan access lost, key disabled), no payer is chosen: the start waits for a new pick
+  // and never moves to another payer, such as Nexus credits, on its own. Only a default route falls back.
+  const chosen = picked ?? (agent === "claude" && entry?.from === "preference" && entry.route === "subscription" ? "plan" : undefined);
+  if (chosen) return choices.includes(chosen) ? { choices, payer: chosen } : { choices, payer: undefined, unavailable: chosen };
   const preferred = entry?.route === "subscription" && choices.includes("plan") ? "plan" : choices[0];
-  return { choices, payer: picked && choices.includes(picked) ? picked : preferred };
+  return { choices, payer: preferred };
+}
+
+/** Why the start waits when the person's payer is no longer offered, and what to do. */
+export function unavailablePayer(payer: SessionPayer, others: boolean): string {
+  const what = payer === "plan" ? "Your Claude plan isn't available right now" : payer === "key" ? "Your API key isn't usable right now" : "Your organization can't pay for this session right now";
+  return others ? `${what}. Choose who pays to start.` : `${what}, and nothing else can pay for this session.`;
 }

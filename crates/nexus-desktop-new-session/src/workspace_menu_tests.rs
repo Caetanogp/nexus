@@ -32,7 +32,8 @@ fn menu(host: &FakeHost, cx: &mut Context<FakeHost>) -> AnyElement {
         .form
         .worktree
         .then(|| div().debug_selector(|| "branches".into()).h(px(10.)).into_any_element());
-    render_workspace_menu(host, "pull request", list, FakeHost::palette(), cx)
+    let picks = (WorkspacePick::of(&host.form), WorkspacePick::ALL.to_vec());
+    render_workspace_menu(host, picks, "pull request", list, FakeHost::palette(), cx)
 }
 
 #[gpui_kit::test]

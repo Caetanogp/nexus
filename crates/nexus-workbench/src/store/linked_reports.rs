@@ -6,7 +6,12 @@ use crate::Result;
 pub(crate) struct LinkedReport {
     pub id: i64,
     pub after_seq: i64,
+    /// The whole report, or a long one's start ([`crate::linked::results::report_head`]).
     pub text: String,
+    /// The report is longer than `text`: its whole text is in `linked_report_texts`.
+    pub long: bool,
+    /// A long report's last `Tests:` line, from its whole text.
+    pub tests: Option<String>,
 }
 
 macro_rules! watch_turn {
@@ -21,16 +26,22 @@ macro_rules! watch_turn {
     };
 }
 
+// `threads.idle_reaped`, the durable permission to resume a non-live parent for child results:
+// 0, unset: a parent of one is armed at startup;
+// 1, armed: the sweep resumes it once a child's result is unread;
+// 2, held: the person stopped, halted or archived it, its crew paused, or a launch or resume for results failed. Only
+//    its next run arms it again.
+
 pub(super) const WATCH_TURNS_INDEX: &str = concat!(
     "create index if not exists events_watch_turns on events (thread_id, seq, body) where ",
     watch_turn!("body"),
 );
 
 pub(super) const ARMED_PARENTS_WITH_RESULTS: &str = concat!(
-    "select p.id from threads p
+    "select p.id from known_threads p
 where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
   and exists (
-    select 1 from threads c where c.parent_thread_id = p.id and (
+    select 1 from known_threads c where c.parent_thread_id = p.id and (
       exists (select 1 from linked_reports r where r.thread_id = c.id)
       or (
         (c.delivered_seq = 0
@@ -127,7 +138,7 @@ impl Reader {
     /// Whether a non-live parent may be resumed for pending child results.
     pub(crate) fn result_resume_armed(&self, id: &str) -> Result<bool> {
         self.with(|db| {
-            db.prepare_cached("select idle_reaped from threads where id = ?1")
+            db.prepare_cached("select idle_reaped = 1 from threads where id = ?1")
                 .map_err(sql)?
                 .query_row([id], |row| row.get(0))
                 .optional()
@@ -209,7 +220,11 @@ impl Reader {
     pub(crate) fn linked_reports(&self, child: &str) -> Result<Vec<LinkedReport>> {
         self.with(|db| {
             let mut query = db
-                .prepare_cached("select id, after_seq, text from linked_reports where thread_id = ?1 order by id")
+                .prepare_cached(
+                    "select r.id, r.after_seq, r.text, l.id is not null, l.tests from linked_reports r
+                     left join linked_report_texts l on l.thread_id = r.thread_id and l.id = r.id
+                     where r.thread_id = ?1 order by r.id",
+                )
                 .map_err(sql)?;
             let rows = query
                 .query_map([child], |row| {
@@ -217,6 +232,8 @@ impl Reader {
                         id: row.get(0)?,
                         after_seq: row.get(1)?,
                         text: row.get(2)?,
+                        long: row.get(3)?,
+                        tests: row.get(4)?,
                     })
                 })
                 .map_err(sql)?;
@@ -229,11 +246,25 @@ impl Reader {
             let mut query = db
                 .prepare_cached(
                     "select distinct t.parent_thread_id from linked_reports r
-                 join threads t on t.id = r.thread_id where t.parent_thread_id is not null",
+                 join known_threads t on t.id = r.thread_id join known_threads p on p.id=t.parent_thread_id",
                 )
                 .map_err(sql)?;
             let rows = query.query_map([], |row| row.get(0)).map_err(sql)?;
             rows.collect::<rusqlite::Result<_>>().map_err(sql)
+        })
+    }
+
+    /// The whole text of long report `id` that `child` sent `parent`. It stays after the parent read the report's
+    /// preview, so the parent can read it in pages, until `child` is deleted.
+    pub(crate) fn linked_report_text(&self, child: &str, id: i64, parent: &str) -> Result<Option<String>> {
+        self.with(|db| {
+            db.prepare_cached(
+                "select text from linked_report_texts where thread_id = ?1 and id = ?2 and parent_thread_id = ?3",
+            )
+            .map_err(sql)?
+            .query_row(params![child, id, parent], |row| row.get(0))
+            .optional()
+            .map_err(sql)
         })
     }
 
@@ -264,11 +295,20 @@ impl Store {
             .map_err(sql)
     }
 
-    /// Leaves pending results for the next person message or successful run.
+    /// Leaves pending results for the next person message or successful run: the session is held (2), so no restart
+    /// arms it again.
     pub(crate) fn disarm_result_resume(&self, id: &str) -> Result<()> {
         self.db
+            .execute("update threads set idle_reaped = 2 where id = ?1", [id])
+            .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// Holds a session that was never armed. An armed one stays armed: its next resume decides.
+    pub(crate) fn hold_unarmed_result_resume(&self, id: &str) -> Result<()> {
+        self.db
             .execute(
-                "update threads set idle_reaped = 0 where id = ?1 and idle_reaped = 1",
+                "update threads set idle_reaped = 2 where id = ?1 and idle_reaped = 0",
                 [id],
             )
             .map(|_| ())
@@ -281,10 +321,23 @@ impl Store {
             .execute(
                 "with recursive crew(id) as (values (?1)
                  union select t.id from threads t join crew c on t.parent_thread_id = c.id)
-                 update threads set idle_reaped = 0 where idle_reaped = 1 and id in (select id from crew)",
+                 update threads set idle_reaped = 2 where idle_reaped != 2 and id in (select id from crew)",
                 [root],
             )
             .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// At startup: arms each parent that nothing held and that still has a subsession, so the sweep resumes it once a
+    /// child's result is unread. Its agent ended when Nexus quit, crashed or restarted.
+    pub(crate) fn arm_parents_left_with_crew(&self) -> Result<usize> {
+        self.db
+            .execute(
+                "update threads set idle_reaped = 1
+                 where idle_reaped = 0 and archived = 0 and halt is null and known_identity(agent, via)
+                   and exists (select 1 from threads c where c.parent_thread_id = threads.id and c.archived = 0)",
+                [],
+            )
             .map_err(sql)
     }
 
@@ -304,9 +357,11 @@ impl Store {
         Ok(rows != 0)
     }
 
-    pub(crate) fn add_linked_report(&self, child: &str, parent: &str, text: &str) -> Result<bool> {
-        let rows = self
-            .db
+    /// Queues `text` for `parent`. With `whole`, `text` is a long report's start, and its whole text is kept beside
+    /// it in the same write.
+    pub(crate) fn add_linked_report(&self, child: &str, parent: &str, text: &str, whole: Option<&str>) -> Result<bool> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        let rows = tx
             .execute(
                 "insert into linked_reports (thread_id, after_seq, text)
              select id, coalesce((select max(seq) from events where thread_id = ?1), 0), ?3
@@ -314,6 +369,17 @@ impl Store {
                 params![child, parent, text],
             )
             .map_err(sql)?;
+        if rows != 0
+            && let Some(whole) = whole
+        {
+            tx.execute(
+                "insert into linked_report_texts (thread_id, id, parent_thread_id, text, tests)
+                 values (?1, last_insert_rowid(), ?2, ?3, ?4)",
+                params![child, parent, whole, crate::branch_changes::tests_line(whole)],
+            )
+            .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)?;
         Ok(rows != 0)
     }
 

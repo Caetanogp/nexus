@@ -3,7 +3,7 @@
 //! and a tree past its spend cap. A child held "starting" waits in the project's setup script for a file `setup-go`. Each test
 //! replays one scenario.
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;

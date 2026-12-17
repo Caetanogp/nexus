@@ -1,10 +1,10 @@
 //! An open Code session's top bar, as the Nexus app has it (`workbench/topbar.tsx`): a subsession's parent as a crumb
 //! before it ([`super::started_from`]), its title (double-click to
 //! rename) with "Archived", "Snoozed" or "Settled" beside it, and the phone that controlled it lately
-//! ([`super::controlled_from`]), then its cost and context meter ([`code_meter`]), where it runs (its Move menu,
-//! [`move_menu`]), its branch (the git panel's button, [`git_panel`]), its pull requests ([`pull_chip`], or the
-//! form that opens one, [`pr_form`]), a cloud session's Cloud button ([`cloud_panel`]), "…" and the project commands' ▶
-//! ([`commands_menu`]). "…" is the row's menu with the open session's own actions added: Open terminal, Allow
+//! ([`super::controlled_from`]), then the crew pill while its crew runs, the context meter ([`code_meter`]), its pull
+//! requests ([`pull_chip`], or the form that opens one, [`pr_form`]), a cloud session's Cloud button ([`cloud_panel`])
+//! and the project commands' ▶ ([`commands_menu`]). The title's menu is the row's menu with the open session's own
+//! actions added: Open terminal, Git… (the git panel, [`git_panel`]), Move to… (where it runs, [`move_menu`]), Allow
 //! subsessions, Stop agent and Remove worktree, each in its group.
 
 #[path = "cloud_panel.rs"]
@@ -17,6 +17,8 @@ mod commands_menu;
 mod editors;
 #[path = "git_panel.rs"]
 pub(in crate::workspace) mod git_panel;
+#[path = "grant_menu.rs"]
+pub(super) mod grant_menu;
 #[path = "move_menu.rs"]
 pub(super) mod move_menu;
 #[path = "pr_form.rs"]
@@ -45,6 +47,10 @@ use crate::palette::Palette;
 /// The top bar menu's own rows, for the session menu to place in its groups (`session_menu.rs`).
 pub(super) struct TitleItems {
     pub terminal: AnyElement,
+    /// Git…: the git panel, which the bar has no button for.
+    pub git: AnyElement,
+    /// Move to…: where the session runs, as its hint, and the Move page.
+    pub move_to: AnyElement,
     pub subsessions: Option<AnyElement>,
     pub stop: AnyElement,
     pub remove_worktree: Option<AnyElement>,
@@ -56,28 +62,15 @@ pub(super) struct TitleItems {
 // One per window, so the git panel's size is not worth a `Box`.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum TopPanel {
+    Grants((Option<String>, String)),
     Meter(String),
     Commands(String),
+    /// The git panel, under the pull request chip's place: the title menu's Git…, the chip's card and the pull request
+    /// form open it.
     Git(git_panel::GitPanel),
     /// The pull request chip's card ([`pull_chip`]).
     Pulls(pull_chip::PullsCard),
     Cloud(cloud_panel::CloudPanel),
-    /// The where-it-runs chip's Move menu, for session `id` ([`move_menu`]).
-    Move(String),
-}
-
-/// Where a session works ([`Workspace::code_place`]).
-pub(super) struct CodePlace<'a> {
-    pub(super) project: Option<&'a crate::code::CodeProject>,
-    pub(super) branch: Option<String>,
-    pub(super) machine: Option<(Lucide, String)>,
-}
-
-impl CodePlace<'_> {
-    /// What the git button says: the branch, or "Git".
-    pub(super) fn branch_label(&self) -> String {
-        self.branch.clone().unwrap_or_else(|| "Git".into())
-    }
 }
 
 /// "Archived", "Snoozed" or "Settled", beside the title.
@@ -225,6 +218,9 @@ impl Workspace {
         let crumb = session
             .and_then(|session| self.started_from(session))
             .map(|link| super::started_from::started_from_tag(link, palette, cx));
+        // A cloud session not read yet (its machine sleeps) has a menu too, from what Gateway keeps.
+        let stand_in = session.is_none().then(|| self.cloud_stand_in(id)).flatten();
+        let menu_session = session.or(stand_in.as_ref());
         let tags = (name.is_some() || tag.is_some() || controlled.is_some()).then(|| {
             // One measured group, so the bar knows what the tags take (`title_fit.rs`).
             h_flex()
@@ -255,7 +251,7 @@ impl Workspace {
             .child(title_fit::measure(&self.code_state.title_fit.row, cx))
             .children(crumb)
             .child(div().relative().min_w(px(0.)).flex_shrink_1().child(title).when_some(
-                session.and_then(|session| {
+                menu_session.and_then(|session| {
                     motion::presence_of(
                         format!("session-menu-title-{}", session.id),
                         self.overlay
@@ -290,100 +286,13 @@ impl Workspace {
         super::started_from::started_from(session, parent)
     }
 
-    /// Where the session works: its project, its branch, and where it runs when that isn't this computer.
-    pub(super) fn code_place<'a>(&'a self, session: &CodeSession) -> CodePlace<'a> {
-        let project = self.projects.iter().find(|project| project.id == session.project_id);
-        let branch = session
-            .branch
-            .clone()
-            .or_else(|| project.and_then(|project| project.branch.clone()));
-        let cloud = session
-            .machine
-            .as_deref()
-            .is_some_and(|machine| self.cloud_machines.iter().any(|candidate| candidate.id == machine));
-        let server = session
-            .machine
-            .as_deref()
-            .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
-        // Where it runs shows only when it isn't here: a server's name or the cloud.
-        let machine: Option<(Lucide, String)> = match server {
-            _ if cloud => Some((Lucide::Cloud, tr("Cloud").to_string())),
-            Some(server) => Some((Lucide::Server, server.name.clone())),
-            None => None,
-        };
-        CodePlace {
-            project,
-            branch,
-            machine,
-        }
-    }
-
-    /// The bar's right side: the crew chip while it runs, the cost, where it runs (its Move menu), the branch button
-    /// (the branch in mono; the git panel), the pull requests, the form that opens a pull request, a cloud session's
-    /// Cloud button and the project commands. Each is its own menu. The project shows in the branch's tooltip and
-    /// offers no change: it is fixed after the first message. The session menu is the title's chevron. A tight bar
-    /// sheds parts in the order `title_fit::Step` gives.
+    /// The bar's right side: the crew pill while its crew runs, the context meter, the pull requests (or the form that
+    /// opens one, and the git panel under them), a cloud session's Cloud button and the project commands. Each is its
+    /// own menu. Where it runs and the git panel are in the title's menu. A tight bar sheds parts in the order
+    /// `title_fit::Step` gives.
     fn render_code_facts(&self, session: &CodeSession, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let step = self.code_state.title_fit.step;
-        let CodePlace {
-            project,
-            branch,
-            machine,
-        } = self.code_place(session);
-        let label = branch.clone().unwrap_or_else(|| "Git".into());
-        let runs_on = machine
-            .as_ref()
-            .map_or(crate::code::THIS_COMPUTER.to_string(), |(_, name)| name.clone());
-        let tip: SharedString = [
-            project.map(|project| project.name.clone()),
-            branch.clone(),
-            Some(runs_on),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
-        .into();
-        let git_open = matches!(self.overlay.code_top(), Some(TopPanel::Git(panel)) if panel.id == session.id);
-        let git_id = session.id.clone();
-        let git = h_flex()
-            .id("code-git")
-            .debug_selector(|| "code-git".into())
-            .flex_none()
-            .h(px(28.))
-            .px(px(8.))
-            .gap(px(6.))
-            .rounded(px(6.))
-            .text_size(px(12.))
-            .line_height(px(16.))
-            .text_color(palette.muted)
-            .cursor_pointer()
-            .when(git_open, |fact| {
-                fact.bg(palette.selected).text_color(palette.foreground)
-            })
-            .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-            .child(glyph(Lucide::GitBranch, palette.icon))
-            .when(step.branch_name(), |git| {
-                git.child(
-                    div()
-                        .max_w(px(step.branch_max()))
-                        .truncate()
-                        .font_family("Geist Mono")
-                        .child(label),
-                )
-            })
-            .when(!git_open, |fact| {
-                fact.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .menu_trigger(
-                git_open,
-                cx,
-                {
-                    let id = git_id.clone();
-                    move |this| matches!(this.overlay.code_top(), Some(TopPanel::Git(panel)) if panel.id == id)
-                },
-                move |this, _, cx| this.toggle_git_panel(&git_id, cx),
-            );
+        let project = self.projects.iter().find(|project| project.id == session.project_id);
         // The session's pull requests (the chip and its card), or "Open PR" for a worktree with none.
         let word = project.map_or("pull request", |project| git_panel::request_word(&project.remotes));
         let pulls = self.render_pull_chip(session, word, palette, cx);
@@ -393,19 +302,17 @@ impl Workspace {
             .flex_none()
             .gap(px(4.))
             .child(title_fit::measure(&self.code_state.title_fit.facts, cx))
-            // While the session has sub-agents or background commands (`tasks-indicator.tsx`).
+            // While the session's sub-agents or background commands run (`tasks-indicator.tsx`).
             .children(self.render_crew_pill(step.crew_words(), palette, cx))
-            .when(step.cost(), |facts| {
-                facts.child(self.render_meter(session, step.turn_cost(), palette, cx))
-            })
-            .child(self.render_machine_chip(session, step, palette, cx))
+            .child(self.render_meter(session, step.meter_percent(), palette, cx))
             .child(
                 div()
                     .relative()
-                    .child(git)
+                    .children(pulls)
+                    .children(pr_form)
                     .children(self.render_git_panel(session, palette, cx)),
             )
-            .child(div().relative().children(pulls).children(pr_form))
+            .children(self.code_state.grants.render(self, session, palette, cx))
             .children(self.render_cloud_button(&session.id, palette, cx))
             // Last, beside the Workbench's button, as the Nexus app's top bar has it.
             .children(self.render_commands_control(session, palette, cx))
@@ -466,8 +373,26 @@ impl Workspace {
                 this.pick_tool(super::side_pane::Tool::Terminal, window, cx);
             }))
             .into_any_element();
+        let git_id = session.id.clone();
+        // No branch beside it: Copy branch name already says it, and a long branch would push the label out.
+        let git = item("title-git", "Git…".into(), true)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.overlay.close_session_menu();
+                this.toggle_git_panel(&git_id, cx);
+            }))
+            .into_any_element();
+        let here = move_menu::current_place(&self.move_rows(session)).map(|name| SharedString::from(name.to_string()));
+        let move_to = item("title-move", tr("Move to…"), true)
+            .children(here.map(|name| super::sidebar::hint(name, palette)))
+            .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_menu_page(super::session_menu::MenuPage::MoveMachine, cx);
+            }))
+            .into_any_element();
         let offered = match &session.machine {
-            Some(machine) => crate::machines::get().has_feature(machine, nexus_workbench::orchestra::FEATURE),
+            Some(machine) => crate::machines::get().offers(machine, nexus_workbench::orchestra::FEATURE),
             None => self.runner.is_some(),
         };
         let mut subsessions = None;
@@ -508,6 +433,8 @@ impl Workspace {
             .into_any_element();
         TitleItems {
             terminal,
+            git,
+            move_to,
             subsessions,
             stop,
             remove_worktree,
@@ -523,85 +450,55 @@ impl Workspace {
         )
     }
 
-    fn move_open(&self, id: &str) -> bool {
-        matches!(self.overlay.code_top(), Some(TopPanel::Move(open)) if open == id)
+    /// The Move page's rows for `session`: this computer, the person's servers and Cloud.
+    fn move_rows(&self, session: &CodeSession) -> Vec<move_menu::MoveRow> {
+        let servers: Vec<move_menu::ServerPlace> = self
+            .servers
+            .iter()
+            .map(|server| move_menu::ServerPlace {
+                id: &server.id,
+                name: &server.name,
+                hint: format!(
+                    "{} · {}",
+                    crate::machine_view::status_view(&server.status).label,
+                    server.ssh
+                ),
+            })
+            .collect();
+        move_menu::move_rows(&self.runs_on(session), &servers)
     }
 
-    /// Open session `id`'s Move menu, or close it when it is open.
-    fn toggle_move_menu(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.move_open(id) {
-            self.overlay.close_code_top();
-        } else {
-            self.open_overlay(Overlay::CodeTop(TopPanel::Move(id.to_string())));
-        }
+    /// The session menu's Move page for `session`, under its back row: where it runs, checked, and "New session on …"
+    /// for each other machine.
+    pub(super) fn render_move_page(
+        &self,
+        session: &CodeSession,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let id = session.id.clone();
+        let pick = std::rc::Rc::new(
+            move |this: &mut Workspace, target, window: &mut Window, cx: &mut Context<Workspace>| {
+                this.overlay.close_session_menu();
+                this.new_session_on(&id, target, window, cx)
+            },
+        );
+        move_menu::move_row_views(self.move_rows(session), pick, palette, cx)
+    }
+
+    /// Open session `id`'s menu under its title, on its Move page: the Cloud panel's Move to… opens it.
+    pub(super) fn open_move_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_session_anchor(id, true, cx);
+        self.focus_session_anchor(window, cx);
+        self.open_overlay(Overlay::SessionMenu(super::session_menu::SessionMenu {
+            id: id.to_string(),
+            page: super::session_menu::MenuPage::MoveMachine,
+            in_title: true,
+        }));
         cx.notify();
     }
 
-    /// The where-it-runs chip ([`move_menu::machine_chip`]), with its Move menu under it while open.
-    fn render_machine_chip(
-        &self,
-        session: &CodeSession,
-        step: title_fit::Step,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.move_open(&session.id);
-        let (icon, name) = self
-            .code_place(session)
-            .machine
-            .map_or((Lucide::Laptop, None), |(icon, name)| (icon, Some(name)));
-        let tip: SharedString = tr("Runs on {machine}")
-            .replace("{machine}", name.as_deref().unwrap_or(code::THIS_COMPUTER))
-            .into();
-        let id = session.id.clone();
-        let chip = move_menu::machine_chip(icon, name, open, step, palette)
-            .when(!open, |chip| {
-                chip.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .menu_trigger(
-                open,
-                cx,
-                {
-                    let id = id.clone();
-                    move |this| this.move_open(&id)
-                },
-                {
-                    let id = id.clone();
-                    move |this, _, cx| this.toggle_move_menu(&id, cx)
-                },
-            );
-        let menu = open.then(|| {
-            let servers: Vec<move_menu::ServerPlace> = self
-                .servers
-                .iter()
-                .map(|server| move_menu::ServerPlace {
-                    id: &server.id,
-                    name: &server.name,
-                    hint: format!(
-                        "{} · {}",
-                        crate::machine_view::status_view(&server.status).label,
-                        server.ssh
-                    ),
-                })
-                .collect();
-            let rows = move_menu::move_rows(&self.runs_on(session), &servers);
-            let actions = move_menu::MoveActions {
-                pick: std::rc::Rc::new(move |this: &mut Workspace, target, window, cx| {
-                    this.new_session_on(&id, target, window, cx)
-                }),
-                close: |this, cx| {
-                    if matches!(this.overlay.code_top(), Some(TopPanel::Move(_))) {
-                        this.overlay.close_code_top();
-                        cx.notify();
-                    }
-                },
-            };
-            move_menu::move_menu(rows, actions, palette, cx)
-        });
-        div().relative().child(chip).children(menu).into_any_element()
-    }
-
-    /// "New session on …" in session `id`'s Move menu: the new session form, with `target` picked as its own "Runs on"
+    /// "New session on …" in session `id`'s Move page: the new session form, with `target` picked as its own "Runs on"
     /// menu picks it (`run_on`, `pick_cloud`). It opens on the session's repository there when that machine has a copy,
     /// and the cloud takes the project's GitHub repository.
     fn new_session_on(&mut self, id: &str, target: move_menu::RunsOn, window: &mut Window, cx: &mut Context<Self>) {
@@ -659,12 +556,8 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
-                        this.composer.set_note(
-                            Some(
-                                tr("Couldn't turn subsessions on or off: {error}")
-                                    .replace("{error}", &error.to_string())
-                                    .into(),
-                            ),
+                        this.composer.pass_note(
+                            tr("Couldn't turn subsessions on or off: {error}").replace("{error}", &error.to_string()),
                             cx,
                         );
                     }

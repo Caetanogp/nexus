@@ -1,6 +1,6 @@
 use super::{chip_fill, message};
 use crate::palette::{Palette, ThemeChoice};
-use crate::workspace::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::{View, Workspace, machine_source::MachineSource};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, Entity, Focusable, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext,
@@ -50,7 +50,11 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
                 window,
                 cx,
             );
-            workspace.view = View::Code(CodeView::new("session-a".into(), window, cx));
+            workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+                "session-a".into(),
+                window,
+                cx,
+            ));
             workspace
         });
         // The chips are drawn inline: a change in the workspace draws the host again.
@@ -101,9 +105,17 @@ fn replies_stack_per_session_and_the_box_closes_without_adding(cx: &mut TestAppC
         assert!(workspace.composer_send_enabled(cx), "a stack alone can be sent");
 
         // Another session has its own stack; this one's waits for it.
-        workspace.view = View::Code(CodeView::new("session-b".into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+            "session-b".into(),
+            window,
+            cx,
+        ));
         assert!(workspace.pending_replies().is_empty());
-        workspace.view = View::Code(CodeView::new("session-a".into(), window, cx));
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view(
+            "session-a".into(),
+            window,
+            cx,
+        ));
         let first = workspace.pending_replies()[0].id;
         workspace.remove_reply(first, cx);
         assert_eq!(workspace.pending_replies().len(), 1);

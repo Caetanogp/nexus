@@ -398,6 +398,58 @@ fn composer_surface_and_actions_stay_inside_the_shell(cx: &mut TestAppContext) {
     }
 }
 
+/// The side chat's one-line composer stacks once its text wraps, as the session's: the text over the whole box, the
+/// buttons on a row under it. It stays stacked until the text is empty.
+#[gpui_kit::test]
+fn the_composer_stacks_once_its_text_wraps(cx: &mut TestAppContext) {
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (panel, cx) = panel(cx);
+    let chat = panel.read_with(cx, |panel, _| panel.chat.clone());
+    let write = |text: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            chat.update(cx, |chat, cx| {
+                chat.input.update(cx, |input, cx| input.set_value(text, window, cx));
+                cx.notify();
+            })
+        });
+        for _ in 0..4 {
+            draw(cx);
+        }
+    };
+    write("One line", cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_some(),
+        "one line of text keeps the line"
+    );
+
+    write("First line\nsecond line\nthird line", cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_none(),
+        "wrapped text leaves the line"
+    );
+    let stack = cx.debug_bounds("composer-stacked").expect("the stacked box");
+    let input = cx.debug_bounds("composer-input").expect("the text");
+    let row = cx.debug_bounds("composer-stacked-row").expect("the buttons' row");
+    assert!(row.top() >= input.bottom(), "the buttons sit under the text");
+    assert!(
+        input.size.width >= stack.size.width - px(16.5),
+        "the text takes the box's whole width: {input:?} in {stack:?}"
+    );
+
+    write("short again", cx);
+    assert!(
+        cx.debug_bounds("composer-stacked").is_some(),
+        "it stays stacked while there is text"
+    );
+
+    write("", cx);
+    assert!(
+        cx.debug_bounds("composer-line").is_some(),
+        "empty, it is one line again"
+    );
+    assert!(cx.debug_bounds("composer-stacked").is_none());
+}
+
 #[gpui_kit::test]
 fn command_permission_uses_a_card_and_keeps_the_draft(cx: &mut TestAppContext) {
     let (panel, cx) = panel(cx);

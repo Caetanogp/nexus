@@ -209,6 +209,11 @@ impl Notifier for GpuiNotifier {
 
 /// A session's moment (`notify::message`), with its event's buttons ([`buttons`]): an approval's or a question's.
 pub fn show_moment(moment: Moment, machine: Option<&str>, thread_id: &str, title: &str, body: &str, buttons: Buttons) {
+    // Heard from a connected machine, whether or not the rules show it: Gateway's copy of it is skipped
+    // (`nexus_desktop_core::session_echo`).
+    if let Some(machine) = machine {
+        nexus_desktop_core::session_echo::record(moment, machine, thread_id);
+    }
     if let Some(state) = STATE.get() {
         let title = headline(machine, thread_id, title);
         state.show(moment, machine, thread_id, &title, body, false, buttons);
@@ -549,6 +554,7 @@ mod tests {
             opens: Some("/app?next=%2Fbilling".into()),
             kind: "payment_failed".into(),
             group: Some("usage_and_billing".into()),
+            event_id: String::new(),
         });
         let nexus = shown.try_recv().expect("shown");
         assert_eq!(

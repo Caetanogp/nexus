@@ -2,8 +2,8 @@
 //! session, every two minutes, `gh pr view` under a deadline (`pull_request::read`). A check that
 //! fails, a review that asks for changes and a new merge conflict each show a system notification (`notify`) and set
 //! "Needs you" (`needsYou`), once each: the same one is never told twice. With the
-//! session's switch on, the core also queues the agent a message that says what to fix ([`message`]), at most
-//! [`MAX_WAKES`] times per session. Every change reaches the windows as `wb:pull`.
+//! session's switch on, the core also queues the agent a message that says what to fix ([`message`]), with no cap: each
+//! one is real news on the pull request. Every change reaches the windows as `wb:pull`.
 //!
 //! A watch starts for a session whose pull request the app opened (at launch), for a session with a worktree active
 //! in the last three days (at launch), when a session's turn ends, and when its Changes pane asks. It stops when the
@@ -14,6 +14,7 @@
 //! A watch's first read is its baseline: what had already failed then is shown, not notified.
 //! Shared-folder sessions need an explicit pull request link: one the agent named, or one its `gh pr create` printed
 //! (nexus-workbench's `created_pulls`). Their repository branch may belong to another session.
+//! Any session also links the pull requests opened from the branches its agent pushed ([`pushed`]).
 //!
 //! A GitLab repository's merge request is watched the same way through `glab` (`pull_request::gitlab`):
 //! its pipeline is the check, an unresolved discussion asks for changes, and every message names it by GitLab's words.
@@ -24,11 +25,12 @@
 //! has (`session_tools.rs`): one session may work on a pull request another opened.
 //! A watch the agent armed queues that same session a message ([`report`]) on a failed check,
 //! all checks green, a new review or comment, a new conflict, and a merge or a close, which also ends it. It needs no
-//! switch, but counts toward [`MAX_WAKES`]. The person sees it in the Pull request section and can turn it off.
+//! switch, and has no cap. The person sees it in the Pull request section and can turn it off.
 //!
 //! The watch also puts sessions aside and back (nexus-workbench's snooze.rs): a read that finds the pull
-//! request merged settles its session ([`settle`]), unless it is busy; its turn's end reads it again. News wakes a
-//! snoozed session early.
+//! request merged settles its session ([`settle`], `settling`), unless it still has work; its turn's end reads it
+//! again. An agent the watch told of the merge reacts first: the session settles after its next turn ends. News wakes
+//! a snoozed session early.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -48,14 +50,14 @@ use tokio::sync::Notify;
 
 use crate::pull_request::{self, Check, PullRequestStatus, Review};
 
+mod pushed;
 mod session_tools;
+mod settling;
 
 /// How often a watched pull request is read.
 pub const EVERY: Duration = Duration::from_secs(120);
 /// The longest wait after `gh` errors.
 const LONGEST: Duration = Duration::from_secs(30 * 60);
-/// How many times a session's agent is woken on its own, for the session's whole life (`nexus_workbench`'s).
-pub use nexus_workbench::app_tools::MAX_PULL_WAKES as MAX_WAKES;
 /// After `gh` was found missing, no session is read again for this long.
 const MISSING_FOR: Duration = Duration::from_secs(30 * 60);
 /// A session whose turn ended is looked at for a new pull request at most this often.
@@ -74,6 +76,10 @@ pub use nexus_desktop_core::settings::AutoWake;
 
 /// A change a [`Shell`] makes to a session, when it is done.
 pub type Changed = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
+
+/// The branches a session's agent pushed, with when each was first pushed, when a [`Shell`] has read them.
+pub type Branches =
+    Pin<Box<dyn Future<Output = Vec<(nexus_workbench::pushed_branches::PushedBranch, i64)>> + Send + 'static>>;
 
 const NOT_OPEN: &str = "The workbench is not open.";
 
@@ -204,6 +210,16 @@ pub trait Shell: Notifier + Clone + Send + Sync + 'static {
     fn detach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
         on_workbench::detach_pull_requests(self.workbench(), thread_id, urls)
     }
+    /// The branches the session's agent pushed, with when each was first pushed ([`Workbench::pushed_branches`]):
+    /// the watch looks up their pull requests ([`pushed`]). Empty where the app cannot read them. A session on another
+    /// machine reads them there.
+    fn pushed_branches(&self, thread_id: &str) -> Branches {
+        let read = self
+            .workbench()
+            .and_then(|workbench| workbench.pushed_branches(thread_id).ok())
+            .unwrap_or_default();
+        Box::pin(async move { read })
+    }
     /// The `PATH` the agents start with, which finds `gh` and `glab`.
     fn agent_path(&self) -> String;
     /// Runs a watch's task until it ends.
@@ -224,7 +240,6 @@ pub struct PullWatch {
     /// Something failed, asked for changes or conflicts since the person last looked at the session.
     pub needs_you: bool,
     pub auto_wake: bool,
-    pub wakes: u32,
     /// The agent asked to be told of every change (`watch_pull_request`).
     pub agent_watch: bool,
     /// When it was last read (ms since the epoch).
@@ -496,7 +511,7 @@ fn upsert(pulls: &mut Vec<PullRequestStatus>, status: &PullRequestStatus) {
 }
 
 /// Something on an open pull request for the person to fix: a failed check, a review asking for changes, a conflict.
-fn fixable(status: &PullRequestStatus) -> bool {
+pub(crate) fn fixable(status: &PullRequestStatus) -> bool {
     status.state == "OPEN"
         && (failing(status).next().is_some()
             || changes_requested(status).next().is_some()
@@ -558,7 +573,7 @@ fn other_pulls(
 
 /// Whether news wakes the agent on its own: any news when it armed the watch, something to fix when the switch is on.
 pub fn wakes(auto: &AutoWake, news: &News) -> bool {
-    auto.wakes < MAX_WAKES && ((auto.agent && !news.is_empty()) || (auto.on && news.for_person()))
+    (auto.agent && !news.is_empty()) || (auto.on && news.for_person())
 }
 
 /// The message for the agent: the failing checks with their links, each review that asks for changes with its text,
@@ -712,6 +727,12 @@ struct Registry {
     /// Sessions whose turn ended inside [`PROBE_EVERY`] of the last look: a look is set for when it ends.
     deferred: HashSet<String>,
     missing_until: Option<Instant>,
+    /// Pushed branches whose pull request was found, as `session\nhost/repo\nbranch` ([`pushed`]).
+    swept: HashSet<String>,
+    /// Sessions whose pushed branches are being looked up now.
+    sweeping: HashSet<String>,
+    /// Sessions whose agent the watch told of a merge: they settle once its next turn ends.
+    acks: settling::Acks,
 }
 
 /// The watches, as the app keeps them ([`Shell::watches`]).
@@ -747,7 +768,6 @@ fn edit_wake(shell: &impl Shell, thread_id: &str, edit: impl FnOnce(&mut AutoWak
 fn with_switch(shell: &impl Shell, mut state: PullWatch) -> PullWatch {
     let auto = auto_wake(shell, &state.thread_id);
     state.auto_wake = auto.on;
-    state.wakes = auto.wakes;
     state.agent_watch = auto.agent;
     state
 }
@@ -900,6 +920,7 @@ fn release(shell: &impl Shell, thread_id: &str) {
 /// One read of a watched session, and what follows from it; None: stop watching.
 async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<Duration> {
     let session = thread(shell, thread_id).filter(watchable)?;
+    pushed::sweep(shell, &session).await;
     let detached = auto_wake(shell, thread_id).detached;
     let read = without_detached(read(shell, thread_id).await, &detached);
     let closed = matches!(&read, Ok(status) if status.state != "OPEN");
@@ -943,22 +964,29 @@ async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<
     if let Some(primary) = &primary {
         link(shell, &session, primary).await;
     }
-    settle(shell, thread_id, &state.pulls).await;
     if step.missing
         && let Some(mut registry) = registry(shell)
     {
         registry.missing_until = Some(Instant::now() + MISSING_FOR);
     }
+    let mut told_merge = false;
     if let Some(primary) = &primary
         && !step.news.is_empty()
     {
-        tell(shell, &session, &state, primary, &step.news).await;
+        let woke = tell(shell, &session, &state, primary, &step.news).await;
+        told_merge |= settling::told_merge(&step.news, woke);
     }
     for (status, news) in &told {
         if !news.is_empty() {
-            tell(shell, &session, &state, status, news).await;
+            let woke = tell(shell, &session, &state, status, news).await;
+            told_merge |= settling::told_merge(news, woke);
         }
     }
+    // After the tells: an agent told of the merge reacts before the session settles.
+    if told_merge && let Some(mut registry) = registry(shell) {
+        registry.acks.told(thread_id);
+    }
+    settle(shell, thread_id).await;
     // A merge or a close ends the agent's watch too, once it was told.
     if closed
         && auto_wake(shell, thread_id).agent
@@ -1016,10 +1044,35 @@ fn links(worktree: Option<&Worktree>, explicit: Option<&str>, url: &str) -> bool
             .is_some_and(|worktree| !worktree.removed && worktree.review.is_none() && !worktree.pulls().contains(&url))
 }
 
-/// The session's pull requests all ended and one merged: the session settles, unless it is busy or the person keeps it
-/// in the list. With "Archive merged sessions" on, it archives instead. One still open keeps it in the list.
-async fn settle(shell: &impl Shell, thread_id: &str, pulls: &[PullRequestStatus]) {
-    let Some(number) = merged(pulls) else {
+/// The session's and its subsessions' pull requests all ended and one of its own merged (`settling`): the session
+/// settles, unless its agent has yet to react to a merge it was told of. The workbench refuses a session with work
+/// left: busy, waiting on subsessions, a wake-up, background work. With "Archive merged sessions" on, it archives
+/// instead, under the same gate.
+async fn settle(shell: &impl Shell, thread_id: &str) {
+    // Most reads find one open, or none merged: no need to read the sessions.
+    let ended = registry(shell)
+        .and_then(|registry| {
+            let pulls = &registry.states.get(thread_id)?.pulls;
+            Some(
+                pulls.iter().any(|status| status.state == "MERGED")
+                    && !pulls.iter().any(|status| status.state == "OPEN"),
+            )
+        })
+        .unwrap_or(false);
+    if !ended {
+        return;
+    }
+    let Some(threads) = shell.threads() else {
+        return;
+    };
+    let Some(session) = threads.iter().find(|thread| thread.id == thread_id) else {
+        return;
+    };
+    let children: Vec<&ThreadSummary> = threads
+        .iter()
+        .filter(|thread| thread.parent_thread_id.as_deref() == Some(thread_id) && !thread.archived)
+        .collect();
+    let Some(number) = merged(shell, session, &children) else {
         return;
     };
     let archive = shell.settings().archives_merged();
@@ -1028,21 +1081,35 @@ async fn settle(shell: &impl Shell, thread_id: &str, pulls: &[PullRequestStatus]
     }
 }
 
-/// The number the session settles by: the newest merged pull request, once none is open.
-fn merged(pulls: &[PullRequestStatus]) -> Option<u64> {
-    if pulls.iter().any(|status| status.state == "OPEN") {
+/// The number the session settles by ([`settling::merged`]), from the watches' last reads; None while it waits for its
+/// agent to react to a merge.
+fn merged(shell: &impl Shell, session: &ThreadSummary, children: &[&ThreadSummary]) -> Option<u64> {
+    let registry = registry(shell)?;
+    if registry.acks.waits(&session.id) {
         return None;
     }
-    pulls
-        .iter()
-        .filter(|status| status.state == "MERGED")
-        .map(|status| status.number)
-        .max()
+    fn pulls<'a>(registry: &'a Registry, thread: &'a ThreadSummary) -> settling::Pulls<'a> {
+        settling::Pulls {
+            saved: thread.pulls(),
+            read: registry
+                .states
+                .get(&thread.id)
+                .map_or(&[][..], |state| state.pulls.as_slice()),
+        }
+    }
+    let children: Vec<settling::Pulls> = children.iter().map(|child| pulls(&registry, child)).collect();
+    settling::merged(&pulls(&registry, session), &children)
 }
 
 /// Tells the person what needs fixing on `status`, one of the session's pull requests, and the agent when it armed the
-/// watch or the session's switch is on.
-async fn tell(shell: &impl Shell, session: &ThreadSummary, state: &PullWatch, status: &PullRequestStatus, news: &News) {
+/// watch or the session's switch is on. Whether the message reached the agent.
+async fn tell(
+    shell: &impl Shell,
+    session: &ThreadSummary,
+    state: &PullWatch,
+    status: &PullRequestStatus,
+    news: &News,
+) -> bool {
     // `tick` reached here with the sessions readable: it read the session.
     if let Err(error) = shell.wake(&session.id).await {
         eprintln!("nexus-desktop: pull request watch: {error}");
@@ -1066,12 +1133,7 @@ async fn tell(shell: &impl Shell, session: &ThreadSummary, state: &PullWatch, st
     };
     let woke = match text.filter(|_| wakes(&auto, news)) {
         Some(text) => match shell.queue(&session.id, &text).await {
-            Ok(()) => {
-                let _ = shell.update_settings(|settings| {
-                    settings.pull_request_wakes.entry(session.id.clone()).or_default().wakes += 1;
-                });
-                true
-            }
+            Ok(()) => true,
             Err(error) => {
                 eprintln!("nexus-desktop: pull request watch: {error}");
                 false
@@ -1081,7 +1143,7 @@ async fn tell(shell: &impl Shell, session: &ThreadSummary, state: &PullWatch, st
     };
     if !news.for_person() {
         // A green run, a remark or a merge: the agent's to know, nothing to notify.
-        return;
+        return woke;
     }
     if woke {
         body.push_str(" Sent to the agent.");
@@ -1092,6 +1154,7 @@ async fn tell(shell: &impl Shell, session: &ThreadSummary, state: &PullWatch, st
     // The person's pull request level decides whether a change the agent took still notifies.
     let moment = nexus_desktop_core::notify::Moment::PullRequest { taken: woke };
     shell.show_as(moment, None, &session.id, &session.title, &body);
+    woke
 }
 
 /// Runs the watch until it stops. `first`: wait this long before the first read (it was just read).
@@ -1123,8 +1186,21 @@ fn ensure(shell: &impl Shell, thread_id: &str) {
     }
 }
 
-/// A turn of a session on this computer ended: the agent may have pushed, or opened a pull request.
+/// A turn of a session on this computer ended: the agent may have pushed, or opened a pull request. The branches it
+/// pushed are looked up now ([`pushed`]), whatever the watch does.
 pub fn turn_ended(shell: &impl Shell, thread_id: &str) {
+    // The agent told of a merge had its turn to react: the session may settle now, from the last reads.
+    let acked = registry(shell).is_some_and(|mut registry| registry.acks.turn_ended(thread_id));
+    let (later, id) = (shell.clone(), thread_id.to_string());
+    shell.spawn(Box::pin(async move {
+        if let Some(session) = thread(&later, &id).filter(watchable) {
+            pushed::sweep(&later, &session).await;
+        }
+        // After the sweep: a pull request it just linked is not read yet, so it keeps the session in the list.
+        if acked {
+            settle(&later, &id).await;
+        }
+    }));
     {
         let Some(mut registry) = registry(shell) else {
             return;
@@ -1377,9 +1453,8 @@ fn refusal(host: Host, read: Result<PullRequestStatus, String>) -> Result<PullRe
 }
 
 /// Said when the calling session is not one of this computer's.
-const NOT_LOCAL: &str = "This session is not one of this computer's sessions or its servers' sessions. A cloud \
-                         session's pull request is not watched: it runs on its machine, where Nexus for desktop runs \
-                         no gh or glab.";
+const NOT_LOCAL: &str = "This session is not one of this computer's sessions, or a session on its servers or cloud \
+                         machines that Nexus for desktop has read.";
 
 /// `watch_pull_request`: reads the pull request now, and arms the session's watch for its agent.
 async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Result<String, String> {
@@ -1398,18 +1473,6 @@ async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Res
             .map(|folder| Host::of_repo(&folder))
             .unwrap_or_default(),
     };
-    let wakes = auto_wake(shell, thread_id).wakes;
-    if wakes >= MAX_WAKES {
-        let view = match host {
-            Host::GitHub => "gh pr view",
-            Host::GitLab => "glab mr view",
-        };
-        return Err(format!(
-            "This session was already sent {MAX_WAKES} messages about its {}, the most per session. Read it with \
-             `{view}` instead.",
-            host.request()
-        ));
-    }
     let status = refusal(host, read_target(shell, thread_id, target.as_deref()).await)?;
     edit_wake(shell, thread_id, |entry| {
         entry.agent = true;
@@ -1434,11 +1497,10 @@ async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Res
             change(shell, thread_id, |_| {});
         }
     }
-    let left = MAX_WAKES - wakes;
     Ok(format!(
         "Watching {} {} ({}), every two minutes. You will get a message as a new turn when a check fails, \
-         all checks pass, a review or comment arrives, a conflict appears, or it merges or closes. {left} of \
-         {MAX_WAKES} messages are left in this session. Call unwatch_pull_request to stop.",
+         all checks pass, a review or comment arrives, a conflict appears, or it merges or closes. Call \
+         unwatch_pull_request to stop.",
         status.host.request(),
         status.host.reference(status.number),
         status.url
@@ -1584,6 +1646,13 @@ mod tests {
 
     #[test]
     fn a_session_settles_once_all_its_pull_requests_ended_by_the_newest_merge() {
+        let merged = |read: &[PullRequestStatus]| {
+            let own = settling::Pulls {
+                saved: read.iter().map(|status| status.url.as_str()).collect(),
+                read,
+            };
+            settling::merged(&own, &[])
+        };
         assert_eq!(merged(&[]), None);
         assert_eq!(
             merged(&[pull(41, "MERGED", vec![]), pull(42, "OPEN", vec![])]),
@@ -1822,35 +1891,55 @@ mod tests {
     }
 
     #[test]
-    fn wakes_while_the_switch_is_on_and_at_most_three_times() {
+    fn wakes_while_the_switch_is_on() {
         let news = News {
             conflict: true,
             ..News::default()
         };
-        let switch = |on: bool, wakes: u32| AutoWake {
+        let switch = |on: bool| AutoWake {
             on,
-            wakes,
             ..AutoWake::default()
         };
-        assert!(!wakes(&switch(false, 0), &news));
-        for done in 0..MAX_WAKES {
-            assert!(wakes(&switch(true, done), &news));
-        }
-        assert!(!wakes(&switch(true, MAX_WAKES), &news));
-        assert!(!wakes(&switch(true, 0), &News::default()));
+        assert!(!wakes(&switch(false), &news));
+        assert!(wakes(&switch(true), &news));
+        assert!(!wakes(&switch(true), &News::default()));
         // A green run is not something to fix: the switch does not send it.
         let passed = News {
             passed: true,
             ..News::default()
         };
-        assert!(!wakes(&switch(true, 0), &passed));
+        assert!(!wakes(&switch(true), &passed));
+    }
+
+    /// An older app stopped waking a session after three messages and saved the count. The count is read and
+    /// ignored: the switch and the agent's own watch go on waking it, and the next save drops the count.
+    #[test]
+    fn a_saved_wake_count_no_longer_stops_the_wakes() {
+        let conflict = News {
+            conflict: true,
+            ..News::default()
+        };
+        let switch: AutoWake = serde_json::from_str(r#"{"on":true,"wakes":3}"#).expect("json");
+        assert!(wakes(&switch, &conflict));
+        let armed: AutoWake = serde_json::from_str(r#"{"wakes":99,"agent":true}"#).expect("json");
+        let merged = News {
+            ended: Some("MERGED".into()),
+            ..News::default()
+        };
+        assert!(wakes(&armed, &merged));
+        assert_eq!(serde_json::to_string(&switch).expect("json"), r#"{"on":true}"#);
+        let spent: AutoWake = serde_json::from_str(r#"{"on":false,"wakes":3}"#).expect("json");
+        assert_eq!(
+            spent,
+            AutoWake::default(),
+            "an entry left with only a count is empty, so it is dropped"
+        );
     }
 
     #[test]
-    fn a_watch_the_agent_armed_wakes_it_on_any_news_with_the_switch_off_and_within_the_same_cap() {
-        let armed = |wakes: u32| AutoWake {
+    fn a_watch_the_agent_armed_wakes_it_on_any_news_with_the_switch_off() {
+        let armed = AutoWake {
             agent: true,
-            wakes,
             ..AutoWake::default()
         };
         let passed = News {
@@ -1861,17 +1950,16 @@ mod tests {
             ended: Some("MERGED".into()),
             ..News::default()
         };
-        assert!(wakes(&armed(0), &passed));
-        assert!(wakes(&armed(2), &merged));
-        assert!(!wakes(&armed(MAX_WAKES), &merged));
-        assert!(!wakes(&armed(0), &News::default()));
+        assert!(wakes(&armed, &passed));
+        assert!(wakes(&armed, &merged));
+        assert!(!wakes(&armed, &News::default()));
     }
 
     #[test]
     fn an_entry_with_nothing_in_it_reads_as_the_default_and_the_agent_fields_stay_out_of_older_files() {
-        let old: AutoWake = serde_json::from_str(r#"{"on":true,"wakes":1}"#).expect("json");
+        let old: AutoWake = serde_json::from_str(r#"{"on":true}"#).expect("json");
         assert!(!old.agent && old.target.is_none());
-        assert_eq!(serde_json::to_string(&old).expect("json"), r#"{"on":true,"wakes":1}"#);
+        assert_eq!(serde_json::to_string(&old).expect("json"), r#"{"on":true}"#);
         let armed = AutoWake {
             agent: true,
             target: Some("42".into()),
@@ -1975,7 +2063,7 @@ mod tests {
                 .number,
             42
         );
-        assert!(NOT_LOCAL.contains("A cloud session's pull request is not watched"));
+        assert!(NOT_LOCAL.contains("servers or cloud machines"));
     }
 
     #[test]

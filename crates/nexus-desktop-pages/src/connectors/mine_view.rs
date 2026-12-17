@@ -4,7 +4,7 @@
 use super::*;
 
 impl ConnectorsPage {
-    pub(super) fn render_mine_page(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_mine_page(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let mut page = v_flex().w_full().child(ui::lead(
             "Your own accounts on other services. Agents act as you through them.",
             palette,

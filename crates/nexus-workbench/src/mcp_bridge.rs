@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 
 use crate::output_media::ARTIFACTS_DIR;
 
-use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME, pull_watch_tool_definitions, secret_tool_definition};
+use crate::app_tools::{
+    PULL_WATCH_TOOL_NAMES, RELEASE_TOOL_NAME, SECRET_TOOL_NAME, pull_watch_tool_definitions, release_tool_definition,
+    secret_tool_definition,
+};
 use crate::mcp_servers::{
     APP_ADDRESS_VAR, APP_TOKEN_VAR, BROWSER_ADDRESS_VAR, BROWSER_ARG, BROWSER_TOKEN_VAR, BROWSER_WAIT,
     PULL_REQUEST_TOOLS, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
@@ -156,8 +159,7 @@ fn save_screenshot(reply: &str, name: &str, root: &Path) -> String {
     reply.to_string()
 }
 
-/// One message to the built-in server: the pull request tools' and `request_secret`'s calls go to the app through
-/// `relay`, which also adds them to `tools/list`; everything else goes to `gateway` (`nexus_client::mcp::handle`).
+/// Route pull request and secret tools through the authenticated socket. Ask the file owner about release support.
 /// Without `relay` (no app socket), the server is the Gateway's alone.
 pub fn route(
     message: &Value,
@@ -169,7 +171,9 @@ pub fn route(
     };
     let tool = message["params"]["name"].as_str().unwrap_or_default();
     match message["method"].as_str().unwrap_or_default() {
-        "tools/call" if PULL_WATCH_TOOL_NAMES.contains(&tool) || tool == SECRET_TOOL_NAME => {
+        "tools/call"
+            if PULL_WATCH_TOOL_NAMES.contains(&tool) || tool == SECRET_TOOL_NAME || tool == RELEASE_TOOL_NAME =>
+        {
             message.get("id")?;
             Some(relay(message))
         }
@@ -177,7 +181,19 @@ pub fn route(
             let mut answer = gateway(message)?;
             if let Some(tools) = answer["result"]["tools"].as_array_mut() {
                 tools.extend(pull_watch_tool_definitions());
-                tools.push(secret_tool_definition());
+                let probe = json!({"jsonrpc":"2.0","id":message["id"],"method":crate::secret_files::CAPABILITIES});
+                let mut request = secret_tool_definition();
+                if relay(&probe)["result"]["release"] == true {
+                    if let Some(text) = request["description"].as_str() {
+                        request["description"] = json!(format!(
+                            "{text} Call release_secret with the returned grant_id as soon as the work finishes."
+                        ));
+                    }
+                    tools.push(request);
+                    tools.push(release_tool_definition());
+                } else {
+                    tools.push(request);
+                }
             }
             Some(answer)
         }
@@ -188,7 +204,11 @@ pub fn route(
 /// Relays one call of the pull request tools or `request_secret` to the app's socket ([`app_socket_env`]), and
 /// answers it. `request_secret` waits for the person: the app answers within its wait, so it reads a little longer.
 pub fn relay_to_app(address: &SocketAddr, token: &str, message: &Value) -> Value {
-    let (tools, wait) = if message["params"]["name"] == SECRET_TOOL_NAME {
+    let (tools, wait) = if message["method"] == crate::secret_files::CAPABILITIES {
+        (crate::secret_files::OWNER_TOOLS, Duration::from_secs(2))
+    } else if message["params"]["name"] == RELEASE_TOOL_NAME {
+        (crate::secret_files::OWNER_TOOLS, REPLY_WAIT)
+    } else if message["params"]["name"] == SECRET_TOOL_NAME {
         (SECRET_TOOLS, SECRET_WAIT + Duration::from_secs(30))
     } else {
         (PULL_REQUEST_TOOLS, REPLY_WAIT)

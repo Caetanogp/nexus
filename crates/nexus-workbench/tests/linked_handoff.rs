@@ -3,7 +3,7 @@
 //! worktree, place, children and name, starts empty with the handoff from the old session, and a chain of handoffs
 //! stops at the start limit and at a halt.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

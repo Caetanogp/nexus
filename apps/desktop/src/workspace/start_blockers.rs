@@ -14,6 +14,12 @@ use crate::palette::Palette;
 use crate::setup::agent as agent_setup;
 use crate::setup::{self, SetupLine};
 
+fn uses_launcher_readiness(agent: SessionAgent) -> bool {
+    agent
+        .coding()
+        .is_none_or(|agent| agent.entry().session.has_cli_launcher())
+}
+
 #[derive(Clone)]
 enum Fix {
     Install,
@@ -23,7 +29,6 @@ enum Fix {
     Gateway,
     /// The organization's API for this one session: Auto found no room on the plan.
     ApiOnce,
-    Plan,
     Recheck,
     LocalProviders,
     Copy(String),
@@ -118,6 +123,15 @@ impl Workspace {
         if !matches!(self.view, View::NewCode) {
             return Vec::new();
         }
+        if self.code_form.agent == SessionAgent::Acp {
+            return vec![Item {
+                title: "Custom ACP unavailable".into(),
+                text: nexus_workbench::local_acp::UNAVAILABLE.into(),
+                command: None,
+                actions: Vec::new(),
+                step: None,
+            }];
+        }
         if self.is_local() && (self.code_form.provider_loading() || self.code_form.provider_validation.is_some()) {
             return vec![Item {
                 title: "Loading your local provider…".into(),
@@ -190,9 +204,10 @@ impl Workspace {
             .and_then(|local| local.iter().find(|local| local.agent == agent.as_str()));
         // A signed-in extra account (Claude or Codex) is a plan login even when the agent's own folder is signed out.
         let another_account = matches!(self.plan_probe.plans(), Some(plans) if plans.iter().any(|plan| plan.agent == agent && plan.account.is_some() && plan.signed_in));
-        let checks_login = agent
-            .coding()
-            .is_none_or(|agent| agent.entry().sign_in.status_args.is_some());
+        let checks_login = uses_launcher_readiness(agent)
+            && agent
+                .coding()
+                .is_none_or(|agent| agent.entry().sign_in.status_args.is_some());
         let login_needed = via == Via::Subscription && checks_login && !remote && !self.cloud_ui.on;
         let login_blocks = session_readiness::plan_login_blocks(
             login_needed,
@@ -235,7 +250,7 @@ impl Workspace {
         let mut items: Vec<Item> = session_readiness::blockers(facts).into_iter().map(|kind| {
             match kind {
                 // Nexus's own agent (no coding agent) installs from Gateway with one press.
-                Blocker::Install if agent.coding().is_none() && !remote => Item {
+                Blocker::Install if agent == SessionAgent::Nexus && !remote => Item {
                     title: found.and_then(|agent| agent.problem.as_ref()).map_or_else(|| format!("{name} isn't installed on {where_}."), |_| "The nexus CLI here can't run Nexus's agent.".into()),
                     text: self.code_form.nexus_install_error.clone().or_else(|| found.and_then(|agent| agent.problem.clone()))
                         .unwrap_or_else(|| "Install puts the native nexus CLI in place from your Gateway.".into()),
@@ -246,12 +261,13 @@ impl Workspace {
                 // The Workbench runs the install where the person sees it, over ssh for a server.
                 Blocker::Install => {
                     let command = super::harness::install_command(agent, self.gateway.url(), server.map(|server| server.ssh.as_str()));
+                    let step = command.as_ref().map(|command| AgentStep::Install { command: command.clone(), place: where_.to_string(), settings: !remote });
                     Item {
                         title: format!("{name} isn't installed on {where_}."),
                         text: String::new(),
-                        command: Some(command.clone()),
+                        command,
                         actions: Vec::new(),
-                        step: Some(AgentStep::Install { command, place: where_.to_string(), settings: !remote }),
+                        step,
                     }
                 }
                 Blocker::Offline => {
@@ -411,6 +427,7 @@ impl Workspace {
             && !self.cloud_ui.on
             && self.harness_machine().is_none()
             && self.code_form.effective_via() == Via::Subscription
+            && uses_launcher_readiness(self.code_form.agent)
             && self.readiness.local.is_none()
             && self.readiness.local_checking.is_some()
             && !(crate::agents::ui(self.code_form.agent).extra_account_starts()
@@ -661,13 +678,12 @@ impl Workspace {
             }
             Fix::Retry(machine) => {
                 if let Err(error) = crate::machines::get().reconnect(&machine) {
-                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                    self.composer.pass_note(error, cx);
                 }
             }
             Fix::Here => self.run_on(None, window, cx),
             Fix::Gateway => self.code_form.set_via(Some(Via::Nexus)),
             Fix::ApiOnce => self.code_form.api_once = true,
-            Fix::Plan => self.code_form.set_via(Some(Via::Subscription)),
             Fix::LocalProviders => self.open_settings(super::SettingsSection::LocalProviders, window, cx),
             Fix::Recheck => {
                 self.plan_probe.forget();
@@ -676,8 +692,7 @@ impl Workspace {
             }
             Fix::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.composer
-                    .edit(cx, |composer, _| composer.note = Some("Copied".into()));
+                self.composer.pass_note("Copied", cx);
             }
             Fix::OtherAccount => {
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
@@ -694,7 +709,7 @@ impl Workspace {
                                 this.probe_plans(cx);
                                 this.recheck_readiness(cx);
                             }
-                            Err(error) => this.composer.set_note(Some(error.into()), cx),
+                            Err(error) => this.composer.pass_note(error, cx),
                         }
                         cx.notify();
                     });
@@ -767,6 +782,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/claude".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::Plan),
                 plan: None,
             }]));
@@ -795,7 +811,7 @@ mod tests {
             assert!(!workspace.code_form.api_once);
             // Picking the plan again replaces the one-session API choice.
             workspace.fix_start(Fix::ApiOnce, window, cx);
-            workspace.fix_start(Fix::Plan, window, cx);
+            workspace.code_form.set_via(Some(Via::Subscription));
             assert!(!workspace.code_form.api_once);
             assert_eq!(workspace.code_form.effective_via(), Via::Subscription);
             // Leaving the organization drops the old sign-in's preview.
@@ -855,11 +871,19 @@ mod tests {
                 models: None,
                 problem: None,
             }];
+            workspace.readiness.local_checking = Some(gpui_kit::Task::ready(()));
+            assert!(workspace.plan_login_waiting());
+            workspace.code_form.agent = SessionAgent::Opencode;
+            assert!(!workspace.plan_login_waiting());
+            workspace.code_form.agent = SessionAgent::Claude;
+            workspace.readiness.local_checking = None;
+
             let mut local = LocalAgent {
                 agent: "claude".into(),
                 installed: true,
                 path: Some("/fixture/claude".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::SignedOut),
                 plan: None,
             };
@@ -974,6 +998,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/agy".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::ApiKey),
                 plan: None,
             };
@@ -996,6 +1021,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/agy".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::SignedOut),
                 plan: None,
             }]));
@@ -1047,6 +1073,7 @@ mod tests {
                 installed: true,
                 path: Some("/fixture/agy".into()),
                 version: None,
+                installation: None,
                 login: Some(Login::Plan),
                 plan: None,
             }]));

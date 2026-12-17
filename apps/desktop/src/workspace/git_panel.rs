@@ -1,7 +1,8 @@
 //! A Code session's git panel, opened from its project and branch in the top bar, as the Nexus app has it
 //! (`workbench/git-panel.tsx`, `git-panel-logic.ts`): the folder, the branch with how far ahead and behind it is, Commit
 //! & push (with Commit only, Push and the pull request form beside it), and what isn't committed yet, which opens the
-//! Workbench's Changes. It reads and writes through `nexus-workbench`, as the Nexus app does.
+//! Workbench's Changes. It reads and writes through `nexus-workbench`, as the Nexus app does: this computer's runner,
+//! or for a session on a server or a cloud machine, the machine's workbench (`git_relay.rs`).
 //!
 //! The commit form's "Write it" drafts the message (`write_it.rs`).
 //!
@@ -27,6 +28,7 @@ use crate::code::{CodeSession, Status};
 use crate::code_run::CodeRunner;
 use crate::palette::Palette;
 use crate::workspace::code_dock::menu_box;
+use crate::workspace::runs::Runs;
 use crate::workspace::side_pane::Tool;
 use crate::workspace::write_it::write_button;
 use crate::workspace::{Workspace, glyph};
@@ -205,6 +207,10 @@ fn busy(session: &CodeSession) -> bool {
 
 const WAIT: &str = "Wait for the agent to finish its turn";
 
+#[cfg(test)]
+#[path = "git_panel_tests.rs"]
+mod machine_tests;
+
 impl Workspace {
     /// Open the git panel for session `id`, or close it when it is open.
     pub(super) fn toggle_git_panel(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -230,11 +236,11 @@ impl Workspace {
             _subscriptions: Vec::new(),
         })));
         self.load_editors(cx);
-        match self.runner.clone() {
+        match self.git_runs(id) {
             // What is on disk at once, then again once the remote is fetched.
-            Some(runner) => {
-                self.git_call(&runner, id, GitCall::State, cx);
-                self.git_call(&runner, id, GitCall::Fetch, cx);
+            Some(runs) => {
+                self.git_call(&runs, id, GitCall::State, cx);
+                self.git_call(&runs, id, GitCall::Fetch, cx);
             }
             None => {
                 let note = self.read_only_note();
@@ -246,14 +252,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ask the core, and show its answer only while the panel still shows session `id`.
-    fn git_call(&mut self, runner: &CodeRunner, id: &str, call: GitCall, cx: &mut Context<Self>) {
+    /// Ask where the session runs, and show the answer only while the panel still shows session `id`.
+    fn git_call(&mut self, runs: &Runs, id: &str, call: GitCall, cx: &mut Context<Self>) {
         let writes = call.writes();
         let repo = match self.overlay.code_top() {
             Some(TopPanel::Git(panel)) => panel.repo.clone(),
             _ => None,
         };
-        let answer = call.send(runner, id.to_string(), repo.clone());
+        let answer = call.send_on(runs, id.to_string(), repo.clone());
         if writes && let Some(TopPanel::Git(panel)) = self.overlay.code_top_mut() {
             panel.working = true;
             panel.problem = None;
@@ -262,7 +268,7 @@ impl Workspace {
         }
         let id = id.to_string();
         cx.spawn(async move |this, cx| {
-            let answer = answer.await.unwrap_or_else(|_| Err("It was cancelled.".into()));
+            let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
                 let Some(TopPanel::Git(panel)) = this.overlay.code_top_mut() else {
                     return;
@@ -310,9 +316,9 @@ impl Workspace {
         panel.new_branch = None;
         panel.problem = None;
         let id = panel.id.clone();
-        if let Some(runner) = self.runner.clone() {
-            self.git_call(&runner, &id, GitCall::State, cx);
-            self.git_call(&runner, &id, GitCall::Fetch, cx);
+        if let Some(runs) = self.git_runs(&id) {
+            self.git_call(&runs, &id, GitCall::State, cx);
+            self.git_call(&runs, &id, GitCall::Fetch, cx);
         }
         cx.notify();
     }
@@ -352,8 +358,8 @@ impl Workspace {
         if blocked {
             return;
         }
-        if let Some(runner) = self.runner.clone() {
-            self.git_call(&runner, &id, call, cx);
+        if let Some(runs) = self.git_runs(&id) {
+            self.git_call(&runs, &id, call, cx);
         }
     }
 
@@ -415,8 +421,8 @@ impl Workspace {
         if panel.working || self.session_by_id(&id).is_none_or(busy) {
             return;
         }
-        if let Some(runner) = self.runner.clone() {
-            self.git_call(&runner, &id, call, cx);
+        if let Some(runs) = self.git_runs(&id) {
+            self.git_call(&runs, &id, call, cx);
         }
     }
 
@@ -457,8 +463,8 @@ impl Workspace {
             return;
         };
         let id = panel.id.clone();
-        if let Some(runner) = self.runner.clone() {
-            self.git_call(&runner, &id, push_call(), cx);
+        if let Some(runs) = self.git_runs(&id) {
+            self.git_call(&runs, &id, push_call(), cx);
         }
     }
 
@@ -476,7 +482,7 @@ impl Workspace {
             return None;
         }
         let busy = busy(session);
-        let ready = self.runner.is_some() && !busy && !panel.working;
+        let ready = self.git_runs(&session.id).is_some() && !busy && !panel.working;
         let git = panel.git.as_ref();
         let branch = git.and_then(|git| git.branch.clone());
         let row = |key: &'static str, icon: Lucide, label: SharedString, enabled: bool| {
@@ -815,7 +821,7 @@ impl Workspace {
                     }),
             );
         }
-        body = body.child(self.render_editor_picker(session, panel, palette, cx));
+        body = body.children(self.render_editor_picker(session, panel, palette, cx));
         body = body.when_some(panel.problem.clone(), |body, problem| {
             body.child(
                 div()

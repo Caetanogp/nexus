@@ -16,7 +16,9 @@
 //!   session on the person's Claude plan ([`Via::Subscription`]) and only on the agent's own login: not on the
 //!   Gateway route (where Claude Code signs in with `ANTHROPIC_AUTH_TOKEN`, and a second credential would compete
 //!   with it and bill the wrong place), not to Codex, and not for an extra Claude account (its own `CLAUDE_CONFIG_DIR`
-//!   login would lose to the token, and the session would run on the wrong account).
+//!   login would lose to the token, and the session would run on the wrong account). A session on one of a cloud
+//!   machine's extra plan accounts gets that account's token instead, from the account's own `agent.env`
+//!   ([`AgentFiles::plan_account_token`]), under the same private-file rule.
 //! - `GH_TOKEN` and `GITHUB_TOKEN`: a person can set these by hand for any agent on any route.
 //!   Desktop provisions its GitHub token through the GitHub CLI login.
 //!
@@ -24,7 +26,15 @@
 //! and the file's GitHub keys. Agent plan sign-ins stay out of the hook environment.
 //!
 //! [`plan_credential`] reads the variable from `nexus_credentials` for the kind returned by `CloudAgent::plan_sign_in`.
-//! On a cloud machine Codex runs through Nexus. The host refuses a ChatGPT plan ([`AgentFiles::launch_refusal`]).
+//! A Claude plan launch with no sign-in yet waits a bounded time for `agent.env`, then is refused
+//! ([`AgentFiles::lacks_plan_sign_in`]). It never starts signed out.
+//!
+//! Codex on the person's ChatGPT plan gets nothing from `agent.env`. The computer's `auth.json` is never copied: its
+//! refresh token rotates, so the copy and the computer would sign each other out. Instead the app runs
+//! `codex login --device-auth` on the machine and shows the code (`nexus_cloud::desktop::Cloud::codex_sign_in`). The
+//! launch waits for that sign-in, `$CODEX_HOME/auth.json` (else `~/.codex/auth.json`), for at most
+//! `DEVICE_SIGN_IN_WAIT`, then is refused ([`AgentFiles::lacks_device_sign_in`]). The machine keeps the file while it
+//! sleeps, so a wake asks for no new code.
 //!
 //! The file must be readable by its owner only. A file anyone else can read (any group or other permission bit) is
 //! refused whole: a warning is printed once, and nothing in it is used, because a secret that was already exposed is
@@ -67,12 +77,12 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use nexus_credentials::machine_key::{CLI_CONFIG_ENV as NEXUS_CONFIG, CLI_CONFIG_PATH, CLI_REDACTION_FIELD};
 use nexus_credentials::{AGENT_ENV_FILE, person_github};
-use nexus_workbench::cloud_agent::{plan_sign_in_env, token_vars};
+use nexus_workbench::cloud_agent::{DEVICE_SIGN_IN_WAIT, plan_sign_in_env, signs_in_on_machine, token_vars};
 use nexus_workbench::event::{SessionAgent, Via};
 use serde_json::{Map, Value, json};
 
@@ -274,19 +284,116 @@ impl AgentFiles {
         Ok(())
     }
 
-    /// Self-hosted sessions use the host's platform.
-    /// Cloud machines require a configured sign-in for personal plans, so Codex uses Team API there.
+    /// Self-hosted sessions use the host's platform. Cloud machines require a sign-in for personal plans: one from
+    /// `agent.env`, or one the agent made on the machine (Codex's device code).
     pub fn launch_refusal(&self, agent: SessionAgent, via: Via) -> Option<String> {
+        self.refusal(agent, via, false, None)
+    }
+
+    /// Whether a plan launch on a cloud machine still waits for the agent's own sign-in there ([`signs_in_on_machine`]):
+    /// Codex's `auth.json` in the profile folder `env` names. False off a cloud machine and on Team API.
+    pub fn lacks_device_sign_in(&self, agent: SessionAgent, via: Via, env: &HashMap<String, String>) -> bool {
+        signs_in_on_machine(agent, via)
+            && crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_some()
+            && !device_signed_in(agent, env)
+    }
+
+    /// What a plan launch says when nobody finished the sign-in on the machine within `DEVICE_SIGN_IN_WAIT`.
+    pub fn no_device_sign_in(agent: SessionAgent) -> String {
+        let label = nexus_workbench::driver::label(agent);
+        format!(
+            "{label} was not signed in on this cloud machine within {} minutes. Start the session again to get a new \
+             code, or select Team API.",
+            DEVICE_SIGN_IN_WAIT.as_secs() / 60
+        )
+    }
+
+    /// Whether a plan launch on a cloud machine still lacks the person's sign-in. Gateway starts a session as soon as
+    /// the machine's setup is ready, and the app may write `agent.env` seconds later, so the host waits for it.
+    ///
+    /// False off a cloud machine, for a run paid by Nexus, for an extra account (`own_login` false), and for an agent
+    /// with no plan sign-in variable. False too when the machine has its own sign-in: the variable in `env`, or Claude
+    /// Code's `.credentials.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`.
+    pub fn lacks_plan_sign_in(
+        &self,
+        agent: SessionAgent,
+        via: Via,
+        own_login: bool,
+        env: &HashMap<String, String>,
+    ) -> bool {
+        if via != Via::Subscription || !own_login {
+            return false;
+        }
+        let Some(key) = plan_credential(agent) else {
+            return false;
+        };
+        if crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_none()
+            || env.get(key).is_some_and(|value| !value.is_empty())
+        {
+            return false;
+        }
+        let config = match env.get("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => env.get("HOME").map(|home| PathBuf::from(home).join(".claude")),
+        };
+        if agent == SessionAgent::Claude && config.is_some_and(|dir| dir.join(".credentials.json").is_file()) {
+            return false;
+        }
+        !self.agent_env().iter().any(|(name, _)| name == key)
+    }
+
+    /// What a plan launch says when the person's sign-in did not reach the cloud machine in time.
+    pub fn no_plan_sign_in(agent: SessionAgent) -> String {
+        format!(
+            "{} has no plan sign-in on this cloud machine yet. Open Nexus Desktop with your Claude token saved in \
+             Settings › Cloud, then send the message again. Or select Team API.",
+            nexus_workbench::driver::label(agent)
+        )
+    }
+
+    /// Check the default plan sign-in before stopping a process. Extra accounts use their own profiles,
+    /// not the credential from `agent.env`, as in [`Self::apply`]. An agent that signs in on the machine must have
+    /// done so already: a switch shows no code, so its launch would only wait. `env` is the agent's environment.
+    pub fn switch_refusal(
+        &self,
+        target: &nexus_workbench::agent_switch::AgentSwitch,
+        env: &HashMap<String, String>,
+    ) -> Option<String> {
+        self.refusal(target.agent, target.via, target.account.is_none(), Some(env))
+    }
+
+    fn refusal(
+        &self,
+        agent: SessionAgent,
+        via: Via,
+        check_default_login: bool,
+        env: Option<&HashMap<String, String>>,
+    ) -> Option<String> {
+        if let Err(reason) = nexus_workbench::local_acp::require_builtin(agent) {
+            return Some(reason);
+        }
         if crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_none() {
             return agent.local_launch_refusal();
         }
-        if via != Via::Subscription || agent == SessionAgent::Nexus || plan_credential(agent).is_some() {
+        if via != Via::Subscription || agent == SessionAgent::Nexus {
             return None;
         }
-        Some(format!(
-            "{} can't use a personal plan on a cloud machine. Start the session on Team API: it runs through Nexus.",
-            nexus_workbench::driver::label(agent)
-        ))
+        let label = nexus_workbench::driver::label(agent);
+        if signs_in_on_machine(agent, via) {
+            return env.filter(|env| !device_signed_in(agent, env)).map(|_| {
+                format!(
+                    "{label} is not signed in on this cloud machine. Start a new {label} session on your plan to \
+                     sign in with a code, or select Team API."
+                )
+            });
+        }
+        let Some(key) = plan_credential(agent) else {
+            return Some(format!(
+                "{label} can't use a personal plan on a cloud machine. Start the session on Team API: it runs through Nexus."
+            ));
+        };
+        (check_default_login && !self.agent_env().iter().any(|(name, _)| name == key))
+            .then(|| format!("{label} has no plan sign-in on this cloud machine. Add the sign-in or select Team API."))
     }
 
     /// Signs the Nexus CLI in for an agent on a cloud machine: it writes the machine's own Gateway and key to
@@ -363,6 +470,11 @@ impl AgentFiles {
         if let Some(text) = self.read(AGENT_ENV_FILE, false) {
             secrets.remember(parse_env(&text).iter().map(|(_, value)| value.as_str()));
         }
+        for file in crate::plan_accounts::files(&self.root) {
+            if let Ok(Some(text)) = read_private(&file) {
+                secrets.remember(parse_env(&text).iter().map(|(_, value)| value.as_str()));
+            }
+        }
         if let Some(text) = self.read("mcp.json", false)
             && let Ok(servers) = parse_mcp(&text)
         {
@@ -385,6 +497,18 @@ impl AgentFiles {
                 .filter(|(key, _)| GITHUB_KEYS.contains(&key.as_str())),
         );
         Some(env.into_iter().collect())
+    }
+
+    /// The plan sign-in of the token account in `dir` (`nexus_workbench::accounts`): the variable and its value. None
+    /// when its file is missing or not private, or the agent has no plan sign-in on a cloud machine.
+    pub(crate) fn plan_account_token(&self, agent: SessionAgent, dir: &Path) -> Option<(&'static str, String)> {
+        let key = plan_credential(agent)?;
+        let text = read_private(&dir.join(AGENT_ENV_FILE)).ok().flatten()?;
+        let (_, token) = parse_env(&text).into_iter().find(|(name, _)| name == key)?;
+        if let Some(secrets) = &self.history_secrets {
+            secrets.remember([token.as_str()]);
+        }
+        Some((key, token))
     }
 
     /// The `mcpServers` of `mcp.json`, None when there are none or the file is unusable.
@@ -410,56 +534,20 @@ impl AgentFiles {
 
     /// The file's text, when it is there, small, and private; a warning (once) when it is there and not usable.
     fn read(&self, name: &'static str, report: bool) -> Option<String> {
-        let warn = |why: &str| {
-            if report {
-                self.warn(name, why);
+        match read_private(&self.root.join(name)) {
+            Ok(text) => {
+                if report {
+                    self.clear(name);
+                }
+                text
             }
-        };
-        let clear = || {
-            if report {
-                self.clear(name);
+            Err(why) => {
+                if report {
+                    self.warn(name, &why);
+                }
+                None
             }
-        };
-        let path = self.root.join(name);
-        let mut file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                clear();
-                return None;
-            }
-            Err(error) => {
-                warn(&format!("it cannot be opened ({})", error.kind()));
-                return None;
-            }
-        };
-        // The opened file's own mode, so it cannot change between the check and the read.
-        let Ok(meta) = file.metadata() else {
-            warn("it cannot be inspected");
-            return None;
-        };
-        if !meta.is_file() {
-            warn("it is not a regular file");
-            return None;
         }
-        if meta.permissions().mode() & 0o077 != 0 {
-            warn(&format!(
-                "other users can read it (mode {:o}); run `chmod 600 {}`",
-                meta.permissions().mode() & 0o777,
-                path.display()
-            ));
-            return None;
-        }
-        if meta.len() > MAX_BYTES {
-            warn("it is too big");
-            return None;
-        }
-        let mut text = String::new();
-        if file.by_ref().take(MAX_BYTES).read_to_string(&mut text).is_err() {
-            warn("it is not text");
-            return None;
-        }
-        clear();
-        Some(text)
     }
 
     fn warn(&self, name: &'static str, why: &str) {
@@ -477,6 +565,52 @@ impl AgentFiles {
             warned.remove(name);
         }
     }
+}
+
+/// Whether `agent` signed in on this machine itself: a non-empty `auth.json` in its profile folder, `$<var>` when `env`
+/// sets it, else `$HOME/<dir>` (Codex: `$CODEX_HOME`, else `~/.codex`). The file is only looked at, never read.
+fn device_signed_in(agent: SessionAgent, env: &HashMap<String, String>) -> bool {
+    let Some(profile) = agent.coding().map(|agent| &agent.entry().profile) else {
+        return false;
+    };
+    let set = |name: &str| env.get(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let folder = profile
+        .var
+        .and_then(set)
+        .or_else(|| set("HOME").map(|home| home.join(profile.dir)));
+    folder.is_some_and(|folder| {
+        std::fs::metadata(folder.join("auth.json")).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+    })
+}
+
+/// A private file's text: None when it is not there, and why when it is there and not usable.
+fn read_private(path: &Path) -> Result<Option<String>, String> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("it cannot be opened ({})", error.kind())),
+    };
+    // The opened file's own mode, so it cannot change between the check and the read.
+    let meta = file.metadata().map_err(|_| "it cannot be inspected")?;
+    if !meta.is_file() {
+        return Err("it is not a regular file".into());
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "other users can read it (mode {:o}); run `chmod 600 {}`",
+            meta.permissions().mode() & 0o777,
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_BYTES {
+        return Err("it is too big".into());
+    }
+    let mut text = String::new();
+    file.by_ref()
+        .take(MAX_BYTES)
+        .read_to_string(&mut text)
+        .map_err(|_| "it is not text")?;
+    Ok(Some(text))
 }
 
 /// The allowed `KEY=VALUE` lines of an `agent.env`; the last of a repeated key wins, as in a shell.
@@ -575,7 +709,6 @@ fn parse_mcp(text: &str) -> Result<Map<String, Value>, String> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::path::Path;
 
     use super::*;
 
@@ -820,9 +953,10 @@ mod tests {
         assert!(found.iter().all(|line| !line.contains("secret")));
     }
 
-    /// On a cloud machine Codex never starts on a ChatGPT plan; on a person's own server it may, and Claude may anywhere.
+    /// Since 2026-12-16 a cloud machine no longer refuses Codex on a ChatGPT plan: the launch waits for the machine's
+    /// own sign-in instead ([`AgentFiles::lacks_device_sign_in`]). This was the refusal's test.
     #[test]
-    fn a_cloud_machine_refuses_a_plan_it_has_no_sign_in_for() {
+    fn a_cloud_machine_lets_codex_start_on_a_chatgpt_plan() {
         let dir = folder("plan");
         let files = AgentFiles::new(dir.clone());
         assert_eq!(
@@ -831,15 +965,69 @@ mod tests {
             "a server is the person's"
         );
         write(&dir, "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
-        let refused = files
-            .launch_refusal(SessionAgent::Codex, Via::Subscription)
-            .unwrap_or_default();
-        assert!(refused.contains("Codex") && refused.contains("Team API"), "{refused}");
+        assert_eq!(files.launch_refusal(SessionAgent::Codex, Via::Subscription), None);
         assert_eq!(files.launch_refusal(SessionAgent::Codex, Via::Nexus), None);
         assert_eq!(files.launch_refusal(SessionAgent::Claude, Via::Subscription), None);
         assert_eq!(files.launch_refusal(SessionAgent::Nexus, Via::Subscription), None);
         assert_eq!(plan_credential(SessionAgent::Claude), Some(CLAUDE_TOKEN));
         assert_eq!(plan_credential(SessionAgent::Codex), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Codex on the plan waits for its own `auth.json` on a cloud machine, in `$CODEX_HOME` or else `~/.codex`. Team API,
+    /// Claude and a person's own server never wait for it. A switch is refused until the machine is signed in.
+    #[test]
+    fn codex_on_the_plan_waits_for_its_own_sign_in_on_a_cloud_machine() {
+        let dir = folder("device");
+        let files = AgentFiles::new(dir.clone());
+        let home = dir.join("home");
+        let env = HashMap::from([("HOME".to_string(), home.display().to_string())]);
+        let lacks = |agent, via, env: &HashMap<String, String>| files.lacks_device_sign_in(agent, via, env);
+        assert!(
+            !lacks(SessionAgent::Codex, Via::Subscription, &env),
+            "a server is the person's"
+        );
+
+        write(&dir, "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
+        assert!(lacks(SessionAgent::Codex, Via::Subscription, &env));
+        assert!(!lacks(SessionAgent::Codex, Via::Nexus, &env));
+        assert!(!lacks(SessionAgent::Claude, Via::Subscription, &env));
+        let switch = |agent, via, env: &HashMap<String, String>| {
+            let target = nexus_workbench::agent_switch::AgentSwitch {
+                expected_agent: SessionAgent::Claude,
+                agent,
+                via,
+                model: None,
+                effort: None,
+                account: None,
+                fast: false,
+            };
+            files.switch_refusal(&target, env)
+        };
+        let refused = switch(SessionAgent::Codex, Via::Subscription, &env).unwrap_or_default();
+        assert!(
+            refused.contains("not signed in") && refused.contains("Team API"),
+            "{refused}"
+        );
+        assert_eq!(switch(SessionAgent::Codex, Via::Nexus, &env), None);
+
+        // An empty file is no sign-in.
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(&codex).unwrap_or_else(|e| panic!("{e}"));
+        write(&codex, "auth.json", "", 0o600);
+        assert!(lacks(SessionAgent::Codex, Via::Subscription, &env));
+        write(&codex, "auth.json", r#"{"tokens":{}}"#, 0o600);
+        assert!(!lacks(SessionAgent::Codex, Via::Subscription, &env));
+        assert_eq!(switch(SessionAgent::Codex, Via::Subscription, &env), None);
+
+        // A set CODEX_HOME is where Codex looks, not ~/.codex.
+        let moved = dir.join("moved");
+        let mut elsewhere = env.clone();
+        elsewhere.insert("CODEX_HOME".into(), moved.display().to_string());
+        assert!(lacks(SessionAgent::Codex, Via::Subscription, &elsewhere));
+        std::fs::create_dir_all(&moved).unwrap_or_else(|e| panic!("{e}"));
+        write(&moved, "auth.json", "{}", 0o600);
+        assert!(!lacks(SessionAgent::Codex, Via::Subscription, &elsewhere));
         let _ = std::fs::remove_dir_all(dir);
     }
 

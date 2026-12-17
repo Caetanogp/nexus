@@ -93,7 +93,7 @@ impl ServerShell {
         ServerShell { ops, stopped }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn input(&self, bytes: Vec<u8>) {
         let _ = self.ops.send(Op::Input(bytes));
     }
@@ -195,17 +195,18 @@ fn write(host: Arc<dyn ShellHost>, id: Receiver<String>, queue: Receiver<Op>) {
                         Err(_) => break,
                     }
                 }
-                call(
-                    &host,
-                    shell_pty::INPUT,
-                    json!({ "id": id, "data": STANDARD.encode(&bytes) }),
-                )
+                // A long paste goes in pieces, in order: the host refuses one call with all of it.
+                bytes.chunks(MAX_SEND).try_for_each(|piece| {
+                    let args = json!({ "id": id, "data": STANDARD.encode(piece) });
+                    call(&host, shell_pty::INPUT, args).map(drop)
+                })
             }
             Op::Resize(cols, rows) => call(
                 &host,
                 shell_pty::RESIZE,
                 json!({ "id": id, "cols": cols, "rows": rows }),
-            ),
+            )
+            .map(drop),
             Op::Close => {
                 if let Err(error) = call(&host, shell_pty::CLOSE, json!({ "id": id }))
                     && !error.starts_with(shell_pty::CLOSED)

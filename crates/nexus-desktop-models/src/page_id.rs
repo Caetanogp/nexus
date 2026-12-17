@@ -28,6 +28,8 @@ pub enum PageId {
     Connectors,
     Mcp,
     Skills,
+    /// The public catalog: what people and companies publish on Nexus, to add from here.
+    Browse,
     /// The person's instructions, which every agent session Nexus starts for them gets.
     Instructions,
     /// "Bring your setup": Claude Code, Cursor and Codex setups found on this computer, imported into Nexus.
@@ -59,7 +61,7 @@ pub enum PageId {
 }
 
 impl PageId {
-    pub const ALL: [PageId; 40] = [
+    pub const ALL: [PageId; 41] = [
         PageId::Overview,
         PageId::Usage,
         PageId::Agent,
@@ -77,6 +79,7 @@ impl PageId {
         PageId::Connectors,
         PageId::Mcp,
         PageId::Skills,
+        PageId::Browse,
         PageId::Instructions,
         PageId::ImportSetup,
         PageId::Gateways,
@@ -147,6 +150,7 @@ impl PageId {
             PageId::ConnectorRules => "Integrations",
             PageId::Mcp => "MCP servers",
             PageId::Skills => "Skills",
+            PageId::Browse => "Browse",
             PageId::Instructions => "Instructions",
             PageId::ImportSetup => "Bring your setup",
             PageId::Gateways => "Gateways",
@@ -195,6 +199,8 @@ impl PageId {
             PageId::ConnectorRules => "settings/connector-rules",
             PageId::Mcp => "settings/mcp",
             PageId::Skills => "skills",
+            // Desktop only: Nexus UI's catalog is the public Explore page.
+            PageId::Browse => "settings/browse",
             // Desktop only: Nexus UI has no page for it yet.
             PageId::Instructions => "settings/instructions",
             // Desktop only: it reads this computer's files.

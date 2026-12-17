@@ -1,5 +1,5 @@
 //! A halt or spend trip must interrupt a spontaneous turn before its first streamed message finishes.
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{SessionAgent, TurnStatus, WbEvent};
 use nexus_workbench::store::Store;

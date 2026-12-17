@@ -29,7 +29,7 @@ use nexus_remote::install::{Fetch, Installer, Source, parse};
 use nexus_remote::machine::{Link, Opened, SshLink};
 use nexus_remote::ssh::{Target, ssh_error, write_known_hosts};
 use nexus_workbench::cloud_agent::{FirstRun, InstructionsFile, first_run_files, instructions_files};
-use nexus_workbench::provision::{Github, HostProvision};
+use nexus_workbench::provision::{Github, HostProvision, PlanAccount};
 use serde::Serialize;
 
 use crate::keys::KeyPair;
@@ -87,6 +87,12 @@ pub struct Provision {
     /// `$CODEX_HOME`), [`CLAUDE_MD_BEGIN`] to [`CLAUDE_MD_END`], which each agent reads in every session. The rest of
     /// each file is the person's and stays as it is. None removes the block from each.
     pub claude_md: Option<String>,
+    /// The person's own instructions and skills from this computer (`nexus_workbench::personal_files`), for a machine
+    /// reached through Gateway only: the SSH setup does not carry them. None leaves the machine's copy as it is.
+    pub personal: Option<nexus_workbench::personal_files::PersonalFiles>,
+    /// The extra plan accounts picked for sessions on the machine, or removed since. They go only through the host
+    /// ([`Provision::host_provision`]): the SSH script writes none.
+    pub plan_accounts: Vec<PlanAccount>,
 }
 
 impl Provision {
@@ -110,6 +116,8 @@ impl Provision {
             mcp: self.mcp_json.clone(),
             instructions: self.claude_md.clone(),
             git_credential: self.git_credential,
+            personal: self.personal.clone(),
+            plan_accounts: self.plan_accounts.clone(),
         }
     }
 }
@@ -241,6 +249,10 @@ impl Link for CloudLink {
             let target = self.reach().await?;
             self.ssh_link(target).update().await
         })
+    }
+
+    fn own_host(&self) -> bool {
+        self.source.is_own_host()
     }
 }
 
@@ -700,6 +712,8 @@ pub async fn provision(target: &Target, provision: &Provision) -> Result<HashMap
 }
 
 /// How long the app holds the person's secrets back while the machine's own setup runs ([`prepare`] says `wait`).
+/// Meanwhile a desktop app hands them to the machine's running host through Gateway, when that host is online
+/// (`desktop::Inner::hand_over`), so a session Gateway starts at the end of the setup is signed in.
 const SETUP_HOLD: Duration = Duration::from_secs(20 * 60);
 
 /// Runs [`prepare`] again every few seconds until it writes (the setup is ready, failed or withdrawn), or [`SETUP_HOLD`]
@@ -748,6 +762,12 @@ mod tests {
             github_token: Some("gho_1".into()),
             git_credential: false,
             claude_md: Some("# Hi".into()),
+            personal: None,
+            plan_accounts: vec![PlanAccount {
+                agent: nexus_workbench::event::SessionAgent::Claude,
+                id: "c_1".into(),
+                token: None,
+            }],
         }
         .host_provision();
         assert_eq!(
@@ -757,6 +777,7 @@ mod tests {
                 "agentEnv": "A=1\n",
                 "mcp": "{}",
                 "instructions": "# Hi",
+                "planAccounts": [{ "agent": "claude", "id": "c_1", "token": null }],
             })
         );
         let helper = Provision {
@@ -765,6 +786,16 @@ mod tests {
         }
         .host_provision();
         assert!(helper.git_credential, "the switch reaches the host");
+        let personal = Provision {
+            personal: Some(nexus_workbench::personal_files::PersonalFiles::none()),
+            ..Provision::default()
+        }
+        .host_provision();
+        assert_eq!(
+            personal.personal,
+            Some(nexus_workbench::personal_files::PersonalFiles::none()),
+            "the person's files reach the host"
+        );
     }
 
     #[test]

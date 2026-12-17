@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nexus_desktop_sessions::code::{Block, Todo};
+use nexus_desktop_sessions::code::{Block, CloudStart, Todo, cloud_start};
 use nexus_workbench::crew_fold::CrewFolder;
 use nexus_workbench::event::{Sender, SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::session_results::{ReadResult, session_results};
@@ -39,6 +39,7 @@ pub struct Cards {
     pub starts: HashMap<String, usize>,
     /// The latest result each subsession sent back, as the transcript holds it.
     pub results: HashMap<String, ReadResult>,
+    result_deliveries: HashMap<String, i64>,
     /// What each child read from its log does now and asks.
     pub live: HashMap<String, Live>,
     /// The approvals being answered from a card, by request id: their buttons wait.
@@ -54,6 +55,8 @@ pub struct Cards {
     pub folds: HashMap<String, Fold>,
     /// The blocks whose task card shows the whole prompt ("Show more").
     pub prompts_open: HashSet<String>,
+    /// The subsessions Gateway started in the cloud (`code::cloud_start`).
+    pub cloud: HashSet<String>,
 }
 
 /// A block the person opened or folded.
@@ -64,6 +67,13 @@ pub struct Fold {
     pub at: Instant,
     /// Counts the person's toggles, so each opening plays its fade again.
     pub turn: u64,
+}
+
+impl Fold {
+    /// Whether the entrance animation may still start.
+    pub fn opened_recently(self) -> bool {
+        self.open && self.at.elapsed() < OPENED_WINDOW
+    }
 }
 
 /// A child's log as read so far: folded, the session rule each of its requests offers, its plan and its last words.
@@ -154,7 +164,7 @@ pub struct Look {
     pub said: bool,
     pub tools: bool,
     pub plan: usize,
-    pub summary: bool,
+    pub tests: bool,
     pub branch: bool,
     pub actions: usize,
 }
@@ -164,25 +174,34 @@ pub const OPENED_WINDOW: Duration = Duration::from_millis(600);
 
 impl Cards {
     /// Read where each subsession's card is, and the results each one sent, from the blocks just read.
-    pub fn index_blocks(&mut self, blocks: &[Block]) {
+    /// Return the open rows whose results changed so the transcript can measure their new height.
+    pub fn index_blocks(&mut self, blocks: &[Block]) -> Vec<usize> {
         self.starts.clear();
-        self.results.clear();
+        self.cloud.clear();
+        self.result_deliveries.clear();
+        let old_results = std::mem::take(&mut self.results);
         for (ix, block) in blocks.iter().enumerate() {
             match block.inner() {
-                Block::Tool { call, .. } => {
+                Block::Tool { call, name, .. } => {
                     if let Some(child) = call.output.as_ref().and_then(|output| output.subsession.as_ref()) {
                         self.starts.entry(child.clone()).or_insert(ix);
+                        if cloud_start(name, call) == Some(CloudStart::Starting) {
+                            self.cloud.insert(child.clone());
+                        }
                         if let Some(prompt) = block::prompt_of(&call.input) {
                             self.prompts.entry(child.clone()).or_insert(prompt);
                         }
                     }
                 }
                 Block::User {
+                    seq,
                     text,
                     from: Some(Sender::Session { .. }),
+                    rewound: false,
                     ..
                 } => {
                     for result in session_results(text).into_iter().flatten() {
+                        self.result_deliveries.insert(result.session_id.clone(), *seq);
                         self.results.insert(result.session_id.clone(), result);
                     }
                 }
@@ -190,6 +209,11 @@ impl Cards {
             }
         }
         self.live.retain(|child, _| self.starts.contains_key(child));
+        self.starts
+            .iter()
+            .filter(|(child, _)| self.is_open(child) && self.results.get(*child) != old_results.get(*child))
+            .map(|(_, &row)| row)
+            .collect()
     }
 
     /// Whether subsession `child` has a card in this transcript.
@@ -203,6 +227,10 @@ impl Cards {
         &self.results
     }
 
+    pub fn result_delivery(&self, child: &str) -> Option<i64> {
+        self.result_deliveries.get(child).copied()
+    }
+
     /// The open approval of `child` its card answers.
     pub fn ask(&self, child: &str) -> Option<&Ask> {
         self.live.get(child)?.asks.as_ref()
@@ -210,7 +238,7 @@ impl Cards {
 
     /// Whether `child`'s block is open. Every block begins folded to its head row; only the person opens it.
     pub fn is_open(&self, child: &str) -> bool {
-        self.folds.get(child).is_some_and(|fold| fold.open)
+        self.open_fold(child).is_some()
     }
 
     /// Open `child`'s block if it is folded, or fold it.
@@ -227,12 +255,9 @@ impl Cards {
         );
     }
 
-    /// The turn of `child`'s block if the person opened it just now: its body fades in under that id.
-    pub fn opened_now(&self, child: &str) -> Option<u64> {
-        self.folds
-            .get(child)
-            .filter(|fold| fold.open && fold.at.elapsed() < OPENED_WINDOW)
-            .map(|fold| fold.turn)
+    /// The current opening, so its body can keep its identity after the entrance animation ends.
+    pub fn open_fold(&self, child: &str) -> Option<Fold> {
+        self.folds.get(child).copied().filter(|fold| fold.open)
     }
 
     /// Show the whole prompt on `child`'s task card, or one line again.
@@ -249,20 +274,21 @@ pub struct Card {
     pub agent: Option<SessionAgent>,
     pub model: Option<String>,
     pub state: CardState,
+    /// The head leads with the cloud mark in place of the state mark (`rules::cloud_mark`).
+    pub cloud: bool,
+    /// The shimmering words at the head's right end: "Starting in the cloud" (`rules::head_note`).
+    pub note: Option<&'static str>,
     pub step: Option<String>,
     pub time: Option<String>,
     pub branch: Option<String>,
     pub changes: Option<Changes>,
-    pub summary: Option<String>,
     pub tests: Option<String>,
     pub actions: Vec<SubsessionCardAction>,
     /// Its approval is being answered.
     pub answering: bool,
-    /// Its block is open: the person opened it (every block begins folded).
-    pub open: bool,
-    /// The person opened it just now: its body fades in under this turn.
-    pub opened_now: Option<u64>,
-    /// It finished just now: its summary fades in.
+    /// The person's current opening. Every block begins folded.
+    pub open: Option<Fold>,
+    /// It finished just now: its result fades in.
     pub finished_now: bool,
     /// The task the parent started it with, and whether its card shows all of it.
     pub prompt: Option<String>,
@@ -273,5 +299,5 @@ pub struct Card {
     pub said: Option<String>,
 }
 
-/// How long after a child finished its summary may still fade in.
+/// How long after a child finished its result may still fade in.
 pub const FINISHED_WINDOW: i64 = 600;

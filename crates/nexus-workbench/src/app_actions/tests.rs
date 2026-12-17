@@ -151,7 +151,9 @@ fn every_action_has_a_unique_id_an_object_schema_and_a_tier_that_fits_it() {
         let schema = (action.args)();
         assert_eq!(schema["type"], "object", "{}", action.id);
         assert_eq!(schema["additionalProperties"], false, "{}", action.id);
-        let reads = [".list", ".read", ".get"].iter().any(|read| action.id.ends_with(read));
+        let reads = [".list", ".read", ".get", ".status"]
+            .iter()
+            .any(|read| action.id.ends_with(read));
         assert_eq!(action.tier == Tier::Read, reads, "{}", action.id);
         assert!(action.summary.len() <= 100, "{}: one short line", action.id);
     }
@@ -392,7 +394,7 @@ fn every_runner_refuses_more_than_the_cap() {
                 Runs::Store(_) => bench.run(action.id, Value::Object(args)).map(|_| ()),
                 // A window runner refuses before any window is asked.
                 Runs::Window(run) => run(&bench.targets(), &args).map(|_| ()),
-                Runs::Undo => continue,
+                Runs::Undo | Runs::Mcp(_) => continue,
             }
             .expect_err("refused");
             assert_eq!(refused.code, OrchCode::BadInput, "{}", action.id);

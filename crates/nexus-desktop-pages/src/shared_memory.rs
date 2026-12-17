@@ -420,7 +420,8 @@ impl SharedMemory {
                     let profiles = accounts::memory_profiles(Some(&root), agent, &home, &env);
                     native_memory::import_scoped(store, coding, &profiles, scope)?
                 } else {
-                    let profile = accounts::profile_dir(agent, &home, &env);
+                    let profile = accounts::profile_dir(agent, &home, &env)
+                        .ok_or_else(|| std::io::Error::other("This agent manages its own memory."))?;
                     native_memory::export_scoped(store, coding, &profile, scope)?
                 };
                 if importing && count == 0 {

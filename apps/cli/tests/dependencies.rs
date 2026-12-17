@@ -11,12 +11,16 @@ const ALLOWED: &[&str] = &[
     "nexus-cli",
     "nexus-client",
     "nexus-credentials",
+    // Parses local setup files and MCP proposals. MIT, with no Nexus dependencies.
+    "nexus-importers",
     // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
     "nexus-link",
     "nexus-local-agents",
     // Finds the processes an agent run left behind by the mark in their environment: client code, MIT, only libc.
     "nexus-process-tree",
     "nexus-providers",
+    // Reads this computer's processes and disk use (the workbench's Resources actions): client code, MIT.
+    "nexus-resources",
     "nexus-agent-memory",
     "nexus-workbench",
 ];

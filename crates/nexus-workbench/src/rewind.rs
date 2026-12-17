@@ -15,7 +15,7 @@ impl Workbench {
         record: &mut ThreadRecord,
         events: &[StoredEvent],
         sending: i64,
-    ) -> Result<Option<String>> {
+    ) -> Result<()> {
         self.restart_conversation(record, events, sending, REWOUND)
     }
 
@@ -27,7 +27,7 @@ impl Workbench {
         events: &[StoredEvent],
         sending: i64,
         lead: &str,
-    ) -> Result<Option<String>> {
+    ) -> Result<()> {
         record.native_id = uuid::Uuid::new_v4().to_string();
         record.native_started = false;
         record.fork_from = None;
@@ -43,7 +43,7 @@ impl Workbench {
         if self.emits_scope(&record.scope) {
             self.inner.host.emit(Emit::Event(event));
         }
-        Ok(record.seed.clone())
+        Ok(())
     }
 
     pub async fn rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {

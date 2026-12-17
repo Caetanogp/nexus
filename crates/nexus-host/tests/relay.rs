@@ -7,6 +7,8 @@
 #![allow(clippy::result_large_err)]
 
 mod common;
+#[path = "relay/switch.rs"]
+mod switch;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

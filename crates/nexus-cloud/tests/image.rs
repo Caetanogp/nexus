@@ -54,9 +54,11 @@ esac"#
             "echo \"$*\" >> '{h}/.npx'\ncase \"$*\" in *' install chromium') mkdir -p \"$PLAYWRIGHT_BROWSERS_PATH/chromium-1234\" ;; esac"
         ),
     );
-    // boat's base image has ffmpeg: the image installs nothing through apt.
+    // boat's base image has ffmpeg; apt installs the build packages (stage build) and sccache.
     script(&bin.join("apt-get"), &format!("echo \"$*\" >> '{h}/.apt-get'"));
     script(&bin.join("ffmpeg"), "echo ffmpeg");
+    // apt's stand-in installs nothing: sccache is here as the image's check expects it.
+    script(&bin.join("sccache"), "echo sccache");
     script(&bin.join("sudo"), "[ \"$1\" = -n ] && shift; exec \"$@\"");
     script(
         &bin.join("loginctl"),
@@ -76,6 +78,8 @@ esac"#
         exec_env: vec![
             ("HOME".into(), home.display().to_string()),
             ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
+            // The system files go here, not into this computer's /etc.
+            ("SYSTEM_ROOT".into(), dir.join("root").display().to_string()),
         ],
         ..Config::default()
     })
@@ -263,7 +267,23 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
             .contains("PLAYWRIGHT_BROWSERS_PATH")
     );
     assert!(home.join(".nexus/cloud-image.json").is_file());
-    assert!(!home.join(".apt-get").exists(), "nothing installed through apt");
+    let apt = std::fs::read_to_string(home.join(".apt-get")).unwrap_or_default();
+    assert!(
+        apt.contains("libgtk-3-dev") && apt.contains("clang"),
+        "the build packages: {apt}"
+    );
+    // Cargo's user config turns off the incremental cache that filled cloud disks.
+    let cargo = std::fs::read_to_string(home.join(".cargo/config.toml")).unwrap_or_default();
+    assert!(cargo.contains("[build]\nincremental = false\n"), "{cargo}");
+    // ...and shares compiled crates through sccache, its cache kept with the snapshot and capped.
+    assert!(cargo.contains("rustc-wrapper = \"sccache\""), "{cargo}");
+    assert!(apt.contains("sccache"), "{apt}");
+    let sccache = std::fs::read_to_string(home.join(".config/sccache/config")).unwrap_or_default();
+    assert!(
+        sccache.contains(&format!("dir = \"{}/.nexus/sccache\"", home.display())),
+        "{sccache}"
+    );
+    assert!(sccache.contains("size = 5368709120"), "{sccache}");
     // The Nexus CLI, in the installer's layout and on the agents' PATH, not signed in.
     let nexus = nexus_workbench::process::command(home.join(".local/bin/nexus"))
         .arg("--version")
@@ -277,6 +297,18 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
     );
     assert!(!home.join(".nexus/factory/config.json").exists(), "no Nexus sign-in");
     assert!(home.join(".boat/pre-stop").is_file());
+    // The journal kept across boots, and the unit that says at boot how the last one ended.
+    let root = dir.path().join("root");
+    let journald = std::fs::read_to_string(root.join("etc/systemd/journald.conf.d/nexus.conf")).unwrap_or_default();
+    assert!(
+        journald.contains("Storage=persistent") && journald.contains("SystemMaxUse="),
+        "{journald}"
+    );
+    assert!(root.join("usr/local/libexec/nexus-boot-cause").is_file());
+    assert!(
+        root.join("etc/systemd/system/multi-user.target.wants/nexus-boot-cause.service")
+            .is_symlink()
+    );
     assert!(
         std::fs::read_to_string(home.join(".boatignore"))
             .unwrap_or_default()
@@ -484,6 +516,42 @@ async fn a_boat_base_without_https_is_refused_before_the_key_is_sent() {
     assert!(!output.status.success());
     assert!(text(&output).contains("must be https"), "{}", text(&output));
     assert!(fake.calls().is_empty());
+}
+
+/// The packages an `apt-get install` command in `text` names: the words after `install` on its line and the lines it
+/// continues with a trailing `\`, without options.
+fn apt_packages(text: &str) -> Vec<String> {
+    let mut lines = text.lines().skip_while(|line| !line.contains("apt-get install"));
+    let mut command = String::new();
+    for line in lines.by_ref() {
+        let line = line.trim_end();
+        command.push_str(line.trim_end_matches('\\'));
+        command.push(' ');
+        if !line.ends_with('\\') {
+            break;
+        }
+    }
+    command
+        .split_whitespace()
+        .skip_while(|word| *word != "install")
+        .skip(1)
+        .filter(|word| !word.starts_with('-'))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_image_installs_every_package_ci_builds_the_workspace_with() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let ci = apt_packages(&read(".github/workflows/crates.yml"));
+    let image = apt_packages(&read("crates/nexus-cloud/scripts/cloud-image-install.sh"));
+    assert!(ci.contains(&"libgtk-3-dev".to_string()), "read CI's list: {ci:?}");
+    let missing: Vec<_> = ci.iter().filter(|package| !image.contains(package)).collect();
+    assert!(
+        missing.is_empty(),
+        "CI builds with these, the image lacks them: {missing:?}"
+    );
 }
 
 #[test]
@@ -822,4 +890,84 @@ async fn nothing_is_built_when_no_input_changed_unless_forced() {
     .await;
     assert!(forced.status.success(), "{}", text(&forced));
     assert_eq!(creates(&fake), 4);
+}
+
+/// The finish stage, run alone into `dir`'s `root`: the boot script it writes.
+fn boot_cause_script(dir: &Path) -> PathBuf {
+    let bin = dir.join("bin");
+    script(&bin.join("sudo"), "[ \"$1\" = -n ] && shift; exec \"$@\"");
+    let install = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cloud-image-install.sh");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{e}"));
+    let output = nexus_workbench::process::command("sh")
+        .arg(&install)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("HOME", &home)
+        .env("SYSTEM_ROOT", dir.join("root"))
+        .env("STAGE", "finish")
+        .env("HOST_DIR", "slug")
+        .env("CLAUDE_CODE_VERSION", "1")
+        .env("CODEX_VERSION", "1")
+        .env("OPENCODE_VERSION", "1")
+        .env("PLAYWRIGHT_MCP", "@playwright/mcp@1")
+        .env("UV_VERSION", "1")
+        .env("NEXUS_CLI_VERSION", "1")
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let made = dir.join("root/usr/local/libexec/nexus-boot-cause");
+    assert!(made.is_file(), "{}", text(&output));
+    made
+}
+
+/// What the boot script says when the previous boot's journal is `journal`.
+fn boot_cause(dir: &Path, cause: &Path, journal: &str) -> String {
+    let bin = dir.join("bin");
+    std::fs::write(dir.join("journal"), journal).unwrap_or_else(|e| panic!("{e}"));
+    let j = dir.join("journal");
+    script(
+        &bin.join("journalctl"),
+        &format!(
+            "case \"$*\" in *--list-boots*) printf ' -1 aaa first last\\n  0 bbb first last\\n' ;; *'-b aaa'*) cat '{}' ;; esac",
+            j.display()
+        ),
+    );
+    script(
+        &bin.join("df"),
+        "printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/vda1 100 100 0 100%% /\\n'",
+    );
+    let output = nexus_workbench::process::command("sh")
+        .arg(cause)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(output.status.success(), "{}", text(&output));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn the_boot_script_says_how_the_previous_boot_ended() {
+    let dir = Scratch::new("image-boot-cause");
+    let cause = boot_cause_script(dir.path());
+    let said = |journal: &str| boot_cause(dir.path(), &cause, journal);
+    assert!(said("Reached target reboot.target - System Reboot.\n").contains("ended with a clean reboot"));
+    let stop = said("Reached target poweroff.target - System Power Off.\n");
+    assert!(stop.contains("a clean power-off (a machine stop)"), "{stop}");
+    assert!(!stop.contains("oom:") && !stop.contains("disk was full"), "{stop}");
+    let crash = said(
+        "kernel: cc1plus invoked oom-killer: gfp_mask=0x140cca\n\
+         kernel: Out of memory: Killed process 4242 (cc1plus)\n\
+         a [memory-cage] line that names OOM but kills nothing\n\
+         write: No space left on device\n\
+         write: No space left on device\n",
+    );
+    assert!(crash.contains("no clean shutdown"), "{crash}");
+    assert!(
+        crash.contains("oom: kernel: Out of memory: Killed process 4242"),
+        "{crash}"
+    );
+    assert_eq!(crash.matches("oom: ").count(), 2, "{crash}");
+    assert!(crash.contains("the disk was full: 2 lines"), "{crash}");
+    assert!(crash.contains("disk now: 100% used, 0 KiB free"), "{crash}");
 }

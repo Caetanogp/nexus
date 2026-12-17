@@ -69,6 +69,7 @@ impl RestartPrompt {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn is_open(&self) -> bool {
         self.open.is_some()
     }

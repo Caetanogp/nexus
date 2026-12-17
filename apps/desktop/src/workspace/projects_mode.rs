@@ -13,10 +13,10 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::cloud_default::{Why, why_action, why_line};
+use super::cloud_default::{Why, why_line};
 use super::project_page::Tab;
 use crate::gateway::Account;
-use crate::models::project_parts_parse::Setup;
+use crate::models::project_parts_parse::{Setup, SetupFailure};
 use crate::models::project_store::SetupStatus;
 use crate::models::projects_mode::{Mode, unavailable_line};
 use crate::palette::Palette;
@@ -24,10 +24,8 @@ use crate::palette::Palette;
 pub(super) use crate::ui::menu::UNAVAILABLE;
 /// The setup line key of the unavailable note: nobody in the app can fix it, so nothing waits on it.
 const NOTE_KEY: &str = "projects:off";
-/// The line under the project's row in Runs on while its default can't apply (setup not checked, offline).
+/// The line under the project's row in Runs on while its default can't apply (offline).
 const BLOCKED_KEY: &str = "launch-cloud-default-blocked";
-/// The button under that line: the project's page on Setup.
-const SETUP_BUTTON: &str = "launch-cloud-default-setup";
 const CLOUD_DEFAULT: &str = "Cloud by default for this project";
 const CLOUD_DEFAULT_HINT: &str = "New sessions here start in the cloud";
 
@@ -76,6 +74,8 @@ pub(super) struct CloudLink {
     /// The row's id, for the chip's element id.
     pub row: String,
     pub open: Rc<dyn Fn(Tab, &mut Window, &mut App)>,
+    /// Opens Settings › Cloud at its GitHub step: the chip's click when Nexus's GitHub connection failed the check.
+    pub connect_github: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
 /// A project's menu: "Project settings…" after a divider (design `pag_8x0WthVvlrT8`, board S1). It opens the
@@ -83,6 +83,7 @@ pub(super) struct CloudLink {
 /// carries the unavailable line. Members, Setup and Secrets are its tabs.
 pub(super) fn cloud_parts(link: Option<CloudLink>, palette: Palette) -> Option<AnyElement> {
     let open = link?.open;
+    let open_folder = open.clone();
     let row = super::sidebar::menu_row("project-settings", Lucide::Settings, "Project settings…", palette)
         .debug_selector(|| "project-settings".into())
         .on_click(move |_, window, cx| {
@@ -94,6 +95,14 @@ pub(super) fn cloud_parts(link: Option<CloudLink>, palette: Palette) -> Option<A
         v_flex()
             .child(div().my(px(4.)).h(px(1.)).bg(palette.border))
             .child(row)
+            .child(
+                super::sidebar::menu_row("project-folder-trust", Lucide::Shield, "Folder trust…", palette)
+                    .debug_selector(|| "project-folder-trust".into())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        open_folder(Tab::Computer, window, cx);
+                    }),
+            )
             .into_any_element(),
     )
 }
@@ -105,10 +114,8 @@ pub(super) type RowAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(super) struct DefaultRow {
     /// The new session follows the project's cloud default.
     pub checked: bool,
-    /// Why the cloud default can't apply now (setup not checked, offline): the row is greyed with this line.
+    /// Why the cloud default can't apply now (offline): the row is greyed with this line.
     pub blocked: Option<Why>,
-    /// Opens the project's page on Setup, under the line while its setup is not checked.
-    pub open_setup: Option<RowAction>,
     /// Picks the project's default.
     pub pick: RowAction,
 }
@@ -137,26 +144,11 @@ pub(super) fn cloud_default_row(cloud: Option<Cloud>, row: Option<DefaultRow>, p
     }
     let row = row?;
     if let Some(why) = row.blocked {
-        let line = v_flex()
-            .child(still())
-            .child(note(BLOCKED_KEY, why_line(why).into(), palette));
-        // Why it runs here, and the one way to change it: the project's own setup. Offline has no page to open.
-        let (Some(label), Some(open)) = (why_action(why), row.open_setup) else {
-            return Some(line.into_any_element());
-        };
         return Some(
-            line.child(
-                h_flex().px(px(10.)).pb(px(6.)).child(
-                    crate::pages::ui::ghost_button(SETUP_BUTTON, label, palette)
-                        .debug_selector(|| SETUP_BUTTON.into())
-                        .text_size(px(12.))
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            open(window, cx);
-                        }),
-                ),
-            )
-            .into_any_element(),
+            v_flex()
+                .child(still())
+                .child(note(BLOCKED_KEY, why_line(why).into(), palette))
+                .into_any_element(),
         );
     }
     let pick = row.pick;
@@ -176,21 +168,29 @@ pub(super) fn cloud_default_row(cloud: Option<Cloud>, row: Option<DefaultRow>, p
     )
 }
 
-/// A project row's setup status chip (design board CHIP). Cloud ready is a quiet cloud; Not checked an outlined word;
-/// Verifying an arc and a word; Failed a red dot and a word on a faint red fill. Hover says what it means; a click
-/// opens the page on Setup. Nothing shows until the status is read, and nothing shows in Local mode.
+/// The two chips a project row can show (design `pag_i8xeH4ovaaSN`): its saved script is being checked, or failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Chip {
+    Verifying,
+    Failed,
+}
+
+/// A project row's setup status chip. Verifying is an arc and a word; Failed a red dot and a word on a faint red
+/// fill. Hover says what it means; a click opens the page on Setup. Nothing shows until the status is read, and
+/// nothing shows in Local mode.
 ///
-/// A project with no setup shows nothing: setup is optional, so a new project is ready as it is and nothing asks the
-/// person to set it up (`has_setup`).
+/// Only a project's own saved script shows a chip (`chip_of`): a project with none runs the Nexus default and is
+/// ready as it is, and a passed or unchecked script needs nothing from the person.
 pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<AnyElement> {
     let link = link?;
     if link.cloud.unavailable().is_some() {
         return None;
     }
     let id = SharedString::from(format!("project-status-{}", link.row));
-    let setup = link.setup.filter(has_setup)?;
-    let status = setup.status?;
+    let setup = link.setup?;
+    let status = chip_of(&setup)?;
     let tip = chip_tip(&setup);
+    let to_github = chip_opens_github(&setup);
     let mark_id = format!("project-setup-{}", link.row);
     let chip = h_flex()
         .id(id)
@@ -204,20 +204,11 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
         .cursor_pointer()
         .hover(|style| style.bg(palette.selected))
         .map(|chip| match status {
-            SetupStatus::Ok => chip
-                .w(px(16.))
-                .justify_center()
-                .child(Icon::new(Lucide::Cloud).size(px(12.)).text_color(palette.icon)),
-            SetupStatus::Unknown => chip
-                .px(px(6.))
-                .border_1()
-                .border_color(palette.border)
-                .child("Not checked"),
-            SetupStatus::Verifying => chip
+            Chip::Verifying => chip
                 .px(px(6.))
                 .child(verifying_mark(&mark_id, palette))
                 .child("Verifying"),
-            SetupStatus::Failed => chip
+            Chip::Failed => chip
                 .px(px(6.))
                 .bg(palette.status_failed.opacity(0.10))
                 .text_color(palette.foreground)
@@ -227,7 +218,11 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            (link.open)(Tab::Setup, window, cx);
+            if to_github {
+                (link.connect_github)(window, cx);
+            } else {
+                (link.open)(Tab::Setup, window, cx);
+            }
         })
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
     Some(chip.into_any_element())
@@ -241,46 +236,59 @@ fn verifying_mark(id: &str, palette: Palette) -> AnyElement {
         .unwrap_or_else(|| super::sidebar_marks::moving(id, Status::Running, palette))
 }
 
-/// Whether the project has a setup of its own to show a status for: one saved, or one the Gateway checked. A project
-/// with none runs each repository's own setup, if any, and needs nothing more.
-pub(super) fn has_setup(setup: &Setup) -> bool {
-    setup.current_version.is_some() || setup.status.is_some_and(|status| status != SetupStatus::Unknown)
-}
-
-/// The chip's debug name, for tests.
-fn chip_key(status: SetupStatus) -> &'static str {
-    match status {
-        SetupStatus::Ok => "ready",
-        SetupStatus::Unknown => "not-checked",
-        SetupStatus::Verifying => "verifying",
-        SetupStatus::Failed => "failed",
+/// The chip a project row shows, if any: only for a script saved for the project (`current_version`), while its
+/// check runs or after it failed. A project with no saved script shows nothing, whatever an older check said (the
+/// Gateway once reported "No setup script" as failed).
+pub(super) fn chip_of(setup: &Setup) -> Option<Chip> {
+    setup.current_version?;
+    match setup.status? {
+        SetupStatus::Verifying => Some(Chip::Verifying),
+        SetupStatus::Failed => Some(Chip::Failed),
+        SetupStatus::Ok | SetupStatus::Unknown => None,
     }
 }
 
-/// What a chip's hover says (board CHIP-TIP).
+/// The chip's debug name, for tests.
+fn chip_key(chip: Chip) -> &'static str {
+    match chip {
+        Chip::Verifying => "verifying",
+        Chip::Failed => "failed",
+    }
+}
+
+/// Why a check failed when Nexus's own GitHub connection could not clone the project ([`SetupFailure::GithubConnection`]).
+pub(super) const GITHUB_CONNECTION_WHY: &str = "Nexus's GitHub connection is missing or can't read this project's repositories, so the check could not clone them.";
+/// Which connection that is: the one in Settings, not the `gh` sign-in on a machine, which may work fine.
+pub(super) const GITHUB_CONNECTION_WHERE: &str =
+    "Connect GitHub in Settings › Cloud. The gh sign-in on your machines is a separate connection.";
+
+/// What a click on a Failed chip opens: Settings › Cloud when Nexus's GitHub connection failed the check, else Setup.
+pub(super) fn chip_opens_github(setup: &Setup) -> bool {
+    setup.failure() == Some(SetupFailure::GithubConnection)
+}
+
+/// What a chip's hover says. New cloud sessions run the latest saved version, so a failed one fails their setup too.
 pub(super) fn chip_tip(setup: &Setup) -> SharedString {
-    let current = setup.current_version.map(|version| format!("version {version}"));
-    let kept = setup
-        .verified_version
-        .filter(|verified| Some(*verified) != setup.current_version)
-        .map(|verified| format!(" Cloud sessions use version {verified}."));
+    let current = setup.current_version.map_or_else(
+        || "The setup script".to_string(),
+        |version| format!("Setup version {version}"),
+    );
+    if chip_opens_github(setup) {
+        return format!(
+            "{current} wasn't checked. {GITHUB_CONNECTION_WHY} {GITHUB_CONNECTION_WHERE} Click to open Settings."
+        )
+        .into();
+    }
     let line = match setup.status {
-        Some(SetupStatus::Ok) => "New cloud sessions start set up.".to_string(),
-        Some(SetupStatus::Unknown) | None => "The saved setup isn't checked yet.".to_string(),
-        Some(SetupStatus::Verifying) => format!("Checking {}.", current.unwrap_or_else(|| "the setup".into())),
         Some(SetupStatus::Failed) => {
             let step = setup
                 .failed_step
                 .as_deref()
                 .map(|step| format!(" at {step}"))
                 .unwrap_or_default();
-            format!(
-                "Setup {} failed{step}.{}",
-                current.unwrap_or_default(),
-                kept.unwrap_or_default()
-            )
-            .replace("Setup  failed", "Setup failed")
+            format!("{current} failed{step}. New cloud sessions run it, so their setup fails too.")
         }
+        _ => format!("{current} is being checked on a clean cloud machine."),
     };
     format!("{line} Click to open Setup.").into()
 }

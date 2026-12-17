@@ -88,6 +88,9 @@ impl SharedTerminals {
                         .as_ref()
                         .and_then(|progress| progress.borrow_mut().complete(&result));
                     self.apply_action(op, target, result, batch.is_none(), cx);
+                    if shell {
+                        self.drop_opening();
+                    }
                     if let Some(summary) = summary {
                         self.error = Some(summary);
                     }
@@ -105,7 +108,7 @@ impl SharedTerminals {
                         self.undo_ids = failed.clone();
                         cx.emit(SharedTerminalsEvent::RestoreFailed(failed, error));
                     }
-                    self.show_history = true;
+                    self.tab = Tab::History;
                 }
             }
         }
@@ -123,7 +126,7 @@ impl SharedTerminals {
         match result {
             Ok(value) => {
                 if op == "review_again" {
-                    self.show_history = false;
+                    self.tab = Tab::Active;
                     self.selected = value["id"].as_str().map(str::to_owned);
                 }
                 if matches!(op, "execute" | "take") {
@@ -131,6 +134,10 @@ impl SharedTerminals {
                         let id = entry.id.clone();
                         if op == "execute" {
                             self.accepted.insert(id.clone());
+                        }
+                        if self.open_shell.as_deref() == Some(id.as_str()) && self.opening.is_some() {
+                            self.adopt_opening(entry, cx);
+                            return;
                         }
                         let known = self.entries.iter().any(|e| e.id == id);
                         if let Some(existing) = self.entries.iter_mut().find(|e| e.id == id) {
@@ -153,10 +160,17 @@ impl SharedTerminals {
                                 .view
                                 .update(cx, |view, cx| view.feed(&[], !self.read_only, false, cx));
                         }
+                        self.tab = self.tab_with(&id).unwrap_or_default();
                         self.focus_output = Some(id);
                         self.expanded = true;
-                        self.show_history = false;
                     }
+                }
+                if op == "move"
+                    && let Ok(moved) = serde_json::from_value::<Entry>(value)
+                    && let Some(existing) = self.entries.iter_mut().find(|e| e.id == moved.id)
+                {
+                    // The row leaves for the other tab at once, not at the next read.
+                    *existing = moved;
                 }
                 if op == "delete" {
                     if let Some(id) = target.as_ref() {

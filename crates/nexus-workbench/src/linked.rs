@@ -15,6 +15,7 @@ pub mod handoff;
 pub mod inbox;
 mod list_projects;
 pub mod local_child;
+mod loop_guard;
 pub mod merge;
 pub mod merged;
 pub mod messages;
@@ -24,6 +25,7 @@ mod reports;
 mod result_resume;
 pub mod results;
 pub mod spend;
+pub(crate) mod start_account;
 pub(crate) mod steer;
 
 use std::collections::{HashMap, HashSet};
@@ -31,6 +33,7 @@ use std::sync::MutexGuard;
 
 use serde::{Deserialize, Serialize};
 
+use crate::accounts;
 use crate::driver::{self, auto_mode_refusal, mode_choices, modes_within};
 use crate::event::{
     Effort, PermissionMode, Project, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, Via,
@@ -45,6 +48,7 @@ pub use halts::Halt;
 pub(crate) struct ChildCheckout {
     pub(crate) project: Project,
     worktree: NewWorktree,
+    account_lock: Option<accounts::launch::LaunchLock>,
 }
 
 impl ChildCheckout {
@@ -75,6 +79,7 @@ impl ChildCheckout {
 /// A child [`Workbench::start_child`] saved, before its worktree is made.
 pub(crate) struct StartedChild {
     pub(crate) summary: ThreadSummary,
+    pub(crate) account: Option<String>,
     /// The branch its worktree gets: decided before the worktree is made, so the start's reply can name it. None for
     /// a review child, and for a keyed retry of a child still starting.
     pub(crate) branch: Option<String>,
@@ -103,11 +108,16 @@ pub(crate) const NO_WORKTREE: &str =
     "This subsession has no worktree of its own, so it can't run. Start a new one from its parent.";
 
 /// Why a paused tree refuses: the tools' `paused` message.
-pub(crate) const PAUSED: &str = "The person's session and its subsessions reached the person's limit on automatic \
-                                 turns, empty waits or spend. They go on after the person's next message.";
+pub(crate) const PAUSED: &str = "The person's session and its subsessions are paused: a session kept waiting and no \
+                                 subsession made progress. They go on after the person's next message.";
 
-/// The most a prompt, a title and a retry key may hold, in characters.
-const MAX_PROMPT: usize = 32_000;
+/// The most a prompt, a title and a retry key may hold, in characters. A prompt, a message and a report may hold a
+/// pasted spec, log or long report: the cap only bounds memory. A local agent reads its prompt from a pipe, not from
+/// its command line, so no system limit on arguments applies.
+pub const MAX_PROMPT: usize = 1_000_000;
+/// The most a cloud child's prompt or message may hold, in characters: Gateway takes it, and this is the bound cloud
+/// starts were checked against. Only the cloud path keeps it.
+pub(crate) const MAX_CLOUD_PROMPT: usize = 32_000;
 const MAX_TITLE: usize = 80;
 pub(crate) const MAX_KEY: usize = 64;
 
@@ -143,7 +153,28 @@ pub struct Limits {
     pub crew_spend_usd: Option<f64>,
 }
 
+/// How many waits in a row may bring a parent no new result before its tree pauses ([`Limits::loop_guard`]). A wait
+/// that brings a result, a wait in which a child it covers logs an event, or a message from the person starts the
+/// count again.
+pub const LOOP_GUARD_IDLE_WAITS: u32 = 30;
+
 impl Limits {
+    /// The one limit Nexus applies to subsessions (#1516): a tree whose parent keeps waiting with no new result is in
+    /// a loop, and pauses until the person writes. Nothing else is capped: not spend, starts, turns, children or
+    /// worktrees. Depth keeps its structural bound, [`MAX_DEPTH`].
+    pub const fn loop_guard() -> Limits {
+        Limits {
+            max_depth: None,
+            max_live_children: None,
+            max_live_linked: None,
+            max_child_worktrees: None,
+            max_starts: None,
+            max_auto_turns: None,
+            max_idle_waits: Some(LOOP_GUARD_IDLE_WAITS),
+            crew_spend_usd: None,
+        }
+    }
+
     /// The same limits with a spend cap that is a number: one that is not is no cap, and one below zero is zero.
     pub fn sanitized(self) -> Limits {
         Limits {
@@ -172,6 +203,8 @@ pub struct Subsessions {
     /// session's own switch (`ThreadPatch::orchestration`) changes one session later.
     pub on: bool,
     pub first_start: crate::session_choice::Preference,
+    /// Where a subsession runs, for projects that saved no place of their own ("Where new sessions run").
+    pub runs_on: crate::session_choice::StartPlace,
     pub limits: Limits,
     /// The wake-up limit for watched commands in any session on this computer.
     pub watch_notice_limit: crate::WatchNoticeLimit,
@@ -191,7 +224,8 @@ impl Default for Subsessions {
         Subsessions {
             on: true,
             first_start: crate::session_choice::Preference::Ask,
-            limits: Limits::default(),
+            runs_on: crate::session_choice::StartPlace::Agent,
+            limits: Limits::loop_guard(),
             watch_notice_limit: crate::WatchNoticeLimit::default(),
             cross_agent_off: false,
             cross_project_on: true,
@@ -260,6 +294,9 @@ pub enum OrchCode {
     /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
     /// the agent off for subsessions ([`SubsessionAgents`]).
     AgentNotAllowed,
+    AccountUnavailable,
+    AccountSelectionUnsupported,
+    AccountRouteUnsupported,
     /// The project a start names is not open in Nexus, or is archived.
     ProjectNotOpen,
     /// The project a start names is not trusted in Nexus.
@@ -303,6 +340,9 @@ pub struct OrchError {
     pub gateway_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) candidates: Option<Vec<String>>,
+    /// Where a refused start was to run (`cloud`), so the parent's card names the place the person picked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 impl OrchError {
@@ -312,6 +352,7 @@ impl OrchError {
             message: message.into(),
             gateway_code: None,
             candidates: None,
+            location: None,
         }
     }
 }
@@ -359,9 +400,22 @@ enum Starter {
     Person,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ChildAdmission<'a> {
     Preview,
-    Start { approved_project: Option<&'a str> },
+    Start {
+        approved_project: Option<&'a str>,
+        account: Option<&'a str>,
+    },
+}
+
+impl<'a> ChildAdmission<'a> {
+    fn account(self) -> Option<&'a str> {
+        match self {
+            Self::Preview => None,
+            Self::Start { account, .. } => account,
+        }
+    }
 }
 
 /// The session a new one is linked to: its parent, who started it (`agent`, `person` or `crew`), and its group: the
@@ -379,8 +433,11 @@ pub(crate) struct Tree {
     starts: u32,
     /// Result messages and `message_session` turns.
     auto_turns: u32,
-    /// Waits that brought no new result, by the parent that waited.
+    /// Waits in a row that brought no new result and no event from a child they covered, by the parent that
+    /// waited ([`loop_guard`]).
     idle_waits: HashMap<String, u32>,
+    /// The children's last event seqs that each parent's last wait saw ([`loop_guard`]).
+    marks: HashMap<String, loop_guard::Marks>,
     /// What the tree spent at list price ([`spend`]).
     spend: f64,
     /// The spend reached the cap: the tree is paused, and its automatic turns are interrupted.
@@ -500,6 +557,7 @@ impl Workbench {
             config.subsession_agents = subsessions.agents;
             config.subsessions = subsessions.on;
             config.subsessions_first_start = subsessions.first_start;
+            config.subsessions_runs_on = subsessions.runs_on;
             config.watch_notice_limit = subsessions.watch_notice_limit;
             changed
         };
@@ -613,15 +671,15 @@ impl Workbench {
     /// The `start_session` tool also refuses an unknown or ambiguous explicit model (`unknown_model`).
     ///
     /// A child in another project ([`cross_project`]) runs in its worktree, with its setup script, and in a mode no
-    /// higher than that project's default mode. It may start subsessions of its own, up to the depth limit, which
-    /// counts from the tree's root across projects.
+    /// higher than that project's default mode. It may start subsessions of its own. Their depth
+    /// ([`MAX_DEPTH`]) counts from the tree's root across projects.
     ///
     /// The child keeps the parent's organization. Its route follows [`child_via`].
     /// It keeps the parent's account for the same agent, else that agent's account chosen in Settings, and the
     /// asked mode and effort brought under its parent's and every ancestor's.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
-        self.start_child_with_project(parent_id, child, None)
+        self.start_child_with_project(parent_id, child, None, None)
             .await
             .map(|started| started.summary)
     }
@@ -632,9 +690,18 @@ impl Workbench {
         parent_id: &str,
         child: StartChild,
         approved_project: Option<&str>,
+        account: Option<&str>,
     ) -> Result<StartedChild, OrchError> {
-        self.start_linked(parent_id, child, approved_project, Starter::Agent)
-            .await
+        self.start_linked(
+            parent_id,
+            child,
+            ChildAdmission::Start {
+                approved_project,
+                account,
+            },
+            Starter::Agent,
+        )
+        .await
     }
 
     /// Starts a subsession of `parent_id` that the person asked for from the app ("Run in a subsession" on their
@@ -663,9 +730,17 @@ impl Workbench {
             project: None,
             repo,
         };
-        self.start_linked(parent_id, child, None, Starter::Person)
-            .await
-            .map(|started| started.summary)
+        self.start_linked(
+            parent_id,
+            child,
+            ChildAdmission::Start {
+                approved_project: None,
+                account: None,
+            },
+            Starter::Person,
+        )
+        .await
+        .map(|started| started.summary)
     }
 
     /// The repository a person's subsession of `parent` works in, in a project that is a folder of repositories: the
@@ -700,9 +775,12 @@ impl Workbench {
         &self,
         parent_id: &str,
         child: StartChild,
-        approved_project: Option<&str>,
+        admission: ChildAdmission<'_>,
         starter: Starter,
     ) -> Result<StartedChild, OrchError> {
+        if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
+            return refuse(OrchCode::BadInput, reason);
+        }
         let limits = self.config().orchestration;
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
@@ -744,13 +822,14 @@ impl Workbench {
                 .worktree
                 .as_ref()
                 .map(|worktree| worktree.branch.clone());
+            let account = self.retry_start_account(&existing, child.agent, admission.account())?;
             return Ok(StartedChild {
                 summary: existing.summary,
                 branch,
+                account,
             });
         }
         let prompt = child.prompt.clone();
-        let admission = ChildAdmission::Start { approved_project };
         let (record, checkout, from) = match starter {
             Starter::Agent => {
                 let group_id = self.turn_under_way(parent_id);
@@ -775,8 +854,13 @@ impl Workbench {
         };
         let summary = record.summary.clone();
         let branch = checkout.branch().map(str::to_string);
+        let account = start_account::reported(&record, admission.account().is_some());
         self.launch_child(record, checkout, prompt, from, vec![]);
-        Ok(StartedChild { summary, branch })
+        Ok(StartedChild {
+            summary,
+            branch,
+            account,
+        })
     }
 
     /// Shows a child [`Workbench::admit_in`] saved, and sets it up in the background: its worktree, then `prompt` from
@@ -953,7 +1037,7 @@ impl Workbench {
             .map_or(p.project_id.as_str(), |root| root.summary.project_id.as_str());
         let approved_project = match admission {
             ChildAdmission::Preview => None,
-            ChildAdmission::Start { approved_project } => approved_project,
+            ChildAdmission::Start { approved_project, .. } => approved_project,
         };
         let (place, worktree) = match trust {
             CallerTrust::Free => (
@@ -1024,6 +1108,12 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(&p.id)? {
             return refuse(OrchCode::Halted, refusal);
         }
+        let via = child_via(child.agent, p.via);
+        let (account, account_lock) = match admission.account() {
+            Some(selector) => self.reserve_start_account(child.agent, via, selector)?,
+            None if child.agent == p.agent => (p.account.clone(), None),
+            None => (self.active_account_of(child.agent), None),
+        };
         let now = now_ms();
         let record = ThreadRecord {
             summary: ThreadSummary {
@@ -1036,15 +1126,9 @@ impl Workbench {
                 permission_mode: mode,
                 effort: self.effort_under_all(child.agent, child.effort, &chain),
                 fast: false,
-                via: child_via(child.agent, p.via),
+                via,
                 provider: None,
-                // The parent's plan account for the same agent. A Claude account is no Codex login, so a child of
-                // another agent starts where that agent's new sessions start: its account chosen in Settings.
-                account: if child.agent == p.agent {
-                    p.account.clone()
-                } else {
-                    self.active_account_of(child.agent)
-                },
+                account,
                 status: ThreadStatus::Starting,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -1105,7 +1189,8 @@ impl Workbench {
             worktree.branch = Some(crate::branch_for(&config.branch_prefix, prompt, &record.summary.id));
         }
         if matches!(admission, ChildAdmission::Start { .. }) {
-            self.store().insert_thread(&record)?;
+            self.store()
+                .insert_thread_with_account_pin(&record, admission.account().is_some())?;
             if let Some(live) = self.live(&parent.summary.id)
                 && let Err(error) = self.arm_result_resume_in(trees, &root, &parent.summary.id, &live)
             {
@@ -1114,7 +1199,14 @@ impl Workbench {
             self.register_session_sync(&record.summary.id, self.inherited_sync_identity(parent).as_ref());
             trees.entry(root).or_default().starts += 1;
         }
-        Ok((record, ChildCheckout { project, worktree }))
+        Ok((
+            record,
+            ChildCheckout {
+                project,
+                worktree,
+                account_lock,
+            },
+        ))
     }
 
     /// The repository a child of `parent` in `project` makes its worktree from ([`crate::subsession_repo`]): the one
@@ -1153,7 +1245,11 @@ impl Workbench {
         from: Option<Sender>,
         images: Vec<crate::event::Image>,
     ) {
-        let ChildCheckout { project, worktree } = checkout;
+        let ChildCheckout {
+            project,
+            worktree,
+            account_lock: _account_lock,
+        } = checkout;
         let made = async {
             let _update_activity = UpdateActivity::begin(self)?;
             if let Some(reason) = self.start_gone(&id, &project)? {
@@ -1339,7 +1435,7 @@ impl Workbench {
     }
 
     /// The mode the session runs in: the lower of the saved one and one its agent has not answered yet.
-    fn mode_in_force(&self, record: &ThreadRecord) -> PermissionMode {
+    pub(crate) fn mode_in_force(&self, record: &ThreadRecord) -> PermissionMode {
         let saved = record.summary.permission_mode;
         match self.pending(&record.summary.id).and_then(|p| p.permission_mode) {
             Some(pending) => saved.lower(pending),

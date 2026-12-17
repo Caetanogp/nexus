@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use super::{from_acp, profile, read_verified_log};
 use crate::driver::{Out, Protocol};
 use crate::event::SessionAgent;
 use crate::harness::PlanProbe;
-use crate::plans::PlanUsage;
+use crate::plans::{NoReading, PlanUsage, TierUpdate};
 use crate::process::{self, Spawn};
 
 pub(crate) const METHOD: &str = "_x.ai/billing";
@@ -130,9 +130,10 @@ impl Session {
         out
     }
 
-    pub(crate) fn answered(&self, host: &Arc<dyn crate::Host>, reply: BillingReply) {
+    pub(crate) fn answered(&self, workbench: &crate::Workbench, reply: BillingReply) {
         match reply {
             BillingReply::Usage(plan) => {
+                crate::plan_tier::after_read(self.profile.as_deref(), &plan);
                 let mut cache = cache();
                 if plan.signed_in {
                     cache.last_live_at = Some(Instant::now());
@@ -141,15 +142,16 @@ impl Session {
                     .last
                     .insert((self.profile.clone(), self.binary.clone()), plan.clone());
                 drop(cache);
-                emit(host.as_ref(), plan);
+                emit(workbench, plan);
             }
             BillingReply::Missing(version) => {
                 cache().mark_unsupported(&self.binary, version);
                 if let Some(path) = self.profile.clone() {
-                    let host = host.clone();
+                    let workbench = workbench.clone();
                     tokio::spawn(async move {
-                        if let Some(plan) = fallback(path, Instant::now() + LOG_BUDGET).await {
-                            emit(host.as_ref(), plan);
+                        if let Some(mut plan) = fallback(path, Instant::now() + LOG_BUDGET).await {
+                            explain_empty_reading(&mut plan, NoReading::Unsupported);
+                            emit(&workbench, plan);
                         }
                     });
                 }
@@ -158,14 +160,14 @@ impl Session {
     }
 }
 
-fn emit(host: &dyn crate::Host, plan: PlanUsage) {
-    host.emit(crate::Emit::Plan(crate::plan_book::PlanReport {
+fn emit(workbench: &crate::Workbench, plan: PlanUsage) {
+    workbench.report_plan(crate::plan_book::PlanReport {
         agent: SessionAgent::Grok,
         account: None,
         limits: plan.limits.clone(),
         at: crate::now_ms(),
         snapshot: Some(Box::new(plan)),
-    }));
+    });
 }
 
 impl Drop for Session {
@@ -184,9 +186,13 @@ pub(crate) fn auth_required(message: &Value) -> bool {
     matches!(
         message.pointer("/error/code").and_then(Value::as_i64),
         Some(crate::acp::AUTH_REQUIRED | 401)
-    ) || message.pointer("/result/authRequired").and_then(Value::as_bool) == Some(true)
-        || message
-            .pointer("/result/authMethods")
+    ) || reports_required_auth(&message["result"])
+}
+
+fn reports_required_auth(answer: &Value) -> bool {
+    answer["authRequired"] == true
+        || answer
+            .get("authMethods")
             .and_then(Value::as_array)
             .is_some_and(|methods| {
                 methods.iter().any(|method| {
@@ -195,35 +201,54 @@ pub(crate) fn auth_required(message: &Value) -> bool {
             })
 }
 
-pub(crate) fn signed_out() -> PlanUsage {
+/// An explicit auth requirement does not distinguish API-key use from a signed-out login.
+/// A bare -32000 means the server failed. It also serves as ACP's auth code.
+pub(crate) fn signed_out(message: &Value) -> PlanUsage {
+    let code = message.pointer("/error/code").and_then(Value::as_i64);
+    let auth = code == Some(401)
+        || reports_required_auth(&message["result"])
+        || reports_required_auth(&message["error"]["data"])
+        || message
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.trim().eq_ignore_ascii_case("authentication required"));
     PlanUsage {
+        no_reading: Some(if auth { NoReading::SignedOut } else { NoReading::Failed }),
         fetched_at: Some(crate::now_ms()),
         ..PlanUsage::signed_out(SessionAgent::Grok, None)
     }
 }
 
-/// Check saved sign-in only when reading the log. Share its refresh window across callers.
+/// Record the tier when a log-only read refreshes the cached log.
 pub(super) async fn fallback(path: PathBuf, end: Instant) -> Option<PlanUsage> {
+    cached_log(&path, end, |profile| {
+        let plan = read_verified_log(profile);
+        crate::plan_tier::after_read(Some(profile), &plan);
+        plan
+    })
+    .await
+}
+
+/// Check saved sign-in only when reading the log. Share its refresh window across callers.
+async fn cached_log(path: &Path, end: Instant, read: fn(&Path) -> PlanUsage) -> Option<PlanUsage> {
     type Readings = HashMap<PathBuf, (Instant, PlanUsage)>;
     static LOG: LazyLock<tokio::sync::Mutex<Readings>> = LazyLock::new(Default::default);
     tokio::time::timeout_at(end, async {
         let mut log = LOG.lock().await;
         let now = Instant::now();
-        if let Some((at, plan)) = log.get(&path)
+        if let Some((at, plan)) = log.get(path)
             && now.duration_since(*at) < FRESH
         {
             return Some(plan.clone());
         }
         let previous = log
-            .get(&path)
+            .get(path)
             .map(|(_, plan)| plan.clone())
             .unwrap_or_else(|| PlanUsage::signed_out(SessionAgent::Grok, None));
-        log.insert(path.clone(), (now, previous));
-        let profile = path.clone();
-        let plan = tokio::task::spawn_blocking(move || read_verified_log(&profile))
-            .await
-            .ok()?;
-        log.insert(path, (now, plan.clone()));
+        log.insert(path.to_path_buf(), (now, previous));
+        let profile = path.to_path_buf();
+        let plan = tokio::task::spawn_blocking(move || read(&profile)).await.ok()?;
+        log.insert(path.to_path_buf(), (now, plan.clone()));
         Some(plan)
     })
     .await
@@ -248,7 +273,13 @@ fn prefer(last: Option<PlanUsage>, log: Option<PlanUsage>) -> PlanUsage {
     }
 }
 
-pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
+fn explain_empty_reading(plan: &mut PlanUsage, reason: NoReading) {
+    if plan.limits.is_empty() {
+        plan.no_reading = Some(reason);
+    }
+}
+
+pub(crate) async fn read_live(probe: PlanProbe, tier: TierUpdate) -> PlanUsage {
     let end = Instant::now() + DEADLINE;
     let checked_at = crate::now_ms();
     let path = profile(&probe.env);
@@ -277,13 +308,17 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     let result = if attempt {
         tokio::time::timeout_at(end - LOG_BUDGET, probe_live(probe, &binary))
             .await
-            .ok()
-            .flatten()
+            .unwrap_or(Some(ProbeReply::Failed))
     } else {
         None
     };
+    let failed = matches!(&result, Some(ProbeReply::Failed));
+    let missing = matches!(&result, Some(ProbeReply::Billing(BillingReply::Missing(_))));
     let unsupported = match result {
         Some(ProbeReply::Billing(BillingReply::Usage(plan))) => {
+            if tier == TierUpdate::Remember {
+                crate::plan_tier::after_read(path.as_deref(), &plan);
+            }
             let mut cache = cache();
             if plan.signed_in {
                 cache.last_live_at = Some(Instant::now());
@@ -297,12 +332,18 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
         }
         Some(ProbeReply::KnownUnsupported) => true,
         None if !attempt && !recent && !unsupported && last.is_some() => return prefer(last, None),
-        None => unsupported,
+        Some(ProbeReply::Failed) | None => unsupported,
     };
-    let log = if let Some(path) = path {
-        fallback(path, end).await
-    } else {
-        None
+    let log = match (path.as_deref(), tier) {
+        (Some(path), TierUpdate::Remember) => cached_log(path, end, read_verified_log).await,
+        (Some(path), TierUpdate::Skip) => {
+            let path = path.to_path_buf();
+            tokio::time::timeout_at(end, tokio::task::spawn_blocking(move || read_verified_log(&path)))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        }
+        (None, _) => None,
     };
     // Only an actual newer log entry replaces a live reading after a temporary failure.
     let last = (!unsupported)
@@ -320,12 +361,21 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     if !plan.source.is_live() || unsupported {
         plan.source = crate::plans::PlanSource::Cached { checked_at };
     }
+    if missing {
+        explain_empty_reading(&mut plan, NoReading::Unsupported);
+    } else if failed {
+        explain_empty_reading(&mut plan, NoReading::Failed);
+    }
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(path.as_deref(), &plan);
+    }
     plan
 }
 
 enum ProbeReply {
     Billing(BillingReply),
     KnownUnsupported,
+    Failed,
 }
 
 async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
@@ -340,7 +390,7 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
     };
     let preflight = Instant::now() + PREFLIGHT;
     let (program, cwd, env) = (spawn.program.clone(), spawn.cwd.clone(), spawn.env.clone());
-    tokio::time::timeout_at(
+    let checked = tokio::time::timeout_at(
         preflight,
         tokio::task::spawn_blocking(move || {
             let limit = preflight.saturating_duration_since(Instant::now());
@@ -350,17 +400,21 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
             nexus_local_agents::grok::check_subscription_within(&program, &cwd, &env, limit).ok()
         }),
     )
-    .await
-    .ok()?
-    .ok()??;
+    .await;
+    if !matches!(checked, Ok(Ok(Some(())))) {
+        return Some(ProbeReply::Failed);
+    }
     let child = {
         let cache = cache();
         if cache.open != 0 || cache.known_unsupported(binary) {
             return None;
         }
-        process::spawn(&spawn).ok()?
+        match process::spawn(&spawn) {
+            Ok(child) => child,
+            Err(_) => return Some(ProbeReply::Failed),
+        }
     };
-    exchange(ProbeChild(child), binary).await
+    Some(exchange(ProbeChild(child), binary).await.unwrap_or(ProbeReply::Failed))
 }
 /// The deadline drops the exchange, also killing the whole process group.
 struct ProbeChild(tokio::process::Child);
@@ -390,7 +444,7 @@ async fn exchange(mut child: ProbeChild, binary: &Binary) -> Option<ProbeReply> 
             .and_then(Value::as_str)
             .map(str::to_owned);
         if auth_required(&initialized) {
-            return Some(ProbeReply::Billing(BillingReply::Usage(signed_out())));
+            return Some(ProbeReply::Billing(BillingReply::Usage(signed_out(&initialized))));
         }
         if !crate::harness::grok::AUTH.accepts(&initialized["result"]["authMethods"]) {
             return None;
@@ -404,11 +458,13 @@ async fn exchange(mut child: ProbeChild, binary: &Binary) -> Option<ProbeReply> 
         let reply = if reply.pointer("/error/code").and_then(Value::as_i64) == Some(-32601) {
             BillingReply::Missing(version)
         } else if auth_required(&reply) {
-            BillingReply::Usage(signed_out())
-        } else if reply.get("error").is_some() {
-            return None;
+            BillingReply::Usage(signed_out(&reply))
+        } else if reply.get("error").is_none()
+            && let Some(plan) = reply.get("result").and_then(|result| from_acp(result, crate::now_ms()))
+        {
+            BillingReply::Usage(plan)
         } else {
-            BillingReply::Usage(from_acp(reply.get("result")?, crate::now_ms())?)
+            return Some(ProbeReply::Failed);
         };
         Some(ProbeReply::Billing(reply))
     };
@@ -458,16 +514,17 @@ mod tests {
 
     #[test]
     fn only_a_newer_verified_log_can_replace_the_last_live_reading() {
+        let auth = json!({"error": {"code": -32000, "message": "Authentication required"}});
         let live = PlanUsage {
             signed_in: true,
             fetched_at: Some(50),
-            ..signed_out()
+            ..signed_out(&auth)
         };
         let log = |at| PlanUsage {
             signed_in: true,
             fetched_at: Some(at),
             source: crate::plans::PlanSource::Cached { checked_at: at },
-            ..signed_out()
+            ..signed_out(&auth)
         };
         assert_eq!(prefer(Some(live.clone()), Some(log(49))), live);
         assert_eq!(prefer(Some(live), Some(log(51))), log(51));

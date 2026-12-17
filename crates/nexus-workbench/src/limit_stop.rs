@@ -9,6 +9,17 @@ use crate::event::{LimitStop, ThreadStatus};
 /// The tooltip on "Continue at reset".
 pub const SCHEDULE_HINT: &str = "Nexus sends Continue when the limit resets, while this computer is on.";
 
+/// What a turn the plan refused at its usage limit leads to. `elsewhere`: another of the person's accounts has room.
+/// None: the turn continues there now, with no stop to show. Else the session waits, and continues by itself at the
+/// reset when the plan said when: the person can turn that off, or Continue now. Only a stop with no reset time waits
+/// for the person.
+pub fn after(elsewhere: bool, resets_at: Option<i64>) -> Option<LimitStop> {
+    (!elsewhere).then_some(LimitStop {
+        resets_at,
+        scheduled: resets_at.is_some(),
+    })
+}
+
 /// The stop shows while nothing runs: a message, or Continue now, clears it in the core.
 pub fn shown(limited: Option<LimitStop>, status: ThreadStatus) -> Option<LimitStop> {
     let busy = matches!(
@@ -119,6 +130,27 @@ mod tests {
                 &zone()
             ),
             "Your plan's usage limit stopped this turn."
+        );
+    }
+
+    #[test]
+    fn a_refused_turn_moves_on_now_or_continues_at_the_reset_by_default() {
+        let resets_at = Some(at(28, 15, 40));
+        assert_eq!(after(true, resets_at), None);
+        assert_eq!(after(true, None), None);
+        assert_eq!(
+            after(false, resets_at),
+            Some(LimitStop {
+                resets_at,
+                scheduled: true
+            })
+        );
+        assert_eq!(
+            after(false, None),
+            Some(LimitStop {
+                resets_at: None,
+                scheduled: false
+            })
         );
     }
 

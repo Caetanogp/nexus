@@ -79,6 +79,64 @@ The team key still reaches a refused device through other members' computers, wh
 A recovery key (a passkey or a recovery code) has no signing key: it receives copies and approves nothing.
 Bind encryption to the UUIDv7 thread identifier, key epoch, and zero-based event number, as ADR I1 specifies.
 
+## Keys at approval
+
+A device that approves another one sends keys in the approval itself (`POST /v1/devices/{id}/approve`'s `keys`), as the
+phone does when it approves a computer. No device asks for keys: they arrive.
+The desktop's Settings › Devices, its Connect phone and `nexus devices phone` seal every version of the synced threads
+in their own key store (`Backend::approval_keys`): the running threads first, then the most recently updated, a whole
+thread at a time, at most 100 copies (`APPROVAL_KEYS`, the most one `PUT /v1/threads/{threadId}/keys` takes; Gateway
+documents no limit for the approval).
+Each copy's recipient is recorded before the approval goes, as `publish` records it, so revoking that device makes
+the thread's next write rotate, as for any copy this computer gave.
+Once Gateway takes the approval, the versions sent count as held, and the trust change runs the backfill at once for
+the rest. A confirmed approver counts as a trust change too.
+With forwarding on, the approval then carries this device's verified copies of other devices' threads, the newest first.
+
+## Forwarding
+
+A device also passes on keys it holds only as its copies in Gateway: another device's threads, as a `nexus claude`
+run's are to the desktop app (`gateway/forward.rs`). It never makes or rotates a key.
+Only the run loop of a computer that answers requests forwards (the desktop app, its service, `nexus devices serve`),
+beside the upload pass and never inside its lock (`forwarding.rs`). A `nexus claude` / `nexus codex` run does not.
+Each time a directory read finds a trusted device not seen before, or after a trust change made here, it plans once
+(`Backend::forwardable`): it lists this device's copies (`GET /v1/devices/{me}/keys`, pages of 500) and each other
+trusted device's. A thread in this computer's own key store is left to the backfill.
+The threads some device lacks go newest first, 16 at a time (`Backend::forward_keys`): one
+`PUT /v1/threads/{threadId}/keys` per version, every lacking device in it.
+Right before each seal it reads trust again (the directory, at most 5 seconds old, and the revocations this device
+remembers, `trust.rs`): a copy goes only when a device trusted then signed it, and only to devices trusted then that this
+device never saw revoked. A Gateway that lists a revoked device as trusted again cannot undo a remembered revocation.
+A thread whose seal failed goes again after 2 seconds, doubling up to 5 minutes. A failed plan waits the same way.
+
+Cost: one plan per trust change, one `GET /v1/devices/{id}/keys` page per 500 copies of each trusted device, then one
+`PUT` per forwarded version. The directory read before each seal is the shared 5-second one. Nothing more while no
+device joins.
+
+### When it is safe
+
+Forwarding is off unless `NEXUS_FORWARD_SESSION_KEYS` is `on`, `1` or `true` (`forwarding_by_env`).
+A thread's computer that has this change rotates a key once any device is revoked after the key was made (below). One
+without it rotates only when a device it gave the key to is revoked, and a forwarded copy is not one it gave. So while
+older computers still write, a device that got a forwarded key and was revoked later could read what such a computer
+writes next with that key. Gateway lists no client version and keeps nothing a forwarder could check for this without
+a Gateway change, and a quiet thread can always be written again, so no rule here makes it safe: forwarding stays off by
+default until every computer that writes has this change. This computer's own keys at approval are not forwarded: it
+records them and rotates itself.
+
+A Gateway that shows one device a revocation and hides it from another (a split view) is limited by the remembered
+revocations: a device that once saw a revocation, from any directory read or its approver's handover, never seals for
+that device again, whatever Gateway lists later. What remains: a device that never saw it still trusts the revoked
+device, and with forwarding on may forward it other devices' newer keys, as it already gives it its own.
+
+## Revoked after a key was made
+
+Gateway takes a copy from any of the person's trusted devices, so a device revoked later may hold a copy the thread's
+own computer never sealed. So a key epoch this computer made stops sealing new events once any device is revoked that
+was not already revoked when the epoch was made (`keystore::outlives_revocations`): the next write rotates.
+Each epoch made here keeps the revoked ids known at that moment (`sync_write_revocations_v1`), read from a directory at
+most 5 seconds old. An epoch made before that record rotates once anything is revoked.
+
 ## The organization's recovery key
 
 Under `user_and_org`, the runner also locks each epoch for the organization's recovery key (ADR I7).
@@ -178,7 +236,8 @@ It is on by default, as in the desktop, and `NEXUS_SESSION_SYNC=0` turns it off.
 The managed `AllowLocalCache`, the content policy and the trust checks still apply.
 Under Gateway's device trust, `nexus auth login` registers the computer, as the desktop does after a sign-in.
 A run that finds no key registers it too.
-Under approvals, `nexus devices pair` makes the computer a trusted device, as before.
+Under approvals, `nexus auth login` registers the person's first device (no trusted or revoked device yet), which
+Gateway trusts at once, as the desktop does after a sign-in. Any other computer runs `nexus devices pair`, as before.
 The CLI follows the same trust pin as the desktop (`KeyStore::settle_trust`).
 A CLI opts in to Gateway's trust with `nexus devices trust gateway`, a new one too.
 Session sync and Phone control need a person's sign-in: an API key's sign-in cannot use them.
@@ -272,6 +331,11 @@ Remote deletion must remove the locked keys as well as the thread.
 Deletion does not require a successful content-policy lookup.
 Deletion can wait for the current thread's bounded requests.
 Integrating hosts must show progress while deletion awaits its lock.
+
+Antigravity, OpenCode and Grok use the same event log and sealing as Claude Code, Codex and Nexus.
+When the organization's policy is `NeverLeaves`, sync sends metadata without sealed content.
+An older Gateway can refuse an ACP agent id.
+The client keeps the binding and local events, and tries the upload again after restart.
 
 ## Limits and validation
 

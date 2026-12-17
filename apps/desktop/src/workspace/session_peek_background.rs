@@ -1,4 +1,5 @@
-//! The hover card's "In background" section (`session_peek.rs`): what a session's agent left running past its turn.
+//! The hover card's "In background" section (`session_peek.rs`): what a session's agent left running past its turn, what
+//! it waits on first, then the commands that only run ("Running in background").
 //! Sub-agents and commands come from its summary (`ThreadSummary::background`), linked sessions from what its agent
 //! waits on. The card is read-only: its foot points to the Agents tab, where Stop lives.
 
@@ -28,16 +29,46 @@ pub(super) struct Line {
     pub meta: String,
 }
 
-/// The section's lines, newest first, at most [`SHOWN`], and how many more there are. `title_of` names a linked
+/// What the agent waits on, newest first, at most [`SHOWN`], and how many more there are. `title_of` names a linked
 /// session by its id.
 pub(super) fn lines(session: &CodeSession, now: i64, title_of: impl Fn(&str) -> Option<String>) -> (Vec<Line>, usize) {
-    let ran = |started_at: Option<i64>| {
+    let sessions = session.waits_on.iter().map(|id| Line {
+        icon: Lucide::Link,
+        text: match title_of(id) {
+            Some(title) => format!("Waits on “{title}”"),
+            None => "Waits on a subsession".into(),
+        },
+        meta: "subsession".into(),
+    });
+    // The summary lists at most `BACKGROUND_LISTED`; the count says how many there are past it.
+    capped(sessions.chain(work_lines(session, true, now)), session.waiting_count())
+}
+
+/// The commands that only run, as [`lines`] gives the rest.
+pub(super) fn kept_lines(session: &CodeSession, now: i64) -> (Vec<Line>, usize) {
+    capped(work_lines(session, false, now), session.kept_count())
+}
+
+fn capped(lines: impl Iterator<Item = Line>, total: usize) -> (Vec<Line>, usize) {
+    let all: Vec<Line> = lines.collect();
+    let more = total.max(all.len()).saturating_sub(SHOWN);
+    (all.into_iter().take(SHOWN).collect(), more)
+}
+
+/// The listed background work the agent waits on, or the rest, newest first.
+fn work_lines(session: &CodeSession, waits: bool, now: i64) -> impl Iterator<Item = Line> {
+    let ran = move |started_at: Option<i64>| {
         started_at.map(|at| match code::age(at, now).as_str() {
             "now" => "<1m".to_string(),
             age => age.to_string(),
         })
     };
-    let work = session.background_work.iter().rev().map(|work| match work.kind {
+    let work = session
+        .background_work
+        .iter()
+        .rev()
+        .filter(move |work| work.waits == waits);
+    work.map(move |work| match work.kind {
         BackgroundKind::Agent => Line {
             icon: Lucide::Bot,
             text: or(&work.title, "A sub-agent"),
@@ -51,19 +82,7 @@ pub(super) fn lines(session: &CodeSession, now: i64, title_of: impl Fn(&str) -> 
             text: or(work.title.lines().next().unwrap_or_default(), "A command"),
             meta: ran(work.started_at).unwrap_or_default(),
         },
-    });
-    let sessions = session.waits_on.iter().map(|id| Line {
-        icon: Lucide::Link,
-        text: match title_of(id) {
-            Some(title) => format!("Waits on “{title}”"),
-            None => "Waits on a subsession".into(),
-        },
-        meta: "subsession".into(),
-    });
-    let all: Vec<Line> = sessions.chain(work).collect();
-    // The summary lists at most `BACKGROUND_LISTED`; the count says how many there are past it.
-    let more = session.background_count().max(all.len()).saturating_sub(SHOWN);
-    (all.into_iter().take(SHOWN).collect(), more)
+    })
 }
 
 fn or(text: &str, fallback: &str) -> String {
@@ -82,12 +101,22 @@ pub(super) fn section(
     title_of: impl Fn(&str) -> Option<String>,
     palette: Palette,
 ) -> Option<Div> {
-    if !session.background_busy {
+    let (kept, kept_more) = kept_lines(session, now);
+    if !session.background_busy && kept.is_empty() {
         return None;
     }
     let (lines, more) = lines(session, now, title_of);
     let behind = matches!(mark, Status::Background | Status::BackgroundUnread);
     let note = |text: &'static str| div().text_size(px(11.)).text_color(palette.faint).child(text);
+    let row = |line: Line| {
+        h_flex()
+            .gap(px(8.))
+            .min_w(px(0.))
+            .child(glyph(line.icon, palette.faint).size(px(14.)))
+            .child(div().flex_1().min_w(px(0.)).truncate().child(line.text))
+            .when(!line.meta.is_empty(), |row| row.child(hint(line.meta, palette)))
+    };
+    let rest = |more: usize| (more > 0).then(|| note_owned(format!("+{more} more"), palette));
     Some(
         v_flex()
             .gap(px(6.))
@@ -95,18 +124,17 @@ pub(super) fn section(
             .border_t_1()
             .border_color(palette.border)
             // Under a louder state, say these run too.
-            .when(!behind, |list| list.child(note("Also in background")))
-            .when(lines.is_empty(), |list| list.child(note(EMPTY_LIST)))
-            .children(lines.into_iter().map(|line| {
-                h_flex()
-                    .gap(px(8.))
-                    .min_w(px(0.))
-                    .child(glyph(line.icon, palette.faint).size(px(14.)))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(line.text))
-                    .when(!line.meta.is_empty(), |row| row.child(hint(line.meta, palette)))
-            }))
-            .when(more > 0, |list| {
-                list.child(note_owned(format!("+{more} more"), palette))
+            .when(session.background_busy, |list| {
+                list.when(!behind, |list| list.child(note("Also waiting on")))
+                    .when(lines.is_empty(), |list| list.child(note(EMPTY_LIST)))
+                    .children(lines.into_iter().map(row))
+                    .children(rest(more))
+            })
+            // The agent does not wait on these: they have a heading of their own.
+            .when(!kept.is_empty(), |list| {
+                list.child(note("Running in background"))
+                    .children(kept.into_iter().map(row))
+                    .children(rest(kept_more))
             })
             .child(note("Stop them in the Overview tab.")),
     )
@@ -137,6 +165,7 @@ mod tests {
             kind,
             title: title.into(),
             started_at,
+            waits: true,
         }
     }
 
@@ -152,7 +181,7 @@ mod tests {
             vec!["child"],
         );
         assert!(s.background_busy);
-        assert_eq!(s.background_count(), 4);
+        assert_eq!(s.waiting_count(), 4);
         let (lines, more) = lines(&s, now, |id| (id == "child").then(|| "Fix CI".to_string()));
         let shown: Vec<_> = lines.iter().map(|l| (l.text.as_str(), l.meta.as_str())).collect();
         assert_eq!(
@@ -189,8 +218,29 @@ mod tests {
             vec![],
         );
         s.background_total = 31;
-        assert_eq!(s.background_count(), 31);
+        assert_eq!(s.waiting_count(), 31);
         assert_eq!(lines(&s, 0, |_| None).1, 27);
+    }
+
+    #[test]
+    fn a_server_is_listed_apart_and_leaves_the_session_idle() {
+        let server = |title: &str| BackgroundWork {
+            waits: false,
+            ..work(BackgroundKind::Shell, title, Some(0))
+        };
+        let s = session(vec![server("npm run dev")], vec![]);
+        assert!(!s.background_busy, "nothing to wait on: the sidebar shows no mark");
+        assert_eq!((s.waiting_count(), s.kept_count()), (0, 1));
+        assert_eq!(lines(&s, 0, |_| None), (vec![], 0));
+        assert_eq!(kept_lines(&s, 0).0[0].text, "npm run dev");
+
+        let tests = work(BackgroundKind::Shell, "cargo test", Some(0));
+        let both = session(vec![tests, server("npm run dev")], vec!["child"]);
+        assert!(both.background_busy);
+        assert_eq!((both.waiting_count(), both.kept_count()), (2, 1));
+        let (waiting, _) = lines(&both, 0, |_| None);
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[1].text, "cargo test");
     }
 
     #[test]

@@ -5,6 +5,20 @@ fn later() -> Instant {
     Instant::now() + Duration::from_secs(1)
 }
 #[test]
+fn a_label_names_the_update_and_never_shows_an_id() {
+    let id = "68018af1-30d1-4633-b76c-c770988c2c60";
+    let terminal = Target::Terminal(id.into());
+    assert_eq!(terminal.label(Some("cargo test")), "Terminal · cargo test");
+    for name in [None, Some("  ")] {
+        let label = terminal.label(name);
+        assert!(!label.contains(id), "{label}");
+        assert_eq!(label, "Terminal");
+    }
+    assert!(!Target::Browser("tab-a-1".into()).label(None).contains("tab-a-1"));
+    assert!(!Target::Page("pag_3".into()).label(None).contains("pag_3"));
+    assert_eq!(Target::Changes("src/a.rs".into()).label(None), "Changes · src/a.rs");
+}
+#[test]
 fn follows_exact_latest_ready_target() {
     let mut n = Navigation::new(false);
     n.offer(Target::Browser("tab-1".into()), true, 0);

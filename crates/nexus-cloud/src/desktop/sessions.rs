@@ -39,9 +39,27 @@ pub struct SessionStart {
     pub key: String,
     /// `nexus` (Nexus credits) or `plan` (the person's own plan).
     pub payer: &'static str,
+    /// The creation id (a UUID) the app starts the session's thread with, to send the first message itself with its
+    /// attachments. Gateway then waits for that thread before it starts one, and its answer names the id it keeps
+    /// ([`CloudSession::app_creation_id`]). None: Gateway starts the thread with the prompt alone.
+    pub app_creation_id: Option<String>,
+    /// The saved Claude account its machine runs on ([`super::CloudSetting::claude_primary`]); None: the one every
+    /// machine gets. It stays on this computer: Gateway is not told.
+    pub account: Option<String>,
 }
 
 impl SessionStart {
+    /// The body with the host this app brings to the machine (`hostVersion`,
+    /// [`nexus_remote::install::Source::cloud_host_version`]): Gateway holds the first turn until the machine's host
+    /// reports that version, for a bounded time. None asks for no hold.
+    pub fn body_for_host(&self, host_version: Option<&str>) -> Value {
+        let mut body = self.body();
+        if let Some(version) = host_version {
+            body["hostVersion"] = json!(version);
+        }
+        body
+    }
+
     /// The body. It names a project or a repository, never both, and neither for an empty workspace.
     pub fn body(&self) -> Value {
         let title = self.title.trim();
@@ -55,6 +73,9 @@ impl SessionStart {
             "idempotencyKey": self.key,
             "payer": self.payer,
         });
+        if let Some(id) = &self.app_creation_id {
+            body["appCreationId"] = json!(id);
+        }
         match &self.target {
             Target::Project(project) => body["projectId"] = json!(project),
             Target::Repo(repo) => body["repo"] = json!(repo),
@@ -70,13 +91,20 @@ pub use nexus_client::sessions::{Session as CloudSession, State};
 impl GatewayCloud {
     /// Starts `start`: a project's session, one repository's, or an empty workspace's. `github` is the person's own
     /// GitHub token; without one, Gateway uses the GitHub connection saved in Nexus, else refuses with 409
-    /// `github_connection_required`.
-    pub async fn start_session(&self, start: &SessionStart, github: Option<&str>) -> Result<CloudSession> {
+    /// `github_connection_required`. `host_version` is the host this app brings to the machine
+    /// ([`SessionStart::body_for_host`]).
+    pub async fn start_session(
+        &self,
+        start: &SessionStart,
+        github: Option<&str>,
+        host_version: Option<&str>,
+    ) -> Result<CloudSession> {
+        nexus_workbench::local_acp::require_builtin_wire(&start.agent).map_err(Error::Other)?;
         let mut headers = Vec::new();
         if let Some(github) = github.map(str::trim).filter(|github| !github.is_empty()) {
             headers.push((GITHUB_TOKEN_HEADER.to_string(), github.to_string()));
         }
-        sessions::start(self.client(), start.body(), &start.key, &headers)
+        sessions::start(self.client(), start.body_for_host(host_version), &start.key, &headers)
             .await
             .map_err(start_error)
     }
@@ -108,13 +136,20 @@ impl Cloud {
     /// person's machines. Asked again with the same key, Gateway answers the same session. A refusal keeps Gateway's
     /// code, so the app can say why.
     pub async fn start_session(&self, start: &SessionStart) -> Result<Started> {
+        nexus_workbench::local_acp::require_builtin_wire(&start.agent).map_err(Error::Other)?;
         let inner = &self.inner;
         let owner = inner.owner().map_err(Error::Other)?;
         // A sync waits, so it never forgets the machine between Gateway's answer and the save.
         let _sync = inner.sync_lock.lock().await;
         let owned = inner.provider(owner).map_err(Error::Other)?;
         let github = inner.secrets(owner).ok().and_then(|secrets| secrets.github);
-        let session = match owned.gateway()?.start_session(start, github.as_deref()).await {
+        // The first turn runs on this app's host, not on an older one in the machine's image.
+        let host_version = inner.env.source().cloud_host_version().await;
+        let session = match owned
+            .gateway()?
+            .start_session(start, github.as_deref(), host_version.as_deref())
+            .await
+        {
             Ok(session) => session,
             Err(error) => {
                 inner.refused(owner, &error);
@@ -123,6 +158,11 @@ impl Cloud {
         };
         let repo = session.repo.as_deref().map(|repo| format!("https://github.com/{repo}"));
         let made = session.machine.as_ref().and_then(GatewayMachine::from_json);
+        // Before the machine is saved, so its first connect already brings this account.
+        if let Some(account) = &start.account {
+            let id = made.as_ref().map_or(session.id.as_str(), |made| made.id.as_str());
+            inner.bot_runs.keep_account(id, account);
+        }
         let machine = match &made {
             None => None,
             Some(made) => {
@@ -175,7 +215,23 @@ mod tests {
             title: "Fix the login".into(),
             key: "req-1".into(),
             payer: "nexus",
+            app_creation_id: None,
+            account: None,
         }
+    }
+
+    #[test]
+    fn a_start_names_the_apps_creation_id_only_when_it_sends_the_first_message() {
+        assert!(
+            start().body().get("appCreationId").is_none(),
+            "Gateway starts the thread itself"
+        );
+        let body = SessionStart {
+            app_creation_id: Some("b35e7566-fd2d-41d7-8206-0eb4e82b4e01".into()),
+            ..start()
+        }
+        .body();
+        assert_eq!(body["appCreationId"], "b35e7566-fd2d-41d7-8206-0eb4e82b4e01");
     }
 
     #[test]
@@ -200,6 +256,18 @@ mod tests {
         assert_eq!(body["repo"], "acme/api");
         assert!(body.get("projectId").is_none(), "a project or a repository, never both");
         assert_eq!(body["prompt"], "Fix the login");
+    }
+
+    #[test]
+    fn a_start_names_the_host_the_app_brings_only_when_it_brings_one() {
+        let body = start().body_for_host(Some("0.15.3+abc1234"));
+        assert_eq!(body["hostVersion"], "0.15.3+abc1234");
+        assert_eq!(body["projectId"], "prj_abcdefabcdef");
+        let body = start().body_for_host(None);
+        assert!(
+            body.get("hostVersion").is_none(),
+            "no host named: Gateway holds nothing"
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Exact original local Files admission and replaceable attached presentations.
+//! Exact original Files admission and replaceable attached presentations.
 use super::{Files, Scope, Tool, Workspace};
 use crate::{palette::Palette, workspace::files_detach as detach};
 use gpui_kit::component::v_flex;
@@ -39,22 +39,22 @@ impl Workspace {
         }
         let session = self
             .selected_files_session()
-            .ok_or("Move to window is available for a local Code session's Files.")?
+            .ok_or("Move to window is available for a Code session's Files.")?
             .to_string();
         detach::revoke_stale(cx);
         let key = self
             .files_key(&session, cx)
-            .ok_or("This local session source is not ready.")?;
+            .ok_or("This session's Files are not ready.")?;
         if detach::moving(&key, cx) {
             detach::focus(&key, cx);
             return Ok(());
         }
         // Focusing an already-qualified retained owner needs no replacement runner.
-        // New ownership still requires concrete matching local Runs.
+        // New ownership still requires concrete matching local Runs, or the session's machine.
         let origin = self.files_origin(&session, window.window_handle().window_id(), cx)?;
         let key = origin.key.clone();
         if self.side.files_key.as_ref() != Some(&key) {
-            return Err("Open Files for this session's original local source first.".into());
+            return Err("Open this session's Files first.".into());
         }
         let files = self
             .side
@@ -271,7 +271,40 @@ impl Workspace {
         self.side.files_error = None;
         Ok(Some(files))
     }
+    /// A machine session's Files pane takes the key that lets it move to a window, or the view that comes back from
+    /// one. A pane whose key another window holds stays empty (`files_key` without `files`); `follow_side` makes any
+    /// other one.
+    fn adopt_machine_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.side.files_error = None;
+        let key = self.selected_files_key(cx);
+        let stale = self.side.files.as_ref().is_some_and(|files| {
+            !files.read(cx).is_current()
+                || matches!((&self.side.files_key, &key), (Some(held), Some(key)) if held != key)
+        });
+        if stale {
+            self.side.clear_files(false, cx);
+        }
+        let Some(key) = key else {
+            // No accepted account now: an open pane stays as it is, with its unsaved edits.
+            if self.side.files.is_none() {
+                self.side.files_key = None;
+            }
+            return;
+        };
+        if self.side.files.is_none() {
+            if self.restore_returned_files(&key, window, cx).is_some() {
+                return;
+            }
+            let elsewhere = detach::reserved(&key, window.window_handle().window_id(), cx);
+            self.side.files_key = elsewhere.then_some(key);
+        } else {
+            self.side.files_key = Some(key);
+        }
+    }
     pub(super) fn sync_files_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.side.server.is_some() && matches!(self.side.scope, Some(Scope::Session(_))) {
+            return self.adopt_machine_files(window, cx);
+        }
         if self.side.files_blocked {
             return;
         }
@@ -363,7 +396,7 @@ impl Workspace {
                         return;
                     }
                     if let Err(error) = this.detach_files(window, cx) {
-                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                        this.composer.pass_note(error, cx);
                     }
                     cx.notify();
                 },
@@ -446,9 +479,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = super::super::View::Code(super::super::code_view::CodeView::new(session.into(), window, cx));
+        let view = super::super::View::Code(crate::workspace::code_view::new_code_view(session.into(), window, cx));
         self.set_view(view, cx);
         self.side.scope = Some(Scope::Session(session.into()));
+        self.side.server = self.scope_machine(&Scope::Session(session.into()));
         self.side.tool = Tool::Files;
         self.side.open = true;
         // Do not read or save real workbench preferences when native pane input is exercised.
@@ -470,6 +504,11 @@ impl Workspace {
             .ok_or("Files already belongs to another presentation.")?;
         self.side.files = Some(files.clone());
         Ok(files)
+    }
+    #[cfg(test)]
+    pub(in crate::workspace) fn fixture_open_files_pane(&mut self) {
+        self.side.open = true;
+        self.side.tool = Tool::Files;
     }
     #[cfg(test)]
     pub(in crate::workspace) fn fixture_files(&self) -> Option<Entity<Files>> {

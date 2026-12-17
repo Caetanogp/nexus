@@ -45,6 +45,8 @@ pub(crate) const UPLOAD_GAP: Duration = Duration::from_secs(10);
 const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_IDLE_THREADS: usize = 2;
 
+mod approval;
+pub use approval::ApprovalKeys;
 pub mod approver;
 pub(crate) mod archive;
 mod contract;
@@ -53,11 +55,15 @@ pub mod control;
 pub mod control_loop;
 pub mod control_records;
 mod explain;
+mod forwarding;
+pub(crate) use forwarding::Forwarding;
+pub use forwarding::forwarding_by_env;
 mod gateway;
 pub mod holder_notice;
 mod keystore;
 pub mod org_key;
 pub mod slot;
+pub(crate) mod too_large;
 mod trust;
 pub use explain::explain;
 pub use gateway::GatewayBackend;
@@ -74,6 +80,7 @@ pub enum FailureKind {
     InvalidEpoch,
     TooLarge,
     InvalidMetadata,
+    AcpAgentUnsupported,
     /// Gateway refused events sealed with an older key ([`KEY_ROTATED`]); the next pass seals them again.
     KeyRotated,
     /// The person's synced threads are full ([`STORE_FULL`]).
@@ -95,6 +102,8 @@ pub struct Report {
 #[derive(Default)]
 pub(crate) struct Coordinator {
     retry: HashMap<String, (u32, Instant)>,
+    /// Bindings the current Gateway refuses. A fresh launch can try again after an upgrade.
+    unsupported_agents: HashSet<String>,
     next_keys: Option<Instant>,
     /// Set when a pass met [`FailureKind::ApproverUnconfirmed`]: no pass runs before it, and any success clears it.
     approver_wait: Option<Instant>,
@@ -159,6 +168,7 @@ async fn remote<T>(call: BoxFuture<'_, Result<T>>) -> SyncResult<T> {
         .await
         .map_err(|_| FailureKind::Unavailable)?
         .map_err(|error| match error.as_str() {
+            ACP_AGENT_UNSUPPORTED => FailureKind::AcpAgentUnsupported,
             KEY_ROTATED => FailureKind::KeyRotated,
             STORE_FULL => FailureKind::StoreFull,
             THREAD_GONE => FailureKind::ThreadGone,
@@ -271,6 +281,8 @@ impl Workbench {
         if !self.sync_current(backend.as_ref()) {
             return report;
         }
+        // Before the targets are read: a session given back to sealed sync may bind again under a new id.
+        let held = self.held_sessions(backend.as_ref());
         let mut coordinator = self.inner.session_sync.lock().await;
         let mut targets = match self.store().sync_targets(backend.identity()) {
             Ok(targets) => targets,
@@ -308,6 +320,7 @@ impl Workbench {
             if let Ok(Some(target)) = self.store().sync_target(&local)
                 && target.identity == *backend.identity()
                 && target.epoch.is_some()
+                && !held.contains(&target.sync_id)
                 && !targets.iter().any(|queued| queued.sync_id == target.sync_id)
             {
                 targets.push(target);
@@ -329,6 +342,11 @@ impl Workbench {
             }
             coordinator.next_keys = Some(now + KEY_REFRESH_INTERVAL);
         }
+        // A session the session server holds uploads there; its deletion still removes any sealed copy.
+        targets.retain(|target| {
+            target.deleted
+                || !(coordinator.unsupported_agents.contains(&target.sync_id) || held.contains(&target.sync_id))
+        });
         {
             let active: HashSet<_> = targets.iter().map(|target| target.sync_id.as_str()).collect();
             coordinator.retry.retain(|sync_id, _| active.contains(sync_id.as_str()));
@@ -378,6 +396,12 @@ impl Workbench {
                     report.deleted_threads += usize::from(target.deleted);
                 }
                 Err(kind) => {
+                    if kind == FailureKind::AcpAgentUnsupported && !target.deleted {
+                        coordinator.unsupported_agents.insert(target.sync_id.clone());
+                        coordinator.retry.remove(&target.sync_id);
+                        report.failures.push((target.local, kind));
+                        continue;
+                    }
                     if kind == FailureKind::ApproverUnconfirmed {
                         // The pass-wide wait is the only throttle: no per-thread backoff builds up behind it, so the
                         // first pass after the person confirms syncs every thread.
@@ -506,6 +530,18 @@ impl Workbench {
                 self.sync_archives_once().await;
             }
         };
+        // Forwarding runs beside the uploads, never inside their pass (`forwarding.rs`).
+        let forwards = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut ticks = tokio::time::interval(forwarding::TICK);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.forward_keys_once().await;
+            }
+        };
         // Each worker keeps progressing when another's Gateway request is slow. Dropping the futures on
         // shutdown cancels in-flight requests; durable outboxes and command receipts survive the next launch.
         tokio::select! {
@@ -514,6 +550,7 @@ impl Workbench {
             _ = uploads => {},
             _ = leases => {},
             _ = archives => {},
+            _ = forwards => {},
             _ = controls => {},
             _ = local_children => {},
             () = self.watch_control(wakes.clone()) => {},
@@ -625,6 +662,7 @@ impl Workbench {
             }
             None => {
                 let (header, agent, rows) = self.store().sync_raw(&target)?;
+                let rows: Vec<RawEvent> = rows.into_iter().map(|row| sealable(&header, row)).collect();
                 if rows.is_empty() {
                     if target.epoch.is_some() && policy != ContentPolicy::NeverLeaves {
                         // Pairing can happen after the final event. Reuse the verified key path without an append.
@@ -668,6 +706,11 @@ impl Workbench {
             remote(backend.set_private(&target.sync_id)).await?;
         }
         let through = match remote(backend.append(batch.clone())).await {
+            Err(FailureKind::AcpAgentUnsupported) => {
+                // Gateway rejected the body before append. Keep the binding and local events for the next launch.
+                local(self.store().sync_unstage(&target))?;
+                return Err(FailureKind::AcpAgentUnsupported);
+            }
             Err(FailureKind::KeyRotated) => {
                 // Gateway refuses a whole upload and stores none of it, so its new events are certainly not stored.
                 // Only this definite refusal replaces staged ciphertext; an uncertain failure still retries it unchanged.
@@ -757,6 +800,17 @@ fn seal_batch(
         batch.events.push(event);
     }
     Ok(batch)
+}
+
+/// `row`, or its placeholder when its plaintext is too large to seal ([`too_large`]): the thread goes on past it.
+pub(crate) fn sealable(header: &PrivateThread, row: RawEvent) -> RawEvent {
+    match plaintext(header, &row) {
+        Err(FailureKind::TooLarge) => {
+            let body = too_large::placeholder_of(&row.body);
+            RawEvent { body, ..row }
+        }
+        _ => row,
+    }
 }
 
 fn plaintext(header: &PrivateThread, row: &RawEvent) -> SyncResult<Vec<u8>> {

@@ -718,11 +718,12 @@ impl Workbench {
         }
     }
 
-    /// Whether a phone's commands for `local` would run now, and why not: the code a `control` message carries.
+    /// Whether a phone's commands for `local` would run now, and why not: the code a `control` message carries. With
+    /// no `phone` (the session server's `control`, for every viewer), the per-phone grant is left to each command.
     pub(crate) async fn control_state(
         &self,
         backend: &dyn Backend,
-        phone: &str,
+        phone: Option<&str>,
         local: &str,
         performer: &dyn Performer,
     ) -> (bool, Option<&'static str>) {
@@ -734,7 +735,7 @@ impl Workbench {
             .flatten()
             .is_some_and(|target| target.identity == *identity && !target.deleted);
         let on = self.store().control_enabled_in(identity, trust).unwrap_or(false);
-        let allowed = self.store().control_allows_in(identity, trust, phone).unwrap_or(false);
+        let allowed = phone.is_none_or(|phone| self.store().control_allows_in(identity, trust, phone).unwrap_or(false));
         if !self.sync_current(backend) || !current {
             (false, Some("unavailable"))
         } else if !on {

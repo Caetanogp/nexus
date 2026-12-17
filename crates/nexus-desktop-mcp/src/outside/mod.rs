@@ -12,12 +12,16 @@
 //!   Nothing runs for a client before the person approves it. A read grant lists and calls only the reading tools.
 //! - The tools ([`tools`], run by the app's [`Host`]): a start goes through the app's own New session path, so it takes the
 //!   project's route, model, worktree choice and permission mode; a mode asked for is used only when it is lower.
+//! - The caller ([`caller`]): the socket names the process that connected. A process that one of the app's sessions
+//!   started may read, and may message a session as its own session. It may not start, stop or message as the person.
 
+pub mod caller;
 pub mod grants;
 #[cfg(unix)]
 pub mod socket;
 pub mod tools;
 
+use caller::Caller;
 use grants::{Grants, Scope};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -51,6 +55,11 @@ pub trait Host: Send + Sync {
     fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, String>;
     /// A prompt was answered: Settings shows the grants again.
     fn changed(&self) {}
+    /// Whether `id` names one of this app's sessions, archived ones included. A process that one of them started may
+    /// not act as the person ([`caller`]). A host that cannot tell answers yes.
+    fn is_session(&self, _id: &str) -> bool {
+        true
+    }
 }
 
 /// The prompts waiting for the person, by id, each with where its answer goes.
@@ -65,6 +74,21 @@ pub struct Outside {
 
 fn error(code: &str, message: &str) -> Value {
     json!({"error": {"code": code, "message": message}})
+}
+
+/// A call that acts as the person, from a process that one of the app's sessions started.
+pub const IN_SESSION: &str = "in_session";
+
+fn in_session_refusal() -> Value {
+    let message = "This process runs in a Nexus session, so it cannot start, stop or message sessions as the person. \
+                   Message a session as your own session: run nexus sessions send from the agent's terminal_run, or \
+                   use inbox_send. Start a session with start_session. The person can run the command in their own \
+                   terminal.";
+    json!({
+        "content": [{"type": "text", "text": message}],
+        "structuredContent": {"error": {"code": IN_SESSION, "message": message}},
+        "isError": true
+    })
 }
 
 fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
@@ -126,8 +150,13 @@ impl Outside {
         }
     }
 
-    /// One request line's answer. Blocks while a consent prompt waits for the person.
+    /// One request line's answer, for a process that no session started. Blocks while a consent prompt waits.
     pub fn handle(&self, host: &dyn Host, request: &Value) -> Value {
+        self.handle_from(host, request, &Caller::person())
+    }
+
+    /// One request line's answer for `caller`. Blocks while a consent prompt waits for the person.
+    pub fn handle_from(&self, host: &dyn Host, request: &Value, caller: &Caller) -> Value {
         if let Some(asked) = request.get("connect") {
             return self.connect(host, &request["client"], asked);
         }
@@ -161,6 +190,8 @@ impl Outside {
                         "{} may only read sessions. To let it start, message or stop them, or change the app, approve it again with read and act.",
                         grant.client
                     ))
+                } else if tools::person_acts(name, &args) && caller.in_session(|id| host.is_session(id)) {
+                    return json!({"jsonrpc": "2.0", "id": id, "result": in_session_refusal()});
                 } else {
                     // An app action's notice names the client that ran it: the grant's name, never the client's word.
                     if name == tools::DO {
@@ -357,6 +388,81 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0][tools::CLIENT_ARG], "reader");
         assert_eq!(calls[1][tools::CLIENT_ARG], "writer");
+    }
+
+    fn call_with(token: &str, name: &str, arguments: Value) -> Value {
+        json!({"token": token, "message": {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}})
+    }
+
+    /// A process of one of the app's sessions reads, and messages as its own session. It never starts, stops or
+    /// messages as the person, even with a grant that may act. The refusal is machine-readable.
+    #[test]
+    fn a_session_process_cannot_act_as_the_person() {
+        let mut grants = Grants::default();
+        let token = grants.add("nexus CLI", Scope::Act).expect("granted");
+        let outside = Outside::new(grants);
+        let fake = Fake::default();
+        let from_session = Caller::Process {
+            sessions: vec!["t_a".into()],
+        };
+        let as_session = json!({"session_id": "t_b", "text": "hi", "as_session": {"session_id": "t_a", "token": "s"}});
+        for request in [
+            call_with(&token, tools::SEND, json!({"session_id": "t_b", "text": "hi"})),
+            call(&token, tools::START),
+            call(&token, tools::STOP),
+        ] {
+            for caller in [&from_session, &Caller::Unidentified] {
+                let reply = outside.handle_from(&fake, &request, caller);
+                assert_eq!(reply["result"]["isError"], true, "{request}");
+                assert_eq!(reply["result"]["structuredContent"]["error"]["code"], IN_SESSION);
+            }
+        }
+        assert!(fake.calls.lock().expect("lock").is_empty());
+        for request in [
+            call(&token, tools::LIST),
+            call(&token, tools::SHOW),
+            call_with(&token, tools::SEND, as_session),
+        ] {
+            let reply = outside.handle_from(&fake, &request, &from_session);
+            assert_eq!(reply["result"]["isError"], false, "{request}");
+        }
+        assert_eq!(
+            *fake.calls.lock().expect("lock"),
+            [tools::LIST, tools::SHOW, tools::SEND]
+        );
+    }
+
+    /// The person's own processes act as before, and so does a session of another app (a test build an agent runs).
+    #[test]
+    fn the_person_and_another_apps_session_still_act() {
+        struct Ours;
+        impl Host for Ours {
+            fn ask(&self, _: &ConsentRequest) {}
+            fn call(&self, name: &str, _: &Map<String, Value>) -> Result<Value, String> {
+                Ok(json!({"called": name}))
+            }
+            fn is_session(&self, id: &str) -> bool {
+                id == "t_ours"
+            }
+        }
+        let mut grants = Grants::default();
+        let token = grants.add("nexus CLI", Scope::Act).expect("granted");
+        let outside = Outside::new(grants);
+        let other = Caller::Process {
+            sessions: vec!["t_elsewhere".into()],
+        };
+        for caller in [&Caller::person(), &other] {
+            for name in [tools::START, tools::STOP, tools::SEND] {
+                let reply = outside.handle_from(&Ours, &call(&token, name), caller);
+                assert_eq!(reply["result"]["isError"], false, "{name}");
+            }
+        }
+        let ours = Caller::Process {
+            sessions: vec!["t_ours".into()],
+        };
+        let reply = outside.handle_from(&Ours, &call(&token, tools::START), &ours);
+        assert_eq!(reply["result"]["isError"], true);
     }
 
     #[test]

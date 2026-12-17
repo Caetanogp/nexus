@@ -111,8 +111,6 @@ export function settingsNav({ desktop, managedGateway = false, serverPages, bill
             { label: "Branch names", description: "What new worktree branches start with.", anchor: "branch-prefix", keywords: ["prefix", "branch", "naming", "git"] },
             { label: "Hooks", description: "Run a command when a coding session finishes, needs you, merges or fails a check.", anchor: "hooks", keywords: ["hook", "script", "command", "automation", "event", "shell"] },
             { label: "Project setup scripts", description: "Commands to run before a coding session starts.", anchor: "setup-scripts", scope: "you" as const, keywords: ["install", "initialization", "setup"] },
-            { label: "Servers", description: "Run coding sessions on your own Linux machines.", anchor: "servers", scope: "you" as const, keywords: ["ssh", "host", "remote"] },
-            { label: "Cloud", description: "Run sessions on a cloud machine that keeps going when your laptop sleeps.", anchor: "cloud", scope: "you" as const, keywords: ["cloud machine", "sandbox", "remote", "sleep", "github"] },
             { label: "Global shortcut", description: "Open Nexus from any app.", anchor: "global-shortcut", keywords: ["hotkey", "option space", "keyboard"] },
             { label: "Screen recording shortcut", description: "Record your screen and voice for an agent.", anchor: "record-shortcut", keywords: ["capture", "recording"] },
             { label: "Open at login", description: "Start Nexus when you sign in to this computer.", anchor: "open-at-login", keywords: ["startup", "launch", "boot", "automatic"] },

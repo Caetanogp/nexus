@@ -56,14 +56,27 @@ fn a_store_made_before_turns_were_reported_keeps_its_children_and_reports_from_z
         .expect("the table as it first shipped");
     }
     let store = crate::store::Store::open(&path).expect("opens");
-    let children = store.local_children().expect("reads its children");
+    let children = store.reporting_children().expect("reads its children");
     assert_eq!(children.len(), 1);
     assert_eq!(
         (children[0].session_id.as_str(), children[0].reported_seq),
         ("cs_old", 0)
     );
     store.set_local_child_reported("cs_old", 9).expect("marks");
-    assert_eq!(store.local_children().expect("reads")[0].reported_seq, 9);
+    assert_eq!(store.reporting_children().expect("reads")[0].reported_seq, 9);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_missing_child_choices_get_defaults() {
+    let mut session: LocalSession = serde_json::from_value(session_json("cs_1", "c", "repo")).expect("session");
+    session.agent = None;
+    session.payer = None;
+    assert_eq!(child_identity(&session), Ok((SessionAgent::Claude, Via::Nexus)));
+    for (agent, payer) in [("future", "plan"), ("claude", "other"), ("future", "other")] {
+        session.agent = Some(agent.into());
+        session.payer = Some(payer.into());
+        assert!(child_identity(&session).is_err());
+    }
 }

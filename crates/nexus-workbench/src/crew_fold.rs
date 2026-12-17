@@ -136,8 +136,10 @@ pub struct AgentNode {
 pub struct CrewCounts {
     /// Sub-agents alive (running, needing the person, or waiting); never the lead.
     pub agents_running: u64,
-    /// Background commands still running.
+    /// Background commands still running that the agent waits on.
     pub shells_running: u64,
+    /// Commands the agent keeps running past its turn (`keep_running`), such as a dev server: nobody waits on them.
+    pub kept_running: u64,
     /// Nodes whose status is `Needs`, the lead included.
     pub needs: u64,
     pub done: u64,
@@ -392,10 +394,37 @@ const STOP_TOOLS: [&str; 3] = ["KillShell", "KillBash", "TaskStop"];
 /// Nexus's shared-terminal tool, as Claude names it. A session that has it runs commands through it, not Bash.
 const TERMINAL_RUN: &str = "mcp__nexus_app__terminal_run";
 const TERMINAL_STOP: &str = "mcp__nexus_app__terminal_stop";
+const TERMINAL_READ: &str = "mcp__nexus_app__terminal_read";
 
-/// A `terminal_run` call whose command must outlive the turn (`keep_running`): a service, as a background Bash is.
+/// A `terminal_run` call whose command outlives the call: one kept running (`keep_running`), a service as a background
+/// Bash is, or one watched (`watch`), whose exit notice the agent waits for.
 fn serves(name: &str, input: &Value) -> bool {
-    name == TERMINAL_RUN && input.get("keep_running") == Some(&Value::Bool(true))
+    name == TERMINAL_RUN && (kept(input) || input.get("watch") == Some(&Value::Bool(true)))
+}
+
+/// Whether a `terminal_run` call keeps its command running past the turn: the agent does not wait on it, also when it
+/// watches it to hear of a crash.
+fn kept(input: &Value) -> bool {
+    input.get("keep_running") == Some(&Value::Bool(true))
+}
+
+/// How a `terminal_read` answer says its command ended: None while it still runs, or when the answer is not one.
+fn read_end(output: &str) -> Option<AgentStatus> {
+    let answer: Value = serde_json::from_str(output).ok()?;
+    match answer.get("terminal")?.get("exitCode")?.as_i64()? {
+        0 => Some(AgentStatus::Done),
+        _ => Some(AgentStatus::Failed),
+    }
+}
+
+/// How a watched command's exit notice says it ended.
+fn notice_end(end: crate::terminal::WatchEnd) -> AgentStatus {
+    use crate::terminal::WatchEnd;
+    match end {
+        WatchEnd::Exited(0) => AgentStatus::Done,
+        WatchEnd::Exited(_) | WatchEnd::NoCode => AgentStatus::Failed,
+        WatchEnd::Stopped => AgentStatus::Stopped,
+    }
 }
 
 /// What a `terminal_run` answers: the command's terminal id, and whether it already ended (`exitCode` set).
@@ -622,6 +651,8 @@ struct Node {
     announced: bool,
     /// Its call asked to run in the background (`run_in_background`).
     background_call: bool,
+    /// A command its call keeps running ([`kept`]).
+    kept: bool,
     /// Its call's `description`: what Claude Code's task list names it, before a report links the two.
     call_description: Option<String>,
     /// Merged into another node: out of the tree.
@@ -659,6 +690,8 @@ struct FoldState {
     by_shell: HashMap<String, usize>,
     /// Calls of Nexus's terminal tool that start a command meant to outlive the turn: their results are JSON.
     terminal_calls: HashSet<String>,
+    /// Reads of a terminal command, by call id, to the terminal id they name: their results say when it ended.
+    terminal_reads: HashMap<String, String>,
     /// Task ids on Claude Code's last list of what still runs.
     listed: HashSet<String>,
     /// Each open approval, to the node that holds it, in the order they opened.
@@ -688,6 +721,7 @@ impl FoldState {
             foreground: HashMap::new(),
             by_shell: HashMap::new(),
             terminal_calls: HashSet::new(),
+            terminal_reads: HashMap::new(),
             listed: HashSet::new(),
             pending: Vec::new(),
             live: BTreeSet::new(),
@@ -738,6 +772,7 @@ impl FoldState {
             run_id: None,
             announced: false,
             background_call: false,
+            kept: false,
             call_description: None,
             gone: false,
         }
@@ -770,7 +805,9 @@ impl FoldState {
             return;
         }
         if status.is_live() {
-            if kind == AgentKind::Shell {
+            if self.arena[node].kept {
+                add(&mut counts.kept_running);
+            } else if kind == AgentKind::Shell {
                 add(&mut counts.shells_running);
             } else {
                 add(&mut counts.agents_running);
@@ -1438,6 +1475,10 @@ impl FoldState {
                     owner,
                     at,
                 );
+                // Counted again under its own counter.
+                self.count(node, -1);
+                self.arena[node].kept = kept(input);
+                self.count(node, 1);
                 let n = &mut self.arena[node];
                 n.call_id = Some(id.to_string());
                 n.background_call = true;
@@ -1457,6 +1498,10 @@ impl FoldState {
         }
         if OUTPUT_TOOLS.contains(&name) {
             self.output_calls.insert(id.to_string(), input.clone());
+        }
+        if name == TERMINAL_READ && !text(input, "id").is_empty() {
+            self.terminal_reads
+                .insert(id.to_string(), text(input, "id").to_string());
         }
         self.made(owner, name, input, at);
     }
@@ -1485,7 +1530,7 @@ impl FoldState {
             }
             Some((node, AgentKind::Shell)) if self.terminal_calls.contains(id) => {
                 // A terminal command answers with JSON: its terminal id, and `exitCode` once it has ended. It runs until
-                // a stop or the next process says otherwise (a command that exits on its own is not seen).
+                // a stop, a read that saw its end, its watch notice or the next process says otherwise.
                 match terminal_answer(output) {
                     Some((terminal, exit)) if !is_error => match exit {
                         None => {
@@ -1506,6 +1551,16 @@ impl FoldState {
                         self.by_shell.insert(shell, node);
                     }
                     _ => self.ended(node, AgentStatus::Failed, StatusSource::Inferred, at),
+                }
+            }
+            _ if self.terminal_reads.contains_key(id) => {
+                // A read that saw the command's end: no exit notice may follow.
+                let terminal = self.terminal_reads.remove(id).unwrap_or_default();
+                if let Some(&target) = self.by_shell.get(&terminal)
+                    && let Some(status) = read_end(output).filter(|_| !is_error)
+                    && !self.arena[target].announced
+                {
+                    self.ended(target, status, StatusSource::Inferred, at);
                 }
             }
             _ => {
@@ -1639,6 +1694,14 @@ impl FoldState {
             // The agent process failed or crashed: its background work went with it.
             WbEvent::Error { .. } => self.stop_all(at),
             WbEvent::Notice { text } if PROCESS_ENDED.contains(&text.as_str()) => self.stop_all(at),
+            WbEvent::Notice { text } => {
+                if let Some(notice) = crate::terminal::watch_notice(text)
+                    && let Some(&target) = self.by_shell.get(&notice.id)
+                    && !self.arena[target].announced
+                {
+                    self.ended(target, notice_end(notice.end), StatusSource::Inferred, at);
+                }
+            }
             _ => {}
         }
     }

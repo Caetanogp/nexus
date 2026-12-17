@@ -1,6 +1,6 @@
 //! What a Code session's transcript shows while the reader is scrolled up from its end, as the "Session navigation"
 //! design's Phase 2 has it: the prompt the visible part answers stays pinned under the session's header (a click goes
-//! back to it), and the jump-to-latest button counts the blocks that arrived since the reader left the end ("3 new").
+//! back to it) when the person turned that on in Settings, and the jump-to-latest button counts the blocks that arrived since the reader left the end ("3 new").
 //!
 //! The pinned prompt is the last of the minimap's dots at or above the list's top item (`code_nav.rs`'s
 //! `prompt_stops`), drawn as the person's message bubble is, on one line. The count follows the session's reads

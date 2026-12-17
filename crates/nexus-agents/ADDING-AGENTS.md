@@ -89,6 +89,11 @@ In `nexus-workbench`:
 3. Give unsupported capabilities explicit values. Test the agent's offered modes and launch behavior.
 4. Leave `Harness::syncs` off until the server side accepts the agent's synced sessions (step 6).
 
+5. For ACP usage on a subscription, report counts from the agent's turn through the workbench.
+   Reuse native call ids when another client reports the same conversation.
+   Exclude preexisting calls from a resumed run's report.
+   Gateway deduplicates calls within each session.
+
 #### Nexus tools
 
 Until you choose a delivery, return `McpDelivery::NotOffered` from `mcp_servers`.

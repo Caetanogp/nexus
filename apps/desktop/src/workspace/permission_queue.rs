@@ -17,6 +17,7 @@ pub(super) use crate::models::permission_rules::{
 use crate::pages::ui::{ghost_button, permission_button};
 use crate::palette::Palette;
 pub(super) use crate::ui::permission_cards::*;
+#[cfg(test)]
 pub(super) use nexus_desktop_code_view::permission_queue::PermissionQueue;
 
 /// The card's title: "Claude Code wants to run a command".

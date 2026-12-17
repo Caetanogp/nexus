@@ -7,9 +7,7 @@
 //! `NEXUS_CLI_BIN` naming a build of the real CLI, the last two tests
 //! check it, install it from a stand-in Gateway, and run a session on it against a local one.
 
-#![cfg(unix)]
-
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};

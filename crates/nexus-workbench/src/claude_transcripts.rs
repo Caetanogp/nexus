@@ -35,7 +35,7 @@ impl Place {
             crate::event::SessionAgent::Claude,
             home.as_deref().unwrap_or(Path::new("")),
             &|name| env.get(name).cloned(),
-        );
+        )?;
         profile.is_absolute().then(|| Place {
             profile,
             cwd: cwd.to_path_buf(),

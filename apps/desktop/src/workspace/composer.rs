@@ -31,7 +31,7 @@ use crate::motion;
 use crate::palette::Palette;
 pub(super) use nexus_desktop_composer::attachment_chips::{artifact_chips, attachment_chips};
 #[rustfmt::skip]
-pub(super) use crate::ui::composer_parts::{drop_overlay, toolbar_slot, HALO_WIDTH, halo_room, composer_fill, composer_shadow, composer_ring, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, classic_input, classic_toolbar, attach_ring, send_circle, queue_pill, stop_ring, composer_note_line};
+pub(super) use crate::ui::composer_parts::{drop_overlay, toolbar_slot, HALO_WIDTH, halo_room, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, composer_stack, composer_stack_input, composer_stack_row, line_stacks, classic_input, classic_toolbar, attach_ring, send_circle, stop_ring, composer_note_line};
 
 /// Whether the composer's session works or waits on the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,9 +128,6 @@ impl Workspace {
     pub(super) fn on_composer_event(&mut self, event: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ComposerEvent::Send { now } => self.submit_now(*now, window, cx),
-            ComposerEvent::SendNow => {
-                self.submit_forced(window, cx);
-            }
             ComposerEvent::Stop => self.stop(window, cx),
             ComposerEvent::PickModel(row) => self.pick_model_row(row.clone(), window, cx),
             ComposerEvent::PickAnyAgent => self.pick_auto_any(window, cx),
@@ -138,9 +135,6 @@ impl Workspace {
             ComposerEvent::Edited => {
                 self.chat_skills_typed(cx);
                 self.slash_recent_typed(cx);
-                // A sleeping cloud machine starts waking at the first key, before the message is sent.
-                let typed = !self.composer.state(cx).empty;
-                self.wake_on_typing(typed, cx);
             }
         }
     }
@@ -176,7 +170,7 @@ impl Workspace {
                         .child("Try now")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Err(error) = this.machine_source.reconnect(&machine) {
-                                this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                                this.composer.pass_note(error, cx);
                             }
                             cx.notify();
                         })),
@@ -353,9 +347,16 @@ impl Workspace {
                         let shown = note.is_some();
                         let link = self
                             .render_mic_note_link(palette, cx)
-                            .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx));
-                        let note = motion::presence_of("composer-note", note, cx)
-                            .map(|(_, note)| composer_note_line(note, link, palette).into_any_element());
+                            .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx))
+                            .or_else(|| self.render_github_setup_link(note.as_ref(), palette, cx));
+                        let note = motion::presence_of("composer-note", note, cx).map(|(_, note)| {
+                            // Let long refusal text use the whole line. A setup link goes below it.
+                            let refusal = self.is_start_refusal(&note);
+                            composer_note_line(note, link, palette)
+                                .when(refusal, |line| line.flex_col().items_stretch())
+                                .debug_selector(|| "composer-note-line".into())
+                                .into_any_element()
+                        });
                         motion::reveal("composer-note", shown, note)
                     })
                     // Classic: a chat's follow-ups queued behind its answer (`chat_queue.rs`), and a Code session's
@@ -471,14 +472,6 @@ impl Workspace {
                             arriving(self.render_queue(palette, cx).into_any_element()),
                         ))
                     })
-                    // A Code turn takes a message while it runs: Send now (into the turn) and Send (queued) by Stop.
-                    .when(session, |bar| {
-                        bar.child(toolbar_slot(
-                            "code-queue-slot",
-                            busy && enabled && !trading && !editing,
-                            arriving(self.render_code_queue(palette).into_any_element()),
-                        ))
-                    })
                     .child(toolbar_slot("send-slot", (send || trading) && !editing, send_button))
                     .when(open_session, |bar| {
                         bar.child(toolbar_slot(
@@ -490,88 +483,131 @@ impl Workspace {
                 shell.child(text).child(toolbar)
             })
             // One line: attach, the text, then the buttons that act on it. Model, effort, mode, usage and stash moved
-            // to the strip under the box (`composer_strip.rs`).
+            // to the strip under the box (`composer_strip.rs`). Once the text wraps, the box stacks: the text takes its
+            // whole width and the buttons a row under it, until the text is empty (`composer_parts::line_stacks`).
             .when(minimal, |shell| {
+                // The text itself says whether it is empty: a send or a switch of session may clear it without a
+                // change event. A stacked box whose text is gone goes back to one line.
+                let text_empty = self.composer.text.read(cx).value().trim().is_empty();
+                let was_stacked = self.composer.state(cx).stacked;
+                let stacked = line_stacks(was_stacked, text_empty, 0.);
+                if was_stacked && !stacked {
+                    let composer = self.composer.model.downgrade();
+                    cx.defer(move |cx| {
+                        let _ = composer.update(cx, |composer, cx| {
+                            composer.stacked = false;
+                            cx.notify();
+                        });
+                    });
+                }
+                let attach = (!code || session || home).then(|| {
+                    div()
+                        .flex_none()
+                        .when(!stacked, |slot| slot.pb(px(LINE_TOOL_LIFT)))
+                        .child(self.render_attach(palette, cx))
+                });
+                let textarea = Workspace::pill_textarea(
+                    Textarea::new(&self.composer.text).appearance(false).on_paste(paste),
+                    cx.weak_entity(),
+                );
+                let max_height = match &self.view {
+                    View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(38., 240.)),
+                    _ => None,
+                };
+                let tools = composer_line_tools()
+                    // A chat's pill stays in the line, before the mic; a Code session's goes to the strip.
+                    .children(line_pill)
+                    .child(self.render_mic(palette, cx))
+                    // Voice mode: one button before the send circle, as the Assistant's, wherever this
+                    // composer can send (`session_voice::composer_button`).
+                    .children(super::session_voice::composer_button(self, trading, palette, cx))
+                    .child(toolbar_slot(
+                        "stop-slot",
+                        busy && !trading && !editing,
+                        arriving(self.render_stop(activity, palette, cx).into_any_element()),
+                    ))
+                    // While a chat answers, the primary becomes Queue, which Enter presses.
+                    .when(!code, |tools| {
+                        tools.child(toolbar_slot(
+                            "queue-slot",
+                            busy && !trading,
+                            arriving(self.render_queue(palette, cx).into_any_element()),
+                        ))
+                    })
+                    .map(|tools| {
+                        let enabled = self.composer_send_enabled(cx);
+                        let send = !busy || (code && enabled);
+                        // A session just started keeps the home's Send while the home's chips leave.
+                        let button = if send {
+                            self.render_send(palette, cx).into_any_element()
+                        } else {
+                            leaving(self.render_send(palette, cx).into_any_element())
+                        };
+                        let shown = super::composer_strip::send_shown(
+                            self.composer_has_draft(cx),
+                            busy,
+                            code,
+                            enabled,
+                            trading,
+                        );
+                        tools.child(toolbar_slot("send-slot", shown && !editing, button))
+                    })
+                    .when(open_session, |tools| {
+                        tools.child(toolbar_slot(
+                            "queued-save-slot",
+                            editing,
+                            self.render_queued_save(palette, cx),
+                        ))
+                    });
+                if stacked {
+                    return shell.child(
+                        composer_stack()
+                            .child(
+                                composer_stack_input(textarea)
+                                    .id("composer-text")
+                                    .when_some(max_height, |area, height| area.max_h(px(height)).overflow_y_scroll()),
+                            )
+                            .child(
+                                composer_stack_row()
+                                    .children(attach)
+                                    .child(div().flex_1())
+                                    .child(tools.pb_0()),
+                            ),
+                    );
+                }
+                // The text's height says when it wraps: the box stacks from the next frame.
+                let measured = cx.weak_entity();
+                let measure = canvas(
+                    move |bounds, _, cx| {
+                        if !line_stacks(false, false, f32::from(bounds.size.height)) {
+                            return;
+                        }
+                        let workspace = measured.clone();
+                        cx.defer(move |cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let empty = this.composer.text.read(cx).value().trim().is_empty();
+                                if !empty && !this.composer.state(cx).stacked {
+                                    this.composer.edit(cx, |composer, _| composer.stacked = true);
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full();
                 shell.child(
                     composer_line()
-                        .when(!code || session || home, |line| {
-                            line.child(
-                                div()
-                                    .flex_none()
-                                    .pb(px(LINE_TOOL_LIFT))
-                                    .child(self.render_attach(palette, cx)),
-                            )
-                        })
+                        .children(attach)
                         .child(
-                            composer_line_input(Workspace::pill_textarea(
-                                Textarea::new(&self.composer.text).appearance(false).on_paste(paste),
-                                cx.weak_entity(),
-                            ))
-                            .id("composer-text")
-                            .when_some(
-                                match &self.view {
-                                    View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(38., 240.)),
-                                    _ => None,
-                                },
-                                |area, height| area.max_h(px(height)).overflow_y_scroll(),
-                            ),
+                            composer_line_input(textarea)
+                                .relative()
+                                .child(measure)
+                                .id("composer-text")
+                                .when_some(max_height, |area, height| area.max_h(px(height)).overflow_y_scroll()),
                         )
-                        .child(
-                            composer_line_tools()
-                                // A chat's pill stays in the line, before the mic; a Code session's goes to the strip.
-                                .children(line_pill)
-                                .child(self.render_mic(palette, cx))
-                                // Voice mode: one button before the send circle, as the Assistant's, wherever this
-                                // composer can send (`session_voice::composer_button`).
-                                .children(super::session_voice::composer_button(self, trading, palette, cx))
-                                .child(toolbar_slot(
-                                    "stop-slot",
-                                    busy && !trading && !editing,
-                                    arriving(self.render_stop(activity, palette, cx).into_any_element()),
-                                ))
-                                // While a chat answers, the primary becomes Queue, which Enter presses.
-                                .when(!code, |tools| {
-                                    tools.child(toolbar_slot(
-                                        "queue-slot",
-                                        busy && !trading,
-                                        arriving(self.render_queue(palette, cx).into_any_element()),
-                                    ))
-                                })
-                                // A Code turn takes a message while it runs: once there is one, Send now (into the turn)
-                                // and Send (queued for after it) stand beside Stop.
-                                .when(session, |tools| {
-                                    tools.child(toolbar_slot(
-                                        "code-queue-slot",
-                                        busy && self.composer_send_enabled(cx) && !trading && !editing,
-                                        arriving(self.render_code_queue(palette).into_any_element()),
-                                    ))
-                                })
-                                .map(|tools| {
-                                    let enabled = self.composer_send_enabled(cx);
-                                    let send = !busy || (code && enabled);
-                                    // A session just started keeps the home's Send while the home's chips leave.
-                                    let button = if send {
-                                        self.render_send(palette, cx).into_any_element()
-                                    } else {
-                                        leaving(self.render_send(palette, cx).into_any_element())
-                                    };
-                                    let shown = super::composer_strip::send_shown(
-                                        self.composer_has_draft(cx),
-                                        busy,
-                                        code,
-                                        enabled,
-                                        trading,
-                                    );
-                                    tools.child(toolbar_slot("send-slot", shown && !editing, button))
-                                })
-                                .when(open_session, |tools| {
-                                    tools.child(toolbar_slot(
-                                        "queued-save-slot",
-                                        editing,
-                                        self.render_queued_save(palette, cx),
-                                    ))
-                                }),
-                        ),
+                        .child(tools),
                 )
             });
         // The slash menu over the composer, or below a new session's (as the Nexus app's `.wb-new .wb-slash`).
@@ -866,6 +902,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.composer.edit(cx, |composer, _| composer.attaching -= 1);
                 let problem = this.merge_attachments(owner, prepared, cx).or(after);
+                this.held_send_attached(problem.is_some(), cx);
                 this.composer
                     .edit(cx, |composer, _| composer.note = problem.map(Into::into));
                 cx.notify();
@@ -994,9 +1031,8 @@ impl Workspace {
             .map(|item| attachments::pasted(&item).files)
             .unwrap_or_default();
         if files.is_empty() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some(tr("The clipboard has no images or files to attach"))
-            });
+            self.composer
+                .pass_note(tr("The clipboard has no images or files to attach"), cx);
             cx.notify();
         } else {
             self.attach(files, cx);
@@ -1034,17 +1070,6 @@ impl Workspace {
         send_circle("send", enabled, palette)
             .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
             .on_click(self.composer.ask(ComposerEvent::Send { now: false }))
-    }
-
-    /// A running Code session's Send now: a hairline 28px pill with the bolt glyph, beside Send (which queues). The
-    /// message goes into the turn under way, and the agent reads it at its next step (`send_now.rs`).
-    fn render_code_queue(&self, palette: Palette) -> impl IntoElement {
-        let title: SharedString = tr("Send now: the agent reads it at its next step ({keys})")
-            .replace("{keys}", super::send_now::force_keys())
-            .into();
-        queue_pill("code-queue", Lucide::Zap, tr("Send now"), palette)
-            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-            .on_click(self.composer.ask(ComposerEvent::SendNow))
     }
 
     /// Queue (`.wb-composer-queue`): a filled 28px pill with the list glyph, faded while there is nothing to queue.

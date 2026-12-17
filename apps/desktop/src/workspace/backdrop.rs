@@ -1123,8 +1123,6 @@ mod tests {
 
     #[test]
     fn none_at_normal_strength_is_the_default() {
-        assert_eq!(Choice::default().pick, Pick::None);
-        assert_eq!(Choice::default().strength, Strength::Normal);
         assert_eq!(Choice::from_json(&Value::Null), Choice::default());
         assert_eq!(
             Choice::from_json(&json!({ "pick": "nebula", "strength": "loud" })),

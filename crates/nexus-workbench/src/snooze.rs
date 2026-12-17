@@ -11,6 +11,10 @@
 //! settles its session once (`settled_by` keeps its number), so a session the person resumed on the same branch is not
 //! settled again by the same merge. A busy session never settles: the watch reads the pull request again when its turn
 //! ends. "Keep in list" (`keep_listed`) opts the session out, and brings a settled one back.
+//!
+//! A merge settles only a session with no work left ([`free`]): an orchestrator is idle while it waits on its
+//! subsessions, a wake-up, background work or CI. The watch adds the pull request side: none of the session's or its
+//! subsessions' pull requests is open, and the agent had a turn to react to a merge the watch told it of.
 
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +59,40 @@ pub fn settles(summary: &ThreadSummary, number: u64) -> bool {
         && aside.settled_by != Some(number)
 }
 
+/// Whether the session still has work it committed to, from its live fields: a wait on its subsessions, their unread
+/// results, background work it waits on, a wake-up it set, or a start choice the person has not answered. An orchestrator is idle
+/// while it waits on these, so idle alone does not mean done. A command that only runs, such as a dev server, holds
+/// nothing: the list puts what the agent waits on first, so the cap (`BACKGROUND_LISTED`) never hides it.
+pub fn committed(summary: &ThreadSummary) -> bool {
+    !summary.waits_on.is_empty()
+        || summary.pending_results > 0
+        || summary.in_background
+        || summary.background.iter().any(|work| work.waits)
+        || summary.wake.is_some()
+        || !summary.start_choices.is_empty()
+}
+
+/// Whether the session has no work left after a merge: nothing it committed to ([`committed`]), and no subsession
+/// still at work. A subsession is at work while it is busy or has commitments of its own; an archived one is done.
+/// `summary` and `children` need their live fields (`Workbench::fill_live_fields`).
+pub fn free(summary: &ThreadSummary, children: &[ThreadSummary]) -> bool {
+    !committed(summary)
+        && !children
+            .iter()
+            .any(|child| !child.archived && (child.status.busy() || committed(child)))
+}
+
+/// Whether the agent's plan still has a step to do: its latest plan (`plan_steps`) has a step not completed, and the
+/// agent wrote that plan at or after `acted`, the person's last message ([`ThreadSummary::acted`]). A plan written
+/// before that message is stale: the person has moved on, so it does not hold the session in the list.
+pub fn plan_open(plan: &crate::plan_steps::Plan, acted: i64) -> bool {
+    plan.updated_at.is_some_and(|at| at >= acted)
+        && plan
+            .steps
+            .iter()
+            .any(|step| step.status != crate::plan_steps::StepStatus::Completed)
+}
+
 /// Parse the custom form's local date and time. Reject unreadable, nonexistent, or past times.
 pub fn custom_time<T: chrono::TimeZone>(value: &str, now: chrono::DateTime<T>) -> Option<i64> {
     let local = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M").ok()?;
@@ -81,6 +119,48 @@ pub fn custom_default<T: chrono::TimeZone>(now: chrono::DateTime<T>) -> String {
 mod tests {
     use super::*;
     use crate::event::ThreadStatus;
+    use crate::plan_steps::{Plan, Step, StepStatus};
+
+    fn plan(at: Option<i64>, statuses: &[StepStatus]) -> Plan {
+        let steps = statuses
+            .iter()
+            .enumerate()
+            .map(|(index, status)| Step {
+                content: format!("step {index}"),
+                status: *status,
+                active_form: None,
+                started_at: None,
+                ended_at: None,
+                seq: index as i64,
+            })
+            .collect();
+        Plan {
+            steps,
+            updated_at: at,
+            revisions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_plan_with_a_step_left_holds_the_session() {
+        use StepStatus::{Completed, InProgress, Pending};
+        assert!(plan_open(&plan(Some(20), &[Completed, Pending]), 10), "a step to do");
+        assert!(plan_open(&plan(Some(20), &[InProgress]), 10), "a step under way");
+        assert!(
+            plan_open(&plan(Some(10), &[Pending]), 10),
+            "written at the message itself"
+        );
+        assert!(
+            !plan_open(&plan(Some(20), &[Completed, Completed]), 10),
+            "every step done"
+        );
+        assert!(!plan_open(&plan(Some(20), &[]), 10), "an empty plan");
+        assert!(!plan_open(&plan(None, &[]), 10), "no plan at all");
+        assert!(
+            !plan_open(&plan(Some(5), &[Pending]), 10),
+            "written before the person's last message: stale"
+        );
+    }
 
     #[test]
     fn custom_time_uses_local_time_and_requires_a_future_instant() {
@@ -152,6 +232,67 @@ mod tests {
         let mut kept = summary();
         kept.aside.keep_listed = true;
         assert!(!settles(&kept, 1), "Keep in list opts it out");
+    }
+
+    #[test]
+    fn work_the_session_committed_to_keeps_it_from_settling() {
+        let idle = summary();
+        assert!(free(&idle, &[]), "nothing left: free");
+        type Case = (&'static str, fn(&mut ThreadSummary));
+        let cases: [Case; 5] = [
+            ("a wait on subsessions", |t| t.waits_on = vec!["t_2".into()]),
+            ("unread results", |t| t.pending_results = 1),
+            ("a background hold", |t| t.in_background = true),
+            ("background work listed", |t| {
+                t.background = vec![crate::event::BackgroundWork {
+                    kind: crate::event::BackgroundKind::Agent,
+                    title: "CI".into(),
+                    started_at: None,
+                    waits: true,
+                }]
+            }),
+            ("a wake-up", |t| {
+                t.wake = Some(crate::event::Wake {
+                    at: 9,
+                    set_at: 1,
+                    reason: "CI".into(),
+                })
+            }),
+        ];
+        for (what, set) in cases {
+            let mut thread = summary();
+            set(&mut thread);
+            assert!(committed(&thread), "{what}");
+            assert!(!free(&thread, &[]), "{what} keeps it");
+        }
+        let mut server = summary();
+        server.background_total = 1;
+        server.background = vec![crate::event::BackgroundWork {
+            kind: crate::event::BackgroundKind::Shell,
+            title: "npm run dev".into(),
+            started_at: None,
+            waits: false,
+        }];
+        assert!(free(&server, &[]), "a server only runs: it keeps nothing");
+    }
+
+    #[test]
+    fn a_subsession_at_work_keeps_its_parent_from_settling() {
+        let parent = summary();
+        let mut child = summary();
+        child.id = "t_2".into();
+        child.parent_thread_id = Some("t_1".into());
+        assert!(free(&parent, std::slice::from_ref(&child)), "an idle child is done");
+        child.status = ThreadStatus::Running;
+        assert!(!free(&parent, std::slice::from_ref(&child)), "a busy child");
+        child.status = ThreadStatus::Idle;
+        child.in_background = true;
+        assert!(
+            !free(&parent, std::slice::from_ref(&child)),
+            "a child with background work"
+        );
+        child.archived = true;
+        assert!(free(&parent, &[child]), "an archived child is done");
     }
 
     #[test]

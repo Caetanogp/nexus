@@ -12,10 +12,16 @@
 mod notes;
 #[cfg(test)]
 mod owed_tests;
+mod prompt_queue;
+mod read;
+pub(crate) mod stalls;
 mod watch_results;
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, MutexGuard};
+pub use read::{MAX_PAGE_JSON, MAX_RESULT_PAGE_BYTES, ResultTurnEnd, SessionResultPage};
+pub(crate) use read::{preview_prefix, report_head};
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -28,6 +34,7 @@ use crate::driver::Say;
 use crate::event::{
     InboxRelation, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent,
 };
+use crate::session_results::ResultAvailability;
 use crate::store::ThreadRecord;
 use crate::{Emit, Live, Sending, StartTurn, UpdateActivity, Workbench, short_id};
 
@@ -38,7 +45,6 @@ pub const RESULTS_HEADER: &str =
 pub(crate) const FORGED: &str = "A prompt or message can't start with the line that opens a batch of results.";
 /// The most a result's last message takes in its frame, escaped; then it is cut with [`CUT_MARK`].
 pub const MAX_MESSAGE: usize = 8 * 1024;
-pub(crate) const REPORT_ESCAPE_NOTE: &str = "Escaping uses 5 bytes for &, 4 for < or >, and 6 for \".";
 /// The most a wait's answer, or a batch of results in a message, holds: under the 64 KiB a tool's output is logged at.
 pub const MAX_ANSWER: usize = 48 * 1024;
 /// Room an answer keeps for its receipts and its running and blocked lines.
@@ -64,6 +70,11 @@ pub enum ResultStatus {
     Stopped,
     /// An error, a crash, or a start that failed before the agent ran.
     Failed,
+    /// It ended a turn while a watched command held it, and no notice woke it again: it did not finish its work, and
+    /// will do nothing more by itself ([`stalls`]).
+    Stalled,
+    /// A report it sent while a watched command or a background sub-agent still holds it: more is to come.
+    Waiting,
 }
 
 impl ResultStatus {
@@ -80,6 +91,8 @@ impl ResultStatus {
             ResultStatus::Completed => "completed",
             ResultStatus::Stopped => "stopped",
             ResultStatus::Failed => "failed",
+            ResultStatus::Stalled => "stalled",
+            ResultStatus::Waiting => "waiting",
         }
     }
 }
@@ -108,6 +121,8 @@ pub struct SessionResult {
     pub status: ResultStatus,
     /// Its agent's last answer in that turn (or why it failed), cut so it takes at most [`MAX_MESSAGE`] framed.
     pub last_message: String,
+    #[serde(default, skip_serializing_if = "ResultAvailability::is_unknown")]
+    pub availability: ResultAvailability,
     pub cost_usd: f64,
     /// Its worktree's branch. None: no worktree (a start that failed before it was made, a cloud child).
     #[serde(default)]
@@ -166,6 +181,9 @@ impl SessionResult {
         }
         if let Some(tests) = &self.tests {
             attribute("tests", tests);
+        }
+        if let Some(availability) = self.availability.attribute() {
+            attribute("availability", availability);
         }
         if self.report_id().is_some() {
             attributes.push_str(" report=\"true\"");
@@ -265,7 +283,7 @@ pub struct Running {
 pub enum BlockReason {
     /// The person stopped or interrupted it, or one of its ancestors.
     Halted,
-    /// Its tree reached its limit on automatic turns, empty waits or spend: a person message to the root goes on.
+    /// Its tree is paused by the loop guard ([`crate::Limits::loop_guard`]): a person message to the root goes on.
     Paused,
     /// It waits for the person to answer an approval.
     Approval,
@@ -416,6 +434,8 @@ struct Carried {
 #[derive(Debug)]
 struct Slot {
     id: u64,
+    /// A waiter can be scheduled again after teardown clears its run's slots.
+    run: Weak<Live>,
     receipt: String,
     covered: Vec<String>,
     open: bool,
@@ -434,6 +454,8 @@ pub(crate) struct Links {
     next: u64,
     /// What each parent's last answer listed as blocked: a wait returns early on a blocked set only when it changed.
     blocked: HashMap<String, Vec<(String, BlockReason)>>,
+    /// The turn a watched command held, by session ([`stalls`]).
+    held_ends: HashMap<String, stalls::HeldEnd>,
 }
 
 /// Shared by direct report delivery and sweeps. A slot lasts through the launch, and overflow stays queued.
@@ -532,6 +554,7 @@ enum Check {
 #[derive(Debug, Clone)]
 struct End {
     seq: i64,
+    turn_id: String,
     status: TurnStatus,
     error: Option<String>,
     /// The turn end before it; 0 for none.
@@ -621,10 +644,25 @@ pub(super) fn fits_result_message(text: &str) -> bool {
 
 /// `text`, cut with [`CUT_MARK`] so it takes at most [`MAX_MESSAGE`] escaped.
 pub fn cut_message(text: &str) -> String {
-    if fits_result_message(text) {
-        return text.to_string();
+    unpageable_preview(text).0
+}
+
+pub(super) fn unpageable_preview(text: &str) -> (String, ResultAvailability) {
+    match cut_preview(text, CUT_MARK) {
+        Some(preview) => (preview, ResultAvailability::Truncated),
+        None => (text.to_owned(), ResultAvailability::Complete),
     }
-    let room = MAX_MESSAGE - CUT_MARK.len();
+}
+
+fn cut_preview(text: &str, marker: &str) -> Option<String> {
+    if fits_result_message(text) {
+        return None;
+    }
+    Some(format!("{}{marker}", fit_prefix(text, MAX_MESSAGE - marker.len())))
+}
+
+/// The longest start of `text` that takes at most `room` bytes escaped.
+fn fit_prefix(text: &str, room: usize) -> &str {
     let mut used = 0;
     let mut end = 0;
     for (at, ch) in text.char_indices() {
@@ -634,7 +672,7 @@ pub fn cut_message(text: &str) -> String {
         }
         end = at + ch.len_utf8();
     }
-    format!("{}{CUT_MARK}", &text[..end])
+    &text[..end]
 }
 
 /// The answers of the held turns, `earlier` newest first, then `last`, oldest first and one blank line apart. The
@@ -691,12 +729,6 @@ pub fn receipt_of(output: &str) -> Option<&str> {
 
 /// Each `(session, seq)` the frames in `text` report.
 pub fn framed(text: &str) -> Vec<(String, i64)> {
-    let attribute = |tag: &str, name: &str| -> Option<String> {
-        let key = format!(" {name}=\"");
-        let start = tag.find(&key)? + key.len();
-        let len = tag[start..].find('"')?;
-        Some(tag[start..start + len].to_string())
-    };
     let mut found = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find("<nexus-session-result ") {
@@ -706,14 +738,20 @@ pub fn framed(text: &str) -> Vec<(String, i64)> {
         };
         let tag = &rest[..close];
         if let (Some(session), Some(seq)) = (
-            attribute(tag, "session"),
-            attribute(tag, "seq").and_then(|seq| seq.parse().ok()),
+            frame_attribute(tag, "session"),
+            frame_attribute(tag, "seq").and_then(|seq| seq.parse().ok()),
         ) {
-            found.push((session, seq));
+            found.push((session.to_owned(), seq));
         }
         rest = &rest[close..];
     }
     found
+}
+
+fn frame_attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!(" {name}=\"");
+    let (_, value) = tag.split_once(&key)?;
+    value.split_once('"').map(|(value, _)| value)
 }
 
 /// The texts of results a session's kept log shows its agent read, with when each was logged. Only these count:
@@ -730,84 +768,26 @@ pub fn framed(text: &str) -> Vec<(String, i64)> {
 /// when the run before ended: the agent never got it. A batch whose turn the kept log does not show ending complete
 /// was not read.
 fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
-    let batch = |event: &WbEvent| matches!(event, WbEvent::User { text, from: Some(_), .. } if text.starts_with(RESULTS_HEADER));
-    // The person's message a batch rode with: logged right after it, before any turn starts.
-    let mut rider: HashMap<i64, i64> = HashMap::new();
-    for (at, stored) in kept.iter().enumerate() {
-        if !batch(&stored.event) {
-            continue;
-        }
-        for later in &kept[at + 1..] {
-            match &later.event {
-                WbEvent::User { from: None, .. } => {
-                    rider.insert(stored.seq, later.seq);
-                    break;
-                }
-                WbEvent::User { .. } | WbEvent::TurnStart { .. } => break,
-                _ => {}
-            }
-        }
-    }
-    // A protocol can acknowledge a linked steer after the next turn starts. A linked carrier never opens a turn.
-    let steered: HashSet<_> = kept
-        .iter()
-        .filter_map(|stored| match stored.event {
-            WbEvent::QueueSteer { seq } => Some(seq),
-            _ => None,
-        })
-        .collect();
+    read_in_with_active(kept, None)
+}
+
+/// Retrieval can use the active carrier before its receipt. Cursor recovery uses only confirmed delivery.
+fn read_in_with_active<'a>(kept: &[&'a StoredEvent], active_message: Option<i64>) -> Vec<(i64, &'a str)> {
+    let mut queue = prompt_queue::PromptQueue::new(kept);
     let mut tools: HashMap<&str, &str> = HashMap::new();
-    let mut line: VecDeque<i64> = VecDeque::new();
     let mut taking: Option<i64> = None;
-    // The provider can start the follow-up on another task before the park row reaches the log.
-    let mut parked: HashSet<_> = kept
-        .iter()
-        .filter_map(|row| match row.event {
-            WbEvent::QueueNoticeHold { seq, held: true } => Some(seq),
-            _ => None,
-        })
-        .collect();
-    let mut released = None;
-    let mut last_end = 0;
     let mut ended: HashMap<i64, TurnStatus> = HashMap::new();
     let mut seen: HashSet<i64> = HashSet::new();
     let mut taken_back: HashSet<i64> = HashSet::new();
     let mut read = Vec::new();
     for stored in kept {
+        let prompt = queue.advance(stored);
         match &stored.event {
-            // A batch that rode with the person's message is said with it, in its turn.
-            WbEvent::User { from: Some(_), .. } if steered.contains(&stored.seq) => {}
-            WbEvent::User { .. } if !rider.contains_key(&stored.seq) => line.push_back(stored.seq),
-            WbEvent::QueueCancel { seq } => {
-                line.retain(|message| message != seq);
+            WbEvent::QueueCancel { seq } | WbEvent::QueueEdit { seq, .. } => {
                 taken_back.insert(*seq);
             }
-            WbEvent::QueueSteer { seq } => line.retain(|message| message != seq),
-            WbEvent::QueueEdit { seq, .. } => {
-                taken_back.insert(*seq);
-            }
-            WbEvent::QueueMove { seq, before } => {
-                let mut moved: Vec<i64> = line.drain(..).collect();
-                crate::queued_delivery::move_before(&mut moved, *seq, *before, |message| *message);
-                line.extend(moved);
-            }
-            WbEvent::Session { .. } => line.retain(|message| *message > last_end),
-            WbEvent::QueueNoticeHold { seq, held: false } => {
-                parked.remove(seq);
-                line.retain(|message| message != seq);
-                released = Some(*seq);
-            }
-            WbEvent::TurnStart { .. } => {
-                taking = released.take().or_else(|| {
-                    if line.front().is_some_and(|seq| parked.contains(seq)) {
-                        None
-                    } else {
-                        line.pop_front()
-                    }
-                });
-            }
+            WbEvent::TurnStart { .. } => taking = prompt,
             WbEvent::TurnEnd { status, .. } => {
-                last_end = stored.seq;
                 if let Some(message) = taking.take() {
                     ended.insert(message, *status);
                 }
@@ -838,14 +818,15 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
         let WbEvent::User { text, .. } = &stored.event else {
             continue;
         };
-        if !batch(&stored.event) {
+        if !prompt_queue::is_result_batch(&stored.event) {
             continue;
         }
-        let message = rider.get(&stored.seq).copied().unwrap_or(stored.seq);
+        let message = queue.carrier(stored.seq);
         let confirmed = !taken_back.contains(&message)
             && !taken_back.contains(&stored.seq)
             && (seen.contains(&stored.seq)
                 || seen.contains(&message)
+                || active_message == Some(message)
                 || ended.get(&message) == Some(&TurnStatus::Completed));
         if confirmed {
             read.push((stored.at, text.as_str()));
@@ -1019,13 +1000,20 @@ impl Workbench {
     }
 
     fn turn_end_through(&self, thread_id: &str, through: i64) -> crate::Result<Option<End>> {
-        let ends = self.reader().turn_ends_through(thread_id, through)?;
+        Self::turn_end_in(self.reader(), thread_id, through)
+    }
+
+    fn turn_end_in(reader: &crate::store::Reader, thread_id: &str, through: i64) -> crate::Result<Option<End>> {
+        let ends = reader.turn_ends_through(thread_id, through)?;
         let mut ends = ends.into_iter().filter_map(|stored| match stored.event {
-            WbEvent::TurnEnd { status, error, .. } => Some((stored.seq, status, error)),
+            WbEvent::TurnEnd {
+                turn_id, status, error, ..
+            } => Some((stored.seq, turn_id, status, error)),
             _ => None,
         });
-        Ok(ends.next().map(|(seq, status, error)| End {
+        Ok(ends.next().map(|(seq, turn_id, status, error)| End {
             seq,
+            turn_id,
             status,
             error,
             after: ends.next().map_or(0, |(seq, ..)| seq),
@@ -1050,8 +1038,10 @@ impl Workbench {
         let mut snap = snapshot();
         // Only an idle session with nothing else holding it can be held for a notice.
         let mut watching = None;
+        let mut held_by = None;
         if snap.as_ref().is_some_and(|snap| snap.idle && !snap.held) {
-            watching = self.watch_hold(id, record.halt.is_some());
+            held_by = self.watch_hold_command(id, record.halt.is_some());
+            watching = held_by.as_ref().map(|(_, label)| label.clone());
             if watching.is_none() {
                 // A notice that just went out has started its turn by now: look again.
                 snap = snapshot();
@@ -1072,6 +1062,9 @@ impl Workbench {
             && self.pending_checkpoint(id).is_some();
         let finished = !starting && finished_live && !measuring;
         let end = self.last_end(&record.summary.id)?;
+        if let (Some((command, label)), Some(end), true) = (&held_by, &end, background) {
+            self.note_held_end(id, end.seq, command, label);
+        }
         // Owed while measuring too (`has_result`), but not offered until measured ([`Workbench::pending_of`]).
         let reply_end = if !starting && finished_live {
             self.reply_end(&record, end.as_ref())?
@@ -1141,11 +1134,32 @@ impl Workbench {
             return Ok(Vec::new());
         }
         if let Some(end) = &view.reply_end {
-            let result = self.result_of(view, end)?;
+            let result = self.result_of(view, end, summary.parent_thread_id.as_deref())?;
             pending.push((result.seq, result));
         }
         if view.report_pending {
-            for report in self.reader().linked_reports(&summary.id)? {
+            let reports = self.reader().linked_reports(&summary.id)?;
+            // A long report's queue keeps its start; its preview offers the rest as the parent can read it.
+            let access = match (reports.iter().any(|report| report.long), &summary.parent_thread_id) {
+                (true, Some(parent)) => self
+                    .reader()
+                    .thread(parent)?
+                    .map(|parent| self.result_page_access(&parent.summary)),
+                _ => None,
+            }
+            .unwrap_or(crate::orchestra::ResultPageAccess::Unavailable);
+            for report in reports {
+                // Desktop pages turn ends only, so a long report's preview reads as cut there.
+                let (tests, last_message, availability) = if report.long {
+                    let whole = match &summary.parent_thread_id {
+                        Some(parent) => self.reader().linked_report_text(&summary.id, report.id, parent)?,
+                        None => None,
+                    };
+                    let preview = read::report_preview(whole.as_deref().unwrap_or(&report.text), access);
+                    (report.tests, preview, ResultAvailability::Truncated)
+                } else {
+                    (tests_line(&report.text), report.text, ResultAvailability::Complete)
+                };
                 let (branch, base, changes) = worktree_fields(summary);
                 pending.push((
                     report.after_seq,
@@ -1153,9 +1167,15 @@ impl Workbench {
                         session_id: summary.id.clone(),
                         title: summary.title.clone(),
                         agent: summary.agent,
-                        status: ResultStatus::Completed,
-                        tests: tests_line(&report.text),
-                        last_message: report.text,
+                        // Sent while a watched command or a sub-agent holds it: the parent knows more is to come.
+                        status: if view.background {
+                            ResultStatus::Waiting
+                        } else {
+                            ResultStatus::Completed
+                        },
+                        tests,
+                        last_message,
+                        availability,
                         cost_usd: summary.cost_usd,
                         branch,
                         base,
@@ -1200,12 +1220,12 @@ impl Workbench {
         view.end
             .as_ref()
             .filter(|_| view.finished)
-            .map(|end| self.result_of(&view, end))
+            .map(|end| self.result_of(&view, end, None))
             .transpose()
     }
 
     /// The result a finished child's last turn left.
-    fn result_of(&self, view: &View, end: &End) -> crate::Result<SessionResult> {
+    fn result_of(&self, view: &View, end: &End, parent_id: Option<&str>) -> crate::Result<SessionResult> {
         let summary = &view.record.summary;
         let status = ResultStatus::of(end.status);
         let text = turn_result_text(end.status, end.error.as_deref(), || {
@@ -1231,13 +1251,20 @@ impl Workbench {
         // Its final message's own Tests line, whole even when the joined text is cut.
         let tests = tests_line(&text);
         let text = self.with_held_turns(&view.record, end, text)?;
+        // A turn a watched command held, and nothing woke again: the parent is told it stalled, and why.
+        let (status, text) = match self.stall_of(view, end) {
+            Some(why) => (ResultStatus::Stalled, format!("{why}\n\nIts last message:\n{text}")),
+            None => (status, text),
+        };
         let (branch, base, changes) = worktree_fields(summary);
+        let (last_message, availability) = self.result_preview(&view.record, parent_id, end, status, text)?;
         Ok(SessionResult {
             session_id: summary.id.clone(),
             title: summary.title.clone(),
             agent: summary.agent,
             status,
-            last_message: cut_message(&text),
+            last_message,
+            availability,
             cost_usd: summary.cost_usd,
             branch,
             base,
@@ -1467,7 +1494,7 @@ impl Workbench {
             }
             if let Some(mut batch) = self.reserve_result_turn(parent, results)? {
                 let say = batch.log()?;
-                batch.begun = match self.begin_idle_turn(id, &live, say, batch.row) {
+                batch.begun = match self.begin_idle_turn(id, &live, say, batch.row, crate::StartTurn::Linked) {
                     Err(error) if super::halts::is_refusal(&error) => false,
                     begun => begun?,
                 };
@@ -1493,7 +1520,7 @@ impl Workbench {
         let gate = self.creation_gate(&super::halts::message_gate(id));
         let _serial = gate.lock().await;
         let _activity = UpdateActivity::begin(self)?;
-        let _sending = Sending::hold(self, id, false)?;
+        let _sending = Sending::hold(self, id, false).await;
         let parent = self.record(id)?;
         if self.is_live(id) || !self.can_resume_results(&parent)? {
             return Ok(());
@@ -1504,13 +1531,10 @@ impl Workbench {
             ready.extend(self.pending_of(&view)?);
         }
         if let Some(mut batch) = self.reserve_result_turn(&parent, ready)? {
-            let mut say = batch.log()?;
-            if let (Some(seed), Say::User { text, .. }) = (&parent.seed, &mut say)
-                && !parent.native_started
-            {
-                *text = format!("{seed}{text}");
-            }
-            batch.begun = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await?;
+            let say = batch.log()?;
+            batch.begun = self
+                .start(parent, say, batch.row, StartTurn::IdleResult, 0, None)
+                .await?;
         }
         Ok(())
     }
@@ -1978,8 +2002,11 @@ impl Workbench {
         self.offer_results(id);
     }
 
-    /// Lets expired owed turns go and retries child results for live and armed parents.
+    /// Tells sessions about silent watched commands, lets expired owed turns go, and retries child results for live
+    /// and armed parents.
     pub(crate) fn sweep_links(&self) {
+        // A watched command that never exits sends no notice: its session hears that it may be hung.
+        self.sweep_hung_watches(crate::terminal::watch::silence::WATCH_SILENCE);
         for (id, live) in self.all_live() {
             let (owed, notice) = {
                 let mut state = live.state();
@@ -1989,6 +2016,8 @@ impl Workbench {
                 }
                 (owed, state.steered_notices.expire(Instant::now()))
             };
+            // A watch notice lost while the run was at work goes again once it is idle.
+            self.redeliver_lost_notices(&id, &live);
             if notice {
                 self.notice_wait_released(&id, &live);
             } else {
@@ -2193,17 +2222,18 @@ impl Workbench {
                 covered
             }
         };
-        let working = self.live(parent_id).is_some_and(|live| {
+        let Some(run) = self.live(parent_id).filter(|live| {
             let state = live.state();
             !state.done && state.stop.is_none() && (!state.turns.is_empty() || state.agents_running())
-        });
-        if !working {
+        }) else {
             return refuse(
                 OrchCode::Failed,
                 "This session has no turn under way, so nothing can wait.",
             );
-        }
+        };
+        let run = Arc::downgrade(&run);
         let root = self.root_of(&parent)?;
+        let baseline = self.wait_baseline(&root, parent_id, &covered);
         let (id, notify) = {
             let mut links = self.links();
             links.next += 1;
@@ -2220,6 +2250,7 @@ impl Workbench {
                 parent_id.into(),
                 Slot {
                     id,
+                    run,
                     receipt: format!("r_{id}"),
                     covered: covered.clone(),
                     open: true,
@@ -2258,16 +2289,19 @@ impl Workbench {
         };
         guard.armed = false;
         let mut paused = false;
-        if !answer.superseded && answer.results.is_empty() {
+        if !answer.superseded {
+            let marks = self.wait_marks(&baseline);
             let mut trees = self.trees();
-            let before = self.paused_in(&trees, &root);
-            *trees
-                .entry(root.clone())
-                .or_default()
-                .idle_waits
-                .entry(parent_id.into())
-                .or_default() += 1;
-            paused = !before && self.paused_in(&trees, &root);
+            // A pause holds until the person writes: a later event does not lift it.
+            if !self.paused_in(&trees, &root) {
+                trees.entry(root.clone()).or_default().count_wait(
+                    parent_id,
+                    &baseline,
+                    marks,
+                    !answer.results.is_empty(),
+                );
+                paused = self.paused_in(&trees, &root);
+            }
             if paused {
                 self.clear_tree_result_resumes(&root);
             }
@@ -2675,8 +2709,30 @@ impl Workbench {
 
     /// The session `parent_id` when it is in this organization (else `org_mismatch`) with orchestration on (else
     /// `off`).
-    pub(super) fn orchestrating_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
-        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
+    pub(crate) fn orchestrating_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
+        self.orchestrating_parent_matching(parent_id, |scope| self.in_scope(scope))
+    }
+
+    /// Authorize the caller against the same config snapshot a usage report uses.
+    pub(crate) fn orchestrating_parent_with_config(
+        &self,
+        parent_id: &str,
+    ) -> Result<(ThreadRecord, crate::Config), OrchError> {
+        let config = self.config();
+        let parent = self.orchestrating_parent_matching(parent_id, |scope| config.scope == scope)?;
+        Ok((parent, config))
+    }
+
+    fn orchestrating_parent_matching(
+        &self,
+        parent_id: &str,
+        in_scope: impl FnOnce(&str) -> bool,
+    ) -> Result<ThreadRecord, OrchError> {
+        let Some(parent) = self
+            .reader()
+            .thread(parent_id)?
+            .filter(|parent| in_scope(&parent.scope))
+        else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -2690,7 +2746,15 @@ impl Workbench {
 
     /// The session `child_id` if `parent_id` started it, else `not_your_session`.
     pub(super) fn direct_child(&self, parent_id: &str, child_id: &str) -> Result<ThreadRecord, OrchError> {
-        match self.reader().thread(child_id)? {
+        Self::direct_child_in(self.reader(), parent_id, child_id)
+    }
+
+    fn direct_child_in(
+        reader: &crate::store::Reader,
+        parent_id: &str,
+        child_id: &str,
+    ) -> Result<ThreadRecord, OrchError> {
+        match reader.thread(child_id)? {
             Some(child) if child.summary.parent_thread_id.as_deref() == Some(parent_id) => Ok(child),
             _ => refuse(
                 OrchCode::NotYourSession,
@@ -2711,6 +2775,7 @@ mod tests {
             agent: SessionAgent::Codex,
             status: ResultStatus::Completed,
             last_message: message.into(),
+            availability: ResultAvailability::Unknown,
             cost_usd: 0.5,
             branch: None,
             base: None,
@@ -2944,6 +3009,7 @@ mod tests {
             "t_lead".into(),
             Slot {
                 id: 7,
+                run: Weak::new(),
                 receipt: "r_7".into(),
                 covered: vec!["t_a".into(), "t_b".into(), "t_c".into()],
                 open: true,

@@ -15,7 +15,7 @@ pub use nexus_desktop_core::settings::McpServer;
 /// the Nexus app has them (`nexus-desktop-mcp`).
 pub use nexus_desktop_mcp::mcp::{SERVE_ARG, VAULT_ACCOUNT, Values, builtin, launch, with_app_tools};
 use nexus_desktop_mcp::mcp::{TOKEN_VAR, URL_VAR, app_socket, relay_to_app, serve_lines};
-use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR};
+use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR, CustomName};
 use serde_json::Value;
 
 /// Every server's saved values, from the Nexus app's keychain entry.
@@ -32,10 +32,40 @@ pub fn values(servers: &[McpServer]) -> Values {
     nexus_desktop_mcp::mcp::saved_for(servers, &crate::keychain::vault())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsEligibility {
+    Active,
+    Off,
+    InvalidName,
+    PluginOrigin,
+}
+
+/// Only the plugin store can supply a plugin folder and select its vault.
+pub fn settings_eligibility(server: &McpServer) -> SettingsEligibility {
+    if server.plugin.is_some() {
+        SettingsEligibility::PluginOrigin
+    } else if server.active_custom() {
+        SettingsEligibility::Active
+    } else if !server.enabled && CustomName::parse(&server.name).is_ok() {
+        SettingsEligibility::Off
+    } else {
+        SettingsEligibility::InvalidName
+    }
+}
+
+pub fn settings_servers(settings: &nexus_desktop_core::settings::Settings) -> Vec<McpServer> {
+    settings
+        .mcp_servers
+        .iter()
+        .filter(|server| settings_eligibility(server) == SettingsEligibility::Active)
+        .cloned()
+        .collect()
+}
+
 /// What Code sessions start with: Settings' servers, then the approved, enabled plugins (plugin API v0, only with
 /// `NEXUS_DESKTOP_PLUGINS=1`).
 pub fn session_servers(settings: &nexus_desktop_core::settings::Settings) -> Vec<McpServer> {
-    let mut servers = settings.mcp_servers.clone();
+    let mut servers = settings_servers(settings);
     if let Some(config) = nexus_desktop_core::settings::config_dir() {
         let plugins = nexus_desktop_core::plugins::dir(&config);
         servers.extend(nexus_desktop_core::plugins::session::servers(
@@ -160,6 +190,15 @@ mod tests {
     }
 
     #[test]
+    fn reserved_identity_settings_cannot_claim_plugin_origin() {
+        let mut settings = nexus_desktop_core::settings::Settings::default();
+        let mut forged = local("notes", &["TOKEN"]);
+        forged.plugin = Some("/notes".into());
+        settings.mcp_servers.push(forged);
+        assert!(session_servers(&settings).is_empty());
+    }
+
+    #[test]
     fn passes_enabled_servers_with_secrets_through_the_environment() {
         let mut off = local("off", &[]);
         off.enabled = false;
@@ -193,9 +232,24 @@ mod tests {
     }
 
     #[test]
-    fn the_persons_nexus_server_wins_over_the_builtin() {
-        assert!(builtin(&[], "/app", "https://g", "t").is_some());
-        assert!(builtin(&[local("Nexus", &[])], "/app", "https://g", "t").is_none());
+    fn reserved_identity_keeps_settings_recoverable_and_builtins_available() {
+        for enabled in [false, true] {
+            let settings = nexus_desktop_core::settings::Settings {
+                mcp_servers: ["Nexus", "nexus_browser", "nexus_app"]
+                    .map(|name| {
+                        let mut server = local(name, &["KEY"]);
+                        server.enabled = enabled;
+                        server
+                    })
+                    .to_vec(),
+                ..Default::default()
+            };
+            let servers = session_servers(&settings);
+            assert!(servers.is_empty());
+            assert_eq!(settings.mcp_servers.len(), 3);
+            assert!(builtin(&servers, "/app", "https://g", "t").is_some());
+            assert!(nexus_workbench::mcp_servers::browser(&servers, "/app", "addr", "token").is_some());
+        }
     }
 
     #[test]

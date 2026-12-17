@@ -65,27 +65,33 @@ impl WorkspacePick {
 }
 
 /// The menu, in the host's launch box. `list` is the open pick's list: the branches for a worktree, the requests for
-/// a review (`base_pick.rs`, `review_pick.rs` in the app).
+/// a review (`base_pick.rs`, `review_pick.rs` in the app). `offered` are its rows and `picked` the checked one: on
+/// another session's machine the project's own checkout is not offered.
 pub fn render_workspace_menu<H: NewSessionHost>(
     host: &H,
+    (picked, offered): (WorkspacePick, Vec<WorkspacePick>),
     request: &str,
     list: Option<AnyElement>,
     palette: Palette,
     cx: &mut Context<H>,
 ) -> AnyElement {
     let frame = host.launch_box("launch-workspace-menu", 340., palette, cx);
-    let picked = WorkspacePick::of(host.form());
-    let rows = WorkspacePick::ALL.map(|pick| {
-        menu_row(
-            pick.id(),
-            pick.label(request),
-            Some(pick.hint().into()),
-            pick == picked,
-            palette,
-        )
-        .debug_selector(move || pick.id().into())
-        .on_click(cx.listener(move |this: &mut H, _: &ClickEvent, window, cx| this.pick_workspace(pick, window, cx)))
-    });
+    let rows: Vec<_> = offered
+        .into_iter()
+        .map(|pick| {
+            menu_row(
+                pick.id(),
+                pick.label(request),
+                Some(pick.hint().into()),
+                pick == picked,
+                palette,
+            )
+            .debug_selector(move || pick.id().into())
+            .on_click(
+                cx.listener(move |this: &mut H, _: &ClickEvent, window, cx| this.pick_workspace(pick, window, cx)),
+            )
+        })
+        .collect();
     frame.children(rows).children(list).into_any_element()
 }
 

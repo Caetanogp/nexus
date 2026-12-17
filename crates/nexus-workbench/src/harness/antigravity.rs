@@ -17,7 +17,9 @@ use super::{
     LEGACY_TASK_CONTROL_HINTS, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe,
     PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{AppHttp, AutoMode, Driver, McpTool, ModeMapping, Profile, ThinkingLevels, mcp_name_segment};
+use crate::acp::{
+    AppHttp, AutoMode, Driver, McpTool, ModeMapping, Profile, ProfileKind, ThinkingLevels, mcp_name_segment,
+};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{AppServers, McpServer, Values};
@@ -222,15 +224,17 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Antigravity"),
     sign_in: Some(Cow::Borrowed(SIGN_IN)),
     subscription_auth: None,
-    #[cfg(feature = "grok")]
-    plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
     gateway_provider: None,
     app_http: Some(&APP_HTTP),
-    meta: |_, _, tools, memory| {
-        let mut text = instructions(tools);
-        crate::startup_memory::append(&mut text, memory);
-        json!({ "antigravity": { "systemPrompt": { "append": text } } })
+    kind: ProfileKind::BuiltIn {
+        #[cfg(feature = "grok")]
+        plan_usage: None,
+        meta: |_, _, tools, memory| {
+            let mut text = instructions(tools);
+            crate::startup_memory::append(&mut text, memory);
+            json!({ "antigravity": { "systemPrompt": { "append": text } } })
+        },
     },
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
@@ -458,10 +462,8 @@ impl Harness for Antigravity {
         false
     }
 
-    /// agy runs on the person's Google plan with no Gateway route, so its sessions stay on this computer, as the CLI
-    /// keeps no log of them.
     fn syncs(&self) -> bool {
-        false
+        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
@@ -512,13 +514,17 @@ impl Harness for Antigravity {
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         match depth {
             PlanDepth::Limits | PlanDepth::CachedOnly => Some(Box::pin(plans::antigravity(probe.program, probe.env))),
+            PlanDepth::Report => Some(Box::pin(plans::antigravity_with_tier(
+                probe.program,
+                probe.env,
+                plans::TierUpdate::Skip,
+            ))),
             PlanDepth::TierOnly => None,
         }
     }
 
-    // ACP does not pass on the tier agy reports in its authenticate response.
     fn plan_tier(&self, _name: &str) -> Option<&'static str> {
-        None
+        Some("unknown")
     }
 
     fn observed_plan(&self, _observation: &Value) -> PlanSeen {

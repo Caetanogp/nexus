@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::SessionAgent;
+
 /// Who the sender is to the recipient. It picks the line said in front of the message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,9 +80,36 @@ impl InboxStatus {
     }
 }
 
+/// The agent an `InboxSent` event names. One this build does not know reads as None: the message still shows.
+pub(super) fn known_agent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<SessionAgent>, D::Error> {
+    let agent = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(agent.and_then(|agent| serde_json::from_value(agent).ok()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::WbEvent;
+
+    #[test]
+    fn a_message_reads_with_a_known_an_unknown_and_no_agent() {
+        let read = |agent: Option<&str>| {
+            let mut sent = serde_json::json!({
+                "kind": "inboxSent", "inboxId": 1, "relation": "peer", "text": "Check this", "at": 1,
+                "from": { "kind": "session", "threadId": "t_a", "title": "Lead" }
+            });
+            if let Some(agent) = agent {
+                sent["agent"] = agent.into();
+            }
+            match serde_json::from_value(sent).expect("the message reads") {
+                WbEvent::InboxSent { agent, .. } => agent,
+                other => panic!("not a message: {other:?}"),
+            }
+        };
+        assert_eq!(read(Some("codex")), Some(SessionAgent::Codex));
+        assert_eq!(read(Some("from-a-newer-build")), None);
+        assert_eq!(read(None), None, "an older workbench logged it");
+    }
 
     #[test]
     fn names_round_trip() {

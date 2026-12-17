@@ -25,6 +25,9 @@ const CLAUDE_PLAN_METHODS: [&str; 2] = ["claude.ai", "oauth_token"];
 /// Set to `1`, a Claude plan run reports no usage to its session, so Claude Code runs without telemetry.
 pub const CLAUDE_NO_USAGE_ENV: &str = "NEXUS_CLAUDE_NO_USAGE";
 
+/// Claude Code disables Artifacts by default with `-p`. The `enableArtifact: true` setting cannot turn them back on.
+const ARTIFACT_ENV: &str = "CLAUDE_CODE_ARTIFACT";
+
 /// The name Claude Code reports for a plan. Its initialize answer may omit the sign-in method.
 pub fn claude_plan(account: &Value) -> Option<String> {
     if let Some(method) = account.get("authMethod")
@@ -39,6 +42,51 @@ pub fn claude_plan(account: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|plan| !plan.is_empty())
         .map(String::from)
+}
+
+/// Explicit sign-in evidence in a Claude Code account or auth status answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaudeAuth {
+    SignedOut,
+    ApiKey,
+}
+
+pub fn claude_auth(account: &Value) -> Option<ClaudeAuth> {
+    if account["loggedIn"] == false {
+        return Some(ClaudeAuth::SignedOut);
+    }
+    let may_be_signed_out = account["loggedIn"] != true;
+    match account.get("authMethod").and_then(Value::as_str) {
+        Some("api_key" | "console") => Some(ClaudeAuth::ApiKey),
+        Some("none") if may_be_signed_out => Some(ClaudeAuth::SignedOut),
+        None if may_be_signed_out && account.get("authMethod").is_none() && account["tokenSource"] == "none" => {
+            Some(ClaudeAuth::SignedOut)
+        }
+        Some(_) | None => None,
+    }
+}
+
+pub struct ClaudeLogin {
+    pub login: Login,
+    pub plan: Option<String>,
+    pub email: Option<String>,
+    pub auth: Option<ClaudeAuth>,
+}
+
+/// Read Claude Code's sign-in and the auth evidence behind its login classification.
+pub fn claude_login_with(bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<ClaudeLogin> {
+    let output = crate::status_output(Agent::Claude, bin, env, cwd)?;
+    let (login, plan, email) = crate::checked_login(Agent::Claude, output.as_ref());
+    let auth = output
+        .as_ref()
+        .and_then(|(_, stdout, _)| serde_json::from_str::<Value>(stdout).ok())
+        .and_then(|status| claude_auth(&status));
+    Some(ClaudeLogin {
+        login,
+        plan,
+        email,
+        auth,
+    })
 }
 
 /// Claude Code's `auth status --json` (its stdout): logged in, how, and the plan; nothing else is read.
@@ -122,6 +170,14 @@ impl LocalAgentT for Claude {
         }
         let mut env = options.env;
         let args = super::route_env(Agent::Claude, &credential).apply(&mut env);
+        if matches!(credential, Credential::AgentLogin { .. })
+            && env.get("CLAUDE_CODE_DISABLE_ARTIFACT").is_none_or(|value| value != "1")
+            && !env
+                .keys()
+                .any(|name| name == ARTIFACT_ENV || (cfg!(windows) && name.eq_ignore_ascii_case(ARTIFACT_ENV)))
+        {
+            env.insert(ARTIFACT_ENV.into(), "1".into());
+        }
         claude_model(&mut env, options.model);
         (after(args, options.args), env)
     }

@@ -52,11 +52,13 @@ fn background_work_holds_by_its_kind_with_its_title_and_start() {
             kind: BackgroundKind::Shell,
             title: "cargo test".into(),
             started_at: Some(10),
+            waits: true,
         },
         BackgroundWork {
             kind: BackgroundKind::Agent,
             title: "Explore".into(),
             started_at: None,
+            waits: true,
         },
     ];
     idle.in_background = true;

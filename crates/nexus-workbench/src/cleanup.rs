@@ -389,9 +389,127 @@ impl Workbench {
     }
 }
 
+/// Whether a listed worktree can go now, and why, by the rules a sweep and Remove use: never while its agent runs,
+/// never when it holds work found nowhere else. The Resources page shows one per row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum CanGo {
+    /// Its agent, or a side chat's, is running.
+    InUse,
+    /// This many files hold uncommitted changes.
+    Uncommitted { files: usize },
+    /// This many commits are on no remote.
+    Unpushed { commits: usize },
+    /// Nothing would be lost, and its work is in its remote's default branch.
+    Merged,
+    /// Nothing would be lost: every commit is pushed.
+    Pushed,
+    /// The folder is gone already: removing it only tells git.
+    Missing,
+}
+
+impl CanGo {
+    pub fn can_go(self) -> bool {
+        matches!(self, CanGo::Merged | CanGo::Pushed | CanGo::Missing)
+    }
+
+    /// The Resources page's words for it.
+    pub fn reason(self) -> String {
+        let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        match self {
+            CanGo::InUse => "In use by a running agent".into(),
+            CanGo::Uncommitted { files } => plural(files, "uncommitted file", "uncommitted files"),
+            CanGo::Unpushed { commits } => plural(commits, "unpushed commit", "unpushed commits"),
+            CanGo::Merged => "Yes · branch merged".into(),
+            CanGo::Pushed => "Yes · all pushed".into(),
+            CanGo::Missing => "Yes · already gone".into(),
+        }
+    }
+}
+
+/// [`CanGo`] for `listed`. It runs git in the worktree, so call it off the UI thread. A worktree git can't read
+/// counts as uncommitted work: it stays.
+pub fn can_go(listed: &Listed) -> CanGo {
+    if listed.live {
+        return CanGo::InUse;
+    }
+    if listed.missing {
+        return CanGo::Missing;
+    }
+    let dir = Path::new(&listed.path);
+    match git::lost_work(dir, None) {
+        Ok(lost) if lost.uncommitted > 0 => CanGo::Uncommitted {
+            files: lost.uncommitted,
+        },
+        Ok(lost) if lost.unpushed > 0 => CanGo::Unpushed { commits: lost.unpushed },
+        Ok(_) if git::head_merged(dir) => CanGo::Merged,
+        Ok(_) => CanGo::Pushed,
+        Err(_) => CanGo::Uncommitted { files: 0 },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_whether_a_worktree_can_go_and_why() {
+        let root = std::env::temp_dir().join(format!("nexus-cleanup-can-go-{}", uuid::Uuid::new_v4().simple()));
+        let (remote, repo) = (root.join("remote.git"), root.join("repo"));
+        std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+        let run = |dir: &Path, args: &[&str]| git::git(dir, args).unwrap_or_else(|e| panic!("{e}"));
+        let commit = |dir: &Path, message: &str| {
+            run(
+                dir,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    message,
+                ],
+            )
+        };
+        run(&root, &["init", "--quiet", "--bare", &remote.to_string_lossy()]);
+        run(
+            &root,
+            &["clone", "--quiet", &remote.to_string_lossy(), &repo.to_string_lossy()],
+        );
+        commit(&repo, "one");
+        run(&repo, &["push", "--quiet", "origin", "HEAD:main"]);
+        run(&repo, &["remote", "set-head", "origin", "main"]);
+        let listed = |live: bool, missing: bool| Listed {
+            path: repo.to_string_lossy().into_owned(),
+            branch: None,
+            thread_id: None,
+            title: None,
+            archived: false,
+            updated_at: None,
+            live,
+            missing,
+        };
+        assert_eq!(can_go(&listed(false, false)), CanGo::Merged);
+        assert_eq!(can_go(&listed(true, false)), CanGo::InUse);
+        assert_eq!(can_go(&listed(false, true)), CanGo::Missing);
+        commit(&repo, "two");
+        commit(&repo, "three");
+        assert_eq!(can_go(&listed(false, false)), CanGo::Unpushed { commits: 2 });
+        run(&repo, &["push", "--quiet", "origin", "HEAD:refs/heads/topic"]);
+        assert_eq!(can_go(&listed(false, false)), CanGo::Pushed);
+        std::fs::write(repo.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(repo.join("b.txt"), "b").unwrap_or_else(|e| panic!("{e}"));
+        let state = can_go(&listed(false, false));
+        assert_eq!(state, CanGo::Uncommitted { files: 2 });
+        assert!(!state.can_go());
+        assert_eq!(state.reason(), "2 uncommitted files");
+        assert_eq!(CanGo::Unpushed { commits: 1 }.reason(), "1 unpushed commit");
+        assert!(CanGo::Pushed.can_go());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn finds_the_worktrees_in_a_worktrees_folder_and_their_repository() {

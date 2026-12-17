@@ -1,6 +1,6 @@
 #[path = "shared_memory/acp.rs"]
 mod acp;
-mod support;
+use crate::support;
 
 use nexus_agent_memory::{Scope, Sharing, Source, Store};
 use nexus_workbench::{Limits, driver, event::SessionAgent};

@@ -19,6 +19,10 @@ impl Workbench {
         if name.eq_ignore_ascii_case("compact") {
             return Err("Use the typed Compact conversation action.".into());
         }
+        // Claude Code's sign-in opens a browser and waits in a terminal, which a session's process cannot do.
+        if name.eq_ignore_ascii_case("login") {
+            return Err("Sign in from Settings, then Agents and plans: select Sign in on the account's row.".into());
+        }
         let live = self
             .live(thread_id)
             .ok_or("Resume the agent before running a discovered command.")?;

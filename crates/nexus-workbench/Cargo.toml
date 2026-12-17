@@ -11,6 +11,8 @@ edition = "2024"
 rust-version.workspace = true
 publish = false
 license = "MIT"
+# One test binary (`tests/it.rs`), not one per file.
+autotests = false
 
 [[bin]]
 # The stand-in `claude` the tests drive: the same stream-json control protocol, scripted by the prompt. Not shipped.
@@ -44,6 +46,7 @@ grok = ["nexus-agents/grok"]
 memory-mcp = ["nexus-client/mcp"]
 
 [dependencies]
+nexus-importers = { path = "../nexus-importers" }
 nexus-credentials.workspace = true
 base64 = "=0.22.1"
 # The same URL parser/version the native browser uses.
@@ -61,13 +64,17 @@ nexus-agents = { path = "../nexus-agents" }
 nexus-providers = { path = "../nexus-providers" }
 # What an agent run left behind, found by the mark in its environment (src/run_mark.rs).
 nexus-process-tree = { path = "../nexus-process-tree" }
+# A worktree's build output, and a command's process tree (src/resource_actions.rs).
+nexus-resources = { path = "../nexus-resources" }
 # Pinned to the desktop app's versions.
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 futures = "=0.3.34"
-rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
+# The browser's purchase rule (src/browser_routing/purchase.rs): prices as pages write them. The app's version.
+regex = "=1.13.1"
+rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled", "functions"] }
 uuid = { version = "=1.28.0", features = ["v4", "v5", "v7"] }
 # The loopback MCP server the agents call for linked sessions (src/orchestra/): HTTP/1 only, the versions the app's
 # lockfile already has.
@@ -89,14 +96,19 @@ iana-time-zone = "=0.1.65"
 serde_json = "=1.0.157"
 
 [dev-dependencies]
+tempfile = "=3.27.0"
 # RustCrypto AES-GCM exercises encrypted replay in tests. Production crypto stays in the shared client core.
 aes-gcm = "=0.11.1"
 tokio = { version = "=1.53.3", features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
 # Signals to the agent's whole process group (its MCP servers and shells die with it), and a pseudo-terminal's
-# settings (`pty.rs`).
-nix = { version = "=0.31.3", default-features = false, features = ["signal", "hostname", "term", "user", "fs"] }
+# settings (`pty.rs`) and directory-relative secret cleanup.
+nix = { version = "=0.31.3", default-features = false, features = ["signal", "hostname", "term", "user", "fs", "dir"] }
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
 
 [lints.rust]
 unsafe_code = "forbid"

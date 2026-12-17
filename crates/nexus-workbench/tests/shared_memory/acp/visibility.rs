@@ -25,7 +25,9 @@ async fn signed_out_subscription_with_a_settings_nexus_server_gets_no_memory() {
         )
         .is_none()
     );
-    assert_no_local_memory(&s, agent, None, &[custom]).await;
+    let mut alias = custom.clone();
+    alias.name = "notes".into();
+    assert_no_local_memory(&s, agent, None, &[custom, alias], &["notes"]).await;
     cleanup(s).await;
 }
 
@@ -39,7 +41,7 @@ async fn opencode_saved_provider_configuration_gets_no_memory() {
         kind: nexus_providers::ProviderKind::ApiKey,
         native_mcp: Default::default(),
     };
-    assert_no_local_memory(&s, SessionAgent::Opencode, Some(run), &[]).await;
+    assert_no_local_memory(&s, SessionAgent::Opencode, Some(run), &[], &[]).await;
     cleanup(s).await;
 }
 
@@ -58,7 +60,13 @@ async fn opencode_with_a_cloud_copy_gets_no_memory_if_the_launcher_grant_fails()
     cleanup(s).await;
 }
 
-async fn assert_no_local_memory(s: &Setup, agent: SessionAgent, local_provider: Option<Run>, servers: &[McpServer]) {
+async fn assert_no_local_memory(
+    s: &Setup,
+    agent: SessionAgent,
+    local_provider: Option<Run>,
+    servers: &[McpServer],
+    expected_names: &[&str],
+) {
     let mut launch = Launch {
         attribution: None,
         spawn: Spawn {
@@ -68,6 +76,7 @@ async fn assert_no_local_memory(s: &Setup, agent: SessionAgent, local_provider: 
             cwd: s.root.join("repo"),
         },
         nexus_session: None,
+        subscription_usage: None,
         local_run: Some("local_fixture".into()),
         local_provider,
         model: None,
@@ -82,10 +91,7 @@ async fn assert_no_local_memory(s: &Setup, agent: SessionAgent, local_provider: 
         |_, _| Some(("127.0.0.1:4123".into(), "fixture-token".into())),
     );
     assert!(!launch.session_mcp.app_servers.nexus);
-    assert_eq!(
-        launch.session_mcp.names(),
-        servers.iter().map(|server| server.name.clone()).collect::<Vec<_>>()
-    );
+    assert_eq!(launch.session_mcp.names(), expected_names);
     *s.host.session_mcp.lock().expect("fake launch configuration") = launch.session_mcp;
     root(s, request(s, agent)).await;
     assert_absent(&startup(s, agent));

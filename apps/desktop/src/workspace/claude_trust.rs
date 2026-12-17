@@ -33,6 +33,8 @@ pub(super) struct Asks {
     /// The project being read now.
     reading: Option<(String, Task<()>)>,
     pub(super) saving: HashSet<String>,
+    /// Projects whose answer a session's trust notice asked for (`trust_notice_row.rs`): each is read once.
+    pub(super) notice_reads: HashSet<String>,
     /// The same project menu's Memory row: each project's shared memory choice (`project_memory_menu.rs`).
     pub(super) memory: super::project_memory_menu::MemoryMenu,
 }
@@ -129,6 +131,53 @@ impl Workspace {
         }
     }
 
+    /// The open session's project, which its trust notice is about (`trust_notice_row.rs`).
+    fn trust_notice_project(&self) -> Option<String> {
+        self.code_session().map(|session| session.project_id.clone())
+    }
+
+    /// A session's trust notice, with Trust project and Keep off (`trust_notice_row.rs`). It asks for the project's
+    /// answer once per project, so a project trusted elsewhere shows as trusted here.
+    pub(super) fn render_trust_notice(
+        &self,
+        ix: usize,
+        notice: &nexus_workbench::claude_trust::TrustNotice,
+        palette: crate::palette::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let project = self.trust_notice_project();
+        if let Some(project) = project.clone().filter(|id| self.claude_trust.notice_wants_read(id)) {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this.claude_trust.take_notice_read(&project) {
+                        this.read_project_trust(project, cx);
+                    }
+                });
+            });
+        }
+        let state = self.claude_trust.notice_answer(project.as_deref());
+        let this = cx.weak_entity();
+        super::trust_notice_row::render(ix, notice, state, project.is_some(), palette, move |trusted, _, cx| {
+            let _ = this.update(cx, |this, cx| this.answer_trust_notice(trusted, cx));
+        })
+    }
+
+    /// Trust project or Keep off, from a session's trust notice.
+    fn answer_trust_notice(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        let Some(project) = self.trust_notice_project() else {
+            return;
+        };
+        if self.claude_trust.saving.contains(&project) {
+            return;
+        }
+        let Some(runs) = self.runs(&project) else {
+            self.refuse_read_only(cx);
+            return;
+        };
+        self.save_project_trust(vec![(project, runs)], trusted, false, cx);
+    }
+
     pub(super) fn save_project_trust(
         &mut self,
         copies: Vec<(String, Runs)>,
@@ -196,8 +245,7 @@ impl Workspace {
                                 .replace("{total}", &total.to_string()),
                         );
                     }
-                    this.composer
-                        .edit(cx, |composer, _| composer.note = Some(errors.join(" ").into()));
+                    this.composer.pass_note(errors.join(" "), cx);
                 }
                 cx.notify();
             })
@@ -224,7 +272,7 @@ impl Workspace {
                 self.cloud_machines
                     .iter()
                     .find(|cloud| cloud.id == machine)
-                    .map(|cloud| cloud.name.clone())
+                    .map(|cloud| cloud.label(crate::machines::Room::Compact))
             })
             .unwrap_or_else(|| machine.to_string())
     }

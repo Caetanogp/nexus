@@ -1,7 +1,6 @@
 //! Which commands and agents get `terminal_run`'s `watch` option.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{PermissionMode, SessionAgent};
 use serde_json::json;

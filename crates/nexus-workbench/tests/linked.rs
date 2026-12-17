@@ -2,7 +2,7 @@
 //! `codex`: what `start_child` inherits and refuses, the keyed retry, `from` on the rows it writes, the start counter,
 //! and the mode clamp at every launch. Each test replays one scenario.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -285,7 +285,11 @@ async fn refuses_bad_input() {
     };
     assert_eq!(refused(child(SessionAgent::Claude, "  ")).await, OrchCode::BadInput);
     assert_eq!(
-        refused(child(SessionAgent::Claude, &"x".repeat(32_001))).await,
+        refused(child(
+            SessionAgent::Claude,
+            &"x".repeat(nexus_workbench::linked::MAX_PROMPT + 1)
+        ))
+        .await,
         OrchCode::BadInput
     );
     let long_title = StartChild {
@@ -791,6 +795,7 @@ async fn e6_mode_clamp_on_resume() {
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => {}
+            SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
             SessionAgent::Nexus | SessionAgent::Antigravity => {}
         }
         s.workbench.shutdown().await;
@@ -1042,6 +1047,44 @@ async fn an_approvals_mode_suggestion_never_lifts_a_child_above_its_parent() {
             .any(|e| matches!(&e.event, WbEvent::ToolResult { output, is_error: false, .. } if output == "hi")),
         "allowed once, nothing remembered"
     );
+    assert_eq!(
+        thread(&s.workbench, &started.id).permission_mode,
+        PermissionMode::Default
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Under a lead in Ask first, the person's "allow for this session" in a child holds for that child: Claude Code gets
+/// the rule, kept for the session only, so the child does not ask again. The lead keeps its mode.
+#[tokio::test]
+async fn the_persons_session_rule_holds_in_a_child_under_an_ask_first_lead() {
+    let s = setup("rule-under-ask", bounded());
+    let lead = root(
+        &s,
+        NewThread {
+            name: None,
+            permission_mode: PermissionMode::Default,
+            ..new_root(&s.project, "Plan the release")
+        },
+    )
+    .await;
+    let started = s
+        .workbench
+        .start_child(&lead.id, child(SessionAgent::Claude, "use a tool"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let request = approval(&s.workbench, &started.id).await;
+    s.workbench
+        .approve(&started.id, &request, Decision::AllowSession, None, Some(0), None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&s.workbench, &started.id, |e| turn_ends(e).len() == 1).await;
+    assert!(
+        events.iter().any(|e| matches!(&e.event,
+            WbEvent::ToolResult { output, is_error: false, .. } if output == "hi (remembered)")),
+        "the rule reached the agent: {events:#?}"
+    );
+    assert_eq!(thread(&s.workbench, &lead.id).permission_mode, PermissionMode::Default);
     assert_eq!(
         thread(&s.workbench, &started.id).permission_mode,
         PermissionMode::Default

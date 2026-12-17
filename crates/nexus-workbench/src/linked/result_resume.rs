@@ -1,11 +1,11 @@
 use super::{Tree, Workbench};
-use crate::Live;
+use crate::{Live, Shutdown};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 impl Workbench {
     pub(crate) fn shutting_down(&self) -> bool {
-        self.inner.shutting_down.load(Ordering::SeqCst)
+        self.inner.shutdown.load(Ordering::SeqCst) != Shutdown::None as u8
     }
 
     pub(crate) fn arm_live_result_resume(&self, id: &str, live: &Live) {
@@ -77,5 +77,18 @@ impl Workbench {
         if let Err(error) = self.store().disarm_result_resume(id) {
             eprintln!("nexus-workbench: {id}: {error}");
         }
+    }
+
+    /// A launch that failed before the session was ever armed: hold it, so no startup arms it.
+    pub(crate) fn hold_unarmed_result_resume(&self, id: &str) {
+        if let Err(error) = self.store().hold_unarmed_result_resume(id) {
+            eprintln!("nexus-workbench: {id}: {error}");
+        }
+    }
+
+    /// At startup: a parent whose agent ended while Nexus was closed or crashed, with a subsession, and nothing holding
+    /// it, resumes for its children's results.
+    pub(crate) fn arm_parents_left_with_crew(&self) -> crate::Result<()> {
+        self.store().arm_parents_left_with_crew().map(|_| ())
     }
 }

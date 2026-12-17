@@ -31,6 +31,7 @@ pub const LOCK_FILE: &str = "host.lock";
 /// The socket's file in the link folder.
 pub const SOCKET_FILE: &str = "host.sock";
 /// The longest line on the socket: a whole link message and its envelope.
+#[cfg(unix)]
 const MAX_LINE: u64 = crate::frame::MAX_OBJECT as u64 + 4096;
 /// How long a phone's message waits for room on the run's socket before the host gives up on that run.
 const FORWARD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -137,6 +138,7 @@ struct Run {
 #[derive(Default)]
 pub struct Hub {
     runs: Mutex<HashMap<u64, Run>>,
+    #[cfg(unix)]
     next: Mutex<u64>,
     sleep: tokio::sync::Notify,
     wanted: tokio::sync::Notify,

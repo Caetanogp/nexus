@@ -92,7 +92,12 @@ Run the commands from the repository root.
 Set `CARGO_PROFILE_DEV_DEBUG=0` to keep debug info off. It fills disks fast.
 If many tests fail with "too many open files", raise the limit first: `ulimit -n 65536`.
 
-| Part | Command | CI workflow |
+Locally, run only the tests of the modules you changed: add the module path as a filter.
+For example, `cargo test --locked -p nexus-desktop-gpui workspace::sidebar::`.
+CI runs the full suites in the table on every pull request. Do not run them locally.
+Look at a failure outside your change only when CI reports it.
+
+| Part | Full suite (CI) | CI workflow |
 | --- | --- | --- |
 | One shared crate | `cargo test --locked -p nexus-agents` | `crates.yml` |
 | All shared crates | `cargo test --locked --workspace --exclude nexus-desktop-gpui --exclude nexus-cli` | `crates.yml` |

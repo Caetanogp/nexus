@@ -221,7 +221,6 @@ fn every_part_builds_in_both_modes(cx: &mut TestAppContext) {
             let default = super::DefaultRow {
                 checked: false,
                 blocked: None,
-                open_setup: None,
                 pick: std::rc::Rc::new(|_, _| {}),
             };
             assert!(cloud_default_row(workspace.project_cloud(cx), Some(default), palette).is_some());
@@ -237,21 +236,107 @@ fn every_part_builds_in_both_modes(cx: &mut TestAppContext) {
         cx,
     );
     assert_eq!(mode(&workspace, cx), Mode::Gateway);
-    // A Gateway project's chip shows once its status is read.
-    workspace.update(cx, |workspace, cx| {
-        workspace.org_scope.projects_mode.update(cx, |mode, _| {
-            mode.set_setup_for_test(
-                "p",
-                crate::models::project_parts_parse::Setup {
-                    status: Some(crate::models::project_store::SetupStatus::Failed),
-                    ..Default::default()
-                },
-            )
+    // A Gateway project with no saved script shows no chip, even when an old check says it failed.
+    let set = |workspace: &Entity<Workspace>, version: Option<u64>, cx: &mut TestAppContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.org_scope.projects_mode.update(cx, |mode, _| {
+                mode.set_setup_for_test(
+                    "p",
+                    crate::models::project_parts_parse::Setup {
+                        status: Some(crate::models::project_store::SetupStatus::Failed),
+                        current_version: version,
+                        ..Default::default()
+                    },
+                )
+            })
         })
-    });
+    };
+    set(&workspace, None, cx);
+    build(&workspace, "gw:p", false, cx);
+    // Its saved script's failed check shows once its status is read.
+    set(&workspace, Some(2), cx);
     build(&workspace, "gw:p", true, cx);
     // A folder in no Gateway project has nothing to open in Gateway mode.
     workspace.update(cx, |workspace, cx| assert!(workspace.project_link("p", cx).is_none()));
+}
+
+/// A check that Nexus's own GitHub connection failed names that connection, not the machine's `gh`, and its click
+/// opens Settings instead of Setup.
+#[test]
+fn a_missing_github_connection_names_nexuss_connection_and_opens_settings() {
+    use super::{chip_opens_github, chip_tip};
+    use crate::models::project_parts_parse::Setup;
+    use crate::models::project_store::SetupStatus;
+    let failed = |step: &str, code: Option<&str>| Setup {
+        status: Some(SetupStatus::Failed),
+        current_version: Some(3),
+        failed_step: Some(step.into()),
+        failed_code: code.map(str::to_string),
+        ..Default::default()
+    };
+    let gateway = failed(
+        "Connect your GitHub account so Nexus can read this project's repositories",
+        None,
+    );
+    assert!(chip_opens_github(&gateway));
+    assert!(chip_opens_github(&failed("x", Some("github_connection_required"))));
+    let tip = chip_tip(&gateway);
+    assert!(
+        tip.starts_with("Setup version 3 wasn't checked. Nexus's GitHub connection"),
+        "{tip}"
+    );
+    assert!(tip.contains("Settings › Cloud"), "{tip}");
+    assert!(
+        tip.contains("gh sign-in on your machines is a separate connection"),
+        "{tip}"
+    );
+    assert!(tip.ends_with("Click to open Settings."), "{tip}");
+    assert!(
+        !tip.contains("New cloud sessions run it"),
+        "the script did not fail: {tip}"
+    );
+    // A failed step of the script still opens Setup.
+    assert!(!chip_opens_github(&failed("make db-up", None)));
+}
+
+/// Only a saved script shows a chip, and only while it is checked or after it failed.
+#[test]
+fn the_chip_shows_only_a_saved_script_being_checked_or_failed() {
+    use super::{Chip, chip_of, chip_tip};
+    use crate::models::project_parts_parse::Setup;
+    use crate::models::project_store::SetupStatus;
+    let setup = |status: Option<SetupStatus>, version: Option<u64>| Setup {
+        status,
+        current_version: version,
+        verified_version: Some(4),
+        failed_step: Some("make db-up".into()),
+        ..Default::default()
+    };
+    for status in [
+        None,
+        Some(SetupStatus::Unknown),
+        Some(SetupStatus::Ok),
+        Some(SetupStatus::Verifying),
+        Some(SetupStatus::Failed),
+    ] {
+        assert_eq!(chip_of(&setup(status, None)), None, "no saved script: {status:?}");
+    }
+    assert_eq!(chip_of(&setup(Some(SetupStatus::Ok), Some(5))), None);
+    assert_eq!(chip_of(&setup(Some(SetupStatus::Unknown), Some(5))), None);
+    assert_eq!(chip_of(&setup(None, Some(5))), None, "not read yet");
+    assert_eq!(
+        chip_of(&setup(Some(SetupStatus::Verifying), Some(5))),
+        Some(Chip::Verifying)
+    );
+    assert_eq!(chip_of(&setup(Some(SetupStatus::Failed), Some(5))), Some(Chip::Failed));
+    assert_eq!(
+        chip_tip(&setup(Some(SetupStatus::Failed), Some(5))).as_ref(),
+        "Setup version 5 failed at make db-up. New cloud sessions run it, so their setup fails too. Click to open Setup."
+    );
+    assert_eq!(
+        chip_tip(&setup(Some(SetupStatus::Verifying), Some(5))).as_ref(),
+        "Setup version 5 is being checked on a clean cloud machine. Click to open Setup."
+    );
 }
 
 #[gpui_kit::test]

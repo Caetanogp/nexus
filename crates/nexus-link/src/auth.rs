@@ -124,6 +124,19 @@ pub fn gateway_proof(leg: Leg, gateway_origin: &str, computer_id: &str, device_i
     format!("nexus-link-gateway-v1\n{role}\n{gateway_origin}\n{computer_id}\n{device_id}\n{issued_at}")
 }
 
+/// The text a device signs for `x-nexus-link-proof` on the session server's sockets: `"nexus-session-server-v1\n" +
+/// role + "\n" + gatewayOrigin + "\n" + computerId + "\n" + deviceId + "\n" + issuedAt`. Its own first line, so a device
+/// link proof cannot stand in for it. `role` is `serve` for a computer.
+pub fn session_server_proof(
+    role: &str,
+    gateway_origin: &str,
+    computer_id: &str,
+    device_id: &str,
+    issued_at: &str,
+) -> String {
+    format!("nexus-session-server-v1\n{role}\n{gateway_origin}\n{computer_id}\n{device_id}\n{issued_at}")
+}
+
 /// Unix milliseconds as RFC 3339 in UTC, with milliseconds.
 pub fn rfc3339(ms: i64) -> String {
     let at = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)

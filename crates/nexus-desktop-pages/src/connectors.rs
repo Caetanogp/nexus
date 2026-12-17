@@ -115,6 +115,7 @@ pub fn usable_accounts(answer: &Value, connector: &str) -> usize {
 pub fn row_anchor(connector: &str) -> Option<&'static str> {
     match connector {
         "linear" => Some("connector-linear"),
+        "github" => Some("connector-github"),
         _ => None,
     }
 }

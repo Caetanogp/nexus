@@ -1,7 +1,7 @@
 //! A wake-up Claude Code sets for itself (`ScheduleWakeup`), followed by the workbench: the session shows it, the idle
 //! reaper spares the agent that holds it, and a run that ends first says the wake-up will not come.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

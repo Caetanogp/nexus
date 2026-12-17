@@ -86,9 +86,13 @@ impl Workbench {
         let Ok(Some(there)) = backend.archives().await else {
             return 0;
         };
-        let Ok(rows) = self.store().sync_archives(backend.identity()) else {
+        // The session server keeps a held session's archive, and its sealed copy is deleted on purpose: never here.
+        // Read before the rows: a session given back to sealed sync may bind again under a new id.
+        let held = self.held_sessions(backend.as_ref());
+        let Ok(mut rows) = self.store().sync_archives(backend.identity()) else {
             return 0;
         };
+        rows.retain(|row| !held.contains(&row.sync_id));
         self.keep_side_chats_private(backend.as_ref(), &rows, &there).await;
         let mut changed = 0;
         let mut unlisted = Vec::new();

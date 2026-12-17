@@ -3,7 +3,8 @@ use super::runs::Source;
 use super::settings_shell::{Positions, SavedPosition};
 use super::{Auth, Place, RetainedNewCode, RetainedPrimary, View, Workspace};
 use crate::windows::retention::Identity;
-use gpui_kit::{App, Context, Pixels, Point, Window, px};
+use gpui_kit::{App, AppContext as _, Context, Pixels, Point, Window, px};
+use nexus_desktop_resources::page::{ResourcesPage, Tab as ResourcesTab};
 use std::collections::HashMap;
 
 mod journal;
@@ -178,6 +179,11 @@ impl Workspace {
         // Leaving New session forgets the section its "+" named: a session started later goes to its project.
         if !matches!(self.view, View::NewCode) {
             self.groups.section_pending = None;
+        }
+        // A session opened is the one picked in the sidebar: the project just made stops being picked, so its head is
+        // not filled as well (`sidebar.rs`).
+        if matches!(self.view, View::Code(_)) && self.org_scope.projects_mode.read(cx).made().is_some() {
+            self.org_scope.projects_mode.update(cx, |mode, _| mode.set_made(None));
         }
         self.tell_assistant_viewing(cx);
         if !matches!(self.view, View::Page(_)) {
@@ -529,6 +535,41 @@ impl Workspace {
             Place::Models => self.open_models(window, cx),
             Place::Page(id) => self.open_native(id, window, cx),
             Place::Pull(id) => self.open_pull(&id, window, cx),
+            Place::Resources => self.open_resources(window, cx),
         }
+    }
+
+    /// More › Resources (board M1): what sessions hold on this computer. The page owns its sampler, so leaving the
+    /// view stops sampling.
+    pub(super) fn open_resources(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() || matches!(self.view, View::Resources(_)) {
+            return;
+        }
+        self.visit(Place::Resources, cx);
+        self.reset_chat(cx);
+        let host = super::resources_host::host(&cx.entity());
+        let page = cx.new(|cx| ResourcesPage::new(host, ResourcesTab::Sessions, cx));
+        self.open_chat.edit_head(cx, |head| head.set_title("Resources".into()));
+        self.set_view(View::Resources(page), cx);
+        cx.notify();
+    }
+
+    /// The page's ✕: back where the person came from, else New session.
+    pub(super) fn close_resources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if history_step(self.journal.at, self.journal.places.len(), -1).is_some() {
+            self.go(-1, window, cx);
+        } else {
+            self.start_new_session(window, cx);
+        }
+    }
+
+    /// The agents at work on this computer now: Resources' hint in the sidebar's More menu.
+    pub(super) fn working_here(&self) -> usize {
+        self.projects
+            .iter()
+            .filter(|project| project.machine.is_none())
+            .flat_map(|project| &project.sessions)
+            .filter(|session| matches!(session.status, crate::models::code_sessions::Status::Running))
+            .count()
     }
 }

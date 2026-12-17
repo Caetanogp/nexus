@@ -1,7 +1,7 @@
 //! Headless: the sub-agent line under the transcript keeps open or closed per session, starts closed, opens from its
 //! head, and resets when the line goes away.
 use super::*;
-use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, VisualTestContext};
 
@@ -27,7 +27,7 @@ fn waiting_on_a_subagent(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Vi
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = crate::workspace::Auth::SignedIn;
-        let mut view = CodeView::new(ID.into(), window, cx);
+        let mut view = crate::workspace::code_view::new_code_view(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace.side.fixture_session(ID);

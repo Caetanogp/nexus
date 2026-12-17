@@ -21,13 +21,13 @@ use crate::motion;
 use crate::palette::Palette;
 
 /// How long the pointer rests on a row before its card opens.
-const DELAY: Duration = Duration::from_millis(500);
+pub(super) const DELAY: Duration = Duration::from_millis(500);
 /// After a card closes, the next row's card opens at once for this long: the pointer is reading down the list.
 const WARM: Duration = Duration::from_millis(300);
 const WIDTH: f32 = 280.;
 /// Pull requests get room for their titles and review text.
 const WIDE: f32 = 384.;
-const CLOSE_DELAY: Duration = Duration::from_millis(180);
+pub(super) const CLOSE_DELAY: Duration = Duration::from_millis(180);
 
 /// The session row under the pointer, and whether its card shows.
 #[derive(Default)]
@@ -219,7 +219,7 @@ impl Workspace {
                     self.cloud_machines
                         .iter()
                         .find(|machine| machine.id == *id)
-                        .map(|machine| machine.name.to_string())
+                        .map(|machine| machine.label(crate::machines::Room::Compact))
                 })
                 .unwrap_or_else(|| "A server".into())
         });
@@ -231,13 +231,27 @@ impl Workspace {
             ),
             None => super::code_title::code_meter::agent_name(session.agent).to_string(),
         };
+        // What a cloud session waits for, in its machine's words (`cloud_row_state.rs`).
+        let (cloud_label, cloud_detail) = self
+            .cloud_row_state(session, mark)
+            .map(|row| (row.label, row.detail))
+            .unwrap_or_default();
         let state: Option<AnyElement> = match (mark, &session.wake) {
+            (Status::Failed, _) if cloud_label.is_some() => {
+                Some(div().text_color(palette.destructive).child("Failed").into_any_element())
+            }
+            _ if cloud_label.is_some() => cloud_label.map(|label| {
+                div()
+                    .debug_selector(|| "session-peek-machine".into())
+                    .child(label)
+                    .into_any_element()
+            }),
             (Status::Idle, _) => None,
             (Status::Failed, _) => Some(div().text_color(palette.destructive).child("Failed").into_any_element()),
             (Status::Scheduled | Status::ScheduledUnread, Some(wake)) => {
                 Some(super::session_peek_wake::state_word(wake, now, palette))
             }
-            _ => session_state_word(mark, session.background_count(), palette),
+            _ => session_state_word(mark, session.waiting_count(), palette),
         };
         let wake = super::session_peek_wake::section(session.wake.as_ref(), mark, now, palette);
         let background = super::session_peek_background::section(
@@ -257,8 +271,36 @@ impl Workspace {
         let line = |icon: Lucide, text: String| row(glyph(icon, palette.faint).size(px(14.)).into_any_element(), text);
         // The harness's own logo, as the new-session form and the session view draw it.
         let harness = super::model_menu::maker_mark(super::new_code::agent_maker(session.agent), 14., palette);
-        let pull = crate::pr_watch::summary(&session.id)
+        let own_pull = crate::pr_watch::summary(&session.id)
             .and_then(|(watch, summary)| super::session_peek_pull::body(&watch, &summary, palette));
+        // A parent's subsessions' pull requests, each under its title (`pull_rollup.rs`).
+        let children = self
+            .pull_card
+            .rollups
+            .get(&session.id)
+            .map(|rollup| super::session_peek_pull::children(&rollup.children, palette));
+        let pull = match (own_pull, children) {
+            (None, None) => None,
+            (own, children) => {
+                // Under the parent's own pull request, a rule parts the subsessions' from it.
+                let ruled = own.is_some();
+                Some(
+                    v_flex()
+                        .w_full()
+                        .min_w(px(0.))
+                        .gap(px(10.))
+                        .children(own)
+                        .children(children.map(|children| {
+                            div()
+                                .when(ruled, |section| {
+                                    section.pt(px(8.)).border_t_1().border_color(palette.border)
+                                })
+                                .child(children)
+                        }))
+                        .into_any_element(),
+                )
+            }
+        };
         let has_pull = pull.is_some();
         let parent = self.cross_project_line(session);
         let content = v_flex()
@@ -282,11 +324,14 @@ impl Workspace {
                             .debug_selector(|| "session-peek-title".into())
                             .child(session.title.clone()),
                     )
-                    .child(
-                        div()
-                            .pt(px(1.))
-                            .child(hint(code::age(session.updated_at, now), palette)),
-                    ),
+                    // Not known before a cloud session's machine is read.
+                    .when(session.updated_at > 0, |head| {
+                        head.child(
+                            div()
+                                .pt(px(1.))
+                                .child(hint(code::age(session.updated_at, now), palette)),
+                        )
+                    }),
             )
             .when_some(state, |card, state| {
                 card.child(
@@ -300,6 +345,7 @@ impl Workspace {
                         .child(state),
                 )
             })
+            .children(cloud_detail.map(|detail| div().text_color(palette.faint).child(detail)))
             .children(wake)
             .children(background)
             .child(
@@ -311,7 +357,7 @@ impl Workspace {
                     .when_some(session.branch.clone(), |lines, branch| {
                         lines.child(line(Lucide::GitBranch, branch))
                     })
-                    .child(row(harness, agent)),
+                    .when(self.agent_known(session), |lines| lines.child(row(harness, agent))),
             )
             .when_some(pull, |card, pull| {
                 card.child(div().pt(px(10.)).border_t_1().border_color(palette.border).child(pull))

@@ -143,6 +143,60 @@ fn typing_reaches_the_server_in_order_and_its_output_comes_back() {
     drop(shell);
 }
 
+/// A host that takes a while to open the shell, and keeps what it is typed.
+#[derive(Default)]
+struct Slow(Mutex<Vec<Vec<u8>>>);
+
+impl ShellHost for Slow {
+    fn call(&self, call: &'static str, args: Value) -> BoxFuture<'static, Result<Value, String>> {
+        let answer = match call {
+            shell_pty::OPEN => {
+                std::thread::sleep(Duration::from_millis(100));
+                Ok(json!({ "id": "sh_1" }))
+            }
+            shell_pty::INPUT => {
+                std::thread::sleep(Duration::from_millis(2));
+                let typed = STANDARD.decode(args["data"].as_str().unwrap()).unwrap();
+                self.0.lock().unwrap().push(typed);
+                Ok(Value::Null)
+            }
+            shell_pty::READ => {
+                std::thread::sleep(Duration::from_millis(20));
+                Ok(json!({ "data": "", "next": 0, "exited": false, "exitCode": null, "truncated": false }))
+            }
+            _ => Ok(Value::Null),
+        };
+        Box::pin(async move { answer })
+    }
+}
+
+#[test]
+fn typing_before_the_shell_opens_and_a_long_paste_arrive_whole_and_in_order() {
+    let host = Arc::new(Slow::default());
+    let (shell, _seen) = start_on(host.clone(), "p1", None);
+    let mut typed: Vec<u8> = Vec::new();
+    let mut send = |bytes: Vec<u8>| {
+        typed.extend(&bytes);
+        shell.input(bytes);
+    };
+    for key in b"typed while it opens" {
+        send(vec![*key]);
+    }
+    // More than the host takes in one call (64 KiB).
+    send((0..200_000u32).map(|n| (n % 251) as u8).collect());
+    for key in b"after the paste" {
+        send(vec![*key]);
+    }
+    let started = Instant::now();
+    while host.0.lock().unwrap().iter().map(Vec::len).sum::<usize>() < typed.len() {
+        assert!(started.elapsed() < Duration::from_secs(10), "some of it never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let calls = host.0.lock().unwrap();
+    assert!(calls.concat() == typed, "out of order");
+    assert!(calls.iter().all(|call| call.len() <= MAX_SEND));
+}
+
 #[test]
 fn a_lost_read_reads_on_from_its_cursor_without_loss_or_repeats() {
     let fake = Fake::new(2);

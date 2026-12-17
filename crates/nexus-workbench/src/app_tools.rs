@@ -19,8 +19,6 @@ pub const PULL_WATCH_TOOL_NAMES: [&str; 5] = [
 ];
 /// The most pull requests one attach or detach call names.
 pub const MAX_PULLS_PER_CALL: usize = 20;
-/// How many times a session's agent is woken on its own, for the session's whole life.
-pub const MAX_PULL_WAKES: u32 = 3;
 
 /// The pull request tools' definitions, for the server's `tools/list`.
 pub fn pull_watch_tool_definitions() -> Vec<Value> {
@@ -32,8 +30,8 @@ pub fn pull_watch_tool_definitions() -> Vec<Value> {
         json!({"name": PULL_WATCH_TOOL_NAMES[0],
             "description": format!("Watch this session's pull request, and get a message when a check fails, all checks pass, \
                 a review or comment arrives, a merge conflict appears, or it merges or closes (which ends the watch). The \
-                message comes as a new turn after the current one, never in the middle of it. At most {MAX_PULL_WAKES} \
-                messages per session, counted with the person's own. Sessions on a remote machine, and computers \
+                message comes as a new turn after the current one, never in the middle of it. Every change sends a \
+                message, for as long as the watch runs. Sessions on a remote machine, and computers \
                 without the GitHub CLI (gh), or the GitLab CLI (glab) for a GitLab repository, are not watched."),
             "inputSchema": target,
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}),
@@ -89,7 +87,8 @@ pub fn secret_tool_definition() -> Value {
             value never enters this conversation: you get the path of a file that holds it, readable only by this user, \
             deleted when this agent run ends or {} minutes after it is written. Read it only inside a shell command, \
             for example `API_KEY=\"$(cat <path>)\" the-command` or a tool's --from-file option. Never print it, echo \
-            it, or copy it into files in the repository. Not available in sessions on a cloud machine.",
+            it, or copy it into files in the repository. In a cloud session, it works only while the person's Nexus app \
+            is open.",
             SECRET_WAIT.as_secs() / 60, SECRET_TTL.as_secs() / 60),
         "inputSchema": {"type": "object", "properties": {
             "name": {"type": "string", "maxLength": SECRET_MAX_NAME, "description": "What the secret is, as the person knows it: \"OpenAI API key\", \"STRIPE_SECRET_KEY\"."},
@@ -97,4 +96,37 @@ pub fn secret_tool_definition() -> Value {
             "delivery": {"type": "string", "enum": ["file"], "description": "How you get it: \"file\", the path of a file that holds it (the only way, and the default)."},
         }, "required": ["name", "reason"], "additionalProperties": false},
         "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}})
+}
+
+pub const RELEASE_TOOL_NAME: &str = "release_secret";
+
+pub fn release_tool_definition() -> Value {
+    json!({"name":RELEASE_TOOL_NAME,
+        "description":"Release a secret file as soon as you finish using it. Pass the grant_id from request_secret. Use all: true only when finished with every secret in this run. Repeating a release is safe.",
+        "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "grant_id":{"type":"string","minLength":1,"description":"The grant ID returned by request_secret."},
+            "all":{"type":"boolean","description":"Set true to release all secrets in this run."}
+        }},
+        "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The agent learns that its pull request watch wakes it on every change, with no count of messages left.
+    #[test]
+    fn the_pull_request_watch_has_no_message_cap() {
+        let tools = pull_watch_tool_definitions();
+        let watch = tools
+            .iter()
+            .find(|tool| tool["name"] == PULL_WATCH_TOOL_NAMES[0])
+            .expect("watch_pull_request is listed");
+        let description = watch["description"].as_str().expect("description");
+        assert!(
+            description.contains("Every change sends a message, for as long as the watch runs."),
+            "{description}"
+        );
+        assert!(!description.contains("At most"), "{description}");
+    }
 }

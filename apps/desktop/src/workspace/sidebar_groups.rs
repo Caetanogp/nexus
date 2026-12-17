@@ -181,6 +181,12 @@ impl Workspace {
         }
     }
 
+    /// Reads the organization's groups again, after a handle rename moved them (`org_rename.rs`).
+    pub(super) fn reload_groups(&mut self, org: &str) {
+        self.groups.org = None;
+        self.load_groups(org);
+    }
+
     pub(super) fn save_groups(&mut self) {
         if let Some(notice) = self.groups.save_with(project_groups::load, project_groups::save) {
             self.notice = Some(notice.into());
@@ -207,10 +213,13 @@ impl Workspace {
     }
 
     /// A Gateway project's menu (`gateway_rows::project_actions`), with its rows' listeners.
+    /// `ids` are its folders, one per computer that has it: the trust row reads and writes them.
     pub(super) fn render_gateway_menu(
         &self,
         lead: &code::CodeProject,
+        ids: &[String],
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = super::gateway_groups::gateway_id(&lead.id)
@@ -239,8 +248,9 @@ impl Workspace {
             })),
         };
         let offline = self.projects_offline(cx);
+        let trust = self.render_project_trust(&lead.id, ids, palette, window, cx);
         let cloud = super::projects_mode::cloud_parts(self.project_link(&lead.id, cx), palette);
-        super::gateway_rows::project_actions(lead, offline, cloud, actions, palette)
+        super::gateway_rows::project_actions(lead, offline, trust, cloud, actions, palette)
     }
 
     /// Edit Gateway project `lead`'s name in its row (`gateway_rows::name`): Enter saves it, a click away or Escape keeps
@@ -524,21 +534,21 @@ impl Workspace {
     /// only; in Local mode nothing writes to `/v1/projects`.
     pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_add_group_menu();
-        let seen = self.cloud_ui.repos.as_ref().map(|repos| {
-            repos
-                .as_ref()
-                .map(|repos| repos.iter().map(|repo| repo.name.clone()).collect())
-                .map_err(Clone::clone)
-        });
+        let seen = self.cloud_ui.repos.clone();
         let (who, mode, gateway) = (
             self.project_who(cx),
             self.org_scope.projects_mode.clone(),
             self.projects_gateway(),
         );
-        let dialog = cx.new(|cx| NewProjectDialog::new(who, seen, mode, gateway, window, cx));
+        let dialog = cx.new(|cx| {
+            let mut dialog = NewProjectDialog::new(who, seen, mode, gateway, window, cx);
+            dialog.github_waiting = self.cloud_ui.github_wait.is_some();
+            dialog
+        });
         let subscription = cx.subscribe_in(&dialog, window, |this, dialog, event: &DialogEvent, window, cx| {
             match event {
                 DialogEvent::Closed => this.groups.new_project = None,
+                DialogEvent::ConnectGithub => this.open_github_connection(window, cx),
                 DialogEvent::MakeHere(folder) => this.make_project_here(dialog, folder, window, cx),
                 DialogEvent::OpenProject(id) => {
                     this.groups.new_project = None;
@@ -556,6 +566,9 @@ impl Workspace {
             cx.notify();
         });
         self.groups.new_project = Some((dialog, subscription));
+        if super::new_project::read_github_again(&self.cloud_ui.repos) {
+            self.load_cloud_repos(window, cx);
+        }
         cx.notify();
     }
 

@@ -3,11 +3,14 @@
 //! repository picker's order, Settings › Cloud's lines, what ending a session says, and the session's Cloud panel
 //! (`cloud-actions.tsx`).
 
+use gpui_kit::SharedString;
+use nexus_desktop_ui::i18n::tr;
 use nexus_remote::machine::Status;
 use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::{SessionAgent, Via};
 
-use super::{CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep};
+use super::RECONNECTING as RETRY_STEP;
+use super::{CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, WAKING};
 use crate::machine_view::{Action, StatusView, Tone, status_view};
 use crate::machines::CloudView;
 
@@ -31,6 +34,12 @@ pub fn cloud_view(info: &CloudInfo, status: &Status, now: i64) -> StatusView {
         );
     }
     match info.state {
+        // A connected link is the truth: Gateway's 30-second list can still say it starts.
+        CloudState::Queued | CloudState::Creating | CloudState::Starting
+            if matches!(status, Status::Connected { update: None, .. }) =>
+        {
+            view("Ready", Tone::Ok, None, None)
+        }
         CloudState::Queued => view(
             "Waiting for a machine",
             Tone::Busy,
@@ -47,7 +56,8 @@ pub fn cloud_view(info: &CloudInfo, status: &Status, now: i64) -> StatusView {
             Tone::Warn,
             Some(
                 info.error
-                    .clone()
+                    .as_deref()
+                    .map(|error| cloud_error(None, error))
                     .unwrap_or_else(|| "This cloud machine stopped working. Try again.".into()),
             ),
             Some(Action::Retry),
@@ -63,6 +73,9 @@ pub fn cloud_view(info: &CloudInfo, status: &Status, now: i64) -> StatusView {
         CloudState::Ready => match status {
             Status::Connected { update: None, .. } => view("Ready", Tone::Ok, None, None),
             Status::Closed => view("Offline", Tone::Off, None, Some(Action::Retry)),
+            // Its link: the relay's or Gateway's words, never ssh's. The host is set up in the start's own steps.
+            Status::Unreachable { error, .. } => view("Offline", Tone::Off, Some(cloud_error(None, error)), Some(Action::Retry)),
+            Status::Connecting { attempt: 1 } => view("Connecting…", Tone::Busy, None, None),
             other => status_view(other),
         },
     }
@@ -85,8 +98,8 @@ pub fn queue_line(queued_until: Option<i64>, now: i64) -> String {
     }
 }
 
-/// Whether the machine is asleep or going to sleep. Opening one of its sessions does not wake it; typing in its
-/// composer or sending a message does (`workspace/cloud_view.rs`).
+/// Whether the machine is asleep or going to sleep. Opening one of its sessions or their tabs, or typing in the
+/// composer, does not wake it. Sending a message or Wake does (`workspace/cloud_asleep.rs`).
 pub fn is_asleep(info: &CloudInfo) -> bool {
     matches!(info.state, CloudState::Sleeping | CloudState::Stopping)
 }
@@ -111,26 +124,34 @@ pub fn coming(machine: &CloudView, now: i64) -> Option<Coming> {
     let queued = info.state == CloudState::Queued;
     let restarting = resizing(info);
     let asleep = is_asleep(info);
+    // A machine whose link is connected runs: a step or a state still on its way is history.
+    if matches!(machine.status, Status::Connected { .. }) {
+        return None;
+    }
     let failed = progress.is_some_and(|progress| progress.error.is_some()) || info.state == CloudState::Failed;
     // A sleeping machine is not on its way until something wakes it: its wake's steps show then.
     if !queued && !restarting && !failed && !shows_steps(progress) {
         return None;
     }
+    // A wake reads as one through all its steps: the provider's state says Starting then, not Sleeping.
+    let waking = asleep || progress.is_some_and(|progress| progress.wake);
     let title = if queued {
         queue_line(info.queued_until, now)
     } else if restarting {
-        "Restarting on a bigger machine".into()
-    } else if asleep {
-        "Waking the machine".into()
+        tr("Restarting on a bigger machine").into()
+    } else if waking {
+        tr(WAKING).into()
     } else if failed {
-        "The machine did not start".into()
+        tr("The machine did not start").into()
     } else {
-        STARTING.into()
+        starting()
     };
     let error = progress
         .and_then(|progress| {
             let words = progress.code.as_deref().and_then(|code| refusal(0, code));
-            words.map(String::from).or_else(|| progress.error.clone())
+            words
+                .map(String::from)
+                .or_else(|| progress.error.as_deref().map(|error| cloud_error(None, error)))
         })
         .or_else(|| cloud_view(info, &machine.status, now).detail);
     Some(Coming {
@@ -141,15 +162,15 @@ pub fn coming(machine: &CloudView, now: i64) -> Option<Coming> {
 }
 
 /// How a step reads in the one-line status of a session whose machine comes up: "Starting a machine · Connecting".
-pub fn step_line(step: CloudStep) -> &'static str {
+pub fn step_line(step: CloudStep) -> SharedString {
     match step {
-        CloudStep::Create => "Creating",
-        CloudStep::Start => "Starting",
-        CloudStep::Ssh => "Connecting",
-        CloudStep::Setup => "Preparing",
-        CloudStep::Install => "Installing Nexus",
-        CloudStep::Connect => "Starting Nexus",
-        CloudStep::Ready => "Ready",
+        CloudStep::Create => tr("Creating"),
+        CloudStep::Start => tr("Starting"),
+        CloudStep::Ssh => tr("Connecting"),
+        CloudStep::Setup => tr("Preparing"),
+        CloudStep::Install => tr("Installing Nexus"),
+        CloudStep::Connect => tr("Starting Nexus"),
+        CloudStep::Ready => tr("Ready"),
     }
 }
 
@@ -162,11 +183,22 @@ pub enum StartLine {
     Failed(String),
 }
 
-/// The line while it starts.
+/// The line while it starts, in English; [`starting`] gives it in the interface's language.
 const STARTING: &str = "Starting a machine";
 
-/// The line once the machine runs and Gateway starts the session there.
+/// The line once the machine runs and Gateway starts the session there, in English; [`starting_session`] gives it in
+/// the interface's language.
 const STARTING_SESSION: &str = "Starting the session";
+
+/// The line while it starts.
+fn starting() -> String {
+    tr(STARTING).into()
+}
+
+/// The line once the machine runs and Gateway starts the session there.
+fn starting_session() -> String {
+    tr(STARTING_SESSION).into()
+}
 
 /// The line of a machine on its way (`coming`), in short: the queue's line, a wake or a restart, the step it is at,
 /// or why it failed. None once it runs.
@@ -177,22 +209,44 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
     }
     let step = machine.progress.as_ref().filter(|_| coming.steps);
     Some(StartLine::Busy(match step {
+        // Waiting out an error that heals: it says so, not the step it waits at.
+        Some(progress) if progress.detail.as_deref() == Some(RETRY_STEP) => {
+            format!("{} · {RETRY_STEP}", coming.title)
+        }
         Some(progress) => format!("{} · {}", coming.title, step_line(progress.step)),
         None => coming.title,
     }))
 }
 
+/// `line` once the host reports its step `running`: the session starts on the machine then, whatever the machine's own
+/// line still says, and the line names that step.
+pub fn with_step(line: StartLine, running: Option<&str>) -> StartLine {
+    match (line, running) {
+        (StartLine::Busy(_), Some(step)) => StartLine::Busy(format!("{STARTING_SESSION} · {step}")),
+        (line, _) => line,
+    }
+}
+
 /// The line of a new cloud session while it starts: why its start failed (`failed`), else its machine's line; before
 /// Gateway answered with a machine, that one is on its way, and once it runs, Gateway starts the session there.
-pub fn start_line(machine: Option<&CloudView>, failed: Option<&str>, now: i64) -> StartLine {
+///
+/// A start that goes on after a restart (`reconnecting`) says so until its machine is reached: what the machine does,
+/// when it still comes up or wakes, else that the app finds its way back to it.
+pub fn start_line(machine: Option<&CloudView>, failed: Option<&str>, reconnecting: bool, now: i64) -> StartLine {
     if let Some(failed) = failed {
         return StartLine::Failed(failed.to_string());
     }
+    if reconnecting && machine.is_none_or(|machine| matches!(machine.info.state, CloudState::Ready)) {
+        return StartLine::Busy(RECONNECTING.into());
+    }
     match machine {
-        None => StartLine::Busy(STARTING.into()),
-        Some(machine) => machine_line(machine, now).unwrap_or_else(|| StartLine::Busy(STARTING_SESSION.into())),
+        None => StartLine::Busy(starting()),
+        Some(machine) => machine_line(machine, now).unwrap_or_else(|| StartLine::Busy(starting_session())),
     }
 }
+
+/// The line of a start that goes on after a restart, until its machine is reached.
+pub const RECONNECTING: &str = "Reconnecting to the machine · the message is running there";
 
 /// Under the first message of a session whose machine is not ready yet.
 pub const SENDS_WHEN_READY: &str = "Sends when the machine is ready";
@@ -201,13 +255,15 @@ pub const SENDS_WHEN_READY: &str = "Sends when the machine is ready";
 const TOKEN_DAYS: i64 = 365;
 const TOKEN_WARN_DAYS: i64 = 335;
 
+/// The days a cloud approval saved at `saved_at` has left (0 or less once ended), from its last month on; None before.
+pub fn approval_days_left(saved_at: i64, now: i64) -> Option<i64> {
+    let age = (now - saved_at).div_euclid(DAY);
+    (age >= TOKEN_WARN_DAYS).then_some(TOKEN_DAYS - age)
+}
+
 /// When the saved Claude token needs replacing: None while it is fine.
 pub fn token_warning(saved_at: Option<i64>, now: i64) -> Option<String> {
-    let age = (now - saved_at?).div_euclid(DAY);
-    if age < TOKEN_WARN_DAYS {
-        return None;
-    }
-    let left = TOKEN_DAYS - age;
+    let left = approval_days_left(saved_at?, now)?;
     Some(if left > 0 {
         format!(
             "Expires in {left} day{}, make a new one.",
@@ -290,13 +346,100 @@ const ROLE: &str = "Your role in this organization can't use cloud machines. Ask
 pub use nexus_workbench::linked::cloud::words::refusal;
 use nexus_workbench::linked::cloud::words::start_refusal;
 
+/// Keep app messages, but never display raw machine, upload or agent errors. Gateway refusals use `refused`.
+pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
+    use super::{
+        Step,
+        project_start::{NOT_STARTED, STOPPED},
+        stuck_error,
+    };
+    if start.thread().is_some() {
+        return "The session started. Check its messages before you send anything again.".into();
+    }
+    if error == stuck_error(Step::Booting) || error == stuck_error(Step::Connecting) {
+        return error.into();
+    }
+    match error {
+        NOT_STARTED
+        | STOPPED
+        | "The machine for this session was deleted."
+        | "Nexus started the session but named no machine for it." => error,
+        _ if error.starts_with("The session ended before it started") => {
+            "The session ended before it started. Try again."
+        }
+        _ if start.run.machine().is_some() => "The cloud machine could not start. Try again.",
+        _ => "Nexus could not confirm the start. Check your sessions before you send the message again.",
+    }
+    .into()
+}
+
 /// A start refusal keeps the remedy for the Gateway code. An unknown code uses the HTTP status.
 pub fn refused(error: &nexus_cloud::Error) -> String {
     match error {
         nexus_cloud::Error::Api { status, .. } => start_refusal(*status, error.code()).into(),
         nexus_cloud::Error::OverBudget => start_refusal(402, error.code()).into(),
         nexus_cloud::Error::NotFound => start_refusal(404, None).into(),
-        other => other.to_string(),
+        nexus_cloud::Error::Unauthorized(_) => start_refusal(401, None).into(),
+        nexus_cloud::Error::RateLimited { .. } => start_refusal(429, None).into(),
+        nexus_cloud::Error::DataExpired => error.to_string(),
+        nexus_cloud::Error::Other(line) if line == "Sign in to Nexus to use your cloud machine." => line.clone(),
+        nexus_cloud::Error::Network(_) | nexus_cloud::Error::Other(_) => start_refusal(0, None).into(),
+    }
+}
+
+/// What a person reads when the cloud machine's link or Gateway's answer is not a sentence they can act on.
+pub const CANT_REACH: &str = "Can't reach the cloud machine right now. Try again in a moment.";
+
+/// A cloud machine's error in plain words: Gateway's code first, when the app knows it, then `error` itself when it
+/// is the app's own sentence. Transport and parser noise ("HTTP 502", "connection reset", a serde error, a bare
+/// `sandbox_not_ready` code) reads as [`CANT_REACH`].
+pub fn cloud_error(code: Option<&str>, error: &str) -> String {
+    if let Some(words) = code.and_then(|code| refusal(0, code)) {
+        return words.into();
+    }
+    let error = error.trim();
+    if error.is_empty() || is_noise(error) {
+        return CANT_REACH.into();
+    }
+    error.into()
+}
+
+/// Words no person can act on: from the HTTP client, the socket, the JSON parser, or a code with no sentence.
+fn is_noise(error: &str) -> bool {
+    const NOISE: [&str; 17] = [
+        "http ",
+        "http/",
+        "refused:",
+        "sandbox_",
+        "connection reset",
+        "connection refused",
+        "connection closed",
+        "broken pipe",
+        "timed out",
+        "os error",
+        "answer was lost",
+        "error sending request",
+        "gateway is unreachable",
+        " at line ",
+        "missing field",
+        "invalid type",
+        "eof while parsing",
+    ];
+    let lower = error.to_lowercase();
+    let bare_code = !error.contains(' ') && error.contains('_');
+    bare_code || NOISE.iter().any(|noise| lower.contains(noise))
+}
+
+/// Settings › Cloud's GitHub step once it is done, before its dates: through the person's GitHub connector, or the
+/// sign-in this computer saved (`CloudAccount.github.via`).
+pub fn github_step_line(user: Option<&str>, via: Option<&str>) -> String {
+    let status = match via {
+        Some("connector") => "Connected through the GitHub connector",
+        _ => "Signed in",
+    };
+    match user.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!("{status} as @{name}"),
+        None => status.to_string(),
     }
 }
 

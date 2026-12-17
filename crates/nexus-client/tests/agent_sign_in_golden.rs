@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use nexus_client::agent_entries::Agent;
-use nexus_client::local_agents::{LocalAgent, Login, local_with, login_with};
+use nexus_client::local_agents::{Login, local_with, login_with};
 
 /// Answers `--version` with `$REPORT/version`, else 2.1.303; any other run records its arguments, environment and
 /// folder in `$REPORT`, then prints `$REPORT/stdout` and `$REPORT/stderr` and exits with `$REPORT/status`.
@@ -186,6 +186,39 @@ fn codexs_check_runs_login_status_without_its_api_key() {
             cwd: checked.canonical,
         }
     );
+}
+
+#[test]
+fn opencodes_check_lists_stored_sign_ins_as_json() {
+    let checked = check(
+        Agent::Opencode,
+        r#"[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"oauth"}]}]"#,
+        "",
+        0,
+    );
+    assert_eq!(
+        checked.read,
+        Some((Login::Plan, Some("OpenCode (Nexus Labs)".into()), None))
+    );
+    assert_eq!(
+        checked.seen,
+        Seen {
+            args: strings(&["auth", "list", "--format", "json", "--standalone"]),
+            env: person_without(&checked.dir, &[]),
+            cwd: checked.canonical,
+        }
+    );
+}
+
+#[test]
+fn opencode_ignores_json_from_an_unsuccessful_check() {
+    let checked = check(
+        Agent::Opencode,
+        r#"[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"oauth"}]}]"#,
+        "",
+        1,
+    );
+    assert_eq!(checked.read, Some((Login::Unknown, None, None)));
 }
 
 /// Each answer of Claude Code's `auth status --json` (stdout, stderr, exit status) and what it reads as: the sign-in,
@@ -393,17 +426,7 @@ fn what_this_machine_reports() {
     std::fs::write(dir.join("status"), "0").expect("status");
     let path = stand_in().display().to_string();
     let local = local_with(Agent::Claude, Some(stand_in()), &person(&dir), &dir);
-    assert_eq!(
-        local,
-        LocalAgent {
-            agent: "claude".into(),
-            installed: true,
-            path: Some(path.clone()),
-            version: Some("2.1.303".into()),
-            login: Some(Login::Plan),
-            plan: Some("max".into()),
-        }
-    );
+    assert_eq!(local.install_description(), None);
     assert_eq!(
         serde_json::to_value(&local).expect("json"),
         serde_json::json!({ "agent": "claude", "installed": true, "path": path, "version": "2.1.303", "login": "plan", "plan": "max" })

@@ -36,8 +36,7 @@ impl Workbench {
         }
         let turn = {
             let state = live.state();
-            if state.done
-                || state.stop.is_some()
+            if !state.can_send_input()
                 || state.paused
                 || state.steered_notices.holds()
                 || state.turns.is_empty()

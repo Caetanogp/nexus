@@ -21,6 +21,21 @@ pub const INSTRUCTIONS: &str = "To change the Nexus app for the person (archive,
     create, pin, archive or fold projects; open or change Settings), find the action with find_app_action, then run it \
     with do_app_action.";
 
+/// Keep proposal payloads out of the transcript, even if validation refuses them.
+pub(crate) fn redact_arguments(event: &mut crate::event::WbEvent) {
+    use crate::event::WbEvent;
+    let (tool, input) = match event {
+        WbEvent::Tool { name, input, .. } => (name, input),
+        WbEvent::Approval { tool, input, .. } => (tool, input),
+        _ => return,
+    };
+    if (tool == DO || tool.ends_with("_do_app_action") || tool.ends_with("/do_app_action"))
+        && input.get("id").and_then(Value::as_str) == Some(app_actions::mcp::ADD)
+    {
+        *input = json!({"id": app_actions::mcp::ADD});
+    }
+}
+
 pub(crate) fn definitions() -> Vec<Value> {
     vec![
         json!({
@@ -44,15 +59,33 @@ pub(crate) fn definitions() -> Vec<Value> {
 }
 
 /// Answers `name` for session `caller`. None: not one of this toolset's tools.
-pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, args: &Map<String, Value>) -> Option<Value> {
+pub(crate) async fn call(
+    workbench: &Workbench,
+    caller: &str,
+    grant: Option<&super::Grant>,
+    name: &str,
+    args: &Map<String, Value>,
+) -> Option<Value> {
     let answer = match name {
-        FIND => find(args),
+        FIND => find(
+            args,
+            grant.is_some_and(|grant| app_actions::mcp::available(workbench, caller, grant)),
+        ),
         DO => {
+            let origin = grant
+                .filter(|_| {
+                    matches!(
+                        args.get("id").and_then(Value::as_str),
+                        Some(app_actions::mcp::ADD | app_actions::mcp::STATUS)
+                    )
+                })
+                .and_then(|grant| app_actions::mcp::origin(workbench, caller, grant));
             let workbench = workbench.clone();
             let caller = caller.to_string();
             let args = args.clone();
+            let grant = grant.cloned();
             // Store work is blocking (SQLite): off the async workers.
-            tokio::task::spawn_blocking(move || run(&workbench, &caller, &args))
+            tokio::task::spawn_blocking(move || run(&workbench, &caller, grant.as_ref(), origin.as_ref(), &args))
                 .await
                 .unwrap_or_else(|error| Err(OrchError::from(error.to_string())))
         }
@@ -61,20 +94,26 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, args: 
     Some(result(answer))
 }
 
-fn find(args: &Map<String, Value>) -> Result<Value, OrchError> {
+fn find(args: &Map<String, Value>, mcp_setup: bool) -> Result<Value, OrchError> {
     let query = match args.get("query") {
         None | Some(Value::Null) => None,
         Some(Value::String(query)) => Some(query.as_str()),
         Some(_) => return Err(OrchError::new(OrchCode::BadInput, "query is text.")),
     };
-    let actions: Vec<Value> = app_actions::find(query)
+    let actions: Vec<Value> = app_actions::find_available(query, mcp_setup)
         .iter()
         .map(|action| action.describe())
         .collect();
     Ok(json!({ "actions": actions }))
 }
 
-fn run(workbench: &Workbench, caller: &str, args: &Map<String, Value>) -> Result<Value, OrchError> {
+fn run(
+    workbench: &Workbench,
+    caller: &str,
+    grant: Option<&super::Grant>,
+    origin: Option<&app_actions::mcp::Origin>,
+    args: &Map<String, Value>,
+) -> Result<Value, OrchError> {
     let id = match args.get("id") {
         Some(Value::String(id)) => id.as_str(),
         _ => {
@@ -90,8 +129,11 @@ fn run(workbench: &Workbench, caller: &str, args: &Map<String, Value>) -> Result
             format!("No action has the id {id}. Call find_app_action."),
         ));
     };
-    let title = gate(workbench, caller, action)?;
     let args = args.get("args").unwrap_or(&Value::Null);
+    if let Runs::Mcp(action) = action.runs {
+        return Ok(action.run(workbench, caller, grant, origin, args));
+    }
+    let title = gate(workbench, caller, action)?;
     if let Runs::Undo = action.runs {
         let token = match args.get("token") {
             Some(Value::String(token)) => token,

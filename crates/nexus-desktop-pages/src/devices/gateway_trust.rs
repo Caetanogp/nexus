@@ -57,9 +57,29 @@ pub(super) fn parts(trust: DeviceTrust, preview: bool) -> Parts {
     }
 }
 
+/// The Remote control row's line, for the switch as it is now: other devices connect only while it is on.
+pub(super) fn control_detail(trust: DeviceTrust, enabled: bool) -> &'static str {
+    match (trust, enabled) {
+        (DeviceTrust::Gateway, true) => {
+            "Devices signed in to your account can start and continue sessions on this computer. Turn off to stop \
+             them."
+        }
+        (DeviceTrust::Gateway, false) => {
+            "Turn on to let devices signed in to your account start and continue sessions on this computer."
+        }
+        (DeviceTrust::Approvals, true) => {
+            "Your trusted devices can start and continue sessions on this computer. Commands stay encrypted."
+        }
+        (DeviceTrust::Approvals, false) => {
+            "Turn on to let all your trusted devices start and continue sessions on this computer. Commands stay \
+             encrypted."
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DeviceTrust, Parts, parts, read_device_trust};
+    use super::{DeviceTrust, Parts, control_detail, parts, read_device_trust};
     use serde_json::json;
 
     #[test]
@@ -98,6 +118,21 @@ mod tests {
                 ..shown
             }
         );
+    }
+
+    #[test]
+    fn the_remote_control_line_follows_the_switch() {
+        for trust in [DeviceTrust::Gateway, DeviceTrust::Approvals] {
+            let (on, off) = (control_detail(trust, true), control_detail(trust, false));
+            assert!(
+                on.contains("can start") && !on.starts_with("Turn on"),
+                "{trust:?} on: {on}"
+            );
+            assert!(
+                off.starts_with("Turn on") && !off.contains("can start"),
+                "{trust:?} off: {off}"
+            );
+        }
     }
 
     #[test]

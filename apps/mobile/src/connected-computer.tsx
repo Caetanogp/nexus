@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { UNCONFIRMED_TEXT } from "./code-sessions";
 import { ConnectButton, ConnectHeader, ConnectMessage } from "./connect-controls";
-import { issueText } from "./computer-status";
+import { issueText, trustContext } from "./computer-status";
 import { useComputers } from "./computers";
 import { haptic } from "./haptics";
 import { Icon } from "./icon";
@@ -18,14 +18,16 @@ const CONNECT_POLL_MS = 3000;
 /**
  * An approved computer, as connected only once Gateway lists it and this phone verifies it. Until then it waits; past
  * {@link CONNECT_WAIT_MS} it says why (`computer-status.ts`). `celebrate`: the success haptic when it connects.
+ * `openWhenReady`: once it is awake with Remote control on, open it with `onOpen`, with no tap.
  */
-export function ConnectedComputer({ target, name, onOpen, onDone, waiting, celebrate }: {
+export function ConnectedComputer({ target, name, onOpen, onDone, waiting, celebrate, openWhenReady }: {
   target: Target;
   name: string;
   onOpen?: (computerId: string) => void;
   onDone?: () => void;
   waiting?: ReactNode;
   celebrate?: boolean;
+  openWhenReady?: boolean;
 }) {
   const computers = useComputers();
   const theme = useTheme();
@@ -52,13 +54,19 @@ export function ConnectedComputer({ target, name, onOpen, onDone, waiting, celeb
     celebrated.current = true;
     haptic("success");
   }, [computer, celebrate]);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!openWhenReady || !onOpen || !ready || !computer || opened.current) return;
+    opened.current = true;
+    onOpen(computer.computerId);
+  }, [openWhenReady, onOpen, ready, computer]);
 
   let message = `Waiting for ${name} to appear in this organization.`;
   if (computer) {
     if (!computer.enabled) message = `Turn on Remote control in Settings → Devices on ${name}.`;
     else if (!ready) message = `Wake ${name} and keep Nexus open to control it.`;
   } else if (late) {
-    message = issue ? issueText(issue.problem) : computers.approver ? UNCONFIRMED_TEXT : computers.error
+    message = issue ? issueText(issue.problem, undefined, trustContext(issue, computers.pending, computers.gatewayWaits)) : computers.approver ? UNCONFIRMED_TEXT : computers.error
       ?? `${name} hasn't shown up yet. Make sure Nexus is open on it, signed in to this account and organization.`;
   }
 

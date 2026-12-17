@@ -41,12 +41,20 @@ pub(super) struct PlanProbe {
     remote_book: PlanBook,
     /// The usage warnings over the composer that the person dismissed (`usage_warning.rs`).
     pub(super) warnings: UsageWarnings,
+    /// Whether this computer saved the Claude sign-in it puts on cloud machines (`Cloud::account`), as last read.
+    /// A cloud session's local plan reading counts on it (`plan_host::cloud_reading_is_ours`).
+    cloud_claude: bool,
 }
 
 impl PlanProbe {
     /// The last reading, or None while none came.
     pub(super) fn reading(&self) -> Option<&Reading> {
         self.usage.as_ref().map(|(_, reading)| reading)
+    }
+
+    /// The last reading of this computer's plans; None while none came, or while the probe reads a server's.
+    pub(super) fn local_reading(&self) -> Option<&Reading> {
+        self.host.is_none().then(|| self.reading()).flatten()
     }
 
     /// The plans of the last reading, when it worked.
@@ -73,6 +81,17 @@ impl PlanProbe {
     /// Forget the last reading, so the next probe reads again.
     pub(super) fn forget(&mut self) {
         self.usage = None;
+        self.cloud_claude = false;
+    }
+
+    /// Whether this computer saved the Claude sign-in it puts on cloud machines, as last read.
+    pub(super) fn cloud_claude(&self) -> bool {
+        self.cloud_claude
+    }
+
+    /// The cloud machines' account answered: whether this computer saved their Claude sign-in.
+    pub(super) fn set_cloud_claude(&mut self, saved: bool) {
+        self.cloud_claude = saved;
     }
 
     /// The plans on screen may be old: the last reading passed a minute, or the plan book learned something since.
@@ -90,6 +109,7 @@ impl PlanProbe {
                 book_seen: self.book_seen,
                 turn: self.turn,
                 warnings: std::mem::take(&mut self.warnings),
+                cloud_claude: self.cloud_claude,
                 ..Default::default()
             };
         }

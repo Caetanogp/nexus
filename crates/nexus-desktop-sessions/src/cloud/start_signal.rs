@@ -115,6 +115,11 @@ impl StartClock {
         self.write(Some((name, gateway)));
     }
 
+    /// How long the start has taken, to its last step's end.
+    pub fn total(&self) -> Duration {
+        self.last - self.began
+    }
+
     /// Ends a start that worked: records it when it was slow.
     pub fn report(&self) {
         self.write(None);
@@ -138,7 +143,7 @@ impl StartClock {
             .join(", ");
         format!(
             "cloud start: {laps}; first message in {:.1}s",
-            (self.last - self.began).as_secs_f64()
+            self.total().as_secs_f64()
         )
     }
 }

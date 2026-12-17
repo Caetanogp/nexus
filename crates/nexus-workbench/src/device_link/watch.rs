@@ -23,7 +23,7 @@ const CONTROL_EVERY: u32 = 8;
 pub(crate) type Send = Arc<dyn Fn(Message) -> BoxFuture<'static, bool> + std::marker::Send + Sync>;
 
 /// One event as the phone opens it from history: the sealed plaintext, and its zero-based number.
-fn event_object(header: &crate::session_sync::PrivateThread, event: crate::session_sync::RawEvent) -> Value {
+pub(super) fn event_object(header: &crate::session_sync::PrivateThread, event: crate::session_sync::RawEvent) -> Value {
     let plain = Plaintext {
         version: 1,
         at: event.at,
@@ -91,7 +91,7 @@ pub(crate) async fn watch(
                 return;
             }
             let now = wb
-                .control_state(backend.as_ref(), &phone, &local, performer.as_ref())
+                .control_state(backend.as_ref(), Some(&phone), &local, performer.as_ref())
                 .await;
             if control != Some(now) {
                 control = Some(now);

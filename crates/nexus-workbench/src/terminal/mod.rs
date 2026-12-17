@@ -12,6 +12,7 @@ pub(crate) mod process;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
+mod waits;
 pub(crate) mod watch;
 mod watch_limit;
 
@@ -32,9 +33,18 @@ use serde_json::{Value, json};
 
 use crate::event::PermissionMode;
 
-pub(crate) use tools::{NAMES, definitions};
+pub use leftover::{LeftoverCommand, LeftoverNotice, leftover_notice};
+pub(crate) use tools::{DeferredReview, EXECUTION_TOOLS, NAMES, defer_review, definitions};
+pub use watch::silence::{SilentNotice, silent_notice};
 pub use watch::{WatchEnd, WatchNotice, watch_notice};
 pub const FEATURE: &str = "shared-terminal";
+/// The longest command the shared terminal takes, in bytes. A command runs as the shell's one `-c` argument, so it
+/// stays under the most the system takes for one argument: 128 KiB on Linux (`MAX_ARG_STRLEN`), less on Windows,
+/// whose whole command line is 32767 characters.
+#[cfg(unix)]
+pub(crate) const MAX_COMMAND: usize = 128 * 1024 - 1;
+#[cfg(windows)]
+pub(crate) const MAX_COMMAND: usize = 32_000;
 
 /// The app's call to a host for the person's terminal actions (`threadId`, `op`, `args`), with the authority of the
 /// window that checked them ([`crate::Workbench::terminal`]'s `human`): to its own background service, or to a
@@ -42,8 +52,14 @@ pub const FEATURE: &str = "shared-terminal";
 /// its sessions have the shared terminal. Agents' tools never reach it.
 pub const SERVICE_CALL: &str = "host_terminal";
 const OUTPUT_LIMIT: usize = 512 * 1024;
+/// How many command records the registry keeps in memory: past it, the oldest ended ones go first. A live command is
+/// never dropped and never refused for it, and the store keeps every receipt.
 const MAX_ENTRIES: usize = 256;
+/// How many command records one session keeps in memory: past it, its oldest ended ones go first.
 const MAX_PER_THREAD: usize = 64;
+/// How many commands one session may have running or waiting for approval at once. Only a runaway loop meets it. The
+/// machine's own PTY limit is the real bound across sessions.
+const MAX_LIVE_PER_THREAD: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +110,24 @@ pub struct Info {
     pub agent_written: bool,
     /// Hidden history row; its execution receipt remains valid.
     pub deleted: bool,
+    /// The agent's `terminal_run` asked for an exit notice, and the budget took it. Kept, so a restart can tell the
+    /// session that the command ended with Nexus ([`watch::restart`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watched: bool,
+    /// Nexus closed while this watched command ran, so no notice came. The next start tells the session and clears it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nexus_closed: bool,
+    /// The agent waits on it, while it runs ([`waits`]). An older record has none: true.
+    #[serde(default = "crate::event::yes", skip_serializing_if = "Clone::clone")]
+    pub waits: bool,
+}
+
+/// A command still holds, or may soon hold, a process: none of the ended statuses.
+fn live(status: &str) -> bool {
+    !matches!(
+        status,
+        "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "unknown" | "denied"
+    )
 }
 
 fn workbench_route() -> String {
@@ -163,6 +197,8 @@ struct State {
     /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
     /// once.
     reminded: bool,
+    /// The person said whether the agent waits on it: no later rule changes that ([`waits`]). In memory only.
+    moved: bool,
 }
 
 impl State {
@@ -250,13 +286,17 @@ struct Registry {
     routing_failures: HashMap<(String, String), String>,
     pending_parents: VecDeque<attribution::PendingParent>,
     entries: Vec<Arc<Execution>>,
-    /// Evicting output never makes an old execution request runnable again.
-    seen: HashMap<(String, String), (uuid::Uuid, String)>,
     /// Each new execution gets it ([`Terminals::on_change`]).
     changed: Option<Changed>,
     /// Each new execution gets it ([`Terminals::on_exit`]).
     exited: Option<watch::Exited>,
     watch_budget: watch::Budget,
+    /// Watched commands Nexus closed on, found when it started again, until the workbench tells their sessions.
+    restarted: Vec<watch::restart::Restarted>,
+    /// Restart notices a session's agent gets with its next message, by session.
+    owed_notices: HashMap<String, Vec<String>>,
+    /// Why no exit notice reached a watched command's session, by command id, for its parent's stall report.
+    no_notice: HashMap<String, watch::NoNotice>,
 }
 
 #[derive(Default)]
@@ -270,11 +310,15 @@ impl Drop for Terminals {
 
 impl Terminals {
     pub(crate) fn with_store(store: Arc<Mutex<crate::store::Store>>) -> Result<Self, String> {
-        store
+        let restarted = store
             .lock()
             .map_err(|_| "terminal_history_unavailable")?
             .terminal_recover()?;
-        Ok(Self(Mutex::new(Registry::default()), Some(store)))
+        let registry = Registry {
+            restarted,
+            ..Registry::default()
+        };
+        Ok(Self(Mutex::new(registry), Some(store)))
     }
 
     fn history(&self, scope: &str, thread: &str) -> Result<Vec<Info>, String> {
@@ -342,6 +386,7 @@ impl Terminals {
                 .unwrap_or_default()
                 .to_string(),
                 started_at: info.started_at,
+                waits: info.waits,
             })
             .collect()
     }
@@ -406,16 +451,18 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 reminded: false,
+                moved: false,
             }),
         })
     }
 
+    /// Nexus closes: every command stops. A watched one is marked, so the next start tells its session.
     pub(crate) fn clear(&self) {
         let mut entries = self.0.lock().unwrap_or_else(|p| p.into_inner());
         for entry in entries.entries.drain(..) {
+            entry.nexus_closing();
             entry.stop();
         }
-        entries.seen.clear();
         entries.routing_failures.clear();
         entries.pending_parents.clear();
         entries.watch_budget.clear();
@@ -429,7 +476,6 @@ impl Terminals {
         for entry in registry.entries.drain(..) {
             entry.stop();
         }
-        registry.seen.clear();
         registry.routing_failures.clear();
         registry.pending_parents.clear();
         registry.watch_budget.clear();
@@ -487,12 +533,16 @@ impl Terminals {
     }
 
     fn stage(&self, scope: &str, thread: &str, cwd: PathBuf, args: &Value) -> Result<Arc<Execution>, String> {
-        let command = text(args, "command", 32_000)?;
+        let command = command_text(args)?;
         let key = text(args, "request_id", 128)?;
         let mut registry = self.0.lock().map_err(|_| "terminal_unavailable")?;
         if registry.scope != scope {
             return Err("terminal_not_found".into());
         }
+        let store = self
+            .1
+            .as_ref()
+            .ok_or("terminal_history_unavailable: Staging a terminal requires a command history store.")?;
         let interactive = args["interactive"].as_bool().unwrap_or(false);
         let digest = uuid::Uuid::new_v5(
             &uuid::Uuid::NAMESPACE_OID,
@@ -506,81 +556,58 @@ impl Terminals {
                 format!("{interactive}\0{}\0{}", args["require_user"], cwd.display()).as_bytes(),
             )
         );
-        if let Some(store) = &self.1 {
-            let receipt = store
-                .lock()
-                .map_err(|_| "terminal_history_unavailable")?
-                .terminal_receipt(scope, registry.identity.as_deref().unwrap_or(""), thread, &key)?;
-            if let Some((previous, info)) = receipt {
-                let expected = if previous.starts_with("private:") {
-                    private_digest.clone()
-                } else {
-                    digest.to_string()
-                };
-                if previous != expected {
-                    return Err("terminal_request_conflict: This request ID already names another command.".into());
-                }
-                if let Some(entry) = registry.entries.iter().find(|e| e.info().id == info.id) {
-                    return Ok(entry.clone());
-                }
-                return Ok(self.restore(
-                    scope,
-                    thread,
-                    key,
-                    info,
-                    registry.changed.clone(),
-                    registry.exited.clone(),
-                ));
-            }
-        }
-        if let Some((previous, id)) = registry.seen.get(&(thread.into(), key.clone())) {
-            if *previous != digest {
+        let receipt = store
+            .lock()
+            .map_err(|_| "terminal_history_unavailable")?
+            .terminal_receipt(scope, registry.identity.as_deref().unwrap_or(""), thread, &key)?;
+        if let Some((previous, info)) = receipt {
+            let expected = if previous.starts_with("private:") {
+                private_digest.clone()
+            } else {
+                digest.to_string()
+            };
+            if previous != expected {
                 return Err("terminal_request_conflict: This request ID already names another command.".into());
             }
-            return registry
-                .entries
-                .iter()
-                .find(|entry| entry.info().id == *id)
-                .cloned()
-                .ok_or_else(|| {
-                    "terminal_execution_expired: The execution ended and its buffer expired; it was not rerun.".into()
-                });
-        }
-        if registry.seen.len() >= 4096 {
-            return Err("terminal_limit: Restart Nexus to clear the execution receipt limit.".into());
+            if let Some(entry) = registry.entries.iter().find(|e| e.info().id == info.id) {
+                return Ok(entry.clone());
+            }
+            return Ok(self.restore(
+                scope,
+                thread,
+                key,
+                info,
+                registry.changed.clone(),
+                registry.exited.clone(),
+            ));
         }
         let entries = &mut registry.entries;
-        // Keep active commands; discard the oldest ended records first.
-        while entries.len() >= MAX_ENTRIES
-            || entries
-                .iter()
-                .filter(|e| e.scope == scope && e.thread == thread)
-                .count()
-                >= MAX_PER_THREAD
-        {
-            let full_thread = entries
-                .iter()
-                .filter(|e| e.scope == scope && e.thread == thread)
-                .count()
-                >= MAX_PER_THREAD;
-            let at = entries
-                .iter()
-                .position(|entry| {
-                    (!full_thread || (entry.scope == scope && entry.thread == thread))
-                        && matches!(
-                            entry.info().status.as_str(),
-                            "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "unknown" | "denied"
-                        )
-                })
-                .ok_or("terminal_limit: Close a terminal before starting another.")?;
+        // Bound memory: drop the oldest ended records, never a live command. Only a runaway session is refused.
+        let same = |e: &Arc<Execution>| e.scope == scope && e.thread == thread;
+        let ended = |e: &Arc<Execution>| !live(&e.info().status);
+        loop {
+            let full_thread = entries.iter().filter(|e| same(e)).count() >= MAX_PER_THREAD;
+            let full = entries.len() >= MAX_ENTRIES;
+            let at = full_thread
+                .then(|| entries.iter().position(|e| same(e) && ended(e)))
+                .flatten()
+                .or_else(|| full.then(|| entries.iter().position(ended)).flatten());
+            let Some(at) = at else { break };
             entries.remove(at);
+        }
+        let running = entries.iter().filter(|e| same(e) && !ended(e)).count();
+        if running >= MAX_LIVE_PER_THREAD {
+            return Err(format!(
+                "terminal_limit: This session has {running} commands running or waiting for approval. Stop the ones \
+                 you no longer need with terminal_stop, then start this one."
+            ));
         }
         let pending_parent = registry.pending_parent(thread, &key, &command);
         let entry = Arc::new(Execution {
             scope: scope.into(),
             thread: thread.into(),
             key,
-            journal: self.1.clone(),
+            journal: Some(store.clone()),
             changed: registry.changed.clone(),
             exited: registry.exited.clone(),
             state: Mutex::new(State {
@@ -624,6 +651,9 @@ impl Terminals {
                     stop_requested: false,
                     agent_written: false,
                     deleted: false,
+                    watched: false,
+                    nexus_closed: false,
+                    waits: true,
                 },
                 output: Output::default(),
                 reviewed: Output::default(),
@@ -633,32 +663,28 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 reminded: false,
+                moved: false,
             }),
         });
-        if let Some(store) = &self.1 {
-            store
-                .lock()
-                .map_err(|_| "terminal_history_unavailable")?
-                .terminal_insert(
-                    scope,
-                    registry.identity.as_deref().unwrap_or(""),
-                    thread,
-                    &entry.key,
-                    &if entry.info().private {
-                        private_digest
-                    } else {
-                        digest.to_string()
-                    },
-                    &entry.info(),
-                )?;
-        }
+        store
+            .lock()
+            .map_err(|_| "terminal_history_unavailable")?
+            .terminal_insert(
+                scope,
+                registry.identity.as_deref().unwrap_or(""),
+                thread,
+                &entry.key,
+                &if entry.info().private {
+                    private_digest
+                } else {
+                    digest.to_string()
+                },
+                &entry.info(),
+            )?;
         if let Some(index) = pending_parent {
             registry.pending_parents.remove(index);
         }
         registry.entries.push(entry.clone());
-        registry
-            .seen
-            .insert((thread.into(), entry.key.clone()), (digest, entry.info().id));
         Ok(entry)
     }
 }
@@ -675,6 +701,12 @@ fn text(args: &Value, field: &str, max: usize) -> Result<String, String> {
         })
         .map(String::from)
         .ok_or_else(|| format!("terminal_invalid_arguments: {field} must contain 1 to {max} bytes."))
+}
+
+/// A command, or a refusal that says how to run a longer one.
+fn command_text(args: &Value) -> Result<String, String> {
+    text(args, "command", MAX_COMMAND)
+        .map_err(|error| format!("{error} Write a longer script to a file, then run the file."))
 }
 
 /// The agent controls the command: Auto or Full access, not private, and the person has not taken it over.

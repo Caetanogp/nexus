@@ -196,6 +196,89 @@ fn a_cloud_session_cannot_save_notes() {
     assert_eq!(left[0].text, "Keep this");
 }
 
+/// The person's app writes a cloud session's note to the person's own store, with a local session's checks, and the
+/// fresh copy it sends shows the note on the machine.
+#[test]
+fn a_cloud_write_reaches_the_persons_store_and_the_fresh_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = laptop(tmp.path());
+    let (clone, repository) = checkout(tmp.path(), "app", "https://github.com/acme/app");
+    let hosted = Repository::from_url("https://github.com/acme/app").unwrap();
+    assert_eq!(hosted, repository);
+    let machine = Store::new(tmp.path().join("machine"));
+    let write = |sharing| {
+        tools::Session::for_cloud_write(
+            store.clone(),
+            Some(hosted.clone()),
+            "claude".into(),
+            "t1".into(),
+            sharing,
+        )
+        .expect("memory is on")
+    };
+
+    let saved = write(Sharing::Shared)
+        .call("remember", &json!({"text": "Run the API tests with --locked"}))
+        .unwrap();
+    assert_eq!(saved["saved"], "Saved for all your projects.");
+    let kept = write(Sharing::Repository)
+        .call("remember", &json!({"text": "Staging needs a VPN"}))
+        .unwrap();
+    assert_eq!(kept["saved"], "Saved for acme/app.");
+    // The project's choice and the personal scope refuse as they do here.
+    assert!(
+        write(Sharing::Repository)
+            .call("remember", &json!({"text": "x", "scope": "shared"}))
+            .is_err()
+    );
+    assert_eq!(
+        write(Sharing::Shared).call("remember", &json!({"text": "x", "scope": "personal"})),
+        Err(tools::PERSONAL_REFUSAL.into())
+    );
+    assert_eq!(
+        write(Sharing::Off).call("remember", &json!({"text": "x"})),
+        Err(tools::PROJECT_OFF.into())
+    );
+
+    machine
+        .install_copy(&store.cloud_notes(Some(&hosted), Sharing::Shared).unwrap().unwrap())
+        .unwrap();
+    // The machine's session runs in its clone of the repository.
+    let cloud = cloud_session(machine.root(), &clone);
+    let mut found = texts(&cloud.call("recall", &json!({})).unwrap());
+    found.sort();
+    assert_eq!(found, ["Run the API tests with --locked", "Staging needs a VPN"]);
+
+    // Edit and forget change the person's store too.
+    let id = kept["id"].as_str().unwrap();
+    write(Sharing::Shared)
+        .call("edit", &json!({"id": id, "text": "Staging needs the VPN on"}))
+        .unwrap();
+    write(Sharing::Shared)
+        .call("forget", &json!({"id": saved["id"]}))
+        .unwrap();
+    let left: Vec<String> = store
+        .entries(Some(&hosted))
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert!(left.contains(&"Staging needs the VPN on".to_string()), "{left:?}");
+    assert!(
+        !left.contains(&"Run the API tests with --locked".to_string()),
+        "{left:?}"
+    );
+
+    // Memory off on the person's computer, or a store that is itself a copy: no write.
+    assert!(
+        tools::Session::for_cloud_write(machine.clone(), None, "claude".into(), "t1".into(), Sharing::Shared).is_none()
+    );
+    store.set_enabled(false).unwrap();
+    assert!(
+        tools::Session::for_cloud_write(store.clone(), None, "claude".into(), "t1".into(), Sharing::Shared).is_none()
+    );
+}
+
 #[test]
 fn recall_before_the_copy_arrives_says_so_then_reads_it() {
     let tmp = tempfile::tempdir().unwrap();
@@ -269,6 +352,8 @@ fn session_recognizes_an_installed_copy_without_the_copy_environment() {
     assert!(startup.contains("read-only copy"));
     assert!(startup.contains("Use `recall`"));
     assert!(!startup.contains("MCP server"));
+    // Native tools have no link to the person's app: they say writes refuse.
+    assert!(startup.contains("This session can't save notes"), "{startup}");
     assert_eq!(
         session.call("remember", &json!({"text": "Another note."})),
         Err(tools::CLOUD_REFUSAL.into())
@@ -291,9 +376,10 @@ fn startup_instructions_on_a_copy_show_the_notes_and_say_they_are_read_only() {
     let (clone, _) = checkout(&tmp.path().join("machine"), "app", "https://github.com/acme/app");
 
     let guidance = machine.launch_guidance("nexus", true);
-    assert!(guidance.contains("Cloud sessions can't save notes yet"), "{guidance}");
+    assert!(guidance.contains("through their Nexus app"), "{guidance}");
+    assert!(guidance.contains("at the next connect"), "{guidance}");
     assert!(guidance.contains("select:mcp__nexus__recall"), "{guidance}");
-    assert!(!guidance.contains("call `remember` before confirming"), "{guidance}");
+    assert!(guidance.contains("select:mcp__nexus__remember"), "{guidance}");
     let startup = machine
         .instructions_for(&clone, Some(&guidance), Sharing::Shared)
         .unwrap();

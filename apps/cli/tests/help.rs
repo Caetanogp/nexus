@@ -357,3 +357,54 @@ fn the_device_login_opens_only_a_link_on_its_own_gateway_or_nexus_ui() {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[test]
+fn personal_mcp_help_and_outside_refusal_are_local() {
+    let root = std::env::temp_dir().join(format!("nexus-app-help-{}", std::process::id()));
+    let capture = Capture(std::rc::Rc::new(Captured::default()));
+    let ctx = Context {
+        config_path: root.join("config.json"),
+        io: Box::new(capture.clone()),
+        color: false,
+        env: HashMap::new(),
+        poll_ms: Some(0),
+        hostname: None,
+        cwd: root,
+        interactive: false,
+        exe_path: None,
+        columns: None,
+        picker: false,
+    };
+    let run = |args: &[&str]| {
+        capture.0.out.borrow_mut().clear();
+        let args = args.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+        assert_eq!(run_cli(&args, &ctx), 0);
+        capture.0.out.borrow().join("\n")
+    };
+    let human = run(&["app", "--help"]);
+    assert!(human.contains("Desktop Code sessions"));
+    assert!(human.contains("mcp.add") && human.contains("mcp.status"));
+    let json_help: Value = serde_json::from_str(&run(&["app", "--help", "--json"])).expect("JSON help");
+    assert_eq!(json_help["personalMcp"]["outsideAccess"], "unavailable");
+    assert_eq!(
+        json_help["personalMcp"]["examples"].as_array().expect("examples").len(),
+        4
+    );
+    assert!(
+        json_help["personalMcp"]["statuses"]
+            .as_array()
+            .expect("statuses")
+            .contains(&json!("applied"))
+    );
+    assert!(human.contains("expired"));
+    assert!(
+        json_help["personalMcp"]["statuses"]
+            .as_array()
+            .expect("statuses")
+            .contains(&json!("expired"))
+    );
+    let refused: Value =
+        serde_json::from_str(&run(&["app", "do", "mcp.add", "test-value", "--json"])).expect("JSON refusal");
+    assert_eq!(refused["status"], "unavailable");
+    assert!(!refused.to_string().contains("test-value"));
+}

@@ -2,9 +2,7 @@
 //! should, a worktree with uncommitted changes or unpushed commits stays and says why, a running agent's stays, and a
 //! session in its project's own folder is never touched. GitHub is a fake: the merged rule asks a closure.
 
-#![cfg(unix)]
-
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -7,6 +7,8 @@
 //! CLI see the same choice. What is installed and signed in is read here with `nexus_client::local_agents`. The plan accounts are this computer's ([`super::subscriptions::Plans`]), drawn by [`accounts`].
 
 mod accounts;
+mod checklist;
+mod cloud_card;
 mod computer_setup;
 mod opencode_reads;
 mod plans_off;
@@ -22,6 +24,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::agent_setup::{self, SetupOptions, SetupStep};
 use nexus_client::agents::Route;
+use nexus_client::local_agents::update::{self, UpdateCommand, UpdatePlan};
 use nexus_client::local_agents::{LocalAgent, Login};
 use nexus_workbench::allowance;
 use nexus_workbench::event::SessionAgent;
@@ -395,7 +398,7 @@ struct AgentsPage {
     account: Option<Ctx>,
     access: Load<Access>,
     /// What this computer has of each agent.
-    local: Load<Vec<LocalAgent>>,
+    local: Load<Vec<ComputerAgent>>,
     /// A look at this computer runs.
     detecting: bool,
     /// The agent whose route is being saved.
@@ -423,18 +426,29 @@ struct AgentsPage {
     update_error: Option<(String, String)>,
 }
 
+struct ComputerAgent {
+    local: LocalAgent,
+    update: Option<UpdatePlan>,
+}
+
+impl ComputerAgent {
+    fn read(local: LocalAgent) -> Self {
+        let update = nexus_client::agent_entries::Agent::parse(&local.agent)
+            .zip(local.installation.as_ref())
+            .map(|(agent, installation)| update::plan_for_installation(agent, installation, local.version.as_deref()));
+        Self { local, update }
+    }
+}
+
 impl AgentsPage {
-    /// Run the agent's own update command (`Install.update`), then look at this computer again for its new version.
-    fn update_agent(&mut self, agent: String, cx: &mut Context<Self>) {
-        let Some(client_agent) = nexus_client::agent_entries::Agent::parse(&agent) else {
-            return;
-        };
+    /// Run the update for this installation, then read its new version.
+    fn update_agent(&mut self, agent: String, command: UpdateCommand, cx: &mut Context<Self>) {
         if self.updating.is_some() {
             return;
         }
         self.updating = Some(agent.clone());
         self.update_error = None;
-        let answer = crate::code_run::update_agent(client_agent);
+        let answer = crate::code_run::update_agent(command);
         cx.spawn(async move |this, cx| {
             let result = answer
                 .await
@@ -469,7 +483,7 @@ impl AgentsPage {
         });
     }
 
-    /// Look for Claude Code and Codex on this computer, off the UI thread: each status command may take seconds.
+    /// Check installation and sign-in off the UI thread.
     fn check_computer(&mut self, cx: &mut Context<Self>) {
         #[cfg(any(test, feature = "test-support"))]
         if crate::code_run::agent_catalog_is_fixture() {
@@ -485,7 +499,11 @@ impl AgentsPage {
         let (send, receive) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let env = |name: &str| std::env::var(name).ok();
-            send.send(nexus_client::local_agents::detect_all(&env)).ok();
+            let found = nexus_client::local_agents::detect_setup_agents(&env)
+                .into_iter()
+                .map(ComputerAgent::read)
+                .collect();
+            send.send(found).ok();
         });
         cx.spawn(async move |this, cx| {
             let found = receive.await;
@@ -632,12 +650,13 @@ impl AgentsPage {
     fn render_section(&self, entry: &AgentEntry, access: &Access, first: bool, cx: &mut Context<Self>) -> Div {
         let palette = palette(cx);
         let found = match &self.local {
-            Load::Ready(found) => found.iter().find(|local| local.agent == entry.agent),
+            Load::Ready(found) => found.iter().find(|found| found.local.agent == entry.agent),
             _ => None,
         };
+        let computer = found.map(|found| &found.local);
         let local = match &self.plans.read(cx).plans {
-            Load::Ready(plans) => session_local(found, plans),
-            _ => session_local(found, &[]),
+            Load::Ready(plans) => session_local(computer, plans),
+            _ => session_local(computer, &[]),
         };
         let local = local.as_ref();
         let signed_in = self.account.is_some();
@@ -736,18 +755,40 @@ impl AgentsPage {
             .as_ref()
             .filter(|(agent, _)| *agent == entry.agent)
             .map(|(_, error)| ui::setting_detail(error.clone(), palette).text_color(palette.warning));
-        let update = (!checking
-            && local.is_some_and(|local| local.installed)
-            && nexus_client::agent_entries::Agent::parse(&entry.agent).is_some())
-        .then(|| {
-            let id = SharedString::from(format!("agents-update-{}", entry.agent));
-            let button = ui::ghost_button(id, if updating { "Updating…" } else { "Update" }, palette);
-            if self.updating.is_some() {
-                return button.opacity(0.5);
+        let install_method = local
+            .and_then(LocalAgent::install_description)
+            .map(|description| ui::setting_detail(description, palette));
+        let update_plan = found.and_then(|found| found.update.as_ref());
+        let mut update_hint = None;
+        let mut update = None;
+        match update_plan {
+            Some(UpdatePlan::Run(command)) => {
+                let id = SharedString::from(format!("agents-update-{}", entry.agent));
+                let button = ui::ghost_button(id, if updating { "Updating…" } else { "Update" }, palette);
+                update = Some(if self.updating.is_some() {
+                    button.opacity(0.5)
+                } else {
+                    let agent = entry.agent.clone();
+                    let command = command.clone();
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_agent(agent.clone(), command.clone(), cx);
+                    }))
+                });
             }
-            let agent = entry.agent.clone();
-            button.on_click(cx.listener(move |this, _, _, cx| this.update_agent(agent.clone(), cx)))
-        });
+            Some(UpdatePlan::Show { text, command }) => {
+                let id = SharedString::from(format!("agents-update-command-{}", entry.agent));
+                update_hint =
+                    Some(
+                        v_flex()
+                            .min_w_0()
+                            .child(ui::setting_detail(text.clone(), palette))
+                            .children(command.as_ref().map(|command| {
+                                ui::selectable_note(id, command.clone(), palette).font_family(ui::MONO)
+                            })),
+                    );
+            }
+            None => {}
+        }
         let computer_row = ui::card_row()
             .child(
                 v_flex()
@@ -764,6 +805,8 @@ impl AgentsPage {
                         Some(line) => column.child(div().pt(px(6.)).child(line)),
                         None => column.child(computer_detail),
                     })
+                    .children(install_method)
+                    .children(update_hint)
                     .children(update_error),
             )
             .children(update)
@@ -894,17 +937,7 @@ impl AgentsPage {
         for (n, step) in steps.iter().enumerate() {
             let finished = step.done == Some(true);
             let provider = checklist_provider(step, &entry.agent);
-            let detail = if provider.is_some() && can_connect {
-                "Sign in using your browser."
-            } else if finished {
-                "Done."
-            } else if step.who == "admin" {
-                "An owner or admin of your organization does this step."
-            } else if step.done.is_none() {
-                "Nexus cannot check this step. Skip it if you did it already."
-            } else {
-                "You do this step on this computer."
-            };
+            let detail = checklist::detail(step, &entry.agent, provider.is_some() && can_connect);
             let mark = h_flex()
                 .flex_none()
                 .justify_center()
@@ -1339,6 +1372,69 @@ mod tests {
         assert_eq!(heading_status(&steps).0, "1 step left");
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_installed_signed_in_opencode_is_ready_on_the_subscription_route() {
+        use super::{ComputerAgent, UpdatePlan};
+        use nexus_client::{agent_entries::Agent, local_agents};
+
+        let dir = tempfile::tempdir().expect("test directory");
+        let bin = dir.path().join(".opencode/bin");
+        std::fs::create_dir_all(&bin).expect("OpenCode installer folder");
+        let program = bin.join("opencode");
+        nexus_workbench::process::write_fake_script(
+            &program,
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    printf '2.5.1\n'
+else
+    printf '%s\n' '[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"oauth"}]}]'
+fi
+"#,
+        );
+        let env = |key: &str| (key == "HOME").then(|| dir.path().to_string_lossy().into_owned());
+        let opencode = local_agents::detect_setup_agents(&env)
+            .into_iter()
+            .find(|local| local.agent == Agent::Opencode.as_str())
+            .expect("OpenCode in Settings");
+        let computer = ComputerAgent::read(opencode);
+        assert!(matches!(computer.update, Some(UpdatePlan::Run(_))));
+        let local = computer.local;
+        let access = read_access(&serde_json::json!({
+            "agentSubscriptions": true,
+            "agents": [{
+                "agent": "opencode", "name": "OpenCode", "route": "subscription",
+                "routes": [{"route": "subscription", "available": true, "plan": "configured provider"}]
+            }]
+        }));
+        let entry = &access.agents[0];
+        let steps = agent_setup::setup_steps(
+            &entry.raw,
+            entry.route,
+            SetupOptions {
+                local: Some(&local),
+                signed_in: Some(true),
+                agent_subscriptions: Some(true),
+                cli_install: None,
+            },
+        );
+        for id in ["install", "plan_login"] {
+            assert_eq!(
+                steps.iter().find(|step| step.id == id).and_then(|step| step.done),
+                Some(true),
+                "{id}"
+            );
+        }
+        assert_eq!(heading_status(&steps), ("Ready".into(), true));
+        assert_eq!(
+            computer_line(entry, Some(&local)),
+            (
+                "Version 2.5.1 is installed and signed in to OpenCode (Nexus Labs).".into(),
+                Health::Fine
+            )
+        );
+    }
+
     #[test]
     fn a_gateway_without_routes_gets_the_catalog() {
         let access = read_access(&Value::Null);
@@ -1369,6 +1465,7 @@ mod tests {
             installed: true,
             path: Some("/bin/claude".into()),
             version: Some("2.1.0".into()),
+            installation: None,
             login: Some(Login::ApiKey),
             plan: None,
         };
@@ -1412,6 +1509,7 @@ mod tests {
             installed: true,
             path: None,
             version: Some("2.1.323".into()),
+            installation: None,
             login: Some(Login::SignedOut),
             plan: None,
         }

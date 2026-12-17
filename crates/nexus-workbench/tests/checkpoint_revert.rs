@@ -1,8 +1,6 @@
 //! Reverts wait for checkpoint refs that Git has not published yet.
 
-#![cfg(unix)]
-
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

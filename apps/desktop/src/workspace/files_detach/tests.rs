@@ -22,6 +22,7 @@ mod combined_sources;
 mod combined_tools;
 mod frames;
 mod lifecycle;
+mod machine;
 mod memo;
 mod refresh;
 mod returns;

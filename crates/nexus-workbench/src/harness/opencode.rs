@@ -18,7 +18,7 @@ use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
     PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{Driver, ModeMapping, Profile, ThinkingLevels};
+use crate::acp::{Driver, ModeMapping, Profile, ProfileKind, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 #[cfg(feature = "opencode")]
@@ -54,12 +54,14 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("OpenCode"),
     sign_in: None,
     subscription_auth: None,
-    #[cfg(feature = "grok")]
-    plan_usage: None,
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
     gateway_provider: Some("nexus"),
     app_http: Some(&APP_HTTP),
-    meta: |_, _, _, _| json!({}),
+    kind: ProfileKind::BuiltIn {
+        #[cfg(feature = "grok")]
+        plan_usage: None,
+        meta: |_, _, _, _| json!({}),
+    },
     modes: Some(ModeMapping {
         native: agent_of,
         observed: |id| match id {
@@ -290,7 +292,7 @@ impl Harness for Opencode {
     }
 
     fn syncs(&self) -> bool {
-        false
+        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {

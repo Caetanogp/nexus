@@ -49,10 +49,6 @@ impl GatewayAccess {
         move || backend.marker().is_none()
     }
 
-    pub(super) fn revoked(&self) -> Option<Arc<crate::revoked::Latch>> {
-        self.backend.revoked()
-    }
-
     pub(super) fn saved_sign_in(&self) -> Option<bool> {
         self.backend.saved_sign_in()
     }

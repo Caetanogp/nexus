@@ -4,7 +4,9 @@
 //! restarts on a bigger size after the system ran out of memory:
 //!
 //! `POST /v1/cloud/machines/{machineId}/activity` with
-//! `{ "busy", "agentIdleSince", "interactedAt", "oomKills" }` (times in RFC 3339, null when there is none).
+//! `{ "busy", "agentIdleSince", "interactedAt", "oomKills", "nextRunAt" }` (times in RFC 3339, null when there is none).
+//! `nextRunAt` is when the machine's next scheduled run is due: Gateway wakes a sleeping machine for it, and the host's
+//! once-a-minute tick starts the run (nexus-workbench `schedules`). An older Gateway ignores the field.
 //!
 //! On a person's own server there is no `cloud.json`, and the host sends nothing.
 //!
@@ -255,6 +257,7 @@ pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
         "agentIdleSince": rfc3339(beat.agent_idle_since),
         "interactedAt": rfc3339(beat.interacted_at),
         "oomKills": oom_kills,
+        "nextRunAt": rfc3339(beat.next_run_at),
     })
 }
 
@@ -573,6 +576,7 @@ mod tests {
             busy: false,
             agent_idle_since: Some(1_700_000_000_000),
             interacted_at: None,
+            next_run_at: None,
         };
         assert_eq!(
             body(&beat, 2),
@@ -581,8 +585,14 @@ mod tests {
                 "agentIdleSince": "2023-11-14T22:13:20.000Z",
                 "interactedAt": null,
                 "oomKills": 2,
+                "nextRunAt": null,
             })
         );
+        let scheduled = Heartbeat {
+            next_run_at: Some(1_700_000_060_000),
+            ..beat
+        };
+        assert_eq!(body(&scheduled, 0)["nextRunAt"], "2023-11-14T22:14:20.000Z");
     }
 
     #[test]

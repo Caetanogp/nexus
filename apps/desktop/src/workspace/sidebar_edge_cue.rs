@@ -6,6 +6,7 @@
 //! window works out the cue from its sessions and goes to the session the cue points at, for the sidebar's host
 //! (`sidebar_host.rs`).
 use std::collections::HashSet;
+#[cfg(test)]
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
@@ -14,8 +15,10 @@ use gpui_kit::*;
 use super::Workspace;
 use super::session_drop::Place;
 use crate::code::{CodeSession, Status};
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::edge_cue::Edge;
 pub(super) use nexus_desktop_sidebar::edge_cue::{
-    Cue, Edge, EdgeCue, PROJECT_MARK, SECTION_MARK, Snapshot, Spot, Target, offset_to_show, out_of_view, place,
+    Cue, EdgeCue, PROJECT_MARK, SECTION_MARK, Snapshot, Spot, Target, offset_to_show, out_of_view, place,
 };
 
 #[cfg(test)]

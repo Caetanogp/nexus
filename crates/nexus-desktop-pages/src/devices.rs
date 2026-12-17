@@ -42,6 +42,7 @@ mod gateway_view;
 mod key_notices;
 mod org_key;
 mod remote_computers;
+mod remote_consent;
 mod sign_in;
 mod trust_pin;
 mod view;
@@ -113,6 +114,7 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             phone_control: Load::Loading,
             control_busy: false,
             control_watched: false,
+            remote_consent: Default::default(),
             link_invitation: None,
             link_candidate: None,
             link_busy: false,
@@ -730,6 +732,8 @@ struct DevicesPage {
     control_busy: bool,
     /// Whether the loop that reads Phone control again runs.
     control_watched: bool,
+    /// "Enable Remote control on this computer?" (`devices/remote_consent.rs`).
+    remote_consent: remote_consent::Prompt,
     link_invitation: Option<PhoneLink>,
     link_candidate: Option<nexus_workbench::computer::LinkStatus>,
     link_busy: bool,
@@ -1032,6 +1036,14 @@ impl DevicesPage {
         if self.control_busy {
             return;
         }
+        // Under the session server, Remote control turns on through the question, once per account here.
+        if let Load::Ready(settings) = &self.phone_control
+            && remote_consent::switch_asks(settings, enabled)
+        {
+            self.remote_consent.reopened = true;
+            cx.notify();
+            return;
+        }
         let Some(commands) = (self.ctx.code)(cx).projects else {
             self.load_control(cx);
             return;
@@ -1311,15 +1323,36 @@ impl DevicesPage {
             _ => Vec::new(),
         };
         let handover = approver::handover_for(&self.ctx.gateway, &key.key, &devices, device);
+        let sealing = (self.ctx.code)(cx).approval_keys.map(|seal| {
+            seal(nexus_workbench::session_sync::ApprovalDevice {
+                id: device.id.clone(),
+                encryption_key: device.encryption_key.clone(),
+                signing_key: device.signing_key.clone(),
+            })
+        });
         let gateway = self.ctx.gateway.clone();
         self.busy = true;
         self.code.update(cx, |state, cx| state.set_value("", window, cx));
-        // This computer's trusted list and revoked ids go with the approval, sealed to the new device.
+        // This computer's trusted list and revoked ids go with the approval, sealed to the new device, and so do its
+        // session keys: the device's sessions open at once, and the backfill sends what did not fit.
         let request = async move {
             if let Some(handover) = handover.await {
                 body["handover"] = json!(handover);
             }
-            gateway.request(Verb::Post, path, Some(body)).await
+            let sealed = match sealing {
+                Some(sealing) => sealing.await,
+                None => None,
+            };
+            if let Some(sealed) = &sealed {
+                body["keys"] = json!(sealed.keys);
+            }
+            let answer = gateway.request(Verb::Post, path, Some(body)).await;
+            if answer.is_ok()
+                && let Some(sealed) = sealed
+            {
+                sealed.approved();
+            }
+            answer
         };
         fetch(cx, request, move |this, answer, cx| match answer {
             Ok(_) => {

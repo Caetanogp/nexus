@@ -3,7 +3,7 @@
 
 use super::QUESTION_TOOL;
 use crate::code::Block;
-use crate::workspace::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
+use crate::workspace::{View, Workspace, machine_source::MachineSource};
 use gpui_kit::{AppContext, Context, Entity, IntoElement, Render, Task, TestAppContext, Window, div};
 use serde_json::json;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ fn fixture(cx: &mut TestAppContext) -> Entity<Workspace> {
             );
             workspace._code_poll = Task::ready(());
             workspace.runner = None;
-            let mut view = CodeView::new("s1".into(), window, cx);
+            let mut view = crate::workspace::code_view::new_code_view("s1".into(), window, cx);
             view.blocks = vec![Block::Approval {
                 request_id: "q1".into(),
                 tool: QUESTION_TOOL.into(),

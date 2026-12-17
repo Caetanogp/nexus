@@ -275,6 +275,8 @@ impl Scratch {
     /// someone else made.
     fn new() -> std::io::Result<Scratch> {
         let dir = std::env::temp_dir().join(format!("nexus-agent-handshake-{}", uuid::Uuid::new_v4().simple()));
+        // Only Unix sets a mode on it.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut folder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);

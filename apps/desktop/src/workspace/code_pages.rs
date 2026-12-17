@@ -162,7 +162,6 @@ mod tests {
     /// Artifacts tab with the version it already holds.
     #[gpui_kit::test]
     fn a_card_loads_a_newer_version_of_an_open_page(cx: &mut gpui_kit::TestAppContext) {
-        use super::super::code_view::CodeView;
         use super::super::side_pane::Tool;
         use super::super::{View, Workspace, machine_source::MachineSource};
 
@@ -176,7 +175,7 @@ mod tests {
         });
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.auth = crate::workspace::Auth::SignedIn;
-            let mut view = CodeView::new("session".into(), window, cx);
+            let mut view = crate::workspace::code_view::new_code_view("session".into(), window, cx);
             view.blocks = vec![page("pag_1", 1, 3)];
             workspace.view = View::Code(view);
             // The Workbench follows the session before the person clicks in it: the page is the session's.
@@ -223,7 +222,6 @@ mod tests {
     /// page from its card, or clicked in its canvas. The new version loads in place, and the mode stays Manual.
     #[gpui_kit::test]
     fn a_new_version_of_the_page_on_screen_loads_in_manual(cx: &mut gpui_kit::TestAppContext) {
-        use super::super::code_view::CodeView;
         use super::super::{View, Workspace, machine_source::MachineSource};
 
         cx.update(gpui_kit::init);
@@ -236,7 +234,7 @@ mod tests {
         });
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.auth = crate::workspace::Auth::SignedIn;
-            let mut view = CodeView::new("session".into(), window, cx);
+            let mut view = crate::workspace::code_view::new_code_view("session".into(), window, cx);
             view.blocks = vec![page("pag_1", 1, 3)];
             view.last_seq = 3;
             view.loaded = true;

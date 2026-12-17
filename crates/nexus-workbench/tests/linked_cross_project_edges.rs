@@ -1,7 +1,7 @@
 //! Cross-project subsessions at their edges: the other project's default mode only lowers, trust binds every agent,
 //! a removed project stops only its own organization's cross-project children, and a deleted lead frees them.
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{PermissionMode, SessionAgent, StoredEvent, ThreadSummary, WbEvent};
 use nexus_workbench::project_defaults::ProjectDefaults;

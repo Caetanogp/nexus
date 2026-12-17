@@ -1,8 +1,7 @@
 //! Focused fixtures exercise the native page's asynchronous requests, not a second state implementation.
-#[path = "skills_test_backend.rs"]
-mod backend;
 use super::super::{Ctx, Load};
 use super::{Selection, SkillsPage, model};
+use crate::skills_test_backend as backend;
 use backend::{BackendFixture, Pending};
 use gpui_kit::{
     AnyWindowHandle, AppContext, Context, Entity, IntoElement, Render, ScrollHandle, TestAppContext, Window, div,
@@ -65,7 +64,9 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<SkillsPage>, Arc<BackendFixture>,
             org: "example".into(),
             org_name: "Example".into(),
             email: "a@example.test".into(),
+            identity: None,
             new_cloud_session: Rc::new(|_, _| {}),
+            codex_team_api: Rc::new(|_, _| {}),
             team: Rc::new(|_| Default::default()),
             watch: Rc::new(|_, _, _| {}),
             fixer: crate::setup::Fixer::inert(),

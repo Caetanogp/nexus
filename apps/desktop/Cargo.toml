@@ -59,6 +59,8 @@ nexus-desktop-side-chat = { path = "../../crates/nexus-desktop-side-chat" }
 # The sidebar's rows (`src/workspace/sidebar.rs` before step 8).
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar" }
 nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session" }
+# The Resources page: what sessions hold on this computer, and the actions that free it.
+nexus-desktop-resources = { path = "../../crates/nexus-desktop-resources" }
 # The open Code session's scrollback and keys (`src/workspace/code_view.rs` before step 8).
 nexus-desktop-code-view = { path = "../../crates/nexus-desktop-code-view" }
 # Rich Markdown: math and diagrams in a web view (`src/rich_text` before step 4).

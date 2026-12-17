@@ -44,6 +44,7 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                 expected.extend(builtin_reads.lines().map(|key| (key, "allow")));
                 for key in [
                     "nexus_app_wait_sessions",
+                    "nexus_app_read_session_result",
                     "nexus_app_list_sessions",
                     "nexus_app_list_projects",
                     "nexus_app_subscribe_session",
@@ -51,6 +52,7 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                     "nexus_app_inbox_status",
                     "nexus_app_inbox_read",
                     "nexus_app_list_schedules",
+                    "nexus_app_check_usage",
                     "nexus_app_report_to_parent",
                 ] {
                     expected.push((key, "allow"));
@@ -171,6 +173,7 @@ fn settings_preview_lists_all_opt_in_actions() {
         .lines()
         .chain([
             "nexus_app_wait_sessions",
+            "nexus_app_read_session_result",
             "nexus_app_list_sessions",
             "nexus_app_list_projects",
             "nexus_app_subscribe_session",
@@ -178,6 +181,7 @@ fn settings_preview_lists_all_opt_in_actions() {
             "nexus_app_inbox_status",
             "nexus_app_inbox_read",
             "nexus_app_list_schedules",
+            "nexus_app_check_usage",
             "nexus_app_report_to_parent",
             "nexus_app_terminal_read",
             "nexus_app_terminal_list",
@@ -350,6 +354,7 @@ fn opencode_uses_the_steering_extension_only_when_advertised() {
         cwd: "/project",
         rewind: None,
         rewind_required: false,
+        on_subscription: false,
         instructions: None,
         prompt: None,
         name: None,

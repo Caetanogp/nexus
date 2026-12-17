@@ -24,7 +24,34 @@ use crate::gateway::Account;
 use crate::models::bots::{Bots, BotsGateway};
 use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
+use crate::pages::bot_new::{NewBotEvent, NewBotForm};
 use gpui_kit::*;
+
+/// The open New bot dialog and the window's hold on what it says (dropped with it).
+pub(super) struct NewBotOpen {
+    pub(super) entity: Entity<NewBotForm>,
+    _events: Subscription,
+}
+
+impl NewBotOpen {
+    /// An open dialog on an empty form, for the Esc tests.
+    #[cfg(test)]
+    pub(super) fn sample(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        let bots = cx.new(|_| Bots::default());
+        let setup = crate::pages::bot_new::NewBotSetup {
+            org_name: "Acme".into(),
+            admin: false,
+            projects: Vec::new(),
+            timezone: "UTC".into(),
+            models: Vec::new(),
+            first_name: None,
+        };
+        Self {
+            entity: cx.new(|cx| NewBotForm::new(bots, setup, window, cx)),
+            _events: Subscription::new(|| {}),
+        }
+    }
+}
 
 /// The organization a window shows, and what it read for that organization alone: who is signed in there, and who pays
 /// and what was spent. It is its own model: `enter` and `leave` are the only ways the organization changes, and each
@@ -187,6 +214,7 @@ impl Workspace {
         self.cancel_live_chats(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
+        self.forget_owner_cloud(cx);
         // Auto's preview and its pending answer were the old sign-in's.
         self.auto_route = Default::default();
         self.free_start_max = None;
@@ -269,6 +297,111 @@ impl Workspace {
             _ if bots.read(cx).org().is_some() => bots.update(cx, |bots, cx| bots.leave(cx)),
             _ => {}
         }
+        // A bot's page stays only while bots show for this organization.
+        if bots.read(cx).org().is_none() {
+            if matches!(self.view, View::Bot(_)) {
+                self.set_view(View::Chat, cx);
+            }
+            self.overlay.close_new_bot();
+        }
+    }
+
+    /// Open bot `id`'s page (its sidebar row). Its page again does nothing; without bots shown, nothing opens.
+    pub(super) fn open_bot(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bots) = self.org_scope.bots.clone().filter(|_| self.bots_shown(cx)) else {
+            return;
+        };
+        if matches!(&self.view, View::Bot(page) if page.read(cx).id() == id) {
+            return;
+        }
+        let org_name: SharedString = self
+            .org_scope
+            .account(cx)
+            .map(|account| account.org_name.clone().into())
+            .unwrap_or_default();
+        self.reset_chat(cx);
+        let page = cx.new(|cx| crate::pages::bots::BotPage::new(bots, id.to_string(), org_name, cx));
+        let links = super::bot_pay::links(cx.entity().downgrade());
+        page.update(cx, |page, cx| page.set_pay_links(links, cx));
+        self.set_view(View::Bot(page), cx);
+        cx.notify();
+    }
+
+    /// New bot: the dialog over the window (canvas 02). Only while bots show; the organization's Gateway projects are
+    /// where the bot can work, and only an admin may pick the company as its owner.
+    pub(super) fn open_new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bots) = self.org_scope.bots.clone().filter(|_| self.bots_shown(cx)) else {
+            return;
+        };
+        let account = self.org_scope.account(cx);
+        let org_name: SharedString = account
+            .map(|account| account.org_name.clone().into())
+            .unwrap_or_default();
+        let admin = account.is_some_and(|account| matches!(account.role.as_str(), "owner" | "admin"));
+        let first_name = account
+            .and_then(|account| account.name.split_whitespace().next())
+            .map(str::to_string);
+        let projects = self
+            .org_scope
+            .projects_mode
+            .read(cx)
+            .gateway_projects()
+            .map(|listed| {
+                listed
+                    .projects
+                    .iter()
+                    .map(|project| crate::pages::bot_new::ProjectChoice {
+                        id: project.id.clone(),
+                        name: project.name.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let setup = crate::pages::bot_new::NewBotSetup {
+            org_name,
+            admin,
+            projects,
+            timezone: crate::pages::bot_new::local_timezone(),
+            models: self.models.clone(),
+            first_name,
+        };
+        let entity = cx.new(|cx| crate::pages::bot_new::NewBotForm::new(bots, setup, window, cx));
+        let events = cx.subscribe_in(&entity, window, |this, _, event: &NewBotEvent, _, cx| {
+            this.overlay.close_new_bot();
+            if let NewBotEvent::Made(id) = event {
+                this.open_bot(id, cx);
+            }
+            cx.notify();
+        });
+        self.open_overlay(super::overlay::Overlay::NewBot(NewBotOpen {
+            entity: entity.clone(),
+            _events: events,
+        }));
+        entity.update(cx, |form, cx| form.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The New bot dialog over the window, while it is open.
+    pub(super) fn render_new_bot(&self) -> Option<AnyElement> {
+        let open = self.overlay.new_bot()?;
+        Some(deferred(open.entity.clone()).with_priority(3).into_any_element())
+    }
+
+    /// While New bot is open it takes every key, so no window shortcut fires under it, and Escape goes to the form:
+    /// it closes the Add menu or a trigger sheet first, then the dialog. `false` when the dialog is closed.
+    pub(super) fn new_bot_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(entity) = self.overlay.new_bot().map(|open| open.entity.clone()) else {
+            return false;
+        };
+        if key.key == "escape" && !key.modifiers.modified() {
+            let closed_panel = entity.update(cx, |form, cx| form.close_panel(cx));
+            if !closed_panel && !entity.read(cx).busy(cx) {
+                self.overlay.close_new_bot();
+                cx.notify();
+            }
+            cx.stop_propagation();
+        }
+        true
     }
 
     /// Whether the window shows bots now: the model exists (`NEXUS_UI_BOTS`) and entered an organization, which it does
@@ -559,12 +692,18 @@ impl Workspace {
         };
         let workspace = cx.entity().downgrade();
         let target = row.to_string();
+        let github = workspace.clone();
         Some(CloudLink {
             cloud,
             setup,
             row: row.to_string(),
             open: Rc::new(move |tab, window, cx| {
                 let _ = workspace.update(cx, |this, cx| this.open_project_page(&target, tab, window, cx));
+            }),
+            connect_github: Rc::new(move |window, cx| {
+                if let Err(error) = github.update(cx, |this, cx| this.open_github_connection(window, cx)) {
+                    eprintln!("nexus-desktop-gpui: open the GitHub connection: {error}");
+                }
             }),
         })
     }
@@ -602,9 +741,21 @@ impl Workspace {
         let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, host, window, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| match event {
             PageEvent::Closed => this.close_project_page(cx),
+            PageEvent::ConnectGithub => this.open_github_connection(window, cx),
             PageEvent::Session { row, prompt } => {
                 this.close_project_page(cx);
                 this.open_new_code_in(row.clone(), window, cx);
+                let prompt = prompt.clone();
+                this.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value(prompt, window, cx));
+            }
+            PageEvent::HereSession { local, prompt } => {
+                this.close_project_page(cx);
+                this.open_new_code_in(local.clone(), window, cx);
+                // This session runs here, whatever the project's default; the default itself stays.
+                this.cloud_ui.run_picked = true;
+                this.leave_cloud(cx);
                 let prompt = prompt.clone();
                 this.composer
                     .text

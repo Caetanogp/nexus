@@ -15,12 +15,14 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::{Notify, mpsc};
 
+use crate::default_setup::LocalSetup;
 use crate::event::{Image, SetupStatus, ThreadSummary, WbEvent};
 use crate::process::{self, Shell, Spawn};
 use crate::{AdmittedExecution, Result, Workbench};
 
-/// A setup that runs longer than this is stopped (a first `npm ci` in a big repository takes minutes, not ten).
-pub const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// A setup that prints nothing for this long is stopped as hung. One that keeps printing runs as long as it needs: a
+/// first `npm ci` or a cold build in a big repository can take far longer than ten minutes.
+pub const SILENCE: Duration = Duration::from_secs(10 * 60);
 /// How often what the script printed is written to the log while it runs.
 const FLUSH_EVERY: Duration = Duration::from_secs(1);
 /// The output kept in the log: its first `KEEP` bytes, then only its last `TAIL` (where a failure says why).
@@ -47,6 +49,26 @@ pub struct Outcome {
 pub async fn run(
     spawn: &Spawn,
     timeout: Duration,
+    stop: impl Future<Output = ()>,
+    flush: impl FnMut(String),
+) -> Outcome {
+    run_limited(spawn, timeout, false, stop, flush).await
+}
+
+/// [`run`], but `silence` counts from its last output: a script that keeps printing is never stopped for its time.
+pub async fn run_until_silent(
+    spawn: &Spawn,
+    silence: Duration,
+    stop: impl Future<Output = ()>,
+    flush: impl FnMut(String),
+) -> Outcome {
+    run_limited(spawn, silence, true, stop, flush).await
+}
+
+async fn run_limited(
+    spawn: &Spawn,
+    timeout: Duration,
+    from_last_output: bool,
     stop: impl Future<Output = ()>,
     mut flush: impl FnMut(String),
 ) -> Outcome {
@@ -79,7 +101,12 @@ pub async fn run(
     let mut cut: Option<SetupStatus> = None;
     let exit = loop {
         tokio::select! {
-            Some(chunk) = rx.recv() => output.push(&chunk),
+            Some(chunk) = rx.recv() => {
+                output.push(&chunk);
+                if from_last_output {
+                    deadline.as_mut().reset(tokio::time::Instant::now() + timeout);
+                }
+            }
             _ = tick.tick() => {
                 let ready = output.take();
                 if !ready.is_empty() {
@@ -283,7 +310,22 @@ fn running() -> std::sync::MutexGuard<'static, HashMap<String, Running>> {
     RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The script a new worktree of a project runs: a plain local project's saved one. A Gateway project's own copy has no
+/// worktrees: its setup runs once in its folder (`crate::folder_setup`).
+fn worktree_script(saved: Option<String>, own_copy: bool) -> Option<String> {
+    if own_copy {
+        return None;
+    }
+    LocalSetup::of(saved, false).script().map(str::to_string)
+}
+
 impl Workbench {
+    /// The project's setup: its saved script, else the Nexus default for a Gateway project's own copy, else none
+    /// ([`LocalSetup`]).
+    pub fn local_setup(&self, project_id: &str) -> Result<LocalSetup> {
+        self.store().local_setup(project_id)
+    }
+
     /// The project's setup script, if it has one.
     pub fn project_setup(&self, project_id: &str) -> Result<Option<String>> {
         self.store().project_setup(project_id)
@@ -307,7 +349,14 @@ impl Workbench {
         let Some(worktree) = summary.worktree.as_ref() else {
             return Ok(false);
         };
-        let Some(command) = self.store().project_setup(&summary.project_id)? else {
+        let (saved, own_copy) = {
+            let store = self.store();
+            (
+                store.project_setup(&summary.project_id)?,
+                store.own_copy(&summary.project_id)?,
+            )
+        };
+        let Some(command) = worktree_script(saved, own_copy) else {
             return Ok(false);
         };
         let update_activity = crate::UpdateActivity::begin(self)?;
@@ -349,7 +398,7 @@ impl Workbench {
             let spawn = tokio::task::spawn_blocking(move || shell(&script, &worktree, &project, &login)).await;
             let outcome = match spawn {
                 Ok(spawn) => {
-                    run(&spawn, TIMEOUT, stop.notified(), |output| {
+                    run_until_silent(&spawn, SILENCE, stop.notified(), |output| {
                         let _ = wb.append(&thread_id, event(SetupStatus::Running, output, None, None));
                     })
                     .await
@@ -405,6 +454,7 @@ impl Workbench {
         let wb = self.clone();
         // The start's timing goes on in the spawned task: its line is written once the first message reached the agent.
         let timing = crate::start_timing::current();
+        let direct = crate::app_actions::mcp::direct_input();
         let send = async move {
             if let Err(text) = wb
                 .send_creation_message(&thread_id, &text, images, &context, admitted.as_ref())
@@ -415,10 +465,13 @@ impl Workbench {
             }
         };
         tokio::spawn(async move {
-            match timing {
-                Some(timing) => timing.scope(send).await,
-                None => send.await,
-            }
+            let send = async {
+                match timing {
+                    Some(timing) => timing.scope(send).await,
+                    None => send.await,
+                }
+            };
+            crate::app_actions::mcp::with_desktop_input(direct, send).await;
         });
     }
 }
@@ -426,6 +479,18 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gateway_copy_runs_nothing_in_a_worktree_and_a_plain_project_its_saved_script() {
+        assert_eq!(worktree_script(Some("npm ci".into()), false).as_deref(), Some("npm ci"));
+        assert_eq!(worktree_script(None, false), None, "a plain project with no script");
+        assert_eq!(
+            worktree_script(Some("npm ci".into()), true),
+            None,
+            "a copy sets up its folder"
+        );
+        assert_eq!(worktree_script(None, true), None);
+    }
 
     fn sh(script: &str) -> Spawn {
         shell(script, &std::env::temp_dir(), &std::env::temp_dir(), &Shell::sh())
@@ -436,7 +501,7 @@ mod tests {
         let mut flushed = Vec::new();
         let outcome = run(
             &sh("echo one; echo two >&2; exit 4"),
-            TIMEOUT,
+            SILENCE,
             std::future::pending(),
             |out| flushed.push(out),
         )
@@ -445,7 +510,7 @@ mod tests {
         assert!(all.contains("one\n") && all.contains("two\n"), "{all:?}");
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Failed, Some(4)));
 
-        let outcome = run(&sh("true"), TIMEOUT, std::future::pending(), |_| {}).await;
+        let outcome = run(&sh("true"), SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Done, Some(0)));
     }
 
@@ -455,7 +520,7 @@ mod tests {
         let script = sh("(for i in $(seq 1 120); do echo tick; sleep 0.05; done) & exit 0");
         // The login-shell lookup in `sh` stays outside the timer.
         let started = Instant::now();
-        let outcome = run(&script, TIMEOUT, std::future::pending(), |_| {}).await;
+        let outcome = run(&script, SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!(outcome.status, SetupStatus::Done);
         assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
     }
@@ -524,7 +589,7 @@ mod tests {
         let mut flushed = Vec::new();
         let outcome = run(
             &sh("echo early; sleep 1.5; echo late; sleep 2.5"),
-            TIMEOUT,
+            SILENCE,
             std::future::pending(),
             |out| flushed.push(out),
         )
@@ -549,6 +614,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_script_that_keeps_printing_runs_past_the_silence_limit() {
+        // 3 s of output, a line each 0.1 s, against a 1 s silence limit.
+        let script = sh("i=0; while [ $i -lt 30 ]; do echo tick; sleep 0.1; i=$((i+1)); done; echo finished");
+        let mut flushed = Vec::new();
+        let outcome = run_until_silent(&script, Duration::from_secs(1), std::future::pending(), |out| {
+            flushed.push(out)
+        })
+        .await;
+        assert_eq!(outcome.status, SetupStatus::Done, "{flushed:?}");
+        assert!(outcome.duration > Duration::from_secs(1));
+        assert!((flushed.concat() + &outcome.rest).ends_with("finished\n"));
+    }
+
+    #[tokio::test]
+    async fn a_silent_script_is_stopped_after_the_silence_limit() {
+        let script = sh("echo begun; sleep 30");
+        let started = Instant::now();
+        let outcome = run_until_silent(&script, Duration::from_millis(300), std::future::pending(), |_| {}).await;
+        assert_eq!(outcome.status, SetupStatus::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
     async fn stop_ends_the_script_and_what_it_started() {
         let marker = std::env::temp_dir().join(format!("nexus-setup-stop-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
@@ -559,7 +647,7 @@ mod tests {
         let mut flushed = Vec::new();
         let outcome = run(
             &script,
-            TIMEOUT,
+            SILENCE,
             tokio::time::sleep(Duration::from_millis(300)),
             |out| flushed.push(out),
         )
@@ -576,7 +664,7 @@ mod tests {
     async fn a_missing_shell_fails_without_running() {
         let mut spawn = sh("true");
         spawn.program = PathBuf::from("/nonexistent/shell");
-        let outcome = run(&spawn, TIMEOUT, std::future::pending(), |_| {}).await;
+        let outcome = run(&spawn, SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Failed, None));
         assert!(outcome.rest.contains("Could not start"));
     }
@@ -605,7 +693,7 @@ mod tests {
     async fn a_long_progress_bar_neither_hangs_nor_fills_the_log() {
         let outcome = run(
             &sh("i=0; while [ $i -lt 20000 ]; do printf '\\r[%05d]' $i; i=$((i+1)); done; echo; echo done"),
-            TIMEOUT,
+            SILENCE,
             std::future::pending(),
             |_| {},
         )

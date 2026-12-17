@@ -204,6 +204,36 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn the_agent_closes_its_own_oldest_idle_tab_and_never_the_persons(cx: &mut TestAppContext) {
+        let (browser, cx) = full_browser(cx);
+        browser.update_in(cx, |browser, _, cx| {
+            assert!(
+                browser.make_room_for_agent(cx).is_err(),
+                "every tab is the person's: nothing closes"
+            );
+            assert_eq!(browser.tabs.tabs.len(), super::super::tabs::MAX_TABS);
+            for index in [2, 4] {
+                browser.tabs.tabs[index].agent_created = true;
+            }
+            let (person, agent) = (browser.tabs.tabs[0].id.clone(), browser.tabs.tabs[2].id.clone());
+            browser.agent_tab = Some(agent.clone());
+            browser.make_room_for_agent(cx).expect("room");
+            assert_eq!(browser.tabs.tabs.len(), super::super::tabs::MAX_TABS - 1);
+            assert!(
+                browser.tabs.find(&agent).is_none(),
+                "the agent's oldest idle tab closed"
+            );
+            assert!(browser.tabs.find(&person).is_some(), "the person's oldest tab stays");
+            assert_eq!(browser.agent_tab, None);
+            assert_eq!(
+                browser.tabs.current,
+                browser.tabs.tabs.len() - 1,
+                "the tab on screen stays"
+            );
+        });
+    }
+
     #[test]
     fn the_offer_names_the_limit_and_the_tab() {
         assert_eq!(

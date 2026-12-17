@@ -5,8 +5,9 @@
 //!   browser tool call, so the browser does not ask again. After the person takes over, the agent's next call asks:
 //!   the pane shows the request with Allow, Always in this session and Don't allow, a notification says so, and the
 //!   call waits up to ten minutes (`nexus_browser::access`).
-//! - A page tool names a tab (from `browser_tabs`), else the tab on screen. One action runs on a tab at a time; it
-//!   waits for the page to load first, unless it moves the page, which it waits for after.
+//! - A page tool names a tab (from `browser_tabs`), else the tab on screen. One action runs on a tab at a time; a
+//!   call waits for the action before it and for the page to load first (`nexus_browser::control::WAIT`), unless it
+//!   moves the page, which it waits for after.
 //! - "Take over" and "Stop" start a new control epoch: the action in progress loses its result.
 //! - No agent types a password, card number or ID: `browser_type` on such a field is refused, and the tab goes to the
 //!   person to fill it themselves (`hand_over`).
@@ -24,11 +25,11 @@ use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_browser::access;
+use nexus_browser::{access, control};
 mod checkout;
 pub(crate) mod hand_over;
-pub mod purchase;
 pub(crate) use checkout::PurchaseAsk;
+pub use nexus_workbench::browser_routing::purchase;
 mod permissions;
 use nexus_desktop_mcp::browser::{moves, route};
 pub use nexus_desktop_services::browser_calls::{Call, Guard, LocalOrigin, post};
@@ -49,11 +50,12 @@ pub fn install_prune() {
 /// How long a page has to finish loading, and to answer a script.
 const LOAD_WAIT: Duration = Duration::from_secs(8);
 const SCRIPT_WAIT: Duration = Duration::from_secs(4);
-/// The largest answer a script may give.
-const ANSWER_BYTES: usize = 1024 * 1024;
 const INVALID: &str = "This browser tool credential is invalid or expired.";
 const TOOK_OVER: &str = "The person took over the browser.";
 const PAUSED: &str = "Browser access is paused. Wait for the person to resume it.";
+/// A full browser with no idle tab the agent opened: the agent never closes the person's tabs.
+const NO_ROOM: &str = "Every browser tab is the person's or in use, and the agent closes only idle tabs it opened. \
+                       Open the address in a tab from browser_tabs.";
 
 /// The window and browser that take an agent's call for the session `thread`, and the guard the call runs under.
 pub type AdmittedBrowser = (AnyWindowHandle, Entity<Browser>, Guard);
@@ -122,29 +124,10 @@ async fn perform(
 
 /// The answer to a script the page script runs, as the Nexus app evaluates it: its value, or its error.
 pub fn script(expression: &str) -> String {
-    format!(
-        "(() => {{ if (!window.__nxPreview) {{ {} }} return JSON.stringify((() => {{ try {{ return {{ value: ({expression}) }}; }} catch (error) {{ return {{ error: String(error) }}; }} }})()); }})()",
-        nexus_browser::PAGE_SCRIPT
-    )
+    nexus_workbench::browser_routing::server::script(nexus_browser::PAGE_SCRIPT, expression)
 }
 
-/// The value of a [`script`]'s answer (`Runtime.evaluate`'s result), or its error.
-pub fn script_answer(result: &Value) -> Result<Value, String> {
-    if let Some(error) = result["exceptionDetails"]["text"].as_str() {
-        return Err(error.to_string());
-    }
-    let text = result["result"]["value"]
-        .as_str()
-        .ok_or("The preview did not answer.")?;
-    if text.len() > ANSWER_BYTES {
-        return Err("The browser response is too large.".into());
-    }
-    let mut value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    if let Some(error) = value["error"].as_str() {
-        return Err(error.to_string());
-    }
-    Ok(value["value"].take())
-}
+pub use nexus_workbench::browser_routing::server::script_answer;
 
 /// The page's screenshot as the tools give it, from `Page.captureScreenshot`'s result.
 pub fn screenshot_answer(result: &Value) -> Result<Value, String> {
@@ -331,9 +314,7 @@ impl Browser {
         if !allowed {
             return Err("Open this session's Browser tab and enable agent control first.".into());
         }
-        if self.tabs.full() {
-            return Err("The browser holds no more tabs. Open the address in a tab from browser_tabs.".into());
-        }
+        self.make_room_for_agent(cx)?;
         let shown = self.tabs.current;
         let index = self.tabs.add(url).map_err(String::from)?;
         let tab = &mut self.tabs.tabs[index];
@@ -346,6 +327,25 @@ impl Browser {
         self.agent_tab = Some(id.clone());
         cx.notify();
         Ok(id)
+    }
+
+    /// A full browser makes room for the agent's new tab: the oldest idle tab the agent opened closes
+    /// ([`Tabs::oldest_agent_idle`](super::tabs::Tabs::oldest_agent_idle)). The person's tabs stay. Refused only when
+    /// no tab the agent opened is idle.
+    pub(super) fn make_room_for_agent(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.tabs.full() {
+            return Ok(());
+        }
+        let index = self.tabs.oldest_agent_idle().ok_or(NO_ROOM)?;
+        let Some(closed) = self.tabs.close(index) else {
+            return Err(NO_ROOM.into());
+        };
+        if self.agent_tab.as_deref() == Some(closed.id.as_str()) {
+            self.agent_tab = None;
+        }
+        self.pages.remove(&closed.id);
+        self.close_popups(Some(&closed.id), cx);
+        Ok(())
     }
 
     pub fn answer_request_id(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) {
@@ -369,6 +369,7 @@ impl Browser {
     fn apply_permission_answer(&mut self, request: &access::Request, answer: Answer, cx: &mut Context<Self>) {
         match answer {
             Answer::Allow if request.tab.is_none() => {
+                let _ = self.make_room_for_agent(cx);
                 let shown = self.tabs.current;
                 let had_tabs = !self.tabs.tabs.is_empty();
                 if let Ok(index) = self.tabs.add(&request.url) {
@@ -492,22 +493,7 @@ async fn act(
     } else {
         None
     };
-    let epoch = this
-        .update(cx, |browser, cx| {
-            if !valid() {
-                return Err(INVALID.to_string());
-            }
-            if browser.agent_paused {
-                return Err(PAUSED.to_string());
-            }
-            cx.notify();
-            browser
-                .tabs
-                .find_mut(&tab)
-                .ok_or("The browser tab closed.".to_string())?
-                .begin(name)
-        })
-        .map_err(|_| "The person closed the browser.".to_string())??;
+    let epoch = begin(this, cx, &tab, name, valid).await?;
     if !valid() {
         return Err(INVALID.into());
     }
@@ -555,6 +541,35 @@ async fn act(
             json!({"tab":tab,"result":value})
         }
     })
+}
+
+/// Start action `name` on tab `tab`: its control epoch. While another action runs on the tab, or its page loads, the
+/// call waits up to [`control::WAIT`] and tries again, so parallel calls run one after another instead of failing.
+async fn begin(this: &Weak, cx: &mut AsyncWindowContext, tab: &str, name: &str, valid: &Guard) -> Result<u64, String> {
+    let deadline = Instant::now() + control::WAIT;
+    loop {
+        let attempt = this
+            .update(cx, |browser, cx| {
+                if !valid() {
+                    return Err(INVALID.to_string());
+                }
+                if browser.agent_paused {
+                    return Err(PAUSED.to_string());
+                }
+                cx.notify();
+                Ok(browser
+                    .tabs
+                    .find_mut(tab)
+                    .ok_or("The browser tab closed.".to_string())?
+                    .begin(name))
+            })
+            .map_err(|_| "The person closed the browser.".to_string())??;
+        match attempt {
+            Ok(epoch) => return Ok(epoch),
+            Err(refused) if refused.waits() && Instant::now() < deadline => pause(cx).await,
+            Err(refused) => return Err(refused.message().into()),
+        }
+    }
 }
 
 /// Pause covers metadata reads too. Resume never changes the existing tab grants.
@@ -711,7 +726,7 @@ async fn wait_ready(
     tab: &str,
     valid: &Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<(), String> {
-    let deadline = Instant::now() + LOAD_WAIT;
+    let deadline = Instant::now() + control::WAIT;
     loop {
         if !valid() {
             return Err(INVALID.into());
@@ -733,7 +748,7 @@ async fn wait_ready(
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err("The website is still loading. Try reading it again shortly.".into());
+            return Err(control::Refused::Loading.message().into());
         }
         pause(cx).await;
     }
@@ -1110,6 +1125,70 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_call_on_a_busy_tab_waits_for_the_action_before_it(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+                crate::palette::ThemeChoice::Dark,
+                WindowAppearance::Dark,
+            )));
+        });
+        let (browser, cx) = cx.add_window_view(|window, cx| {
+            let mut browser = Browser::new(
+                "busy-wait".into(),
+                None,
+                nexus_browser::profile::Profile::new("activity-test", "busy-wait", false),
+                None,
+                window,
+                cx,
+            );
+            browser.allow_agent();
+            browser
+        });
+        browser.update(cx, |browser, _| {
+            let index = browser.tabs.add("https://example.com/").unwrap();
+            browser.tabs.tabs[index].activity = Some("browser_click".into());
+        });
+        let result = Rc::new(RefCell::new(None));
+        let observed = result.clone();
+        let valid = Arc::new(AtomicBool::new(true));
+        let flag = valid.clone();
+        browser.update_in(cx, |browser, window, cx| {
+            let task = browser.agent(
+                "browser_read".into(),
+                json!({}),
+                "busy".into(),
+                Arc::new(move || flag.load(Ordering::SeqCst)),
+                window,
+                cx,
+            );
+            cx.spawn_in(window, async move |_, _| *observed.borrow_mut() = Some(task.await))
+                .detach();
+        });
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(
+            result.borrow().is_none(),
+            "the call waits instead of hearing that the browser is busy"
+        );
+        // The action before it ends: the waiting call takes the tab.
+        browser.update(cx, |browser, _| browser.tabs.tabs[0].activity = None);
+        cx.executor().advance_clock(Duration::from_millis(60));
+        cx.run_until_parked();
+        let took = browser.read_with(cx, |browser, _| browser.tabs.tabs[0].activity.clone());
+        let answered = result.borrow().clone();
+        assert!(
+            took.as_deref() == Some("browser_read")
+                || answered.is_some_and(|answer| answer != Err(control::Refused::Busy.message().into())),
+            "the call ran once the tab was free: {took:?}"
+        );
+        valid.store(false, Ordering::SeqCst);
+    }
+
+    #[gpui_kit::test]
     fn a_session_browser_trusts_its_agent_and_asks_only_after_the_person_takes_over(cx: &mut TestAppContext) {
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -1213,16 +1292,9 @@ mod tests {
     }
 
     #[test]
-    fn a_scripts_answer_is_its_value_or_its_error() {
-        let ok = json!({"result":{"type":"string","value":"{\"value\":{\"title\":\"Two\"}}"}});
-        assert_eq!(script_answer(&ok), Ok(json!({"title":"Two"})));
-        let thrown = json!({"result":{"type":"string","value":"{\"error\":\"Error: Element not found\"}"}});
-        assert_eq!(script_answer(&thrown), Err("Error: Element not found".into()));
-        let broken = json!({"exceptionDetails":{"text":"Uncaught SyntaxError"}});
-        assert_eq!(script_answer(&broken), Err("Uncaught SyntaxError".into()));
-        let large = json!({"result":{"value":"x".repeat(ANSWER_BYTES + 1)}});
-        assert_eq!(script_answer(&large), Err("The browser response is too large.".into()));
-        assert!(script("window.__nxPreview.read()").contains("__nxPreview"));
+    fn a_script_carries_the_page_script() {
+        let wrapped = script("window.__nxPreview.read()");
+        assert!(wrapped.contains(nexus_browser::PAGE_SCRIPT) && wrapped.contains("window.__nxPreview.read()"));
     }
 
     #[test]

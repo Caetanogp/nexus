@@ -1,7 +1,7 @@
 //! Subsessions with no limit set, as Nexus runs them by default, and a running tree that picks up a change to the
 //! limits, through the public workbench with the stand-in `claude`.
 
-mod support;
+use crate::support;
 
 use nexus_workbench::Limits;
 use nexus_workbench::event::{SessionAgent, StoredEvent, WbEvent};

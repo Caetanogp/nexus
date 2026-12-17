@@ -27,7 +27,8 @@ use when::{day_of, next_after};
 
 /// The most schedules an organization keeps on this computer.
 pub const MAX_SCHEDULES: usize = 50;
-pub const MAX_PROMPT: usize = 32_000;
+/// A schedule's prompt is a session's first message, so it takes as many characters as one.
+pub const MAX_PROMPT: usize = crate::linked::MAX_PROMPT;
 pub const MAX_TITLE: usize = 80;
 /// The highest daily cap a schedule may have, and the one it gets when none is given.
 pub const MAX_RUNS_PER_DAY: u32 = 48;
@@ -225,7 +226,7 @@ impl Schedule {
         if prompt.is_empty() {
             return Err("Give the schedule a prompt.".into());
         }
-        if prompt.len() > MAX_PROMPT {
+        if prompt.chars().count() > MAX_PROMPT {
             return Err(format!("A prompt is at most {MAX_PROMPT} characters."));
         }
         let title = input
@@ -333,6 +334,15 @@ impl Schedule {
     }
 }
 
+/// The earliest time any turned-on schedule runs next. A schedule that is off, or runs only when started, has none.
+pub fn earliest_run(schedules: &[Schedule]) -> Option<i64> {
+    schedules
+        .iter()
+        .filter(|schedule| schedule.enabled)
+        .filter_map(|schedule| schedule.next_run_at)
+        .min()
+}
+
 /// The session id a run for `slot` gets: a second start of the same run finds the first's session.
 fn run_request_id(schedule_id: &str, slot: i64) -> String {
     uuid::Uuid::new_v5(
@@ -355,6 +365,14 @@ impl Workbench {
             .into_iter()
             .map(|schedule| self.schedule_view(schedule))
             .collect())
+    }
+
+    /// When the signed-in organization's next timed run on this machine is due (epoch milliseconds), if any. A cloud
+    /// machine's heartbeat sends it, so Gateway wakes the machine for it ([`earliest_run`]).
+    pub fn next_schedule_at(&self) -> Option<i64> {
+        let scope = self.config().scope;
+        let schedules = self.store().schedules(&scope).ok()?;
+        earliest_run(&schedules)
     }
 
     fn schedule_view(&self, schedule: Schedule) -> ScheduleView {
@@ -670,9 +688,20 @@ mod tests {
         capped.max_runs_per_day = Some(MAX_RUNS_PER_DAY + 1);
         let mut zero = input(When::Manual);
         zero.max_runs_per_day = Some(0);
-        for bad in [blank, capped, zero, input(When::Interval { minutes: 1 })] {
+        let mut long = input(When::Manual);
+        long.prompt = "é".repeat(MAX_PROMPT + 1);
+        for bad in [blank, capped, zero, long, input(When::Interval { minutes: 1 })] {
             assert!(Schedule::build(bad, "s".into(), None, None, THURSDAY, &Utc).is_err());
         }
+    }
+
+    /// A schedule's prompt takes as much as a session's first message, counted in characters, not bytes.
+    #[test]
+    fn a_long_prompt_is_kept_whole() {
+        let mut long = input(When::Manual);
+        long.prompt = "é".repeat(MAX_PROMPT);
+        let built = Schedule::build(long, "s".into(), None, None, THURSDAY, &Utc).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(built.prompt.chars().count(), MAX_PROMPT);
     }
 
     #[test]
@@ -794,6 +823,23 @@ mod tests {
         assert!(text.starts_with(&schedule.prompt));
         assert!(text.contains("<webhook-payload>\n{\"ref\": \"main\"}\n</webhook-payload>"));
         assert!(text.contains("not from the person"));
+    }
+
+    #[test]
+    fn the_earliest_run_counts_only_turned_on_timed_schedules() {
+        let soon = hourly(THURSDAY);
+        let later = hourly(THURSDAY + HOUR);
+        let mut off = hourly(THURSDAY - HOUR);
+        off.enabled = false;
+        let manual = Schedule::build(input(When::Manual), "s_m".into(), None, None, THURSDAY, &Utc)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            earliest_run(&[later.clone(), soon, off.clone(), manual.clone()]),
+            Some(THURSDAY + HOUR)
+        );
+        assert_eq!(earliest_run(&[later]), Some(THURSDAY + 2 * HOUR));
+        assert_eq!(earliest_run(&[off, manual]), None);
+        assert_eq!(earliest_run(&[]), None);
     }
 
     #[test]

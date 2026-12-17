@@ -1,6 +1,6 @@
 //! Antigravity app tools through the Workbench's ACP launch and authenticated MCP server.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::sync::atomic::Ordering;

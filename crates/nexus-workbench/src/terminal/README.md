@@ -13,8 +13,10 @@ awaitingUser -> starting -> running -> completed | failed | interrupted
      +-> denied in Plan mode
 ```
 
-Auto and Full access start a recorded command without another prompt.
-Other modes require the person's Run action.
+In Auto, Claude Code's classifier reviews each command before Nexus starts it.
+If Claude Code asks for approval in Auto, the person answers.
+The terminal starts approved Auto calls and Full access calls without a terminal prompt.
+Default and Accept Edits require the person's Run action.
 Plan records a denial and starts no process.
 Approval never changes the executor's sandbox capabilities.
 
@@ -38,6 +40,22 @@ Codex children set a parent too. A child that ends after its parent's turn start
 Each command is named at most once, so the reminder cannot loop.
 After the person's Stop or a failed turn, no reminder is sent: the person decides.
 A command's background children end when it exits, and every command stops when its session is deleted.
+
+## What the agent waits on
+
+`waits` on a running command says whether its end wakes the agent. The desktop shows the others as background commands.
+The first rule that fits decides:
+
+1. The person moved the command (the `move` operation): their choice.
+2. `keep_running`: no, also when the command is watched.
+3. `watch`: yes.
+4. No flag: yes while the turn runs, and no after it.
+
+The agent never waits on a command that the person started.
+
+The command's text and its ports never decide.
+`waits` changes no exit notice and no reminder.
+It is sent only when false, so an older host's commands read as waited on.
 
 ## Recovery and privacy
 
@@ -85,5 +103,4 @@ Recovered and provider-owned records cannot accept inline terminal input.
 
 These controls cover known native command tools.
 They do not intercept arbitrary subprocesses started inside extensions or other execution-capable tools.
-Auto continues to ask until a trusted command reviewer supplies decisions.
 A shared-tool failure after startup can require repairing or restarting the session.

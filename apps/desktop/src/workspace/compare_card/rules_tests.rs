@@ -34,6 +34,8 @@ fn result(id: &str, status: ResultStatus, text: &str, tests: Option<&str>) -> Re
         status,
         text: text.into(),
         report: false,
+        turn_end: None,
+        availability: Default::default(),
         branch: None,
         base: None,
         stat: None,

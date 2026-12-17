@@ -1,6 +1,7 @@
-//! A server session's Browser: the agent runs on the server, so the `localhost:3000` it prints is the
-//! server's port, not this computer's. Every local address the session prints or the person types (`localhost`,
-//! `127.0.0.1`, `0.0.0.0`, `[::1]`) opens through an SSH forward to that port (`machines/previews.rs`): the page loads
+//! A server or cloud session's Browser: the agent runs on that machine, so the `localhost:3000` it prints is the
+//! machine's port, not this computer's. Every local address the session prints or the person types (`localhost`,
+//! `127.0.0.1`, `0.0.0.0`, `[::1]`) opens through an SSH forward to that port (`machines/previews.rs`; a cloud
+//! machine's forward is `Cloud::preview`'s): the page loads
 //! `http://127.0.0.1:<forwarded port>/…` with the same path, query and fragment. The tabs and the address bar keep the
 //! server's own address, and the bar names the server. Checks and the automatic Browser go through the forward too.
 //! A local session never forwards.
@@ -64,7 +65,7 @@ pub enum Route {
 }
 
 pub fn route(place: Option<&nexus_browser::place::Place>, url: &str) -> Route {
-    match (place.and_then(|place| place.server()), server_port(url)) {
+    match (place.and_then(|place| place.machine()), server_port(url)) {
         (Some(_), Some(port)) => Route::Forward(port),
         _ => Route::Direct,
     }
@@ -153,7 +154,7 @@ impl ServerPreview {
     /// What the address bar's label says when pointed at.
     pub fn tooltip(&self) -> String {
         format!(
-            "This session runs on {}. Its localhost addresses are the server's, reached over SSH.",
+            "This session runs on {}. Its localhost addresses are that machine's, reached over SSH.",
             self.name
         )
     }
@@ -232,12 +233,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_server_session_forwards_and_only_its_local_addresses() {
-        let server = Place::Server("m1".into());
-        assert_eq!(route(Some(&server), "http://localhost:3000/a"), Route::Forward(3000));
-        assert_eq!(route(Some(&server), "http://0.0.0.0:8000/"), Route::Forward(8000));
-        assert_eq!(route(Some(&server), "https://example.com/"), Route::Direct);
-        for place in [Some(Place::Local), Some(Place::Cloud("c1".into())), None] {
+    fn a_server_or_cloud_session_forwards_only_its_local_addresses() {
+        for machine in [Place::Server("m1".into()), Place::Cloud("c1".into())] {
+            assert_eq!(route(Some(&machine), "http://localhost:3000/a"), Route::Forward(3000));
+            assert_eq!(route(Some(&machine), "http://0.0.0.0:8000/"), Route::Forward(8000));
+            assert_eq!(route(Some(&machine), "https://example.com/"), Route::Direct);
+        }
+        for place in [Some(Place::Local), None] {
             assert_eq!(
                 route(place.as_ref(), "http://localhost:3000/a"),
                 Route::Direct,

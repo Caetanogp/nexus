@@ -12,7 +12,14 @@ const scope = { gateway: "https://gateway.test", tenantId: "tenant", personId: "
 const computerId = "0192f3a4-5b6c-7d8e-9fa0-b1c2d3e4f507";
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 const missing = () => json({ error: { code: "not_found", message: "Not found" } }, 404);
-async function setup({ asleep = false, lost = false, failStorage = false, delayed = false, refuseRetry = false, replies = [], settings = false, threadId, loseAt, controlOff = false, corrupt = false, live = false }: { asleep?: boolean; settings?: boolean; threadId?: string; loseAt?: number; lost?: boolean; failStorage?: boolean; delayed?: boolean; refuseRetry?: boolean; replies?: ComputerResult[]; controlOff?: boolean; corrupt?: boolean; live?: boolean } = {}) {
+async function setup({ asleep = false, lost = false, failStorage = false, delayed = false, refuseRetry = false, replies = [], settings = false, threadId, loseAt, controlOff = false, corrupt = false, live = false, refuse, gone = false, pending = false }: { asleep?: boolean;
+  /** This phone is waiting for approval: its device is `pending`, so it trusts no computer yet. */
+  pending?: boolean; settings?: boolean; threadId?: string; loseAt?: number; lost?: boolean; failStorage?: boolean; delayed?: boolean; refuseRetry?: boolean; replies?: ComputerResult[]; controlOff?: boolean; corrupt?: boolean; live?: boolean;
+  /** Gateway refuses the first `times` posts with this code, storing nothing. */
+  refuse?: { status: number; code: string; times: number };
+  /** A receipt read of an unknown request answers as today's Gateway does: 404 `computer_request_not_found`. */
+  gone?: boolean } = {}) {
+  let refusals = refuse?.times ?? 0;
   const holder = await fixtureDeviceKey();
   let saved: ComputerSaved | undefined;
   let receipt: ComputerRequest | undefined;
@@ -35,7 +42,7 @@ async function setup({ asleep = false, lost = false, failStorage = false, delaye
     if (!network) throw new TypeError("Gateway connection lost");
     const path = new URL(String(input)).pathname;
     reads.push(path);
-    if (path === "/v1/devices") return json({ devices: [fixtureDevice()] });
+    if (path === "/v1/devices") return json({ devices: [fixtureDevice(pending ? { state: "pending" } : {})] });
     if (path === "/v1/computers") {
       const unsigned: Omit<ComputerPresence, "signature"> = { version: 1, scope, computerId, runnerDeviceId: FIXTURE.deviceId, name: "Laptop", generation: presenceGeneration.value, issuedAt: Date.now() - (awake ? 0 : 60_000), expiresAt: Date.now() + (awake ? 45_000 : -15_000), enabled: !controlOff, capabilities: settings ? ["projects", "start", "settings"] : ["projects", "start"] };
       return json({ computers: [{ ...unsigned, signature: b64u(await sign(holder, computerPresenceMessage(unsigned))) }], serverTime: Date.now() });
@@ -46,6 +53,7 @@ async function setup({ asleep = false, lost = false, failStorage = false, delaye
       const plain = await openObject(envelope.id, FIXTURE.deviceId, holder, envelope.lockedKey, envelope.sealed, 64 * 1024);
       operations.push(plain.operation as ComputerOperation);
       if (refuseRetry && posts.length > 1) return json({ error: { code: "denied", message: "Not allowed" } }, 403);
+      if (refuse && refusals > 0) { refusals--; return json({ error: { code: refuse.code, message: "refused" } }, refuse.status); }
       receipt = { envelope, requestHash: "hash", state: "queued", reply: null, serverTime: Date.now() };
       const result = replies.shift();
       if (result) {
@@ -62,7 +70,7 @@ async function setup({ asleep = false, lost = false, failStorage = false, delaye
       if (!live) return missing();
       return new Response(new ReadableStream<Uint8Array>({ start: (controller) => { stream = controller; } }), { headers: { "content-type": "text/event-stream" } });
     }
-    if (path.includes("/requests/")) { receiptReads++; return receipt ? json(receipt) : missing(); }
+    if (path.includes("/requests/")) { receiptReads++; return receipt ? json(receipt) : gone ? json({ error: { code: "computer_request_not_found", message: "no such computer request" } }, 404) : missing(); }
     if (path === `/v1/threads/${FIXTURE.threadId}`) {
       syncReads++;
       return synced ? json({ threadId: FIXTURE.threadId, agent: "claude", model: null, status: "running", totals: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: "0" }, lastSeq: 0, keyVersion: 1, lastEventAt: new Date().toISOString(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }) : missing();
@@ -165,6 +173,52 @@ describe("computer request delivery", () => {
     expect(posts[1]).toEqual(posts[0]);
     expect(session.snapshot().pending?.state).toBe("unknown");
     expect(session.snapshot().pending?.envelope.id).toBe(posts[0]?.id);
+  });
+  it("reads the computer again and sends once more when Gateway refuses a stale generation, with no unconfirmed state", async () => {
+    const { session, posts, reads } = await setup({ refuse: { status: 409, code: "computer_generation_changed", times: 1 }, replies: [{ kind: "projects", projects: [] }] });
+    await session.describe();
+    expect(posts).toHaveLength(2);
+    expect(posts[1]?.id).not.toBe(posts[0]?.id);
+    expect(reads.filter((path) => path === "/v1/computers").length).toBeGreaterThanOrEqual(2);
+    expect(session.snapshot().pending).toBeUndefined();
+    expect(session.snapshot().notice).not.toMatch(/unconfirmed/);
+  });
+  it("ends a refused request with the reason, since Gateway stored nothing, and keeps the draft", async () => {
+    const { session, posts, saved } = await setup({ refuse: { status: 409, code: "computer_offline", times: 2 } });
+    session.setDraft("Hello");
+    await session.describe();
+    expect(posts).toHaveLength(2);
+    expect(session.snapshot().pending).toBeUndefined();
+    expect(session.snapshot().error).toBe("Laptop is offline. Open Nexus on it, then try again.");
+    expect(session.snapshot().notice).toBeUndefined();
+    expect(session.snapshot().draft).toBe("Hello");
+    expect(saved()?.pending).toBeUndefined();
+  });
+  it("does not resend a refusal a fresh read cannot fix", async () => {
+    const { session, posts } = await setup({ refuse: { status: 409, code: "computer_mailbox_full", times: 1 } });
+    await session.describe();
+    expect(posts).toHaveLength(1);
+    expect(session.snapshot().pending).toBeUndefined();
+    expect(session.snapshot().error).toMatch(/too many waiting requests/);
+  });
+  it("keeps a request tracked when the key is still busy on Gateway", async () => {
+    const { session } = await setup({ refuse: { status: 409, code: "idempotency_in_progress", times: 1 } });
+    await session.describe();
+    expect(session.snapshot().pending?.state).toBe("unknown");
+  });
+  it("stops checking a request Gateway never stored, instead of leaving it unconfirmed", async () => {
+    const { session, posts, reopen } = await setup({ loseAt: 1, gone: true });
+    await session.describe();
+    expect(session.snapshot().pending?.state).toBe("unknown");
+    const restored = await reopen();
+    restored.setActive(true);
+    try {
+      // The lost read is dropped and asked again: the new one reaches Gateway and waits for the computer.
+      await vi.waitFor(() => expect(restored.snapshot().pending?.state).toBe("queued"));
+      expect(restored.snapshot().pending?.envelope.id).toBe(posts[1]?.id);
+      expect(posts[1]?.id).not.toBe(posts[0]?.id);
+      expect(restored.snapshot().notice ?? "").not.toMatch(/unconfirmed/);
+    } finally { restored.setActive(false); }
   });
 });
 
@@ -713,6 +767,43 @@ describe("over a live device link", () => {
     } as unknown as ComputerLinks;
     return { links, requests, drop: () => { live = false; for (const listener of listeners) listener(); } };
   }
+
+  it("gives a phone that is not trusted yet the start and model menus over Gateway's session server, and nothing else", async () => {
+    const answer = (payload: Record<string, unknown>) => {
+      const kind = (payload.operation as { kind: string }).kind;
+      const result = kind === "describeProjects" ? { kind: "projects", projects: [project] } : { kind: "sessionSettings", session: sessionSettings };
+      return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result };
+    };
+    let carried = true;
+    const served = (threadId?: string) => setup({ settings: true, pending: true, threadId }).then(async (run) => {
+      const fake = fakeLinks(answer);
+      const links = Object.assign(Object.create(null) as object, fake.links, { carried: () => carried }) as unknown as ComputerLinks;
+      const session = new ComputerSession({ ...run.options, links });
+      await session.restore();
+      return { run, fake, session };
+    });
+
+    // A new session: the computer's projects, for the start menu.
+    const start = await served();
+    start.session.setActive(true);
+    await vi.waitFor(() => expect(start.session.snapshot().projects).toEqual([project]));
+    expect(start.fake.requests[0]).toMatchObject({ kind: "computerRequest", computerId, senderDeviceId: FIXTURE.deviceId, operation: { kind: "describeProjects" } });
+    expect(start.run.posts).toEqual([]);
+    start.session.setActive(false);
+
+    // A running session: its model and effort, for the settings menu.
+    const running = await served(FIXTURE.threadId);
+    running.session.setActive(true);
+    await vi.waitFor(() => expect(running.session.snapshot().settings).toEqual(sessionSettings));
+    running.session.setActive(false);
+
+    // Without the session server (a device link only), the phone must be trusted first.
+    carried = false;
+    const linked = await served(FIXTURE.threadId);
+    await linked.session.describe();
+    expect(linked.session.snapshot().error).toMatch(/trusted computer/);
+    expect(linked.fake.requests).toEqual([]);
+  });
 
   it("asks the computer on the link, posts nothing to the mailbox, and polls nothing while it is live", async () => {
     // The computer's presence is old (it no longer publishes it as a heartbeat), and the link says it is online.

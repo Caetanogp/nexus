@@ -24,6 +24,7 @@ pub mod app_relay;
 mod child_gateway;
 pub mod client;
 pub mod cloud;
+pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
 pub mod files;
@@ -32,16 +33,22 @@ pub mod git_push;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
+pub mod memory_queue;
 pub mod outputs;
+mod owner_key;
+pub mod personal_files;
+mod plan_accounts;
 pub mod project_secrets;
 pub mod provision;
 pub mod relay;
+mod saved_mcp;
 mod secrets;
 pub mod server;
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
 pub mod setup_check;
+mod subsession_settings;
 #[cfg(test)]
 mod test_http;
 
@@ -115,18 +122,9 @@ pub async fn serve(
     serve_as(Mode::Server, paths, home, listen, stop, shell, ready).await
 }
 
-/// The limits on a standalone host's subsessions. It reads no Settings and often runs unattended, so it keeps a
-/// ceiling of its own: the limits hosts had before limits became optional in the app, its $20 spend cap included.
-pub const SERVER_LIMITS: nexus_workbench::Limits = nexus_workbench::Limits {
-    max_depth: Some(1),
-    max_live_children: Some(4),
-    max_live_linked: Some(8),
-    max_child_worktrees: Some(16),
-    max_starts: Some(8),
-    max_auto_turns: Some(12),
-    max_idle_waits: Some(30),
-    crew_spend_usd: Some(20.0),
-};
+/// The limits on a standalone host's subsessions: the loop guard only, as in the app (#1516). A cloud machine runs a
+/// person's own sessions, so it caps no spend, starts, turns or children.
+pub const SERVER_LIMITS: nexus_workbench::Limits = nexus_workbench::Limits::loop_guard();
 
 /// The subsession settings a host runs with: the app's on its service (the defaults until the app hands them), and
 /// subsessions on with [`SERVER_LIMITS`] on a standalone host.
@@ -143,6 +141,7 @@ fn subsession_config(mode: &Mode, from_app: Option<nexus_workbench::Subsessions>
         watch_notice_limit: settings.watch_notice_limit,
         subsessions: settings.on,
         subsessions_first_start: settings.first_start,
+        subsessions_runs_on: settings.runs_on,
         cross_agent_off: settings.cross_agent_off,
         cross_project_on: settings.cross_project_on,
         subsession_agents: settings.agents,
@@ -182,6 +181,36 @@ async fn beat_once(host: &HeadlessHost, server: &Server, sources: &cloud::Source
     cloud::beat(server, sources).await;
 }
 
+// Select the locked store before workbench recovery can launch an agent, even without an app socket.
+fn secret_file_location(
+    mode: &Mode,
+    data: &std::path::Path,
+    desktop: impl FnOnce(&std::path::Path) -> Option<std::path::PathBuf>,
+) -> app_relay::FileLocation {
+    match mode {
+        Mode::Local(_) => {
+            let folder = desktop(data);
+            let base = folder.unwrap_or_else(|| data.join("service-secret-files"));
+            nexus_workbench::secret_files::clear_files(&base);
+            app_relay::FileLocation::Desktop(base)
+        }
+        Mode::Server => app_relay::FileLocation::Server(data.join("secret-files")),
+    }
+}
+
+fn configure_secret_files(
+    location: app_relay::FileLocation,
+    relay: Option<&app_relay::AppRelay>,
+    features: &mut Vec<String>,
+) {
+    let Some(relay) = relay else { return };
+    if matches!(location, app_relay::FileLocation::Desktop(_)) {
+        features.push(nexus_workbench::secret_files::SERVICE_FEATURE.into());
+    }
+    features.push(nexus_workbench::secret_files::ACTIVE_FEATURE.into());
+    relay.write_secrets_in(location);
+}
+
 /// [`serve`] as a server or as the desktop app's service. The service has no sign-in of its own: the app hands it
 /// its own in each hello, and the lost sessions are ended once it has one. It also stops by itself once no app has
 /// been connected and no session has been busy for its `idle_exit`.
@@ -197,6 +226,7 @@ pub async fn serve_as(
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
+    let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
     nexus_workbench::run_mark::end_orphaned_runs_in_background();
     let token = files::token(&paths.token())?;
@@ -262,16 +292,19 @@ pub async fn serve_as(
             .as_ref()
             .map(|_| nexus_workbench::schedules::trigger::DEFAULT_PORT),
         shell: shell.clone(),
-        // The app's service and a person's own server offer their sessions the shared terminal, as the app does when
-        // it runs them: the app's window shows the commands and sends the person's actions (`host_terminal`). A cloud
-        // machine does not yet: the app reaches it through Gateway, which does not carry those actions.
-        terminal: cloud_file.is_none(),
+        // Every host offers its sessions the shared terminal, as the app does when it runs them: the app's window shows
+        // the commands and sends the person's actions (`host_terminal`). On a cloud machine they come through Gateway's
+        // relay, which joins only the machine owner's app.
+        terminal: true,
         // The app's service counts the phone's commands to `nexus claude` runs and `nexus devices serve` on this
         // computer in Settings › Devices' "Last used", as the app does, from the CLI's own files. A server has none.
         control_records: local
             .as_ref()
             .map(|_| nexus_workbench::session_sync::control_records::cli_records(&|name| std::env::var(name).ok()))
             .unwrap_or_default(),
+        // Every host resumes a turn its restart cut, within `restart_resume`'s limits: a cloud machine's reboot, and the
+        // app's service after a quit, a crash or an update. A turn the person stopped never resumes.
+        resume_cut_turns: true,
         ..subsession_config(&mode, subsessions)
     };
     if let Some(cloud) = cloud_file {
@@ -284,13 +317,16 @@ pub async fn serve_as(
     let log = store.reader();
     // And for the native sessions' crew members: each runs in its lead's session ([`session_runner`]).
     let lineage = store.reader();
+    // And for a cloud machine's kept note changes: which agent made each one, and where ([`memory_queue`]).
+    let sessions = store.reading()?;
     let machine = Arc::new(HeadlessMachine {
         home: home.clone(),
         host: host.clone(),
     });
     let api = Api::open(store, host.clone(), config, machine.clone())?;
     let workbench = api.workbench().clone();
-    // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none.
+    // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none: the
+    // app that is connected to it runs them, on the person's computer.
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }
@@ -310,6 +346,14 @@ pub async fn serve_as(
     }
     if shells.is_some() {
         features.push(nexus_workbench::shell_pty::FEATURE.into());
+    }
+    // A cloud machine's agents drive a browser of its own, whose tabs the app shows (`cloud_browser`).
+    if local.is_none() && cloud::CloudFile::load(&paths.cloud()).is_some() {
+        features.push(nexus_workbench::browser_routing::machine::FEATURE.into());
+    }
+    // A server or a cloud machine takes the app's subsession settings under its own ceiling.
+    if local.is_none() {
+        features.push(nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_FEATURE.into());
     }
     // A server runs native sessions (`/v1/sessions`) when Gateway starts them on it: it holds each one's runner lease,
     // as this machine. The app's own service runs none.
@@ -343,6 +387,59 @@ pub async fn serve_as(
         host.set_session_runners(runners.clone());
         runners
     });
+    // On a cloud machine (`cloud.json`), clones are shallow and blobless. The app's own service clones whole.
+    if local.is_none() {
+        nexus_workbench::clone::blobless_when(Some(paths.cloud()));
+        // A host that closed mid-deepen left its projects shallow: each known one picks its history up again now.
+        let tool_path = nexus_workbench::api::Machine::tool_path(machine.as_ref());
+        for project in workbench.projects().unwrap_or_default() {
+            nexus_workbench::clone::resume_deepen_if_blobless(project.path.into(), tool_path.clone());
+        }
+    }
+    // Every host's agents get the app's tools, as the app's own do. The service runs the app's binary for them; a server
+    // and a cloud machine run this one (`mcp.rs`). A cloud machine's app comes through Gateway's relay, which lets only
+    // the machine's owner in, and its agents read the notes' copy ([`app_relay::AppTools::with_memory_copy`]).
+    let on_cloud = local.is_none() && cloud::CloudFile::load(&paths.cloud()).is_some();
+    let program = match local.as_ref() {
+        Some(local) => local.app_program.clone(),
+        None => std::env::current_exe().ok(),
+    };
+    let relay = match program {
+        Some(program) => {
+            let signed_in = Arc::downgrade(&host);
+            let current: app_relay::Current =
+                Arc::new(move || signed_in.upgrade().map(|host| host.signed_in()).unwrap_or_default());
+            let relay = match app_relay::AppRelay::bind(hub.clone(), current) {
+                Ok(relay) => Some(relay),
+                // A cloud machine's agents keep the Gateway tools alone (`cloud_tools`).
+                Err(error) if on_cloud || nexus_workbench::Host::local_providers_opt_in(host.as_ref()).enabled() => {
+                    eprintln!("nexus-host: the app tools socket: {error}");
+                    None
+                }
+                Err(error) => return Err(error),
+            };
+            // A cloud machine's agents drive a browser on the machine; a server's drive the app's.
+            if on_cloud && let Some(relay) = &relay {
+                relay.browse_here(cloud_browser::Browsers::new(hub.clone(), paths.dir.join("browser")));
+            }
+            // A cloud machine keeps its agents' note changes while no app is connected.
+            if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
+                relay.keep_memory(Arc::new(memory_queue::MemoryQueue::of_machine(&paths, sessions)));
+            }
+            if !on_cloud || relay.is_some() {
+                host.set_app_tools(
+                    app_relay::AppTools::with_relay(program, relay.clone())
+                        .with_local_memory(local.is_some())
+                        .with_memory_copy(on_cloud.then(|| paths.memory_copy()))
+                        // A server or a cloud machine keeps Settings' MCP servers across a restart or a wake.
+                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers())),
+                );
+            }
+            relay
+        }
+        None => None,
+    };
+    configure_secret_files(secret_location, relay.as_deref(), &mut features);
     let server = Arc::new(Server {
         api,
         hub: hub.clone(),
@@ -362,51 +459,8 @@ pub async fn serve_as(
         runners,
         tools_host: Some(host.clone()),
     });
-    // On a cloud machine (`cloud.json`), clones are shallow and blobless. The app's own service clones whole.
-    if local.is_none() {
-        nexus_workbench::clone::blobless_when(Some(paths.cloud()));
-        // A host that closed mid-deepen left its projects shallow: each known one picks its history up again now.
-        let tool_path = nexus_workbench::api::Machine::tool_path(machine.as_ref());
-        for project in workbench.projects().unwrap_or_default() {
-            nexus_workbench::clone::resume_deepen_if_blobless(project.path.into(), tool_path.clone());
-        }
-    }
-    // The app's service and a person's own server: their agents get the app's tools, as the app's own do. The service
-    // runs the app's binary for them; a server runs this one (`mcp.rs`). A cloud machine gets none: Gateway relays its
-    // app, which hands it no tools.
-    let program = match local.as_ref() {
-        Some(local) => local.app_program.clone(),
-        None if cloud::CloudFile::load(&paths.cloud()).is_none() => std::env::current_exe().ok(),
-        None => None,
-    };
-    let relay = match program {
-        Some(program) => {
-            let signed_in = Arc::downgrade(&host);
-            let current: app_relay::Current =
-                Arc::new(move || signed_in.upgrade().map(|host| host.signed_in()).unwrap_or_default());
-            let relay = match app_relay::AppRelay::bind(hub.clone(), current) {
-                Ok(relay) => Some(relay),
-                Err(error) if nexus_workbench::Host::local_providers_opt_in(host.as_ref()).enabled() => {
-                    eprintln!("nexus-host: the app tools socket: {error}");
-                    None
-                }
-                Err(error) => return Err(error),
-            };
-            // A server's agents read `request_secret`'s files here; the app's service's read them where the app is.
-            if local.is_none()
-                && let Some(relay) = &relay
-            {
-                relay.write_secrets_in(paths.dir.join("secret-files"));
-            }
-            host.set_app_tools(
-                app_relay::AppTools::with_relay(program, relay.clone()).with_local_memory(local.is_some()),
-            );
-            relay
-        }
-        None => None,
-    };
-    // A cloud machine has no app attached: its agents get the Gateway tools alone, served by this binary
-    // (`cloud_tools`).
+    // A cloud machine's Gateway tools alone (`cloud_tools`), when its app's socket could not open. They also mark the
+    // host as a cloud machine for its launches.
     if local.is_none()
         && cloud::CloudFile::load(&paths.cloud()).is_some()
         && let Ok(program) = std::env::current_exe()
@@ -825,13 +879,13 @@ mod tests {
         });
         assert_eq!(
             subsession_config(&local, None).orchestration,
-            nexus_workbench::Limits::default()
+            nexus_workbench::Limits::loop_guard()
         );
         let saved: nexus_desktop_core::settings::Settings =
             serde_json::from_str(r#"{"subsessionAgents":{"antigravity":false,"codex":false}}"#)
                 .expect("saved subsession switches");
         let set = nexus_workbench::Subsessions {
-            watch_notice_limit: nexus_workbench::WatchNoticeLimit::UNLIMITED,
+            watch_notice_limit: nexus_workbench::WatchNoticeLimit::try_from(Some(25)).expect("valid cap"),
             limits: nexus_workbench::Limits {
                 max_starts: Some(3),
                 ..Default::default()
@@ -848,9 +902,7 @@ mod tests {
         let server = subsession_config(&Mode::Server, Some(set));
         assert!(server.subsessions);
         assert_eq!(server.orchestration, SERVER_LIMITS);
-        assert_eq!(server.orchestration.crew_spend_usd, Some(20.0));
-        assert_eq!(server.orchestration.max_auto_turns, Some(12));
-        assert_eq!(server.watch_notice_limit.cap(), Some(10));
+        assert_eq!(server.watch_notice_limit, nexus_workbench::WatchNoticeLimit::UNLIMITED);
         assert_eq!(server.subsession_agents, nexus_workbench::SubsessionAgents::default());
     }
 }

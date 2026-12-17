@@ -1,5 +1,5 @@
 //! Session switching through the production JSON API and real scripted agent subprocesses.
-mod support;
+use crate::support;
 
 use futures::future::BoxFuture;
 use nexus_workbench::agent_switch::AgentSwitch;
@@ -247,10 +247,10 @@ async fn switching_revokes_old_approvals_and_preserves_context_for_the_next_mess
     )
     .await
     .expect("switch");
-    assert!(
+    assert_eq!(
         s.workbench
-            .approve(&source.id, &request, Decision::Allow, None, None, None)
-            .is_err()
+            .approve(&source.id, &request, Decision::Allow, None, None, None),
+        Ok(())
     );
     assert!(saved(&s, &source.id).seed.expect("handoff").contains("User: tool"));
     s.workbench
@@ -281,6 +281,68 @@ async fn unavailable_agents_and_disallowed_plans_leave_the_original_process_and_
     assert!(s.workbench.is_live(&source.id));
     assert_eq!(saved(&s, &source.id).native_id, before.native_id);
     assert_eq!(boundaries(&s.workbench.events(&source.id, 0).expect("history")), 0);
+    s.workbench.shutdown().await;
+}
+
+/// A machine that refuses a destination before the switch, as a cloud host refuses a personal plan.
+struct RefusingSwitch(SyntheticMachine, String);
+impl Machine for RefusingSwitch {
+    fn tool_path(&self) -> String {
+        self.0.tool_path()
+    }
+    fn home(&self) -> Result<PathBuf, String> {
+        self.0.home()
+    }
+    fn agent(&self, agent: SessionAgent) -> AgentInfo {
+        self.0.agent(agent)
+    }
+    fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
+        self.0.subscriptions_allowed()
+    }
+    fn switch_refusal(&self, target: &AgentSwitch) -> Option<String> {
+        (target.agent == SessionAgent::Codex && target.via == Via::Subscription).then(|| self.1.clone())
+    }
+}
+
+#[tokio::test]
+async fn destination_preflight_refusal_keeps_the_live_agent_and_history_before_the_switch() {
+    let s = setup("switch-preflight", bounded());
+    let source = root(&s, new_root(&s.project, "Hello")).await;
+    let before = saved(&s, &source.id);
+    let history = s.workbench.events(&source.id, 0).expect("history");
+    let refusal =
+        "Codex can't use a personal plan on a cloud machine. Start the session on Team API: it runs through Nexus.";
+    let api = Api::new(
+        s.workbench.clone(),
+        Arc::new(RefusingSwitch(
+            SyntheticMachine {
+                home: s.root.join("home"),
+                installed: true,
+                plans: true,
+            },
+            refusal.into(),
+        )),
+    );
+    let mut refused = target(SessionAgent::Claude, SessionAgent::Codex);
+    refused.via = Via::Subscription;
+    let error = switch(&api, &source.id, &refused)
+        .await
+        .expect_err("the cloud payer refusal must stop the switch");
+    assert_eq!(error, refusal);
+    assert!(s.workbench.is_live(&source.id));
+    let after = saved(&s, &source.id);
+    assert_eq!(after.summary.agent, before.summary.agent);
+    assert_eq!(after.summary.via, before.summary.via);
+    assert_eq!(after.native_id, before.native_id);
+    assert_eq!(after.seed, before.seed);
+    let events = s.workbench.events(&source.id, 0).expect("history");
+    assert_eq!(events, history);
+    // A permitted destination still switches; only the refused preflight is blocked.
+    switch(&api, &source.id, &target(SessionAgent::Claude, SessionAgent::Codex))
+        .await
+        .expect("nexus switch");
+    assert_eq!(saved(&s, &source.id).summary.agent, SessionAgent::Codex);
+    assert_eq!(boundaries(&s.workbench.events(&source.id, 0).expect("history")), 1);
     s.workbench.shutdown().await;
 }
 

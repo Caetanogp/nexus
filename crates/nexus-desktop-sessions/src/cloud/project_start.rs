@@ -6,6 +6,9 @@
 //! A refused start (any answer but a session, offline too) is said in the person's words and goes back to New session
 //! on this computer with the message kept: there is no queue for later.
 //!
+//! A start saved before Nexus closed goes on from the session it already has (`reconnect`): it never asks Gateway for
+//! another one, so a restart alone never makes a machine.
+//!
 //! Once the relay reaches the machine, the start sends it the read-only copy of this computer's notes, as a repository
 //! start does (`send_memory`).
 
@@ -14,18 +17,23 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nexus_cloud::Error;
-use nexus_cloud::desktop::sessions::{SessionStart, Target};
+use nexus_cloud::desktop::sessions::{CloudSession, SessionStart, Target};
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::event::Via;
+use serde::{Deserialize, Serialize};
 
+use super::start_steps::{self, Steps, beside};
 use super::waiting::{Message, Waiting};
 use super::{
-    Cloud, CloudStart, ENDED, Machines, StartClock, running, send, send_each, send_memory, send_waiting, words,
+    Cloud, CloudStart, CloudState, ENDED, Machines, STUCK, StartClock, running, send, send_each, send_memory,
+    send_waiting, words,
 };
 use crate::attachments::Draft;
+use crate::machines::CloudView;
 
 /// How a start waits for the session on its machine: it asks Gateway every `look`, for at most `most` once the relay
-/// reaches the machine.
+/// reaches the machine. The time while the host says that it gets the code or runs the setup does not count: a setup
+/// can take longer than `most`, and the host ends it by its own limit.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Patience {
     pub look: Duration,
@@ -41,6 +49,9 @@ impl Patience {
 
 /// Why a start that waited [`Patience::most`] failed.
 pub const NOT_STARTED: &str = "The machine did not start the session within 5 minutes.";
+
+/// Why a start that Nexus closed on can't go on: its machine is gone, or Gateway never answered it.
+pub const STOPPED: &str = "This start stopped when Nexus closed.";
 
 /// What a start with files and nothing typed says: Gateway's start refuses a blank prompt.
 const FILES_PROMPT: &str = "See the attached files.";
@@ -72,6 +83,24 @@ struct RunState {
     /// The start's files as its first message, made once per session: Try again does not send them again, and a
     /// session Gateway started after the last one ended gets them.
     files: Option<Waiting>,
+    /// It was saved before Nexus closed, and its machine is not reached again yet.
+    reconnecting: bool,
+    /// What the start does and has done, for its row.
+    steps: Steps,
+}
+
+/// A run as a saved start keeps it ([`ProjectRun::saved`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedRun {
+    project: Option<String>,
+    repo: Option<String>,
+    session: Option<String>,
+    machine: Option<String>,
+    thread: Option<String>,
+    attempt: u32,
+    /// The start's files went: they do not go again.
+    files_sent: bool,
 }
 
 impl ProjectRun {
@@ -98,6 +127,54 @@ impl ProjectRun {
         }
     }
 
+    /// What the next launch needs to go on with it.
+    pub fn saved(&self) -> SavedRun {
+        let (project, repo) = match &self.target {
+            Target::Project(id) => (Some(id.clone()), None),
+            Target::Repo(repo) => (None, Some(repo.clone())),
+            Target::Plain => (None, None),
+        };
+        self.with(|state| SavedRun {
+            project,
+            repo,
+            session: state.session.clone(),
+            machine: state.machine.clone(),
+            thread: state.thread.clone(),
+            attempt: self.attempt.load(Ordering::SeqCst),
+            files_sent: state
+                .files
+                .as_ref()
+                .is_some_and(|files| files.saved().messages.is_empty()),
+        })
+    }
+
+    /// The run of a start that Nexus closed on. Its next [`start`] reconnects.
+    pub fn restored(saved: SavedRun) -> ProjectRun {
+        let run = ProjectRun::of(match (saved.project, saved.repo) {
+            (Some(id), _) => Target::Project(id),
+            (None, Some(repo)) => Target::Repo(repo),
+            (None, None) => Target::Plain,
+        });
+        run.attempt.store(saved.attempt, Ordering::SeqCst);
+        run.with(|state| {
+            state.session = saved.session;
+            state.machine = saved.machine;
+            state.thread = saved.thread;
+            state.files = saved.files_sent.then(|| {
+                let sent = Waiting::default();
+                sent.close_empty();
+                sent
+            });
+            state.reconnecting = true;
+        });
+        run
+    }
+
+    /// Whether it goes on after a restart, and its machine is not reached again yet.
+    pub fn reconnecting(&self) -> bool {
+        self.with(|state| state.reconnecting)
+    }
+
     /// The Gateway project it starts in, when it starts in one.
     pub fn project_id(&self) -> Option<&str> {
         match &self.target {
@@ -110,9 +187,20 @@ impl ProjectRun {
         read(&mut self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
+    pub(super) fn with_steps<T>(&self, read: impl FnOnce(&mut Steps) -> T) -> T {
+        self.with(|state| read(&mut state.steps))
+    }
+
     /// Gateway's session, once it answered: its machine's `sessionId`.
     pub fn session(&self) -> Option<String> {
         self.with(|state| state.session.clone())
+    }
+
+    /// This run once Gateway answered it with session `session`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn answered(self, session: &str) -> ProjectRun {
+        self.with(|state| state.session = Some(session.into()));
+        self
     }
 
     /// Its machine, once known.
@@ -189,6 +277,8 @@ pub fn ask(start: &CloudStart, run: &ProjectRun) -> SessionStart {
         title: words::session_title(&start.new.text),
         key: run.key(&start.request_id),
         payer: payer(start.new.via),
+        app_creation_id: super::first_message::creation_id(&start.new.attachments),
+        account: start.account.clone(),
     }
 }
 
@@ -212,47 +302,128 @@ pub async fn start(
     settings: &(dyn Fn() -> Settings + Sync),
     start: &CloudStart,
 ) -> Result<String, String> {
+    let made = start_run(machines, cloud, settings, start).await;
+    // However it ended: a try after this one asks Gateway.
+    start.run.with(|state| state.reconnecting = false);
+    made
+}
+
+async fn start_run(
+    machines: &Machines,
+    cloud: &Cloud,
+    settings: &(dyn Fn() -> Settings + Sync),
+    start: &CloudStart,
+) -> Result<String, String> {
     let run = &start.run;
     // The person ended it before Gateway made anything: no session, no machine, and nothing sent.
     if start.waiting.ended() {
         return Err(ENDED.into());
     }
     let mut clock = StartClock::new();
-    let started = match clock.step_gateway("create", cloud.start_session(&ask(start, run)).await, |error| {
-        error.code()
-    }) {
-        Ok(started) => started,
-        Err(error) => return Err(refuse(run, refusal(&error))),
+    run.with_steps(|steps| steps.begin(&crate::paths::cloud_start_times(), Instant::now()));
+    let reconnecting = run.reconnecting();
+    let (session, machine, failed) = if reconnecting {
+        let reached = reconnect(
+            start,
+            RECONNECT,
+            || machines.cloud(),
+            || async {
+                let session = cloud.gateway_session(&run.session().ok_or(Error::NotFound)?).await?;
+                cloud.sync().await.map_err(Error::Network)?;
+                Ok(session)
+            },
+        );
+        let (session, machine, asleep) = clock.step("reconnect", reached.await)?;
+        run.with(|state| state.machine = Some(machine.clone()));
+        if asleep {
+            // The session was made and nothing waits for it: its machine sleeps on.
+            if let Some(thread) = &session.thread_id
+                && run.files(&start.new.attachments).close_empty()
+                && start.waiting.close_empty()
+            {
+                cloud.remember_thread(&machine, thread);
+                return Ok(thread.clone());
+            }
+            cloud.wake(&machine)?;
+        }
+        machines.sync(&settings());
+        (session, machine, None)
+    } else {
+        let started = match clock.step_gateway("create", cloud.start_session(&ask(start, run)).await, |error| {
+            error.code()
+        }) {
+            Ok(started) => started,
+            Err(error) => return Err(refuse(run, refusal(&error))),
+        };
+        run.with(|state| state.session = Some(started.session.id.clone()));
+        if started.session.ended() {
+            clock.failed("ended", None);
+            run.next_session(&start.waiting);
+            return Err(ended_line(started.session.error));
+        }
+        let machine = match started.machine {
+            Some(machine) => machine.machine.id,
+            None => clock.step("machine", machine_of(machines, cloud, &started.session.id).await)?,
+        };
+        run.with(|state| state.machine = Some(machine.clone()));
+        machines.sync(&settings());
+        // Try again after a failed step: the machine resumes from it, and that step's error no longer counts.
+        let failed = cloud.progress(&machine).filter(|step| step.error.is_some());
+        if failed.is_some() {
+            cloud.retry(&machine)?;
+        }
+        (started.session, machine, failed)
     };
-    let session = started.session.id.clone();
-    run.with(|state| state.session = Some(session.clone()));
-    if started.session.ended() {
-        clock.failed("ended", None);
-        run.next_session(&start.waiting);
-        return Err(ended_line(started.session.error));
-    }
-    let machine = match started.machine {
-        Some(machine) => machine.machine.id,
-        None => clock.step("machine", machine_of(machines, cloud, &session).await)?,
-    };
-    run.with(|state| state.machine = Some(machine.clone()));
-    machines.sync(&settings());
-    // Try again after a failed step: the machine resumes from it, and that step's error no longer counts.
-    let failed = cloud.progress(&machine).filter(|step| step.error.is_some());
-    if failed.is_some() {
-        cloud.retry(&machine)?;
-    }
-    clock.step("running", running(machines, &machine, failed, &start.waiting).await)?;
+    // A start that went on after a restart or a failed step: its times are not a whole start's.
+    let resumed = reconnecting || failed.is_some();
+    let comes_up = beside(
+        running(machines, &machine, failed, &start.waiting),
+        start_steps::watch_machine(machines, &machine, run),
+    );
+    clock.step("running", comes_up.await)?;
+    run.with(|state| state.reconnecting = false);
+    run.with_steps(|steps| steps.nexus_ready(Instant::now()));
     // Gateway may have started the agent already: its `recall` reads the copy once it lands.
     send_memory(cloud, &machine, start).await;
-    let thread = match started.session.thread_id {
+    // Codex on the ChatGPT plan signs in on its new machine first, with the code the start card shows: the first
+    // message waits for it (`codex_sign_in`). A machine that keeps its sign-in answers at once.
+    if nexus_workbench::cloud_agent::signs_in_on_machine(start.new.agent, start.new.via) {
+        let waiting = start.waiting.clone();
+        let ended = move || waiting.ended();
+        clock.step("codex", cloud.codex_sign_in(&machine, &ended).await)?;
+    }
+    // Gateway waits for the app's first message, with its attachments: the app starts the thread itself.
+    let prompt = first_prompt(&start.new.text, &start.new.attachments);
+    let creation = session.app_creation_id.as_deref();
+    if let (Some(creation), None) = (creation, &session.thread_id)
+        && let Err(error) = beside(
+            super::first_message::start_thread(
+                machines,
+                &machine,
+                start,
+                &run.target,
+                &prompt,
+                (&session.id, creation),
+            ),
+            start_steps::watch_host(machines, &machine, run),
+        )
+        .await
+    {
+        // Gateway starts the thread with the prompt alone once its wait ends; the attachments go after it.
+        eprintln!("nexus-desktop-gpui: the cloud session's first message goes without its attachments: {error}");
+    }
+    let thread = match session.thread_id.clone() {
         Some(thread) => {
             clock.lap("session");
             thread
         }
         None => clock.step(
             "session",
-            thread_of(start, run, Patience::START, || cloud.gateway_session(&session)).await,
+            beside(
+                thread_of(start, run, Patience::START, || cloud.gateway_session(&session.id)),
+                start_steps::watch_host(machines, &machine, run),
+            )
+            .await,
         )?,
     };
     run.with(|state| state.thread = Some(thread.clone()));
@@ -260,12 +431,28 @@ pub async fn start(
     // threads are read.
     cloud.remember_thread(&machine, &thread);
     let files = run.files(&start.new.attachments);
+    if creation.is_some() && super::first_message::carried(machines, &machine, &thread, start, &prompt).await {
+        // They went with the first message: nothing is left to send of them.
+        let _ = files.next();
+    }
+    if let Some(message) = start.waiting.take_unsure()
+        && super::first_message::arrived(machines, &machine, &thread, &message).await
+    {
+        start.waiting.take_back(message.id);
+    }
     let sent = async {
         send_first(machines, &machine, &thread, &files).await?;
         send_waiting(machines, &machine, &thread, &start.waiting).await
     };
     clock.step("message", sent.await)?;
     clock.report();
+    // One that went on from a failed step says nothing about a whole start.
+    if !resumed {
+        crate::paths::save_cloud_start_times(&start_steps::with_time(
+            crate::paths::cloud_start_times(),
+            clock.total(),
+        ));
+    }
     Ok(thread)
 }
 
@@ -276,19 +463,79 @@ fn first_message(attachments: &Draft) -> Option<Message> {
         return None;
     }
     Some(Message {
-        id: 0,
-        text: String::new(),
         attachments: attachments.clone(),
+        ..Message::default()
     })
 }
 
 /// Sends the start's files before the messages that waited: Gateway's start takes the text only. Each goes once, and
 /// an answer that was lost is not sent again ([`send_each`]).
 async fn send_first(machines: &Machines, machine: &str, id: &str, files: &Waiting) -> Result<(), String> {
-    send_each(files, |message| async move {
-        send(machines, machine, id, &message.text, &message.attachments).await
-    })
+    send_each(
+        files,
+        |message| async move { send(machines, machine, id, &message).await },
+    )
     .await
+}
+
+/// How a saved start looks for its session again: as often as `look`, for as long as Gateway can't be reached. A
+/// session with no machine gets `most` to name one.
+const RECONNECT: Patience = Patience {
+    look: Duration::from_secs(2),
+    most: STUCK,
+};
+
+/// Finds the session and the machine of a start that Nexus closed on: Gateway's session, its machine, and whether the
+/// machine sleeps. `read` reads the session, then the machines that `list` answers. Fails with [`STOPPED`] when either is gone; the next
+/// start is then a new one.
+async fn reconnect<F, Fut>(
+    start: &CloudStart,
+    patience: Patience,
+    list: impl Fn() -> Vec<CloudView>,
+    mut read: F,
+) -> Result<(CloudSession, String, bool), String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<CloudSession, Error>>,
+{
+    let run = &start.run;
+    if run.session().is_none() {
+        // Gateway never answered: Start again asks with the same key, so a session it did make is that one.
+        return Err(STOPPED.into());
+    }
+    let stopped = || {
+        run.next_session(&start.waiting);
+        Err(STOPPED.into())
+    };
+    let mut unnamed: Option<Instant> = None;
+    loop {
+        if start.waiting.ended() {
+            return Err(ENDED.into());
+        }
+        match read().await {
+            Ok(session) if session.ended() => return stopped(),
+            Ok(session) => {
+                let known = run.machine();
+                let machine = list().into_iter().find(|machine| {
+                    known.as_deref() == Some(&machine.id) || machine.info.session_id.as_deref() == Some(&session.id)
+                });
+                match machine {
+                    Some(machine) if machine.info.state == CloudState::Gone => return stopped(),
+                    Some(machine) => {
+                        let asleep = words::is_asleep(&machine.info);
+                        return Ok((session, machine.id, asleep));
+                    }
+                    None if known.is_some() => return stopped(),
+                    None if unnamed.get_or_insert_with(Instant::now).elapsed() >= patience.most => return stopped(),
+                    None => {}
+                }
+            }
+            Err(Error::NotFound) => return stopped(),
+            // Offline, or Gateway is restarting: the session is there once it answers.
+            Err(_) => {}
+        }
+        tokio::time::sleep(patience.look).await;
+    }
 }
 
 fn refuse(run: &ProjectRun, line: String) -> String {
@@ -317,9 +564,9 @@ pub(super) async fn thread_of<F, Fut>(
 ) -> Result<String, String>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<nexus_cloud::desktop::sessions::CloudSession, Error>>,
+    Fut: Future<Output = Result<CloudSession, Error>>,
 {
-    let since = Instant::now();
+    let mut since = Instant::now();
     loop {
         if start.waiting.ended() {
             return Err(ENDED.into());
@@ -333,6 +580,9 @@ where
                 run.next_session(&start.waiting);
                 return Err(ended_line(session.error));
             }
+        }
+        if run.with_steps(|steps| steps.host_works(Instant::now())) {
+            since = Instant::now();
         }
         if since.elapsed() >= patience.most {
             return Err(NOT_STARTED.into());
