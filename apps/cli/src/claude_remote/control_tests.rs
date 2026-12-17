@@ -36,7 +36,10 @@ struct Run {
 }
 
 fn run() -> Run {
-    let control = Control::default();
+    run_with(Control::default())
+}
+
+fn run_with(control: Control) -> Run {
     let (tx, events) = mpsc::unbounded_channel();
     control.attach_events(tx);
     let screen = Screen::default();
@@ -150,38 +153,125 @@ fn without_bracketed_paste_a_message_is_typed_and_takes_one_line() {
     assert_eq!(run.screen.take(), b"one line\r".to_vec());
 }
 
+const STOPPED: &str = "Your phone stopped the turn.";
+
+fn stopped_notices(events: &[WbEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(event, WbEvent::Notice { text } if text == STOPPED))
+        .count()
+}
+
+/// A transcript in its own folder, gone with the test.
+struct TempTranscript(std::path::PathBuf);
+
+impl TempTranscript {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("nexus-claude-stop-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("t.jsonl"), "").expect("transcript");
+        TempTranscript(dir)
+    }
+    fn path(&self) -> std::path::PathBuf {
+        self.0.join("t.jsonl")
+    }
+}
+
+impl Drop for TempTranscript {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
-fn stop_presses_esc_only_while_a_turn_runs() {
+fn stop_presses_esc_and_says_stopped_once_claude_code_ends_the_turn() {
     let mut run = run();
     run.control.run(Action::Stop).expect("nothing to stop is no error");
     assert!(
         run.screen.take().is_empty(),
         "Esc at an idle prompt would clear a draft"
     );
+    let transcript = TempTranscript::new();
     run.control
-        .hook(&json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}));
+        .hook(&json!({"hook_event_name": "UserPromptSubmit", "transcript_path": transcript.path()}));
+    run.control.pass();
+    // Claude Code writes its interrupt once it has the Esc.
+    let screen = run.screen.clone();
+    let path = transcript.path();
+    let claude = std::thread::spawn(move || {
+        while !screen.0.lock().expect("screen").contains(&0x1b) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let line = json!({"type": "user", "message": {"content": "[Request interrupted by user]"}});
+        std::fs::write(&path, format!("{line}\n")).expect("interrupt");
+    });
     run.control.run(Action::Stop).expect("stopped");
+    claude.join().expect("claude");
     assert_eq!(run.screen.take(), b"\x1b".to_vec());
+    assert_eq!(stopped_notices(&run.events()), 2);
     run.control.run(Action::Stop).expect("stopped already");
     assert!(run.screen.take().is_empty());
-    assert!(
-        run.events()
-            .iter()
-            .all(|event| matches!(event, WbEvent::Notice { text } if text == "Your phone stopped the turn."))
-    );
 }
 
 #[test]
-fn stop_ends_the_turn_s_open_approvals() {
+fn a_turn_that_runs_on_is_never_reported_stopped() {
+    let mut run = run_with(Control::stopping_within(std::time::Duration::from_millis(400)));
+    run.control
+        .hook(&json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}));
+    let refused = run.control.run(Action::Stop).expect_err("still running");
+    assert!(refused.contains("did not stop"), "{refused}");
+    assert_eq!(run.screen.take(), b"\x1b\x1b".to_vec(), "Esc, then once more");
+    assert_eq!(stopped_notices(&run.events()), 0);
+    // Claude Code's Stop hook ends the turn later; the next Stop has nothing to stop.
+    run.control.hook(&json!({"hook_event_name": "Stop"}));
+    run.control.run(Action::Stop).expect("nothing to stop");
+    assert!(run.screen.take().is_empty());
+}
+
+#[test]
+fn stop_denies_the_approval_on_the_screen_and_interrupts_the_turn() {
     let mut run = run();
     let (id, answer) = run.ask("Bash", json!({"command": "rm -rf build"}));
+    let (later, later_answer) = run.ask("Bash", json!({"command": "npm test"}));
     run.events();
     run.control.run(Action::Stop).expect("stopped");
-    assert_eq!(run.screen.take(), b"\x1b".to_vec(), "a dialog means a turn runs");
-    assert_eq!(answer.recv().expect("the hook ends"), None, "the hook prints nothing");
+    assert!(run.screen.take().is_empty(), "no key is typed");
+    assert_eq!(
+        answer.recv().expect("the hook ends"),
+        Some(
+            json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
+            "behavior": "deny", "message": "The person stopped this turn from their phone.", "interrupt": true}}})
+        )
+    );
+    assert_eq!(
+        later_answer.recv().expect("the hook ends"),
+        None,
+        "the turn's other approvals close"
+    );
     let events = run.events();
     assert!(events.iter().any(|event| matches!(event,
-        WbEvent::ApprovalResolved { request_id, decision: Decision::Expired, .. } if *request_id == id)));
+        WbEvent::ApprovalResolved { request_id, decision: Decision::Deny, .. } if *request_id == id)));
+    assert!(events.iter().any(|event| matches!(event,
+        WbEvent::ApprovalResolved { request_id, decision: Decision::Expired, .. } if *request_id == later)));
+    assert_eq!(stopped_notices(&events), 1);
+}
+
+#[test]
+fn stop_presses_esc_for_an_approval_the_person_is_answering() {
+    let mut run = run_with(Control::stopping_within(std::time::Duration::from_millis(200)));
+    run.control
+        .hook(&json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}));
+    let (_, answer) = run.ask("Bash", json!({"command": "rm -rf build"}));
+    run.control.typed(b"\x1b[B").expect("typed");
+    run.screen.take();
+    run.events();
+    // No transcript tells the turn ended here, so Stop says it did not.
+    run.control.run(Action::Stop).expect_err("not confirmed");
+    assert!(
+        run.screen.take().starts_with(b"\x1b"),
+        "the person's dialog gets Esc, not the hook"
+    );
+    assert!(answer.try_recv().is_err(), "the hook still waits for the person");
 }
 
 #[test]
