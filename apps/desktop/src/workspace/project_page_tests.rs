@@ -932,6 +932,34 @@ fn this_computer_offers_to_set_up_a_project_with_no_copy_here(cx: &mut TestAppCo
     assert!(!drawn(cx, "project-here-trust-row"), "no folder: nothing to trust");
 }
 
+/// Board F1: Clone it here names the folder Set up clones into, before the click.
+#[gpui_kit::test]
+fn this_computer_names_the_folder_set_up_clones_into(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::Computer, cx);
+    assert!(drawn(cx, "project-here-clone-row") && drawn(cx, "project-here-existing-row"));
+    let here = page.read_with(cx, |page, cx| page.here(cx).unwrap());
+    let to = here
+        .clone_to
+        .expect("a project with no folder here has one to clone into");
+    assert!(to.parent().unwrap().ends_with("projects"), "{to:?}");
+}
+
+/// Board F2: a project with no repositories has nothing to clone. Set up is off; Choose… still links a folder.
+#[gpui_kit::test]
+fn this_computer_turns_set_up_off_for_a_project_with_no_repositories(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    let list = json!({"data": [{"id": "web", "name": "Web App", "role": "admin", "ownerKind": "org", "repos": []}]});
+    gateway_with(&workspace, &backend, "acme", list, cx);
+    open(&workspace, "gw:web", Tab::Computer, cx);
+    assert!(drawn(cx, "project-here-existing"));
+    let set_up = cx.debug_bounds("project-here-set-up").unwrap();
+    cx.simulate_click(set_up.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!drawn(cx, "clone-here-folder"), "nothing to clone: no set-up dialog");
+}
+
 #[gpui_kit::test]
 fn this_computer_shows_the_own_copy_and_its_run_place(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);

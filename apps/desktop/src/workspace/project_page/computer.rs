@@ -14,18 +14,29 @@ use super::super::glyph;
 use super::super::project_memory_menu::{CHOICES, radio};
 use super::super::project_settings_here::Here;
 use super::general::{card_row, icon_button, section, section_head};
-use super::view::{empty_box, list, primary_small, small_button};
+use super::view::{list, small_button};
 use super::{ProjectPage, Target};
 use crate::palette::Palette;
 
 impl ProjectPage {
-    pub(super) fn render_computer(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_computer(&mut self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(here) = self.here(cx) else {
             return div().into_any_element();
         };
         let gateway = self.gateway_id().is_some();
+        let now = std::time::Instant::now();
+        self.arrival.see(here.folder.is_some(), now);
+        // A folder linked just now: the parts that need it rise into place (board M1).
+        let (rising, seq) = (self.arrival.rising(now), self.arrival.seq);
+        let arrive = |element: Div, part: &'static str| -> AnyElement {
+            if rising {
+                crate::motion::arrive(element, ElementId::NamedInteger(part.into(), seq), 4.).into_any_element()
+            } else {
+                element.into_any_element()
+            }
+        };
         let mut column = v_flex().max_w(px(super::view::COLUMN));
-        column = column.child(self.render_folder(&here, palette, cx));
+        column = column.child(arrive(self.render_folder(&here, palette, cx), "here-arrive-folder"));
         if here.locals.is_empty() && gateway {
             // Nothing here yet: only the way to set it up, then how the sidebar shows it.
             return column
@@ -33,13 +44,13 @@ impl ProjectPage {
                 .into_any_element();
         }
         if let Some(runs) = here.runs {
-            column = column.child(self.render_runs(runs, palette, cx));
+            column = column.child(arrive(self.render_runs(runs, palette, cx), "here-arrive-runs"));
         }
         if let (true, Some(local)) = (gateway, here.locals.first()) {
-            column = column.child(self.render_here_setup(local, palette, cx));
+            column = column.child(arrive(self.render_here_setup(local, palette, cx), "here-arrive-setup"));
         }
         column
-            .child(self.render_agents(&here, palette, cx))
+            .child(arrive(self.render_agents(&here, palette, cx), "here-arrive-agents"))
             .child(self.render_sidebar_part(&here, palette, cx))
             .into_any_element()
     }
@@ -50,44 +61,7 @@ impl ProjectPage {
             let Some(id) = gateway else {
                 return div();
             };
-            let existing_id = id.clone();
-            let existing = small_button(
-                "project-here-existing",
-                Some(Lucide::Folder),
-                "Use existing folder…",
-                false,
-                true,
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let id = existing_id.clone();
-                this.here_do(window, cx, move |_, _, _, _, cx| Here::change_folder(&id, cx));
-            }));
-            let set_up = primary_small(
-                "project-here-set-up",
-                Some(Lucide::Download),
-                "Set up on this computer…",
-                true,
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let id = id.clone();
-                this.here_do(window, cx, move |workspace, row, _, window, cx| {
-                    Here::clone_from_page(workspace, row, &id, window, cx)
-                });
-            }));
-            return section(
-                section_head("Folder", None, None, palette),
-                None,
-                empty_box(
-                    "project-here-none",
-                    "No folder linked on this computer",
-                    "Choose an existing folder or clone this project's repositories. Then choose whether agents can trust the folder.",
-                    Some(v_flex().child(existing).child(set_up).into_any_element()),
-                    palette,
-                ),
-                palette,
-            );
+            return self.render_folder_choices(here, id, palette, cx);
         };
         let shown = crate::paths::shown(&folder);
         let reveal = icon_button("project-here-reveal", Lucide::ExternalLink, true, palette)

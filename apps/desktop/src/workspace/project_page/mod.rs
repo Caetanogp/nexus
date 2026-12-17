@@ -11,6 +11,7 @@
 //! The page holds only what it shows (its tab, menus, dialog and fields); the parts are the projects model's.
 
 mod computer;
+mod computer_choices;
 mod computer_setup;
 mod dialogs;
 mod general;
@@ -152,6 +153,8 @@ pub(super) struct ProjectPage {
     pub instructions_editor: Option<Entity<TextareaState>>,
     /// This computer's setup script for the project's own copy here.
     here_setup: computer_setup::HereSetup,
+    /// When This computer's folder arrived while the tab showed: its sections rise then.
+    arrival: computer_choices::FolderArrival,
     /// General's name field.
     pub name_field: Entity<InputState>,
     /// The name General last sent, and when the project first showed it saved: its Saved mark counts from there.
@@ -222,6 +225,7 @@ impl ProjectPage {
             editor: None,
             instructions_editor: None,
             here_setup: computer_setup::HereSetup::default(),
+            arrival: computer_choices::FolderArrival::default(),
             name_field,
             name_sent: None,
             host,
@@ -288,6 +292,9 @@ impl ProjectPage {
 
     /// Show `tab`, and read its part if it was never read.
     pub fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if tab != self.tab {
+            self.arrival.forget();
+        }
         self.tab = tab;
         self.menu = None;
         self.picker = None;

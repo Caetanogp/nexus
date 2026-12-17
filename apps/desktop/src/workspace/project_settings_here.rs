@@ -11,6 +11,7 @@ use nexus_agent_memory::Sharing;
 
 use super::Workspace;
 use super::cloud_default::{RunDefault, Why, default_for};
+use super::new_project::default_project_folder;
 use crate::models::project_store::remotes_key;
 
 /// One repository of the project, as this computer has it.
@@ -37,6 +38,8 @@ pub(super) struct Here {
     /// The project's copies here: a Gateway project's own folder (none before it is set up), or the local project.
     pub locals: Vec<String>,
     pub folder: Option<PathBuf>,
+    /// Where Set up clones a Gateway project with no folder here: the app's projects folder, by its name.
+    pub clone_to: Option<PathBuf>,
     /// A Gateway project's repositories in the folder.
     pub repos: Vec<HereRepo>,
     /// A Gateway project's run place.
@@ -150,6 +153,9 @@ impl Here {
                     .and_then(|local| workspace.projects.iter().find(|project| &project.id == local))
                     .and_then(|project| remotes_key(&project.remotes));
                 here.repos = repos_in(here.folder.as_deref(), folder_key.as_deref(), &repos);
+                if here.folder.is_none() {
+                    here.clone_to = project.and_then(|project| default_project_folder(&mode.name_of(project)));
+                }
                 let blocked = cloud_blocked(mode.offline());
                 here.runs = Some(RunsHere {
                     cloud: blocked.is_none() && !workspace.groups.groups.runs_here(id),
