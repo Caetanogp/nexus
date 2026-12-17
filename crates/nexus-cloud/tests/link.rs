@@ -418,3 +418,69 @@ async fn a_push_grant_keeps_the_github_token_off_the_disk() {
     let fields = ok_provision(&target, &off).await;
     assert_eq!(fields.get("github").map(String::as_str), Some("set"), "{fields:?}");
 }
+
+/// A machine from an older image keeps that image's unit, which started the binary with the newest mtime, and the
+/// installer could not start the host through it. PREPARE writes the image's unit over it, points `current` at the
+/// newest version once, and names the unit for the installer. Later connects keep the version the installer chose.
+/// A unit `nexus-host service install` wrote stays as it is.
+#[tokio::test]
+async fn an_older_images_unit_becomes_the_images_own() {
+    let dir = Scratch::new("host-unit");
+    let home = dir.path().join("home");
+    let bin = stubs(dir.path());
+    let target = local(&home, &bin);
+    let root = home.join(".nexus/host");
+    let units = home.join(".config/systemd/user");
+    std::fs::create_dir_all(&units).unwrap_or_else(|e| panic!("{e}"));
+    for (version, age) in [("1.1.0", 0), ("1.0.0", 3600)] {
+        let host = root.join(version).join("nexus-host");
+        std::fs::create_dir_all(root.join(version)).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&host, "#!/bin/sh\nexit 0\n").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
+        let modified = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+        let file = std::fs::File::options().write(true).open(&host);
+        file.and_then(|file| file.set_modified(modified))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let unit = units.join("nexus-host.service");
+    let older = "[Unit]\nDescription=Nexus host\n\n[Service]\nExecStart=/bin/sh -c 'exec \"$(ls -1t \"$HOME\"/.nexus/host/*/nexus-host | head -n 1)\" serve'\nRestart=on-failure\n";
+    std::fs::write(&unit, older).unwrap_or_else(|e| panic!("{e}"));
+    let reloads = || calls(dir.path()).matches("systemctl --user daemon-reload").count();
+    let current = || std::fs::read_link(root.join("current")).ok();
+
+    let fields = ok_provision(&target, &Provision::default()).await;
+    assert_eq!(
+        fields.get("hostUnit").map(String::as_str),
+        Some("written"),
+        "{fields:?}"
+    );
+    let written = read(&unit);
+    assert!(
+        written.contains("exec \"$HOME/.nexus/host/current/nexus-host\" serve"),
+        "{written}"
+    );
+    assert!(written.contains("StartLimitBurst="), "{written}");
+    assert_eq!(current(), Some("1.1.0".into()));
+    assert_eq!(read(&root.join("service")), "nexus-host.service\n");
+    assert_eq!(reloads(), 1);
+
+    // The installer chose the older version: the next connect leaves its choice and the unit as they are.
+    std::fs::remove_file(root.join("current")).unwrap_or_else(|e| panic!("{e}"));
+    std::os::unix::fs::symlink("1.0.0", root.join("current")).unwrap_or_else(|e| panic!("{e}"));
+    let fields = ok_provision(&target, &Provision::default()).await;
+    assert_eq!(
+        fields.get("hostUnit").map(String::as_str),
+        Some("already"),
+        "{fields:?}"
+    );
+    assert_eq!(current(), Some("1.0.0".into()));
+    assert_eq!(read(&unit), written);
+    assert_eq!(reloads(), 1);
+
+    // `nexus-host service install`'s unit is its own.
+    let installed = "# Written by `nexus-host service install`. `nexus-host service uninstall` removes it.\n[Unit]\n";
+    std::fs::write(&unit, installed).unwrap_or_else(|e| panic!("{e}"));
+    let fields = ok_provision(&target, &Provision::default()).await;
+    assert_eq!(fields.get("hostUnit"), None, "{fields:?}");
+    assert_eq!(read(&unit), installed);
+}

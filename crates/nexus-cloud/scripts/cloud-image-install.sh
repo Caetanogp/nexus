@@ -74,22 +74,27 @@ fi
 log "nexus-host in $root/$version"
 
 # 2. nexus-host as a systemd user unit, enabled but not started: a started host would write its token and database
-# into the image. The unit starts the newest folder under ~/.nexus/host, as the pre-stop hook finds it (the app's
-# installer puts an update beside this one and touches it), and runs with linger so it outlives SSH sessions. It
-# runs on the machine's desktop (X display :0) when there is one, so the apps agents and terminals open show on the
-# streamed screen.
+# into the image. The unit starts the version `~/.nexus/host/current` names. `~/.nexus/host/service` names the unit,
+# so the app's installer (nexus-remote install.rs) starts every host through it: it points `current` at the version
+# it chose, then restarts the unit. The unit runs with linger so it outlives SSH sessions. It runs on the machine's
+# desktop (X display :0) when there is one, so the apps agents and terminals open show on the streamed screen.
+# At every connect, the app writes this same text over the unit of a machine made from an older image (nexus-cloud
+# host_unit.rs reads it from here, between the HOST_UNIT lines).
 unit_dir="$HOME/.config/systemd/user"
 mkdir -p "$unit_dir/default.target.wants"
-cat > "$unit_dir/nexus-host.service" <<'UNIT'
+cat > "$unit_dir/nexus-host.service" <<'HOST_UNIT'
 [Unit]
 Description=Nexus host (agent sessions for the Nexus desktop app)
+# A host that cannot start, such as one that finds another host holding its lock, stops after 5 starts in a minute.
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Environment=NEXUS_HOST_DIR=%h/.nexus/host
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=DISABLE_AUTOUPDATER=1
 Environment=PLAYWRIGHT_BROWSERS_PATH=%h/.nexus/browsers
-ExecStart=/bin/sh -c '[ -n "$DISPLAY" ] || ! [ -S /tmp/.X11-unix/X0 ] || export DISPLAY=:0; exec "$(ls -1t "$HOME"/.nexus/host/*/nexus-host | head -n 1)" serve'
+ExecStart=/bin/sh -c '[ -n "$DISPLAY" ] || ! [ -S /tmp/.X11-unix/X0 ] || export DISPLAY=:0; exec "$HOME/.nexus/host/current/nexus-host" serve'
 Restart=on-failure
 RestartSec=5
 # The kernel's OOM killer ends only the process it picks, such as a build an agent runs. The default (stop) stops
@@ -98,8 +103,10 @@ OOMPolicy=continue
 
 [Install]
 WantedBy=default.target
-UNIT
+HOST_UNIT
 ln -sf ../nexus-host.service "$unit_dir/default.target.wants/nexus-host.service"
+ln -sfn "$version" "$root/current"
+echo nexus-host.service > "$root/service"
 me="$(id -un)"
 if [ "$(loginctl show-user "$me" --property=Linger --value 2>/dev/null || true)" != yes ]; then
   sudo -n loginctl enable-linger "$me"
@@ -340,7 +347,7 @@ IGNORE
 rm -rf "$HOME/.config/ascii"
 log "done"
 # The versions in the image, for whoever debugs a machine.
-host_dir="$(basename "$(dirname "$(ls -1t "$root"/*/nexus-host | head -n 1)")")"
+host_dir="$(readlink "$root/current")"
 python3 - "$HOME/.nexus/cloud-image.json" "$host_dir" "$CLAUDE_CODE_VERSION" "$CODEX_VERSION" "$OPENCODE_VERSION" "$PLAYWRIGHT_MCP" "$UV_VERSION" "$NEXUS_CLI_VERSION" <<'PY'
 import json, sys
 keys = ["hostDir", "claudeCode", "codex", "opencode", "playwrightMcp", "uv", "nexusCli"]

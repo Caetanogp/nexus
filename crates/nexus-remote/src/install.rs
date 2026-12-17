@@ -26,10 +26,10 @@
 //! (`desktop/<channel>/latest.json`). The hello's protocol check still refuses a host that does not fit, and such a host
 //! is never silently updated ([`Ready::exact`]): there is no version of the app's own to update it to.
 //!
-//! Starting: through the host's own service when `nexus-host service install` put one there: `current`
-//! is pointed at the version and the unit restarts, so the host also starts on boot. Where the person's user manager
-//! outlives their logins (linger) and no service is there, the host installs one first. A host too old for that gets
-//! `systemd-run --user`, as before. Without linger (a user unit is stopped at logout), `setsid nohup`, which survives
+//! Starting: through the host's own service when `nexus-host service install` or a cloud image put one there:
+//! `current` is pointed at the version and the unit restarts, so the host also starts on boot. Where the person's user
+//! manager outlives their logins (linger) and no service is there, the host installs one first. A host too old for that
+//! gets `systemd-run --user`, which restarts it when it crashes, as the service does. Without linger (a user unit is stopped at logout), `setsid nohup`, which survives
 //! the SSH session closing. The host's token is read back each time (memory only, never saved on the laptop).
 //!
 //! "Update now" ([`Installer::update`]): stop the running host as quitting the app does (`nexus-host stop`), copy its
@@ -282,7 +282,8 @@ answered() {
 answering() { "$1" status --json 2>/dev/null | answered; }
 nap() { sleep 0.2 2>/dev/null || sleep 1; }
 lingers() { [ "$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null)" = yes ]; }
-# The unit `nexus-host service install` wrote (its name is in `$root/service`), when systemd still has it enabled.
+# The unit `$root/service` names, when systemd still has it enabled: the one `nexus-host service install` wrote, or a
+# cloud image's own (nexus-cloud's cloud-image-install.sh), which also starts `current`.
 service_unit() {
   u="$(cat "$root/service" 2>/dev/null)"
   [ -n "$u" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user is-enabled --quiet "$u" 2>/dev/null \
@@ -310,8 +311,11 @@ start() {
   fi
   if [ -n "$how" ]; then
     :
+  # It restarts a host that crashed as the service does, and stops after 5 starts in a minute: a host that finds
+  # another one holding its lock fails at once.
   elif command -v systemd-run >/dev/null 2>&1 && lingers \
     && systemd-run --user --collect --quiet --unit="nexus-host-$(date +%s)-$$" -p OOMPolicy=continue \
+      -p Restart=on-failure -p RestartSec=2 -p StartLimitIntervalSec=60 -p StartLimitBurst=5 \
       --setenv=HOME="$HOME" --setenv=NEXUS_HOST_DIR="$root" "$1" serve >/dev/null 2>&1; then
     how=systemd
   elif command -v setsid >/dev/null 2>&1; then
@@ -442,7 +446,8 @@ old=""
 "$bin" stop >/dev/null 2>&1 || { echo "error=Could not stop the running Nexus host."; exit 0; }
 # One host per machine: an older host can let go of its lock and stay, waiting for a thread that never ends.
 [ -z "$old" ] || end_old_host "$pid" "$old"
-# A cloud image's unit starts the newest binary at boot, so the one that serves must be the newest file.
+# A cloud image's unit from before `current` starts the newest binary at boot, so the one that serves must be the newest
+# file.
 touch "$bin"
 rm -f "$root"/workbench.sqlite3*.before-*
 for f in workbench.sqlite3 workbench.sqlite3-wal workbench.sqlite3-shm; do
@@ -2089,6 +2094,32 @@ esac
                 status.contains("\"running\":true") && !status.contains("error"),
                 "{status}"
             );
+        }
+
+        /// With linger, no service and a host that cannot install one, the host runs in a transient unit. That unit
+        /// restarts a host that crashed, and stops retrying a host that cannot start.
+        #[tokio::test]
+        async fn without_a_service_the_host_runs_in_a_unit_that_restarts_it() {
+            let machine = Machine::new("transient");
+            let stubs = machine.home.join("stubs");
+            let log = machine.home.join("systemd-run.log");
+            write_script(&stubs.join("loginctl"), "#!/bin/sh\necho yes\n", "700");
+            // Starts the binary before `serve` (the last two words), detached, as systemd would.
+            let script = format!(
+                r#"#!/bin/sh
+printf '%s\n' "$*" >> '{}'
+bin=""; prev=""
+for word in "$@"; do bin="$prev"; prev="$word"; done
+setsid nohup "$bin" serve >/dev/null 2>&1 </dev/null &
+"#,
+                log.display()
+            );
+            write_script(&stubs.join("systemd-run"), &script, "700");
+            let fields = machine.ensure(&[]).await;
+            assert_eq!(fields.get("started").map(String::as_str), Some("systemd"), "{fields:?}");
+            let run = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(run.contains("-p Restart=on-failure"), "{run}");
+            assert!(run.contains("-p StartLimitBurst="), "{run}");
         }
     }
 }

@@ -10,7 +10,8 @@
 //!    Claude token) and its MCP servers (`mcp.json`, the Playwright browser, for Claude Code and Codex), both written from standard input, never
 //!    on a command line, with the Playwright MCP package installed once ([`PLAYWRIGHT_MCP`]); git's name and email, linger (so the host
 //!    started under systemd survives the SSH session), each agent's first-run screen marked done
-//!    (`CloudAgent::first_run`), boat's pre-stop hook (stop the host cleanly before the disk is saved), and the person's GitHub token for `gh` and git. Gateway decides
+//!    (`CloudAgent::first_run`), boat's pre-stop hook (stop the host cleanly before the disk is saved), the person's GitHub token for `gh` and git,
+//!    and the image's own unit for the host (`host_unit`), so the installer starts the host through it. Gateway decides
 //!    when the machine sleeps (from the host's heartbeat), so the idle timer an older app installed is removed.
 //!    With [`Provision::git_credential`], a machine Gateway gave a push grant keeps no GitHub token on disk: `gh` is
 //!    not signed in, and git asks the host's own helper, which gets a short-lived token from Gateway for each push.
@@ -309,7 +310,8 @@ pub fn prepare() -> &'static str {
     static SCRIPT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let first_runs: String = first_run_files().iter().map(first_run_block).collect();
         let agents: String = instructions_files().iter().map(agent_md_line).collect();
-        format!("{PREPARE_HEAD}{first_runs}{PREPARE_MIDDLE}{agents}{PREPARE_TAIL}")
+        let host_unit = crate::host_unit::prepare_step();
+        format!("{PREPARE_HEAD}{first_runs}{PREPARE_MIDDLE}{agents}{PREPARE_TAIL}{host_unit}{PREPARE_END}")
     });
     &SCRIPT
 }
@@ -626,15 +628,17 @@ if [ -f "$units/nexus-cloud-idle.timer" ]; then
   systemctl --user daemon-reload >/dev/null 2>&1
 fi
 rm -f "$cloud/stop-key.header" "$cloud/idle.sh"
-echo "provisioned=yes"
 "##;
+
+/// PREPARE's last line, after the host's unit (`host_unit::prepare_step`).
+const PREPARE_END: &str = "echo \"provisioned=yes\"\n";
 
 /// How many times [`provision`] tries to get through (sshd may come up a moment after the provider says ready).
 const PREPARE_TRIES: u32 = 8;
 
 /// Prepares the machine at `target` ([`Provision`]; the script is [`prepare`]) and returns what it reported
 /// (`agent.env`, `mcp.json`, `playwright`, `claudeMd`, `codexMd`, `gitName`, `gitEmail`, `github`, `linger`, `claude`,
-/// `preStop`). Secrets travel on standard input only. Fails only when the machine cannot be reached or a file cannot be written.
+/// `preStop`, `hostUnit`). Secrets travel on standard input only. Fails only when the machine cannot be reached or a file cannot be written.
 pub async fn provision(target: &Target, provision: &Provision) -> Result<HashMap<String, String>> {
     let secret_line = |value: &Option<String>| {
         value

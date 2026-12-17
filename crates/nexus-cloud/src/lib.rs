@@ -27,6 +27,7 @@ pub mod desktop;
 pub mod fake;
 #[cfg(feature = "fake")]
 pub mod fake_gateway;
+mod host_unit;
 pub mod keys;
 pub mod link;
 

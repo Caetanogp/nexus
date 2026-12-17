@@ -216,6 +216,16 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
     assert!(bin.is_file(), "nexus-host installed under the version's folder");
     let unit = std::fs::read_to_string(home.join(".config/systemd/user/nexus-host.service")).unwrap_or_default();
     assert!(unit.contains("serve") && unit.contains("WantedBy=default.target"));
+    // The installer starts the host through this unit, at the version `current` names.
+    assert!(unit.contains("/.nexus/host/current/nexus-host"), "{unit}");
+    assert_eq!(
+        std::fs::read_link(home.join(".nexus/host/current")).ok(),
+        Some(PathBuf::from("0.1.0-test"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join(".nexus/host/service")).unwrap_or_default(),
+        "nexus-host.service\n"
+    );
     assert!(
         home.join(".config/systemd/user/default.target.wants/nexus-host.service")
             .is_symlink()
