@@ -269,6 +269,7 @@ async fn saved_provider_session_admission_and_launches() {
         parent: None,
         orchestration: false,
         name: None,
+        fast: false,
     };
     let guard = CreationGuard {
         identity: session_sync::Identity {

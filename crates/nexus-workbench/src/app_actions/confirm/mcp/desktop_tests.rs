@@ -252,6 +252,7 @@ fn request(project: &str, mode: PermissionMode) -> NewThread {
         parent: None,
         orchestration: true,
         name: None,
+        fast: false,
     }
 }
 

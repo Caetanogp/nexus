@@ -409,6 +409,7 @@ read -r extra
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .expect("ordinary native creation");

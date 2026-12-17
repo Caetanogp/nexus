@@ -430,9 +430,11 @@ fn fact(term: SharedString, value: SharedString, palette: Palette) -> Div {
 /// The links, the first on the left and the last on the right. One link sits on the right.
 fn links(links: Vec<GaugeLink>, palette: Palette) -> Div {
     let one = links.len() == 1;
+    // Room under the links: the box scrolls in a short window, and its last row must not sit on its edge.
     h_flex()
         .px(px(10.))
-        .py(px(4.))
+        .pt(px(4.))
+        .pb(px(8.))
         .gap(px(12.))
         .map(|row| if one { row.justify_end() } else { row.justify_between() })
         .children(links.into_iter().map(|link| {

@@ -154,16 +154,23 @@ impl Serving {
         let _ = self.up.send(up);
     }
 
-    /// This computer's synced sessions, and which of them it answers for (a CLI run answers its own only).
-    fn sessions(&self) -> (Vec<Served>, Vec<Served>) {
-        let all = self.wb().store().served(&self.identity).unwrap_or_default();
+    /// This computer's synced sessions, which of them it answers for (a CLI run answers its own only), and the ones it
+    /// put on the session server. One read of the store: a session that binds again under a new sync id
+    /// (`Store::reseal_served`) never shows its old id in one list and its new id in the other.
+    fn sessions(&self) -> (Vec<Served>, Vec<Served>, HashMap<String, Kept>) {
+        let (all, kept) = {
+            let store = self.wb().store();
+            let all = store.served(&self.identity).unwrap_or_default();
+            (all, store.kept(&self.identity).unwrap_or_default())
+        };
+        let kept = kept.into_iter().map(|kept| (kept.sync_id.clone(), kept)).collect();
         let mut own: Vec<Served> = all
             .iter()
             .filter(|session| self.computer.owns(&self.identity, &session.sync_id).is_some())
             .cloned()
             .collect();
         plan::order(&mut own);
-        (all, own)
+        (all, own, kept)
     }
 
     fn kept(&self) -> HashMap<String, Kept> {
@@ -191,8 +198,7 @@ impl Serving {
     }
 
     async fn tick(&self, uploads: &mut Uploads) {
-        let (all, own) = self.sessions();
-        let mut kept = self.kept();
+        let (all, own, mut kept) = self.sessions();
         // A session whose binding is gone leaves the server too.
         let present: HashSet<&str> = all.iter().map(|session| session.sync_id.as_str()).collect();
         for gone in kept.values().filter(|kept| !present.contains(kept.sync_id.as_str())) {
@@ -220,6 +226,9 @@ impl Serving {
     /// (`DELETE /v1/threads/{t}`), and keeps that it is gone. One a tick; a failure waits [`SEALED_RETRY`]. It holds
     /// the session's sync lock, so no sealed upload runs beside it, and sealed sync skips the session after it.
     async fn migrate(&self, uploads: &mut Uploads, own: &[Served], kept: &HashMap<String, Kept>) {
+        if !plan::SEALED_COPIES_GO {
+            return;
+        }
         let now = Instant::now();
         for session in own {
             let Some(kept) = kept.get(&session.sync_id).filter(|kept| !kept.sealed_deleted) else {

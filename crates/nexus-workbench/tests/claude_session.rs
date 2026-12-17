@@ -265,6 +265,7 @@ fn new_thread(project: &str, text: &str) -> NewThread {
         worktree: None,
         parent: None,
         orchestration: false,
+        fast: false,
     }
 }
 
@@ -5938,6 +5939,45 @@ async fn a_pick_moves_a_running_session_at_its_next_turn() {
         Some("That account is no longer on this computer.")
     );
     assert_eq!(thread(&workbench, &id).account, None);
+
+    // Picked during a turn: the agent still runs on its own login, so the limits it reports are that login's, not the
+    // pick's. They were filed under the pick, which then read 95% used though it had made no call.
+    let reports = || -> Vec<nexus_workbench::plan_book::PlanReport> {
+        s.host
+            .emitted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter_map(|emit| match emit {
+                Emit::Plan(report) => Some(report.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let relay = |command: &str| {
+        let staged = s.host.memory.join("relay.tmp");
+        std::fs::write(&staged, command).expect("write relay command");
+        std::fs::rename(&staged, s.host.memory.join("relay")).expect("publish relay command");
+    };
+    let before = reports().len();
+    workbench.send(&id, "relay").await.unwrap_or_else(|e| panic!("{e}"));
+    workbench
+        .update(&id, pick(Some(extra.clone())))
+        .unwrap_or_else(|e| panic!("{e}"));
+    relay("NEARLIMIT");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while reports().len() == before {
+        assert!(std::time::Instant::now() < deadline, "no plan report");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let reported = reports().pop().unwrap_or_else(|| panic!("no plan report"));
+    assert_eq!(
+        (reported.agent, reported.account.as_deref()),
+        (SessionAgent::Claude, None)
+    );
+    relay("END");
+    wait_for(&workbench, &id, |e| turn_ends(e).len() == 4).await;
+    assert_eq!(thread(&workbench, &id).account.as_deref(), Some(extra.as_str()));
 
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
