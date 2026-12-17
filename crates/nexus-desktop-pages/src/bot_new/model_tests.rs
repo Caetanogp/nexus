@@ -40,6 +40,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<NewBotForm>, &mut VisualTestContext)
             _ => Vec::new(),
         }),
         first_name: None,
+        pay: None,
     };
     let (form, cx) = cx.add_window_view(|window, cx| NewBotForm::new(bots, setup, window, cx));
     cx.simulate_resize(size(px(1400.), px(900.)));

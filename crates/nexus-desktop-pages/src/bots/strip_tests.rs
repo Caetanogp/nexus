@@ -202,6 +202,44 @@ fn a_company_bot_has_no_choice_of_payer(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("bot-pays-plan").is_none(), "no choice");
 }
 
+/// The Overview has the chat's controls (board O1): Who pays as the switch, whose pick saves, and the Account gauge
+/// only while the plan pays.
+#[gpui_kit::test]
+fn the_overview_has_the_switch_and_the_account_gauge(cx: &mut TestAppContext) {
+    let mut on_plan = bot(None);
+    on_plan["pays"] = json!("plan");
+    let (page, gateway, cx) = linked(cx, on_plan, vec![]);
+    paid(&page, cx, vec![login(None, OnCloud::Ready(String::new()))]);
+    page.update(cx, |page, cx| page.set_tab(super::super::Tab::Overview, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("bot-overview-pay-switch").is_some(), "the switch");
+    assert!(
+        cx.debug_bounds("bot-overview-account").is_some(),
+        "the plan pays: its login"
+    );
+    let mut on_budget = bot(None);
+    on_budget["pays"] = json!("credits");
+    gateway.set(BOT, on_budget);
+    click(cx, "bot-overview-pays-budget");
+    assert_eq!(patches(&gateway), [json!({ "pays": "credits" })]);
+    assert!(
+        cx.debug_bounds("bot-overview-account").is_none(),
+        "the budget: no login"
+    );
+}
+
+/// A company bot's Overview says which budget pays and why, with no switch.
+#[gpui_kit::test]
+fn a_company_bots_overview_names_its_budget(cx: &mut TestAppContext) {
+    let mut company = bot(None);
+    company["ownerKind"] = json!("company");
+    let (page, _, cx) = linked(cx, company, vec![]);
+    page.update(cx, |page, cx| page.set_tab(super::super::Tab::Overview, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("bot-overview-pays").is_some());
+    assert!(cx.debug_bounds("bot-overview-pay-switch").is_none());
+}
+
 /// A run waiting for a plan on Cloud: its note's Set up asks for the approval of the login the run takes, in place
 /// (board N2). With no Claude login here, it reads Sign in.
 #[gpui_kit::test]

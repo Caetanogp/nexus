@@ -10,6 +10,7 @@
 mod add;
 mod choices;
 mod model;
+mod pays;
 mod select;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -77,6 +78,8 @@ pub struct NewBotSetup {
     pub catalog: crate::bots::Catalog,
     /// The person's first name, for the line that says how the bot signs its work.
     pub first_name: Option<String>,
+    /// What the footer's gauge reads from the window: plans, logins and the budget. None: no gauge.
+    pub pay: Option<crate::bots::PayLinks>,
 }
 
 /// The Add menu, then the form of the kind picked.
@@ -106,6 +109,8 @@ pub struct NewBotForm {
     /// `None` is the agent's own default model.
     model: Option<String>,
     models: ModelMenu,
+    /// The footer's gauge: who pays and the login it runs on (`pays.rs`).
+    pays: pays::NewPays,
     projects: Vec<String>,
     company: bool,
     private: bool,
@@ -155,6 +160,7 @@ impl NewBotForm {
         let watch = cx.subscribe(&bots, |this: &mut Self, _, event: &BotsEvent, cx| match event {
             BotsEvent::Created(id) if this.sent => {
                 this.sent = false;
+                this.save_account(id);
                 cx.emit(NewBotEvent::Made(id.clone()));
             }
             _ => cx.notify(),
@@ -179,6 +185,10 @@ impl NewBotForm {
             .first()
             .map(|project| vec![project.id.clone()])
             .unwrap_or_default();
+        let pays = pays::NewPays {
+            links: setup.pay.clone(),
+            ..Default::default()
+        };
         Self {
             bots,
             setup,
@@ -192,6 +202,7 @@ impl NewBotForm {
             },
             model: None,
             models: ModelMenu::default(),
+            pays,
             projects,
             company: false,
             private: false,
@@ -235,7 +246,7 @@ impl NewBotForm {
     /// Escape's first step: closes an open menu or the trigger form. `false` when none is open, so the window closes
     /// the dialog itself (`Workspace::new_bot_key`).
     pub fn close_panel(&mut self, cx: &mut Context<Self>) -> bool {
-        if std::mem::take(&mut self.models.open) || self.open.take().is_some() {
+        if std::mem::take(&mut self.models.open) || std::mem::take(&mut self.pays.open) || self.open.take().is_some() {
             cx.notify();
             return true;
         }
@@ -250,7 +261,7 @@ impl NewBotForm {
 
     /// Whether a menu or the trigger form is open.
     pub fn panel_open(&self) -> bool {
-        self.adding != Adding::None || self.open.is_some() || self.models.open
+        self.adding != Adding::None || self.open.is_some() || self.models.open || self.pays.open
     }
 
     /// Opens the Add menu, as its button does.
@@ -287,6 +298,7 @@ impl NewBotForm {
             effort,
             fast,
             projects: self.projects.clone(),
+            pays: self.draft_pays(cx),
             avatar: Some(self.look.key().into()),
             audience: Some(if self.private {
                 BotAudience::Private
@@ -564,6 +576,7 @@ impl Render for NewBotForm {
             .border_t_1()
             .border_color(palette.border)
             .child(self.render_model_chip(palette, window, cx))
+            .children(self.render_pays(palette, cx))
             .child(div().flex_1().min_w(px(0.)))
             .child(
                 ui::button("new-bot-cancel", "Cancel", palette).on_click(cx.listener(|this, _, _, cx| this.close(cx))),

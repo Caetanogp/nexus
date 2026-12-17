@@ -12,8 +12,8 @@ use gpui_kit::*;
 use nexus_client::bots::{Bot, BotPays};
 use nexus_cloud::desktop::BotAccounts;
 use nexus_desktop_ui::gauge_popover::{
-    BudgetCard, GaugeBody, GaugeLink, GaugeLook, PayChoice, PaySegment, Payer as GaugePayer, PlanRow, RowEnd, WhoPays,
-    body_for, click, gauge_mark, gauge_popover, mark_for,
+    BudgetCard, Click, GaugeBody, GaugeLink, GaugeLook, PayChoice, PaySegment, Payer as GaugePayer, PlanRow, RowEnd,
+    WhoPays, body_for, click, gauge_mark, gauge_popover, mark_for,
 };
 use nexus_desktop_ui::menu::{MenuTrigger as _, glass_menu_box, menu_layer};
 use nexus_desktop_ui::usage_donut::usage_gauge;
@@ -29,6 +29,9 @@ use crate::subscriptions;
 /// Opens a Settings page from the strip's pop-ups.
 pub type OpenPage = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
 
+/// Set up: asks for a login's cloud approval in the browser.
+pub type SetUp = Rc<dyn Fn(PlanUsage, &mut Window, &mut App)>;
+
 /// What the strip reads from the window that shows the page. The page reads the facts each time it draws, so a
 /// budget or plan setting that changes under an open page shows at once.
 #[derive(Clone)]
@@ -40,7 +43,7 @@ pub struct PayLinks {
     /// Reads the plans and the cloud setup again when they are old: the gauge opened.
     pub refresh: Rc<dyn Fn(&mut Window, &mut App)>,
     /// Set up: asks for a login's cloud approval in the browser, as New session's row does.
-    pub set_up: Rc<dyn Fn(PlanUsage, &mut Window, &mut App)>,
+    pub set_up: SetUp,
 }
 
 /// Wide enough for a long work email beside its plan, and two meters under it: the session gauge's width.
@@ -104,7 +107,7 @@ impl BotPage {
     }
 
     /// Who pays from now on. The popover stays open: what the new payer has left shows under the choice.
-    fn pick_payer(&mut self, payer: Payer, cx: &mut Context<Self>) {
+    pub(super) fn pick_payer(&mut self, payer: Payer, cx: &mut Context<Self>) {
         let pays = match payer {
             Payer::Plan => BotPays::Plan,
             Payer::Budget => BotPays::Credits,
@@ -270,59 +273,15 @@ impl BotPage {
     /// The logins New session lists, the bot's checked. One with no cloud approval yet is greyed out with Set up, or a
     /// turning mark while its approval waits. A pick saves the bot's account.
     fn login_rows(&self, facts: &PayFacts, cx: &mut Context<Self>) -> Vec<PlanRow> {
-        let picked = who_pays::bot_login(facts, self.picked()).map(|login| login.plan.account.clone());
-        let now = nexus_workbench::now_ms();
         let set_up = self.pay.links.as_ref().map(|links| links.set_up.clone());
-        facts
-            .logins
-            .iter()
-            .flatten()
-            .enumerate()
-            .map(|(ix, login)| {
-                let BotLogin { plan, cloud, .. } = login;
-                let checked = picked.as_ref() == Some(&plan.account);
-                let end = match (cloud, &set_up) {
-                    (OnCloud::NotSetUp, Some(set_up)) => {
-                        let (set_up, plan) = (set_up.clone(), plan.clone());
-                        RowEnd::SetUp(click(move |_, window, cx| set_up(plan.clone(), window, cx)))
-                    }
-                    (OnCloud::SettingUp, _) => RowEnd::SettingUp,
-                    _ => RowEnd::Check(checked),
-                };
-                // A used-up login says so in amber: a run's "Switch account" opens this list (board N1).
-                let used_up = plan_rows::used_up_line(plan, now);
-                let warn = matches!(cloud, OnCloud::Ready(_)) && used_up.is_some();
-                let state = match cloud {
-                    OnCloud::Ready(_) => used_up.map(Into::into),
-                    OnCloud::NotSetUp => Some("Not set up on Cloud".into()),
-                    OnCloud::SettingUp => Some("Approve in your browser…".into()),
-                };
-                let ready = match cloud {
-                    OnCloud::Ready(id) => Some(id.clone()),
-                    _ => None,
-                };
-                PlanRow {
-                    id: format!("bot-account-{ix}").into(),
-                    name: subscriptions::login_name(plan).into(),
-                    plan: Some(subscriptions::plan_name(plan).into()),
-                    hint: None,
-                    end,
-                    state,
-                    warn,
-                    off: ready.is_none(),
-                    dim: false,
-                    meters: plan_rows::meters(plan),
-                    resets: checked
-                        .then(|| plan_rows::resets_line(plan, now))
-                        .flatten()
-                        .map(Into::into),
-                    extra: None,
-                    click: ready.filter(|_| !checked).map(|id| {
-                        click(cx.listener(move |this: &mut Self, _, _, cx| this.pick_account(id.clone(), cx)))
-                    }),
-                }
-            })
-            .collect()
+        let pick = |id: String| click(cx.listener(move |this: &mut Self, _, _, cx| this.pick_account(id.clone(), cx)));
+        login_rows(facts, self.picked(), "bot-account", set_up, &pick)
+    }
+
+    /// The login the bot runs on, by name, for the Overview's Account row. None while unread.
+    pub(super) fn bot_login_name(&self, cx: &App) -> Option<String> {
+        let facts = self.pay_facts(cx);
+        who_pays::bot_login(&facts, self.picked()).map(|login| subscriptions::login_name(&login.plan))
     }
 }
 
@@ -359,52 +318,134 @@ fn who_pays_part(
     palette: Palette,
     cx: &mut Context<BotPage>,
 ) -> WhoPays {
-    let line = |text: String| note(text, palette).into_any_element();
     if let Some(Lock::Company) = strip.locked {
         return WhoPays::Fact {
             name: who_pays::budget_name(org).into(),
             note: None,
-            reasons: vec![line(who_pays::lock_reason(Lock::Company, bot, org))],
+            reasons: pay_reasons(bot, strip, org, palette),
         };
     }
-    let option = |id: &'static str, icon: Lucide, name: String, payer: Payer, locked: bool| PaySegment {
+    let pick = |payer: Payer| {
+        (!saving).then(|| click(cx.listener(move |this: &mut BotPage, _, _, cx| this.pick_payer(payer, cx))))
+    };
+    WhoPays::Switch {
+        options: pay_segments(bot, strip, org, "bot-pays", &pick),
+        reasons: pay_reasons(bot, strip, org, palette),
+    }
+}
+
+/// The switch's two segments, `{prefix}-plan` and `{prefix}-budget`: the plan greyed out while it is locked. `pick`
+/// is a segment's click; None while a pick can't land yet.
+pub(crate) fn pay_segments(
+    bot: &Bot,
+    strip: &Strip,
+    org: &str,
+    prefix: &str,
+    pick: &dyn Fn(Payer) -> Option<Click>,
+) -> Vec<PaySegment> {
+    let option = |part: &str, icon: Lucide, name: String, payer: Payer, locked: bool| PaySegment {
         choice: PayChoice {
-            id: id.into(),
+            id: format!("{prefix}-{part}").into(),
             name: name.into(),
             on: strip.payer == payer,
             locked,
-            click: (!saving)
-                .then(|| click(cx.listener(move |this: &mut BotPage, _, _, cx| this.pick_payer(payer, cx)))),
+            click: pick(payer),
         },
         icon,
     };
-    let options = vec![
+    vec![
         option(
-            "bot-pays-plan",
+            "plan",
             Lucide::Sparkles,
             who_pays::plan_name(bot),
             Payer::Plan,
             strip.locked.is_some(),
         ),
         option(
-            "bot-pays-budget",
+            "budget",
             Lucide::Wallet,
             who_pays::budget_name(org),
             Payer::Budget,
             false,
         ),
-    ];
-    let reasons = strip
+    ]
+}
+
+/// The lines under Who pays: why the plan is locked, then, where the person can pick, that a pick holds for every run.
+pub(crate) fn pay_reasons(bot: &Bot, strip: &Strip, org: &str, palette: Palette) -> Vec<AnyElement> {
+    let line = |text: String| note(text, palette).into_any_element();
+    let every_run = (strip.locked != Some(Lock::Company)).then(|| line(who_pays::EVERY_RUN.into()));
+    strip
         .locked
         .map(|lock| line(who_pays::lock_reason(lock, bot, org)))
         .into_iter()
-        .chain([line(who_pays::EVERY_RUN.into())])
-        .collect();
-    WhoPays::Switch { options, reasons }
+        .chain(every_run)
+        .collect()
+}
+
+/// This computer's logins as rows, `{prefix}-{ix}`, the one whose cloud account is `picked` checked. One with no cloud
+/// approval yet is greyed out with Set up, or a turning mark while its approval waits; a used-up one says so in amber
+/// (board N1). `pick` is a ready row's click, with its cloud account.
+pub(crate) fn login_rows(
+    facts: &PayFacts,
+    picked: Option<&str>,
+    prefix: &str,
+    set_up: Option<SetUp>,
+    pick: &dyn Fn(String) -> Click,
+) -> Vec<PlanRow> {
+    let picked = who_pays::bot_login(facts, picked).map(|login| login.plan.account.clone());
+    let now = nexus_workbench::now_ms();
+    facts
+        .logins
+        .iter()
+        .flatten()
+        .enumerate()
+        .map(|(ix, login)| {
+            let BotLogin { plan, cloud, .. } = login;
+            let checked = picked.as_ref() == Some(&plan.account);
+            let end = match (cloud, &set_up) {
+                (OnCloud::NotSetUp, Some(set_up)) => {
+                    let (set_up, plan) = (set_up.clone(), plan.clone());
+                    RowEnd::SetUp(click(move |_, window, cx| set_up(plan.clone(), window, cx)))
+                }
+                (OnCloud::SettingUp, _) => RowEnd::SettingUp,
+                _ => RowEnd::Check(checked),
+            };
+            let used_up = plan_rows::used_up_line(plan, now);
+            let warn = matches!(cloud, OnCloud::Ready(_)) && used_up.is_some();
+            let state = match cloud {
+                OnCloud::Ready(_) => used_up.map(Into::into),
+                OnCloud::NotSetUp => Some("Not set up on Cloud".into()),
+                OnCloud::SettingUp => Some("Approve in your browser…".into()),
+            };
+            let ready = match cloud {
+                OnCloud::Ready(id) => Some(id.clone()),
+                _ => None,
+            };
+            PlanRow {
+                id: format!("{prefix}-{ix}").into(),
+                name: subscriptions::login_name(plan).into(),
+                plan: Some(subscriptions::plan_name(plan).into()),
+                hint: None,
+                end,
+                state,
+                warn,
+                off: ready.is_none(),
+                dim: false,
+                meters: plan_rows::meters(plan),
+                resets: checked
+                    .then(|| plan_rows::resets_line(plan, now))
+                    .flatten()
+                    .map(Into::into),
+                extra: None,
+                click: ready.filter(|_| !checked).map(pick),
+            }
+        })
+        .collect()
 }
 
 /// The person's own budget, as the sidebar's card says it.
-fn budget_card(facts: &PayFacts) -> BudgetCard {
+pub(crate) fn budget_card(facts: &PayFacts) -> BudgetCard {
     match &facts.budget {
         None => BudgetCard {
             figure: None,
