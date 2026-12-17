@@ -1496,7 +1496,7 @@ impl Workbench {
         let gate = self.creation_gate(&super::halts::message_gate(id));
         let _serial = gate.lock().await;
         let _activity = UpdateActivity::begin(self)?;
-        let _sending = Sending::hold(self, id, false)?;
+        let _sending = Sending::hold(self, id, false).await;
         let parent = self.record(id)?;
         if self.is_live(id) || !self.can_resume_results(&parent)? {
             return Ok(());

@@ -7,14 +7,14 @@ use gpui_kit::{Entity, Focusable, Keystroke, Modifiers, Task, TestAppContext, Vi
 use nexus_providers::{InstanceId, KeyVendor, ProviderKind};
 use nexus_workbench::event::{SessionAgent, Via};
 
-const LOCAL_SCOPE: &str = "|";
+pub(crate) const LOCAL_SCOPE: &str = "|";
 
 use super::{Page, Progress};
 use crate::code_run::{CodeEvent, CodeRunner};
 use crate::pages::local_providers::{self, SetupForm};
 use crate::workspace::{Auth, View, Workspace, local_mode::Entry, machine_source::MachineSource, overlay::OverlaySlot};
 
-fn fixture<'a>(
+pub(crate) fn fixture<'a>(
     cx: &'a mut TestAppContext,
     gateway: &str,
     runner: Rc<CodeRunner>,

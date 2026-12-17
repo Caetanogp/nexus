@@ -435,15 +435,17 @@ async fn prove_bound_start_rollback(root: &Path, project: &Path, mut new: NewThr
             .await
             .expect("the first launch reached the host");
         assert!(wb.record(&id).is_ok());
-        let result = wb.send(&id, "another draft").await;
-        pause.resume.notify_one();
+        // The message waits for the first start instead of being refused. That start then rolls back, so the
+        // session is gone when the message's turn comes.
+        let resume = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            pause.resume.notify_one();
+        };
+        let (result, ()) = tokio::join!(wb.send(&id, "another draft"), resume);
         result
     };
     let (create, send) = tokio::join!(create, send);
-    refused(
-        send,
-        "This session is still starting. Send the message again when it opens.",
-    );
+    refused(send, &format!("No session {id}."));
     refused(create, "The local provider could not start. Check it in Settings.");
     assert!(
         wb.store()

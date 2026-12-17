@@ -165,6 +165,7 @@ pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
 pub mod session_tree;
+mod settle;
 pub mod setup;
 pub mod setup_timeline;
 #[cfg(target_os = "linux")]
@@ -1618,13 +1619,19 @@ impl RevertGate {
         Ok(())
     }
 
-    fn begin_send(&mut self, thread_id: &str, creating: bool) -> Result<()> {
-        self.check_saved_provider_start(thread_id, creating)?;
-        if self.reverting.contains(thread_id) {
-            return Err("The session's files are being reverted or moved. Send the message again in a moment.".into());
+    /// Whether a message must wait: the session's first start can still roll back, or its files are being reverted
+    /// or moved. Both end on their own (their [`Gated`] drops), so the message waits rather than being refused.
+    fn send_waits(&self, thread_id: &str, creating: bool) -> bool {
+        (!creating && self.saved_provider_starts.contains_key(thread_id)) || self.reverting.contains(thread_id)
+    }
+
+    /// Counts a message on its way, or false when it must wait first ([`RevertGate::send_waits`]).
+    fn begin_send(&mut self, thread_id: &str, creating: bool) -> bool {
+        if self.send_waits(thread_id, creating) {
+            return false;
         }
         *self.sending.entry(thread_id.to_string()).or_default() += 1;
-        Ok(())
+        true
     }
 
     fn end_send(&mut self, thread_id: &str) {
@@ -1693,15 +1700,28 @@ impl Reverting {
 struct Sending;
 
 impl Sending {
-    fn hold(workbench: &Workbench, thread_id: &str, creating: bool) -> Result<Gated> {
-        Gated::gate(workbench).begin_send(thread_id, creating)?;
-        Ok(Gated {
+    /// Holds the gate for a message, once no first start or revert stands in its way ([`RevertGate::send_waits`]).
+    async fn hold(workbench: &Workbench, thread_id: &str, creating: bool) -> Gated {
+        while !Gated::gate(workbench).begin_send(thread_id, creating) {
+            tokio::time::sleep(SEND_GATE_POLL).await;
+        }
+        Gated {
             workbench: workbench.clone(),
             thread_id: thread_id.to_string(),
             operation: GateUse::Send,
-        })
+        }
+    }
+
+    /// Waits until no first start or revert stands in a message's way, without holding the gate.
+    async fn wait(workbench: &Workbench, thread_id: &str, creating: bool) {
+        while Gated::gate(workbench).send_waits(thread_id, creating) {
+            tokio::time::sleep(SEND_GATE_POLL).await;
+        }
     }
 }
+
+/// How often a waiting message looks whether the session's first start or revert ended.
+const SEND_GATE_POLL: Duration = Duration::from_millis(20);
 
 /// The reserved first send may be rolled back until a process actually starts.
 struct SavedProviderStart;
@@ -5097,7 +5117,7 @@ impl Workbench {
                     .is_some()
             })
         {
-            Gated::gate(self).check_saved_provider_start(thread_id, creating)?;
+            Sending::wait(self, thread_id, creating).await;
             if let Some(live) = self.live(thread_id)
                 && let Some(turn) = live.state().turns.front_mut()
             {
@@ -5105,11 +5125,12 @@ impl Workbench {
             }
             return self.send_native_command(thread_id, name, text, images).map(|()| None);
         }
-        // Until `start` has handed the message over, a revert waits its turn (it is refused), and the other way round.
+        // Until `start` has handed the message over, a revert is refused. A message waits for a revert or a first start
+        // under way, then goes.
         // R2 is covered jointly: `Sending` drops when this returns, which can be before a deferred `send_after`
         // delivers. But `begin_turn` pushes into `LiveState::turns` synchronously, and `revert_to_turn`'s `busy()`
         // check (before and after `settle`) reads that same queue, so a revert can't slip into the gap.
-        let _sending = Sending::hold(self, thread_id, creating)?;
+        let _sending = Sending::hold(self, thread_id, creating).await;
         // A new account or launch settings take effect between turns. The message resumes the conversation.
         if let Some(live) = self.live(thread_id) {
             let summary = self.record(thread_id)?.summary;
@@ -5271,22 +5292,6 @@ impl Workbench {
             batch.keep();
         }
         Ok(Some(user.seq))
-    }
-
-    /// Waits until the session's agent, if it is stopping or ending, has left: a message must reach a fresh agent,
-    /// not the closed input of one on its way out, nor start one while the old run still writes its last events.
-    async fn settle(&self, thread_id: &str) -> Result<()> {
-        let Some(old) = self.live(thread_id).filter(|live| !live.state().can_send_input()) else {
-            return Ok(());
-        };
-        let deadline = Instant::now() + process::GRACE + process::TERM_GRACE + Duration::from_secs(1);
-        while self.live(thread_id).is_some_and(|live| Arc::ptr_eq(&live, &old)) {
-            if Instant::now() >= deadline {
-                return Err("The agent is still stopping. Send the message again in a moment.".into());
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        Ok(())
     }
 
     /// Takes `live` out of the session's live agent, if it is still the one there.
@@ -10119,16 +10124,34 @@ mod tests {
     #[test]
     fn a_revert_and_a_message_on_its_way_exclude_each_other() {
         let mut gate = RevertGate::default();
-        gate.begin_send("t", false).unwrap_or_else(|e| panic!("{e}"));
-        gate.begin_send("t", false).unwrap_or_else(|e| panic!("{e}"));
+        assert!(gate.begin_send("t", false));
+        assert!(gate.begin_send("t", false));
         assert!(gate.begin_revert("t").is_err_and(|e| e.contains("on its way")));
         assert!(gate.begin_revert("other").is_ok());
         gate.end_send("t");
         assert!(gate.begin_revert("t").is_err(), "one message is still on its way");
         gate.end_send("t");
         assert!(gate.begin_revert("t").is_ok());
-        assert!(gate.begin_send("t", false).is_err_and(|e| e.contains("being reverted")));
+        // A message waits for the revert instead of being refused, then goes once it ends.
+        assert!(!gate.begin_send("t", false));
+        assert!(gate.send_waits("t", false));
         assert!(gate.begin_revert("t").is_err_and(|e| e.contains("already")));
+        gate.reverting.remove("t");
+        assert!(gate.begin_send("t", false));
+    }
+
+    /// A message to a session whose first start can still roll back waits for it, and is never refused.
+    #[test]
+    fn a_message_waits_for_the_first_start_and_goes_after() {
+        let mut gate = RevertGate::default();
+        gate.saved_provider_starts.insert("t".into(), false);
+        assert!(!gate.begin_send("t", false));
+        assert!(
+            gate.begin_send("t", true),
+            "the first message itself does not wait for its own start"
+        );
+        gate.saved_provider_starts.remove("t");
+        assert!(gate.begin_send("t", false));
     }
 
     #[test]
