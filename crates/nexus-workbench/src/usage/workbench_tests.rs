@@ -457,8 +457,7 @@ async fn a_refusal_keeps_its_reset_when_rotation_offers_an_alternate_account() {
     assert_eq!(
         workbench
             .limit_stop(&thread.summary.id, Some(resets_at))
-            .expect("compute the existing rotation stop")
-            .resets_at,
+            .expect("compute the existing rotation stop"),
         None
     );
     let report = workbench

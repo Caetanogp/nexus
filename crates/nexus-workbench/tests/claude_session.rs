@@ -5878,7 +5878,7 @@ async fn a_session_its_plan_stopped_continues_once_at_the_reset_even_after_a_res
         .await
         .map(|t| t.id)
         .unwrap_or_else(|e| panic!("{e}"));
-    // No other account has room: the session offers Continue at reset, off until the person turns it on.
+    // No other account has room: the session continues at the reset by itself, unless the person turns it off.
     let stopped = wait_stopped(&s.workbench, &id, 1).await;
     assert_eq!(
         turn_ends(&s.workbench.events(&id, 0).unwrap_or_default()),
@@ -5888,20 +5888,27 @@ async fn a_session_its_plan_stopped_continues_once_at_the_reset_even_after_a_res
         stopped.limited,
         Some(LimitStop {
             resets_at: Some(RESET),
-            scheduled: false
+            scheduled: true
         })
     );
+
+    // Turned off, then on again: saved without moving the session among the others.
+    let off = s
+        .workbench
+        .update(&id, continue_at_reset(false))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(off.limited.map(|stop| stop.scheduled), Some(false));
     s.workbench.continue_at_resets(RESET + 3_600_000).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(continues(&s.workbench.events(&id, 0).unwrap_or_default()), 0);
-
-    // Turned on: saved without moving the session among the others, and nothing before the reset.
     let on = s
         .workbench
         .update(&id, continue_at_reset(true))
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(on.limited.map(|stop| stop.scheduled), Some(true));
     assert_eq!(on.updated_at, stopped.updated_at);
+
+    // Nothing before the reset.
     s.workbench.continue_at_resets(RESET).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(continues(&s.workbench.events(&id, 0).unwrap_or_default()), 0);
@@ -5998,7 +6005,7 @@ async fn a_message_archiving_or_turning_it_off_cancels_the_continue_at_reset() {
 }
 
 #[tokio::test]
-async fn another_claude_account_with_room_goes_before_the_continue_at_reset() {
+async fn another_claude_account_with_room_takes_the_refused_turn_on_at_once() {
     let s = setup("limitrotate");
     let (accounts, home) = (s.root.join("accounts"), s.root.join("home-claude"));
     let _ = std::fs::create_dir_all(&home);
@@ -6055,23 +6062,18 @@ async fn another_claude_account_with_room_goes_before_the_continue_at_reset() {
         .await
         .map(|t| t.id)
         .unwrap_or_else(|e| panic!("{e}"));
-    // Claude Code's own login is used up, and the other account has room: only Continue now, which moves there.
-    let stopped = wait_stopped(&workbench, &id, 1).await;
-    assert_eq!(stopped.account, None);
-    assert_eq!(
-        stopped.limited,
-        Some(LimitStop {
-            resets_at: None,
-            scheduled: false
-        })
-    );
-    assert!(workbench.update(&id, continue_at_reset(true)).is_err());
-    workbench.resume(&id).await.unwrap_or_else(|e| panic!("{e}"));
+    // Claude Code's own login is used up, and the other account has room: the turn continues there at once, with no
+    // stop for the person to answer.
     let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Error, TurnStatus::Completed]);
+    assert_eq!(continues(&events), 1);
     let moved = thread(&workbench, &id);
     assert_eq!(moved.account.as_deref(), Some(extra.as_str()));
     assert_eq!(moved.limited, None);
+    assert!(workbench.update(&id, continue_at_reset(true)).is_err());
+    // Once: the turn that completed there asks for no other move.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(continues(&workbench.events(&id, 0).unwrap_or_default()), 1);
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -6127,6 +6129,8 @@ async fn a_used_up_session_continues_on_the_account_the_person_chose() {
         config,
     )
     .unwrap_or_else(|e| panic!("{e}"));
+    // Rotation off: the session waits on its used-up account instead of moving by itself.
+    workbench.set_rotation(false);
     let project = workbench
         .add_project(&s.root.join("repo"))
         .map(|p| p.id)

@@ -718,7 +718,8 @@ impl ThreadSummary {
 pub struct LimitStop {
     /// When the limit resets, epoch milliseconds; None when the agent did not say.
     pub resets_at: Option<i64>,
-    /// The session continues by itself at `resets_at`: the person chose "Continue at reset".
+    /// The session continues by itself at `resets_at`: on by default when the plan says when, until the person turns
+    /// it off.
     pub scheduled: bool,
 }
 

@@ -3405,18 +3405,33 @@ impl Workbench {
             .is_some_and(|allowed| Self::between_turns(live) && allowed != self.inner.host.opencode_allow_mcp_reads())
     }
 
-    /// The person's plan stopped the session's turn at its usage limit, which resets at `resets_at`: the session offers
-    /// Continue now and, with a reset time, Continue at reset. Not at reset when another of the person's Claude
-    /// accounts has room ([`rotate`] goes first): Continue now moves the session there.
-    fn limit_stop(&self, thread_id: &str, resets_at: Option<i64>) -> Result<LimitStop> {
+    /// The person's plan stopped the session's turn at its usage limit, which resets at `resets_at`. None: another of
+    /// the person's accounts has room ([`rotate`] goes first), and the turn continues there now. Else the stop the
+    /// session shows, set to continue at the reset ([`limit_stop::after`]).
+    fn limit_stop(&self, thread_id: &str, resets_at: Option<i64>) -> Result<Option<LimitStop>> {
         let summary = self.record(thread_id)?.summary;
         let elsewhere = self.live_plan_rotation(&summary).is_some_and(|rotation| {
             rotation.choose_for(&summary.account, false, summary.model.as_deref()) != summary.account
         });
-        Ok(LimitStop {
-            resets_at: resets_at.filter(|_| !elsewhere),
-            scheduled: false,
-        })
+        Ok(limit_stop::after(elsewhere, resets_at))
+    }
+
+    /// Sends the Continue the person would send, after a turn the plan refused while another account has room: the
+    /// send moves the session to that account ([`Workbench::must_move`]). A refusal there marks that account used up
+    /// too ([`rotate::Accounts::saw`]), so the moves end when no account has room.
+    fn continue_elsewhere(&self, thread_id: &str) {
+        let (this, id) = (self.clone(), thread_id.to_string());
+        tokio::spawn(async move {
+            if this.shutting_down() {
+                return;
+            }
+            if let Err(error) = this.resume(&id).await {
+                let text = format!("Nexus could not continue this session on another account: {error}");
+                if let Err(error) = this.append(&id, WbEvent::Notice { text }) {
+                    eprintln!("nexus-workbench: {id}: {error}");
+                }
+            }
+        });
     }
 
     /// Continues each session set to continue when its plan's limit resets ("Continue at reset") once that time is
@@ -7645,11 +7660,13 @@ impl Workbench {
                 // Recorded apart from the send below: a failed log write must not leave the next message at the front
                 // of the line, unsent, holding every later one back.
                 let recorded = (|| -> Result<_> {
-                    let limited = match refused {
+                    // Another account with room takes the turn on now; else the session waits for the reset.
+                    let (limited, moves) = match refused {
                         Some(resets_at) if error.is_some() && !interrupted && next.is_none() => {
-                            Some(self.limit_stop(thread_id, resets_at)?)
+                            let stop = self.limit_stop(thread_id, resets_at)?;
+                            (stop, stop.is_none())
                         }
-                        _ => None,
+                        _ => (None, false),
                     };
                     for row in held {
                         self.append_from(thread_id, live, row)?;
@@ -7699,10 +7716,11 @@ impl Workbench {
                         }
                         self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })?;
                     }
-                    Ok(limited)
+                    Ok((limited, moves))
                 })();
                 drop(turn_order);
-                let recorded = recorded.and_then(|limited| {
+                let moves = recorded.as_ref().is_ok_and(|(_, moves)| *moves);
+                let recorded = recorded.and_then(|(limited, _)| {
                     let _status = live.status_lock();
                     let status = live_status(&live.state());
                     self.change(thread_id, |record| {
@@ -7729,6 +7747,9 @@ impl Workbench {
                     Ok(())
                 };
                 if recorded.is_ok() {
+                    if moves {
+                        self.continue_elsewhere(thread_id);
+                    }
                     self.turn_ended(thread_id, live, row, status);
                     self.forward_due_name(thread_id, live);
                     // Only a turn that completed: after the person's Stop or an error, the person decides what runs.
