@@ -1328,7 +1328,7 @@ mod tests {
         );
         server.local = None;
         assert_eq!(handed(&server).await.answer, Answer::Ok(Value::Null));
-        // The ceiling itself is `capped`'s, tested in nexus-workbench.
+        // The host keeps its own limits: `subsession_settings` tests that.
         assert_eq!(server.api.workbench().watch_notice_limit().cap(), Some(27));
     }
 
