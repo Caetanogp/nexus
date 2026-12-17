@@ -8,12 +8,16 @@ use std::time::{Duration, Instant};
 const PARENT: &str = "NEXUS_PROCESS_TREE_PARENT";
 
 fn alive(pid: i32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        !stat
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => !stat
             .rsplit(')')
             .next()
-            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
-    })
+            .is_some_and(|rest| rest.trim_start().starts_with('Z')),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH) => {
+            false
+        }
+        Err(error) => panic!("could not check child {pid}: {error}"),
+    }
 }
 
 #[test]
@@ -60,10 +64,16 @@ fn a_tied_child_gets_sigterm_when_its_parent_is_killed() {
     let _ = parent.kill();
     let _ = parent.wait();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(child) && Instant::now() < deadline {
+    // Decide from one observation. A second lookup can refer to a reused PID.
+    let ended = loop {
+        if !alive(child) {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
         std::thread::sleep(Duration::from_millis(20));
-    }
-    let ended = !alive(child);
+    };
     if !ended {
         // Clean up before failing: a stray `sleep 60` is harmless, but leave nothing.
         #[allow(clippy::disallowed_methods)]
