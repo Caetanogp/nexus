@@ -25,6 +25,19 @@ pub struct Notice {
     /// The device's 16-character code, as this computer computes it from the device's keys.
     pub code: String,
     pub choice: Choice,
+    /// A recovery key (a passkey or a recovery code): it has no signing key, and no screen that shows a code.
+    pub recovery: bool,
+}
+
+impl Notice {
+    /// What the person checks before answering: the code on the device, or, for a recovery key, that they made it.
+    pub fn compare(&self) -> &'static str {
+        if self.recovery {
+            copy::COMPARE_RECOVERY
+        } else {
+            copy::COMPARE
+        }
+    }
 }
 
 /// What every shell says. One text for one meaning, so a person reads the same words on each.
@@ -33,6 +46,7 @@ pub mod copy {
     pub const ABOUT: &str = "This computer gives your synced sessions' keys only to devices you allow here. Allow a device only if you added it yourself.";
     pub const COMPARE: &str =
         "On that device, open Settings › Devices or run `nexus devices list`. Its code must match this one.";
+    pub const COMPARE_RECOVERY: &str = "This is a recovery key: a passkey or a recovery code. It shows no code. Allow it only if you set it up yourself. Until you allow it, a recovery with it reads no sessions from this computer.";
     pub const ALLOW: &str = "Allow";
     pub const REFUSE: &str = "Don't allow";
     pub const ALLOWED: &str = "Allowed. This computer gives that device your session keys on its next sync.";
@@ -78,6 +92,7 @@ fn notice(recorded: super::keystore::Recorded) -> Notice {
         id: recorded.holder.id,
         name: recorded.name,
         choice: recorded.choice,
+        recovery: keys.signing.is_none(),
     }
 }
 

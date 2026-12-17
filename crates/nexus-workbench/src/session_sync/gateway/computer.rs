@@ -254,7 +254,8 @@ impl Transport for GatewayBackend {
                     .any(|h| h.id == sender && h.keys.signing.is_some())
             };
             // A sender approved a moment ago may be missing from the shared read: one not in it is checked again now.
-            Ok(admits(&self.directory().await?) || admits(&self.directory_now().await?))
+            // Only a holder admitted here counts (`only_admitted`).
+            Ok(admits(&self.admitted_directory().await?) || admits(&self.admitted_directory_now().await?))
         })
     }
 
@@ -332,7 +333,8 @@ impl Transport for GatewayBackend {
     fn requests<'a>(&'a self, computer: &'a str) -> BoxFuture<'a, Result<Vec<c::Request>>> {
         Box::pin(async move {
             thread_path(computer)?;
-            let trusted = self.directory().await?;
+            // A request opens only from a holder admitted here (`only_admitted`).
+            let trusted = self.admitted_directory().await?;
             let page = self
                 .client
                 .get(&format!("/v1/computers/{computer}/requests/inbox"))
@@ -385,7 +387,8 @@ impl Transport for GatewayBackend {
     }
     fn seal_reply(&self, r: c::RequestTarget, outcome: c::Outcome) -> BoxFuture<'_, Result<c::Reply>> {
         Box::pin(async move {
-            let trusted = self.directory().await?;
+            // A reply is sealed only for a holder admitted here (`only_admitted`).
+            let trusted = self.admitted_directory().await?;
             let recipient = trusted
                 .holders
                 .iter()
@@ -415,7 +418,7 @@ impl Transport for GatewayBackend {
     }
     fn deliver(&self, r: c::Reply) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let trusted = self.directory().await?;
+            let trusted = self.admitted_directory().await?;
             let recipient = val(&r.body, "recipientDeviceId")?;
             if !trusted
                 .holders

@@ -6,7 +6,13 @@
 //! Under approvals (`DeviceTrust::Approvals`) each holder carries an approval the person made after comparing its code:
 //! that approval is their answer, so the holder counts as allowed with no notice. A refusal made here still stands.
 //!
-//! The upgrade shortcut trusts on first use, once: `holds_a_copy` looks at the holder's id alone, because a stored copy\n//! does not keep the recipient key. On the first pass after an upgrade, a holder with no row whose id is in any stored\n//! `holders` is recorded as allowed with the keys Gateway lists now, even if they changed since the copy. A holder\n//! that comes back with other keys after that is asked about.\n//!\n//! The answer is kept per person on a Gateway and per holder, with the keys the person saw. A holder that comes back
+//! The upgrade shortcut: a holder with no row that already holds a copy from this computer is recorded as allowed
+//! (`holds_a_copy`). It must hold that copy with the keys Gateway lists now: the recipients this computer recorded for
+//! its copies name the keys each copy was locked for. A copy made before recipients were recorded names no keys, so for
+//! such a holder the id alone decides, once: that one pass trusts the keys Gateway lists then. A holder that comes back
+//! with other keys after that is asked about.
+//!
+//! The answer is kept per person on a Gateway and per holder, with the keys the person saw. A holder that comes back
 //! with other keys is a new holder: it waits again under Gateway's trust. A holder that already holds a copy from this
 //! computer, from a build before these answers, counts as allowed: its first copy is behind it.
 //!
@@ -102,18 +108,44 @@ fn new_under(trust: DeviceTrust, held: bool) -> Choice {
     }
 }
 
-/// Whether a stored content key lists `id` as a holder: this computer already locked a copy for it.
-fn holds_a_copy(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<bool, &'static str> {
+/// Whether this computer already locked a copy for `holder`, with the keys it lists now: a stored content key lists its
+/// id as a holder, and the recipients recorded for its copies (`sync_key_recipients_v2`) name those keys. A copy made
+/// before recipients were recorded names no keys: then the id alone decides.
+fn holds_a_copy(tx: &rusqlite::Transaction<'_>, holder: &Holder) -> Result<bool, &'static str> {
+    let id = holder.id.as_str();
     let quoted = serde_json::to_string(id).map_err(|_| FAILED)?;
-    let mut statement = check(tx.prepare("select holders from sync_keys where instr(holders, ?1) > 0"))?;
-    let rows = check(statement.query_map([&quoted], |row| row.get::<_, String>(0)))?;
-    for holders in rows {
-        let holders: BTreeSet<String> = serde_json::from_str(&check(holders)?).map_err(|_| FAILED)?;
-        if holders.contains(id) {
-            return Ok(true);
+    let listed = {
+        let mut statement = check(tx.prepare("select holders from sync_keys where instr(holders, ?1) > 0"))?;
+        let rows = check(statement.query_map([&quoted], |row| row.get::<_, String>(0)))?;
+        let mut listed = false;
+        for holders in rows {
+            let holders: BTreeSet<String> = serde_json::from_str(&check(holders)?).map_err(|_| FAILED)?;
+            if holders.contains(id) {
+                listed = true;
+                break;
+            }
         }
+        listed
+    };
+    if !listed {
+        return Ok(false);
     }
-    Ok(false)
+    let personal = super::Audience::Personal as i64;
+    let recorded: bool = check(tx.query_row(
+        "select exists (select 1 from sync_key_recipients_v2 where audience = ?1 and recipient = ?2)",
+        params![personal, id],
+        |row| row.get(0),
+    ))?;
+    if !recorded {
+        return Ok(true);
+    }
+    let signing = signing_blob(&holder.keys).unwrap_or_default();
+    check(tx.query_row(
+        "select exists (select 1 from sync_key_recipients_v2
+           where audience = ?1 and recipient = ?2 and encryption = ?3 and signing = ?4)",
+        params![personal, id, &holder.keys.encryption[..], signing],
+        |row| row.get(0),
+    ))
 }
 
 impl KeyStore {
@@ -152,7 +184,7 @@ impl KeyStore {
                         new_under(trust, false)
                     }
                 }
-                None => new_under(trust, trust == DeviceTrust::Gateway && holds_a_copy(&tx, &holder.id)?),
+                None => new_under(trust, trust == DeviceTrust::Gateway && holds_a_copy(&tx, holder)?),
             };
             check(tx.execute(
                 "insert into sync_holder_choices (owner, device_id, encryption, signing, name, choice)

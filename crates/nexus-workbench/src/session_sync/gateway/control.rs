@@ -383,17 +383,19 @@ impl GatewayBackend {
 
     /// The directory, verified again, and the answer to `GET path(me)`. With this device's id known, both are read at
     /// once. The commands are still checked against the new directory, and read again if this device's id changed.
+    /// Only a holder admitted here may send a command: one that waits for the person's answer, or that they refused
+    /// here, is an unknown sender (`only_admitted`).
     async fn directory_and(
         &self,
         path: impl Fn(&str) -> String,
     ) -> Result<(Trusted, std::result::Result<Value, ClientError>)> {
         let Some(known) = self.known_me() else {
-            let trusted = self.directory().await?;
+            let trusted = self.admitted_directory().await?;
             let answer = self.client.get(&path(&trusted.me.id)).await;
             return Ok((trusted, answer));
         };
         let early = path(&known);
-        let (trusted, answer) = tokio::join!(self.directory(), self.client.get(&early));
+        let (trusted, answer) = tokio::join!(self.admitted_directory(), self.client.get(&early));
         let trusted = trusted?;
         if trusted.me.id == known {
             return Ok((trusted, answer));

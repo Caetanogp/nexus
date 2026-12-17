@@ -20,6 +20,10 @@ struct Store {
     fail_copies: AtomicBool,
     /// The device ids of every key copy Gateway stored.
     copied: Mutex<Vec<String>>,
+    /// The commands queued for the laptop (`GET /v1/devices/dev_laptop/code-commands`).
+    commands: Mutex<Vec<Value>>,
+    /// The key copies Gateway keeps for each device (`GET /v1/devices/{id}/keys`), for forwarding.
+    held: Mutex<std::collections::HashMap<String, Vec<Value>>>,
 }
 
 impl Store {
@@ -28,10 +32,24 @@ impl Store {
         let path = request.uri().path().to_string();
         let body = request.into_body().collect().await.expect("body").to_bytes();
         let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let device_path = |suffix: &str| {
+            path.strip_prefix("/v1/devices/")
+                .and_then(|rest| rest.strip_suffix(suffix))
+                .map(str::to_string)
+        };
         let (status, answer) = match (method.as_str(), path.as_str()) {
             ("GET", "/v1/auth/whoami") => (200, json!({ "kind": "person", "userId": "ada", "tenantId": "acme" })),
             ("GET", "/v1/devices") => (200, self.devices.lock().expect("devices").clone()),
             ("GET", "/v1/orgs/settings") => (200, json!({ "sessionContent": "user" })),
+            ("GET", "/v1/devices/dev_laptop/code-commands") => (
+                200,
+                json!({ "commands": self.commands.lock().expect("commands").clone() }),
+            ),
+            ("GET", _) if device_path("/keys").is_some() => {
+                let id = device_path("/keys").unwrap_or_default();
+                let held = self.held.lock().expect("held").get(&id).cloned().unwrap_or_default();
+                (200, json!({ "keys": held }))
+            }
             ("PUT", _) if path.ends_with("/keys") => {
                 if self.fail_copies.load(Ordering::SeqCst) {
                     (503, json!({ "code": "unavailable" }))
@@ -111,6 +129,8 @@ impl Fixture {
             devices: Mutex::new(Value::Null),
             fail_copies: AtomicBool::new(false),
             copied: Mutex::new(Vec::new()),
+            commands: Mutex::new(Vec::new()),
+            held: Mutex::new(Default::default()),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
         let url = format!("http://{}", listener.local_addr().expect("address"));
@@ -630,6 +650,198 @@ async fn a_waiting_or_refused_device_cannot_control_this_computer() {
         .expect("synced");
     // The allowed phone controls this computer; the refused tablet does not.
     assert_eq!(runner.controllers(), ["dev_phone"]);
+}
+
+/// A command for the laptop, signed by `sender` (`gateway/control.rs`, `Envelope::message`).
+fn command_from(sender_id: &str, sender: &DeviceKey, laptop: &DeviceKey, thread: &str) -> Value {
+    let id = uuid::Uuid::new_v4().to_string();
+    let key = e2e::ContentKey::generate(0);
+    let locked = e2e::b64u(&key.lock_for(&id, "dev_laptop", &laptop.encryption_key()).expect("lock"));
+    let payload = json!({ "version": 1, "threadId": thread, "action": { "kind": "stop" } });
+    let sealed = e2e::b64u(
+        &key.seal_event(&id, 0, &serde_json::to_vec(&payload).expect("JSON"))
+            .expect("seal"),
+    );
+    let expires = crate::now_ms() + 30_000;
+    let message =
+        format!("nexus-code-command-v1\n{thread}\n{id}\n{sender_id}\ndev_laptop\n{expires}\n{locked}\n{sealed}");
+    json!({
+        "id": id, "threadId": thread, "senderDeviceId": sender_id, "runnerDeviceId": "dev_laptop",
+        "expiresAt": expires, "lockedKey": locked, "sealed": sealed,
+        "signature": e2e::b64u(&sender.sign(&message)), "state": "queued",
+    })
+}
+
+/// The gate is the command itself, not only the Remote control list: a waiting or refused device's signed command is
+/// refused as from an unknown sender, and never runs.
+#[tokio::test]
+async fn a_waiting_or_refused_devices_command_is_refused_and_an_allowed_ones_opens() {
+    let (laptop, phone, tablet) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let fixture = Fixture::new(
+        &laptop,
+        &[
+            ("dev_phone", "Ada's phone", &phone),
+            ("dev_tablet", "Ada's tablet", &tablet),
+        ],
+    )
+    .await;
+    let runner = fixture.runner().await;
+    let thread = thread();
+    *fixture.store.commands.lock().expect("commands") = vec![
+        command_from("dev_phone", &phone, &laptop, &thread),
+        command_from("dev_tablet", &tablet, &laptop, &thread),
+    ];
+    let senders = |inbox: &crate::session_sync::control::Inbox| {
+        let opened: Vec<String> = inbox.commands.iter().map(|c| c.sender_device_id.clone()).collect();
+        let refused: Vec<String> = inbox.refused.iter().map(|r| format!("{:?}", r.reason)).collect();
+        (opened, refused)
+    };
+    // Both wait: neither command opens.
+    let inbox = runner.read_control().await.expect("inbox");
+    assert_eq!(
+        senders(&inbox),
+        (vec![], vec!["UnknownSender".into(), "UnknownSender".into()])
+    );
+    holder_notice::answer(&runner.keys, &runner.owner, "dev_phone", &code(&phone), true).expect("allowed");
+    holder_notice::answer(&runner.keys, &runner.owner, "dev_tablet", &code(&tablet), false).expect("refused");
+    // The allowed phone's command opens; the refused tablet's is still refused.
+    let inbox = runner.read_control().await.expect("inbox");
+    assert_eq!(
+        senders(&inbox),
+        (vec!["dev_phone".into()], vec!["UnknownSender".into()])
+    );
+    let inbox = runner.read_thread_control(&thread).await.expect("thread inbox");
+    assert_eq!(
+        senders(&inbox),
+        (vec!["dev_phone".into()], vec!["UnknownSender".into()])
+    );
+}
+
+/// A waiting or refused device can neither link to this computer nor send it a computer request.
+#[tokio::test]
+async fn a_waiting_or_refused_device_cannot_link_or_send_a_computer_request() {
+    use crate::computer::Transport as _;
+    let (laptop, phone, tablet) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let fixture = Fixture::new(
+        &laptop,
+        &[
+            ("dev_phone", "Ada's phone", &phone),
+            ("dev_tablet", "Ada's tablet", &tablet),
+        ],
+    )
+    .await;
+    let runner = fixture.runner().await;
+    runner.directory().await.expect("directory");
+    for id in ["dev_phone", "dev_tablet"] {
+        assert_eq!(runner.phone_key(id, None).await, None, "{id} waits: no link");
+        assert!(
+            !runner.admission_sender(id.into()).await.expect("checked"),
+            "{id} waits: no request"
+        );
+    }
+    holder_notice::answer(&runner.keys, &runner.owner, "dev_phone", &code(&phone), true).expect("allowed");
+    holder_notice::answer(&runner.keys, &runner.owner, "dev_tablet", &code(&tablet), false).expect("refused");
+    assert_eq!(runner.phone_key("dev_phone", None).await, Some(phone.signing_key()));
+    assert!(runner.admission_sender("dev_phone".into()).await.expect("checked"));
+    assert_eq!(runner.phone_key("dev_tablet", None).await, None);
+    assert!(!runner.admission_sender("dev_tablet".into()).await.expect("checked"));
+}
+
+/// Forwarding seals this device's copies of other devices' keys again only for devices allowed here.
+#[tokio::test]
+async fn forwarding_gives_a_waiting_or_refused_device_nothing() {
+    let (laptop, phone, tablet) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let fixture = Fixture::new(
+        &laptop,
+        &[
+            ("dev_phone", "Ada's phone", &phone),
+            ("dev_tablet", "Ada's tablet", &tablet),
+        ],
+    )
+    .await;
+    let mut runner = fixture.runner().await;
+    runner.set_forwarding(true);
+    // The phone's thread: the phone gave the laptop a signed copy of its key, which the laptop's key store lacks.
+    let theirs = thread();
+    let key = e2e::ContentKey::generate(0);
+    let locked = key
+        .lock_for(&theirs, "dev_laptop", &laptop.encryption_key())
+        .expect("lock");
+    let message = e2e::thread_key_message(&theirs, 0, "dev_laptop", &locked).expect("message");
+    fixture.store.held.lock().expect("held").insert(
+        "dev_laptop".into(),
+        vec![json!({
+            "threadId": theirs, "keyVersion": e2e::key_version(0).expect("version"), "deviceId": "dev_laptop",
+            "lockedKey": e2e::b64u(&locked), "signature": e2e::b64u(&phone.sign(&message)),
+            "senderDeviceId": "dev_phone", "createdAt": "2026-12-01T00:00:00Z",
+        })],
+    );
+    // Both wait: nothing is forwarded to either.
+    assert!(runner.plan_forwarding().await.expect("planned").is_empty());
+    holder_notice::answer(&runner.keys, &runner.owner, "dev_phone", &code(&phone), true).expect("allowed");
+    holder_notice::answer(&runner.keys, &runner.owner, "dev_tablet", &code(&tablet), false).expect("refused");
+    let planned = runner.plan_forwarding().await.expect("planned");
+    assert_eq!(planned, std::slice::from_ref(&theirs));
+    assert!(runner.forward(&planned).await.expect("forwarded").is_empty());
+    assert_eq!(fixture.copies_for("dev_phone"), 1);
+    assert_eq!(fixture.copies_for("dev_tablet"), 0);
+}
+
+/// The upgrade shortcut compares the keys a copy was locked for: a holder listed with other keys than its copy waits.
+#[test]
+fn a_holder_whose_copy_was_locked_for_other_keys_waits() {
+    let keys = KeyStore::in_memory().expect("store");
+    let (phone, swapped, laptop) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let (old, laptop) = (holder_of("dev_phone", &phone), holder_of("dev_laptop", &laptop));
+    let first = thread();
+    keys.insert(
+        &first,
+        &StoredKey {
+            epoch: 0,
+            holder: "dev_laptop".into(),
+            locked: vec![1, 2, 3],
+            holders: BTreeSet::from(["dev_laptop".to_string(), "dev_phone".to_string()]),
+        },
+    )
+    .expect("stored");
+    keys.record_recipients(&first, 0, &[Recipient::personal(&laptop), Recipient::personal(&old)])
+        .expect("recorded");
+    // Gateway lists the phone's id with keys this computer never locked a copy for: it waits.
+    let admit = |holder: trust::Holder| {
+        keys.admit(
+            "owner",
+            "dev_laptop",
+            &[holder],
+            &Default::default(),
+            DeviceTrust::Gateway,
+        )
+        .expect("admitted")
+    };
+    assert_eq!(
+        admit(holder_of("dev_phone", &swapped)),
+        BTreeSet::from(["dev_laptop".to_string()])
+    );
+    assert_eq!(holder_notice::waiting(&keys, "owner").expect("waiting").len(), 1);
+    // With the keys its copy was locked for, a holder with no answer yet counts as allowed.
+    let fresh = KeyStore::in_memory().expect("store");
+    fresh
+        .insert(
+            &first,
+            &StoredKey {
+                epoch: 0,
+                holder: "dev_laptop".into(),
+                locked: vec![1, 2, 3],
+                holders: BTreeSet::from(["dev_laptop".to_string(), "dev_phone".to_string()]),
+            },
+        )
+        .expect("stored");
+    fresh
+        .record_recipients(&first, 0, &[Recipient::personal(&old)])
+        .expect("recorded");
+    let admitted = fresh
+        .admit("owner", "dev_laptop", &[old], &Default::default(), DeviceTrust::Gateway)
+        .expect("admitted");
+    assert!(admitted.contains("dev_phone"));
 }
 
 #[tokio::test]

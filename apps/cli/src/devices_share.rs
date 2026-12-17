@@ -69,7 +69,7 @@ pub(crate) fn notice_lines(style: &Style, notice: &Notice) -> Vec<String> {
         format!("  {}{}", pad_end("Id", 8), notice.id),
         String::new(),
         copy::ABOUT.to_string(),
-        copy::COMPARE.to_string(),
+        notice.compare().to_string(),
     ]
 }
 
@@ -182,6 +182,7 @@ mod tests {
             name: name.into(),
             code: "ABCDEFGHIJKLMNOP".into(),
             choice: Choice::Pending,
+            recovery: false,
         }
     }
 
@@ -196,6 +197,13 @@ mod tests {
         // Gateway gave no name: the notice still shows the code to compare.
         let unnamed = notice_lines(&Style::new(false), &notice("")).join("\n");
         assert!(unnamed.contains("Unnamed device"));
+        // A recovery key shows no code on any screen: the notice says so instead of asking to compare.
+        let recovery = Notice {
+            recovery: true,
+            ..notice("passkey")
+        };
+        let lines = notice_lines(&Style::new(false), &recovery).join("\n");
+        assert!(lines.contains(copy::COMPARE_RECOVERY) && !lines.contains(copy::COMPARE));
     }
 
     #[test]

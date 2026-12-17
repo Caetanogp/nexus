@@ -211,6 +211,16 @@ fn listed_names(answer: &Value) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
+/// `trusted` with only the holders admitted here: this device and each one the person allowed on this computer
+/// ([`GatewayBackend::admit`]). Every route by which another device reaches this computer reads it: its commands, its
+/// computer requests and their replies, the device link, and forwarded keys. A device that waits for the person's
+/// answer, or that they refused here, is then an unknown sender, so it neither controls this computer nor gets content
+/// from it. With the rollout setting off, every holder is admitted and nothing changes.
+fn only_admitted(mut trusted: Trusted, admitted: &BTreeSet<String>) -> Trusted {
+    trusted.holders.retain(|holder| admitted.contains(&holder.id));
+    trusted
+}
+
 fn not_found(error: &ClientError) -> bool {
     matches!(error, ClientError::Core(core) if core.status == 404)
 }
@@ -518,21 +528,32 @@ impl GatewayBackend {
         Ok(answer)
     }
 
-    /// The directory read again from Gateway, when a device the link's cache does not know tries to link from `source`.
-    /// None when that source, or any, made it read a moment ago (`cache::UNKNOWN_EVERY`, `cache::UNKNOWN_ANY`).
+    /// The directory read again from Gateway, when a device the link's cache does not know tries to link from `source`:
+    /// only the holders admitted here ([`only_admitted`]). None when that source, or any, made it read a moment ago
+    /// (`cache::UNKNOWN_EVERY`, `cache::UNKNOWN_ANY`).
     async fn directory_again(&self, source: &str) -> Option<std::result::Result<Trusted, String>> {
         if !self.cache.may_refresh(source) {
             return None;
         }
-        Some(self.directory_now().await)
+        Some(self.admitted_directory_now().await)
     }
 
     /// The directory from the cache while it stands: the device link and its host's bookkeeping only. Every mailbox
     /// read, key preparation and presence verifies a directory read within [`DIRECTORY_FRESH`]
     /// ([`GatewayBackend::directory`]).
     pub(super) async fn directory_cached(&self) -> std::result::Result<Trusted, String> {
+        Ok(self.directory_cached_admitted().await?.0)
+    }
+
+    async fn directory_cached_admitted(&self) -> std::result::Result<(Trusted, BTreeSet<String>), String> {
         let answer = self.devices_cached().await?;
-        Ok(self.verify_directory(&answer)?.0)
+        self.verify_directory(&answer)
+    }
+
+    /// [`GatewayBackend::directory_cached`] with only the holders admitted here ([`only_admitted`]).
+    pub(super) async fn admitted_directory_cached(&self) -> std::result::Result<Trusted, String> {
+        let (trusted, admitted) = self.directory_cached_admitted().await?;
+        Ok(only_admitted(trusted, &admitted))
     }
 
     /// Keeps the trust this computer follows for a `GET /v1/devices` answer, for [`Backend::device_trust`]. Gateway's
@@ -552,6 +573,17 @@ impl GatewayBackend {
     /// preparation and each presence. Callers that ask at once share one read. A revocation made on another device
     /// takes effect within [`DIRECTORY_FRESH`].
     async fn directory(&self) -> std::result::Result<Trusted, String> {
+        Ok(self.directory_fresh_admitted().await?.0)
+    }
+
+    /// [`GatewayBackend::directory`] with only the holders admitted here ([`only_admitted`]): for every route by which
+    /// another device reaches this computer or gets something from it.
+    pub(super) async fn admitted_directory(&self) -> std::result::Result<Trusted, String> {
+        let (trusted, admitted) = self.directory_fresh_admitted().await?;
+        Ok(only_admitted(trusted, &admitted))
+    }
+
+    async fn directory_fresh_admitted(&self) -> std::result::Result<(Trusted, BTreeSet<String>), String> {
         let answer = match self.cache.devices_within(DIRECTORY_FRESH) {
             Some(answer) => answer,
             None => {
@@ -562,7 +594,7 @@ impl GatewayBackend {
                 }
             }
         };
-        Ok(self.verify_directory(&answer)?.0)
+        self.verify_directory(&answer)
     }
 
     /// Lets the shared read of the directory go stale after a change made from here (a registration or an approval), so
@@ -583,6 +615,12 @@ impl GatewayBackend {
     /// and for a device the link does not know. The read serves [`GatewayBackend::directory`] too.
     async fn directory_now(&self) -> std::result::Result<Trusted, String> {
         Ok(self.directory_admitted().await?.0)
+    }
+
+    /// [`GatewayBackend::directory_now`] with only the holders admitted here ([`only_admitted`]).
+    pub(super) async fn admitted_directory_now(&self) -> std::result::Result<Trusted, String> {
+        let (trusted, admitted) = self.directory_admitted().await?;
+        Ok(only_admitted(trusted, &admitted))
     }
 
     /// The verified directory, read from Gateway now, and the holders that may get key copies from this computer: this

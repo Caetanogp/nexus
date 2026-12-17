@@ -180,7 +180,7 @@ impl DevicesPage {
                             .child(ui::status("Waiting", p.waiting(), p)),
                     )
                     .child(code)
-                    .child(actions_footer(copy::COMPARE, buttons, p)),
+                    .child(actions_footer(notice.compare(), buttons, p)),
             );
         }
         Some(column)

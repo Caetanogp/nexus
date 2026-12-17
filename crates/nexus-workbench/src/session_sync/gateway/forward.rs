@@ -127,11 +127,12 @@ impl GatewayBackend {
         Ok(held)
     }
 
-    /// The trust a seal goes by: the directory (read within [`DIRECTORY_FRESH`]) and the revocations this device
-    /// remembers, which a Gateway that lists a revoked device as trusted again cannot undo.
-    async fn trust_now(&self) -> std::result::Result<(Trusted, HashSet<String>), String> {
-        let trusted = self.directory().await?;
-        Ok((trusted, self.keys.memory(&self.owner)?.revoked))
+    /// The trust a seal goes by: the directory (read within [`DIRECTORY_FRESH`]), the revocations this device
+    /// remembers, which a Gateway that lists a revoked device as trusted again cannot undo, and the holders admitted
+    /// here. A signer is checked against every trusted holder; a recipient must be admitted here too (`only_admitted`).
+    async fn trust_now(&self) -> std::result::Result<(Trusted, HashSet<String>, BTreeSet<String>), String> {
+        let (trusted, admitted) = self.directory_fresh_admitted().await?;
+        Ok((trusted, self.keys.memory(&self.owner)?.revoked, admitted))
     }
 
     /// The contract's `forwardable`: the threads this device holds only through its copies in Gateway, that a device it
@@ -141,13 +142,13 @@ impl GatewayBackend {
         if !self.forwards {
             return Ok(Vec::new());
         }
-        let (trusted, revoked) = self.trust_now().await?;
+        let (trusted, revoked, admitted) = self.trust_now().await?;
         let held = self.forwarded_copies(&trusted).await?;
         let others: Vec<&str> = trusted
             .holders
             .iter()
             .map(|holder| holder.id.as_str())
-            .filter(|id| *id != trusted.me.id && !revoked.contains(*id))
+            .filter(|id| *id != trusted.me.id && !revoked.contains(*id) && admitted.contains(*id))
             .collect();
         let mut has = HashMap::new();
         if !held.is_empty() {
@@ -191,19 +192,21 @@ impl GatewayBackend {
                 continue;
             };
             for copy in copies {
-                let Ok((trusted, revoked)) = self.trust_now().await else {
+                let Ok((trusted, revoked, admitted)) = self.trust_now().await else {
                     failed.push(thread.clone());
                     break;
                 };
                 if !vouched(&trusted, &revoked, &copy.sender) {
                     continue;
                 }
+                // Read again before each seal: a device the person refused here since the plan gets nothing.
                 let lacking: Vec<&Holder> = trusted
                     .holders
                     .iter()
                     .filter(|holder| {
                         holder.id != trusted.me.id
                             && !revoked.contains(&holder.id)
+                            && admitted.contains(&holder.id)
                             && has.contains_key(&holder.id)
                             && lacks(&has, &holder.id, thread, copy.epoch)
                     })

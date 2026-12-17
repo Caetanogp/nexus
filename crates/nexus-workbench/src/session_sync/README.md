@@ -73,8 +73,10 @@ Under approvals, a holder's verified approval counts as allowing it, so nothing 
 A refused holder gets nothing in either trust. An approval made on this computer, by the device's code, counts as allowing it.
 A holder that already held a copy from this computer counts as allowed, so an upgrade asks nothing.
 The asking is off until `NEXUS_ASK_BEFORE_SHARING_KEYS` is `1` or `true`: with it off every trusted device gets copies, as before.
-Only an allowed holder may send this computer commands: a waiting or refused one may not.
-The shortcut for a holder that held a copy compares ids only, so on the first pass after an upgrade it trusts the keys listed then once.
+Only an allowed holder reaches this computer: a waiting or refused one is an unknown sender (`only_admitted`).
+It cannot send commands or computer requests, link to this computer, get a reply, or get a forwarded key.
+The shortcut for a holder that held a copy compares the keys its copies were locked for.
+A copy from a build that recorded no recipients compares the id only, so that one pass trusts the keys listed then.
 The team key still reaches a refused device through other members' computers, which do not ask; this computer's asking does not cover that.
 A recovery key (a passkey or a recovery code) has no signing key: it receives copies and approves nothing.
 Bind encryption to the UUIDv7 thread identifier, key epoch, and zero-based event number, as ADR I1 specifies.

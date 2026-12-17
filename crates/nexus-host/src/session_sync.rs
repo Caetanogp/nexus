@@ -438,7 +438,7 @@ pub async fn share(
             grouped(&notice.code),
             notice.id,
             holder_notice::copy::ABOUT,
-            holder_notice::copy::COMPARE
+            notice.compare()
         ));
         match ask(&notice) {
             Some(allow) => {
