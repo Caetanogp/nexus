@@ -150,6 +150,8 @@ pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
 mod composer_indent;
+#[cfg(test)]
+mod queue_actions_tests;
 pub(crate) use crate::ui::composer_marks;
 pub(crate) use nexus_desktop_composer::strip as composer_strip;
 #[cfg(test)]

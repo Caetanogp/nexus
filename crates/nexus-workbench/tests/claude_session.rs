@@ -4234,14 +4234,22 @@ async fn send_now_gives_a_queued_message_to_the_turn_under_way() {
     let s = setup("queue-steer");
     let (id, seqs) = busy_with_queue(&s, &["not yet", "now please"]).await;
     s.workbench.queue_steer(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
-    assert!(s.workbench.queue_steer(&id, seqs[1]).is_err());
+    // A second press after the agent has it does nothing, and says no error (it showed as a note that stayed).
+    s.workbench.queue_steer(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
     // The running turn took it in and ended; the other queued message then got its own turn.
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Completed]);
     let said = texts(&events);
     assert!(said.iter().any(|t| t == "Heard mid-turn: now please"), "{said:?}");
     assert_eq!(said.last().map(String::as_str), Some("Message 2 of this session."));
-    assert!(events.iter().any(|e| e.event == WbEvent::QueueSteer { seq: seqs[1] }));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.event == WbEvent::QueueSteer { seq: seqs[1] })
+            .count(),
+        1,
+        "one steer for two presses"
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     assert_eq!(turn_ends(&events).len(), 2);

@@ -48,8 +48,8 @@ pub struct Dock {
     pub queued_edit: Option<crate::queued_edit::QueuedEdit>,
     /// The queued message whose rewrite was just saved: its row's new words fade in (`motion::fade_in`).
     pub fresh: Option<i64>,
-    /// Queued messages sent now or taken back whose request has not answered: a second press does nothing. A failed
-    /// request clears them (the app's `on_code_events`).
+    /// Queued messages sent now or taken back whose request has not answered: a second press does nothing. Any answer
+    /// clears them (the app's `queue_actions.rs`).
     pub acting: HashSet<i64>,
     /// The queue's row under the pointer: it opens to its whole message (`dock_pieces::queue_text`).
     pub hovered: Option<QueueRow>,
