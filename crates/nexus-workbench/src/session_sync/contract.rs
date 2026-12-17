@@ -220,6 +220,11 @@ pub trait Backend: Send + Sync {
     fn remote_control_consent(&self, _accept: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err("this backend has no session server".to_string()) })
     }
+    /// Deletes this computer's session `session_id` from the session server (`DELETE
+    /// /v1/computers/{computerId}/sessions/{sessionId}`). A session the server does not hold counts as deleted.
+    fn delete_served_session<'a>(&'a self, _computer_id: &'a str, _session_id: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err("this backend has no session server".to_string()) })
+    }
     /// Gateway's record of this device's answer (`GET /v1/computers/consent`).
     fn remote_control_record(&self) -> BoxFuture<'_, Result<ConsentRecord>> {
         Box::pin(async { Err("this backend has no session server".to_string()) })

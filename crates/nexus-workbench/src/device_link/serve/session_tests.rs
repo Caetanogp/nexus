@@ -33,7 +33,8 @@ impl ContentKey for Key {
     }
 }
 
-struct Account(Identity);
+/// The account, and the sealed copies it deleted in Gateway.
+struct Account(Identity, std::sync::Mutex<Vec<String>>);
 
 impl Backend for Account {
     fn identity(&self) -> &Identity {
@@ -58,7 +59,8 @@ impl Backend for Account {
     fn append(&self, _: Batch) -> BoxFuture<'_, Result<u64>> {
         Box::pin(async { Ok(0) })
     }
-    fn delete(&self, _: &str) -> BoxFuture<'_, Result<()>> {
+    fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
+        self.1.lock().expect("deleted").push(thread.to_string());
         Box::pin(async { Ok(()) })
     }
     fn supports_control(&self) -> bool {
@@ -175,6 +177,7 @@ struct Opened {
     sync_id: String,
     agent: Arc<Agent>,
     full: Arc<AtomicUsize>,
+    account: Arc<Account>,
     gateway: Gateway,
     socket: tokio::task::JoinHandle<()>,
 }
@@ -197,7 +200,7 @@ impl Opened {
 
 fn open() -> Opened {
     let root = std::env::temp_dir().join(format!("nexus-serve-{}", uuid::Uuid::new_v4()));
-    let account = Arc::new(Account(identity()));
+    let account = Arc::new(Account(identity(), Default::default()));
     let wb = Workbench::new(
         Store::open(&root.join("test.sqlite3")).expect("store"),
         Arc::new(Signed(account.clone())),
@@ -275,6 +278,7 @@ fn open() -> Opened {
         sync_id,
         agent,
         full,
+        account,
         gateway: Gateway { up, down },
         socket,
     }
@@ -299,6 +303,44 @@ async fn ended(gateway: &mut Gateway, id: &str) -> (String, Option<String>) {
             _ => {}
         }
     }
+}
+
+#[tokio::test]
+async fn the_sealed_copy_goes_once_gateway_holds_the_whole_session() {
+    let mut opened = open();
+    // Sealed sync put all three events in Gateway before.
+    opened
+        .wb
+        .store()
+        .sync_test_write("update session_sync_threads set confirmed = 3, epoch = 0", []);
+    opened.hello().await;
+    let sync_id = opened.sync_id.clone();
+    assert_eq!(opened.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
+    let appended = |last_seq| Down::Appended {
+        session_id: sync_id.clone(),
+        last_seq,
+        placeholders: Vec::new(),
+    };
+    // Part of it: the sealed copy stays.
+    opened.gateway.send(appended(1));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(opened.account.1.lock().expect("deleted").is_empty(), "one event short");
+    opened.gateway.send(appended(2));
+    let kept = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let kept = opened.wb.store().kept(&identity()).expect("kept");
+            if kept.iter().any(|kept| kept.sealed_deleted) {
+                return kept;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("in time");
+    assert_eq!(kept[0].sync_id, sync_id);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(*opened.account.1.lock().expect("deleted"), [sync_id], "deleted once");
+    opened.close();
 }
 
 #[tokio::test]

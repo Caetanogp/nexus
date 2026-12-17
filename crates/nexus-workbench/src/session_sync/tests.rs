@@ -90,6 +90,9 @@ struct FakeBackend {
     approvals: Mutex<Vec<(String, Versions)>>,
     /// Each Remote control answer recorded with Gateway, in order.
     consents: Mutex<Vec<bool>>,
+    /// Each session server deletion asked, as `computer/session`, and whether the next ones fail.
+    served_deletes: Mutex<Vec<String>>,
+    fail_served_deletes: AtomicBool,
 }
 type Versions = Vec<(String, u64)>;
 impl FakeBackend {
@@ -142,6 +145,8 @@ impl FakeBackend {
             approval_orders: Mutex::new(Vec::new()),
             approvals: Mutex::new(Vec::new()),
             consents: Mutex::new(Vec::new()),
+            served_deletes: Mutex::new(Vec::new()),
+            fail_served_deletes: AtomicBool::new(false),
         })
     }
     async fn delay(&self) {
@@ -333,6 +338,14 @@ impl Backend for FakeBackend {
         self.consents.lock().expect("consents").push(accept);
         Box::pin(async { Ok(()) })
     }
+    fn delete_served_session<'a>(&'a self, computer_id: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.served_deletes
+            .lock()
+            .expect("served deletes")
+            .push(format!("{computer_id}/{session_id}"));
+        let failed = self.fail_served_deletes.load(Ordering::SeqCst);
+        Box::pin(async move { if failed { Err("503".to_string()) } else { Ok(()) } })
+    }
     fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
         let deleted = self
             .server
@@ -463,6 +476,8 @@ mod policy_grace;
 mod presence;
 #[path = "tests/remote_consent.rs"]
 mod remote_consent;
+#[path = "tests/session_server.rs"]
+mod session_server;
 #[path = "tests/shared_inbox.rs"]
 mod shared_inbox;
 

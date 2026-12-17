@@ -44,41 +44,64 @@ impl GatewayBackend {
         } else {
             (nexus_client::Method::DELETE, None)
         };
-        self.consent_exchange(method, body).await.map(|_| ())
+        let answer = self.proved_exchange("consent", "", method, CONSENT_PATH, body).await?;
+        match answer.status {
+            200..=299 => Ok(()),
+            status => Err(format!("Gateway answered {status} about the Remote control consent")),
+        }
     }
 
     /// Gateway's record of this device's answer: `GET /v1/computers/consent`.
     pub(super) async fn consent_record(&self) -> std::result::Result<crate::session_sync::ConsentRecord, String> {
-        let body = self.consent_exchange(nexus_client::Method::GET, None).await?;
-        serde_json::from_slice(&body).map_err(|_| "Gateway's consent record did not read".to_string())
+        let answer = self
+            .proved_exchange("consent", "", nexus_client::Method::GET, CONSENT_PATH, None)
+            .await?;
+        if !(200..=299).contains(&answer.status) {
+            return Err(format!(
+                "Gateway answered {} about the Remote control consent",
+                answer.status
+            ));
+        }
+        serde_json::from_slice(&answer.body).map_err(|_| "Gateway's consent record did not read".to_string())
     }
 
-    /// One call to [`CONSENT_PATH`] with the device's proof for the role `consent`. The body of a 2xx answer.
-    async fn consent_exchange(
+    /// Deletes this computer's `session_id` from the session server, with the device's proof for the role `serve`.
+    /// A 404 means the server holds no such session, which is what the caller wants.
+    pub(super) async fn delete_served(&self, computer_id: &str, session_id: &str) -> std::result::Result<(), String> {
+        let path = format!("/v1/computers/{computer_id}/sessions/{session_id}");
+        let answer = self
+            .proved_exchange("serve", computer_id, nexus_client::Method::DELETE, &path, None)
+            .await?;
+        match answer.status {
+            200..=299 | 404 => Ok(()),
+            status => Err(format!("Gateway answered {status} to a session server deletion")),
+        }
+    }
+
+    /// One call to `path` with the device's session server proof for `role` and `computer_id` (empty for none).
+    async fn proved_exchange(
         &self,
+        role: &str,
+        computer_id: &str,
         method: nexus_client::Method,
+        path: &str,
         body: Option<bytes::Bytes>,
-    ) -> std::result::Result<bytes::Bytes, String> {
+    ) -> std::result::Result<nexus_client::Exchange, String> {
         let access = self.access().ok_or("signed out")?;
         let device = self.me_cached().await?;
         let issued_at = nexus_link::auth::rfc3339(Backend::control_now(self));
         let origin = nexus_link::auth::origin(&access.gateway);
-        let proof = nexus_link::auth::session_server_proof("consent", &origin, "", &device, &issued_at);
+        let proof = nexus_link::auth::session_server_proof(role, &origin, computer_id, &device, &issued_at);
         let signature = self.sign_link(proof.as_bytes()).ok_or("this device cannot sign")?;
         let headers = [
             ("x-nexus-device-id".to_string(), device),
             ("x-nexus-link-issued-at".to_string(), issued_at),
             ("x-nexus-link-proof".to_string(), nexus_link::auth::b64(&signature)),
         ];
-        let answer = self
-            .client
-            .exchange(method, CONSENT_PATH, &headers, body)
+        self.client
+            .exchange(method, path, &headers, body)
             .await
-            .map_err(|error| error.to_string())?;
-        match answer.status {
-            200..=299 => Ok(answer.body),
-            status => Err(format!("Gateway answered {status} about the Remote control consent")),
-        }
+            .map_err(|error| error.to_string())
     }
 }
 

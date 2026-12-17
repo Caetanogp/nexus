@@ -190,7 +190,8 @@ impl Store {
             .map_err(sql)
     }
 
-    /// Only previously encrypted, fully confirmed history needs idle key distribution. Dirty work has its own queue.
+    /// Only previously encrypted, fully confirmed history needs idle key distribution. Dirty work has its own queue. A
+    /// session the session server holds needs none (`Workbench::held_sessions`).
     pub(crate) fn sync_idle_targets(&self, identity: &Identity) -> Result<Vec<Target>> {
         let mut statement = self
             .db
@@ -200,6 +201,8 @@ impl Store {
                and s.last_attempt <= ?3
                and not exists (select 1 from events e where e.thread_id = s.thread_id and e.seq > s.confirmed)
                and not exists (select 1 from session_sync_outbox o where o.thread_id = s.thread_id)
+               and not exists (select 1 from session_server_sessions k
+                 where k.scope = s.scope and k.owner = s.owner and k.sync_id = s.sync_id)
              order by s.last_attempt, s.sync_id limit ?4"
             ))
             .map_err(sql)?;

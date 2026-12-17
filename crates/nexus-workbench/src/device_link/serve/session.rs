@@ -5,6 +5,9 @@
 //! sessions upload at once, one `append` each. A live session's events go up every 10 s, at once while someone
 //! watches it. Gateway's `seq_gap` resends from the seq it expects; `seq_conflict` uploads the session again under a
 //! new id; `session_store_full` stops every upload and tells the panel, so nothing is dropped without a word.
+//!
+//! Migration: once Gateway holds a session's last event, its sealed copy and key copies go, and sealed sync leaves the
+//! session alone from then on (`Workbench::held_sessions`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -30,6 +33,8 @@ const UPLOADING: usize = 2;
 const CONTROL_EVERY: Duration = Duration::from_secs(5);
 /// How long a request from the socket stays admissible: inside every operation's admission.
 const REQUEST_TTL_MS: i64 = 15_000;
+/// How long after a failed delete a sealed copy is tried again.
+const SEALED_RETRY: Duration = Duration::from_secs(60);
 
 /// What one socket knows about the sessions it serves.
 #[derive(Default)]
@@ -49,6 +54,8 @@ struct Uploads {
     others: HashSet<String>,
     /// Gateway's store is full: nothing uploads on this socket.
     full: bool,
+    /// When a sealed copy whose delete failed is tried again, by the session's id there.
+    sealed_retry: HashMap<String, Instant>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -193,6 +200,39 @@ impl Serving {
             }
         }
         self.controls(uploads, &own, &kept).await;
+        self.migrate(uploads, &own, &kept).await;
+    }
+
+    /// Deletes the sealed copy and key copies of one session Gateway now holds whole, with sealed sync's own delete
+    /// (`DELETE /v1/threads/{t}`), and keeps that it is gone. One a tick; a failure waits [`SEALED_RETRY`].
+    async fn migrate(&self, uploads: &mut Uploads, own: &[Served], kept: &HashMap<String, Kept>) {
+        let now = Instant::now();
+        for session in own {
+            let Some(kept) = kept.get(&session.sync_id).filter(|kept| !kept.sealed_deleted) else {
+                continue;
+            };
+            if uploads.sealed_retry.get(&kept.server_id).is_some_and(|due| *due > now) {
+                continue;
+            }
+            let target = self.wb().store().sync_target(&session.local).ok().flatten();
+            let Some(target) = target.filter(|target| target.identity == self.identity && !target.deleted) else {
+                continue;
+            };
+            let held = uploads.held.get(&kept.server_id).copied();
+            if !plan::sealed_copy_goes(held, session.last, target.confirmed, target.epoch) {
+                continue;
+            }
+            match self.state.backend.delete(&kept.sync_id).await {
+                Ok(()) => {
+                    let _ = self.wb().store().mark_sealed_deleted(&self.identity, &kept.sync_id);
+                }
+                Err(error) => {
+                    eprintln!("nexus-workbench: session server: a sealed copy stays for now ({error})");
+                    uploads.sealed_retry.insert(kept.server_id.clone(), now + SEALED_RETRY);
+                }
+            }
+            return;
+        }
     }
 
     /// Sends the session's list row when it changed.

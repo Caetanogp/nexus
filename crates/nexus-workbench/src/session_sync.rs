@@ -280,6 +280,8 @@ impl Workbench {
         if !self.sync_current(backend.as_ref()) {
             return report;
         }
+        // Before the targets are read: a session given back to sealed sync may bind again under a new id.
+        let held = self.held_sessions(backend.as_ref());
         let mut coordinator = self.inner.session_sync.lock().await;
         let mut targets = match self.store().sync_targets(backend.identity()) {
             Ok(targets) => targets,
@@ -317,6 +319,7 @@ impl Workbench {
             if let Ok(Some(target)) = self.store().sync_target(&local)
                 && target.identity == *backend.identity()
                 && target.epoch.is_some()
+                && !held.contains(&target.sync_id)
                 && !targets.iter().any(|queued| queued.sync_id == target.sync_id)
             {
                 targets.push(target);
@@ -338,7 +341,11 @@ impl Workbench {
             }
             coordinator.next_keys = Some(now + KEY_REFRESH_INTERVAL);
         }
-        targets.retain(|target| target.deleted || !coordinator.unsupported_agents.contains(&target.sync_id));
+        // A session the session server holds uploads there; its deletion still removes any sealed copy.
+        targets.retain(|target| {
+            target.deleted
+                || !(coordinator.unsupported_agents.contains(&target.sync_id) || held.contains(&target.sync_id))
+        });
         {
             let active: HashSet<_> = targets.iter().map(|target| target.sync_id.as_str()).collect();
             coordinator.retry.retain(|sync_id, _| active.contains(sync_id.as_str()));

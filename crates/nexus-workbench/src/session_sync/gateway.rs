@@ -949,6 +949,10 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.consent_record().await })
     }
 
+    fn delete_served_session<'a>(&'a self, computer_id: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.delete_served(computer_id, session_id))
+    }
+
     fn link_phone<'a>(&'a self, device: &'a str, source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
         Box::pin(self.phone_key(device, source))
     }

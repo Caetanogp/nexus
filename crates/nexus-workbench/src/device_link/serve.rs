@@ -8,6 +8,7 @@
 //! Gateway passes down through the link's own checks (`session.rs`). Where the socket stands goes to the store, for the
 //! Remote control panel ([`server_state`]).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -43,6 +44,70 @@ impl crate::Workbench {
             .ok()
             .flatten()
             .filter(|word| !word.is_empty())
+    }
+
+    /// The sync ids of the sessions the session server holds, which sealed sync leaves alone: no upload, key copy,
+    /// backfill, key wave, archive or deletion check. While this computer may not serve them (the person's
+    /// answer or Remote control is off, or Gateway refused the socket, as for an end-to-end org), every one
+    /// goes back to sealed sync first ([`crate::store::Store::release_served`]), and the set is empty.
+    pub(crate) fn held_sessions(&self, backend: &dyn crate::session_sync::Backend) -> HashSet<String> {
+        let identity = backend.identity();
+        let refused = self
+            .session_server_state()
+            .is_some_and(|state| state.starts_with("refused:"));
+        if !self.serves_sessions(backend) || refused {
+            if let Ok(released) = self.store().release_served(identity)
+                && released > 0
+            {
+                eprintln!("nexus-workbench: session server: {released} sessions go back to sealed sync");
+            }
+            return HashSet::new();
+        }
+        self.store()
+            .kept(identity)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|kept| kept.sync_id)
+            .collect()
+    }
+
+    /// Deletes from the session server the old copies of sessions that went back to sealed sync under a new id
+    /// ([`crate::store::Store::release_served`]). A copy that failed stays listed for the next pass. Returns how many
+    /// are left.
+    pub(crate) async fn delete_old_server_copies(
+        &self,
+        backend: &dyn crate::session_sync::Backend,
+        computer_id: &str,
+    ) -> usize {
+        let identity = backend.identity();
+        let old = self.store().old_server_copies(identity).unwrap_or_default();
+        let mut left = 0;
+        for server_id in old {
+            match backend.delete_served_session(computer_id, &server_id).await {
+                Ok(()) => {
+                    let _ = self.store().forget_old_server_copy(identity, &server_id);
+                }
+                Err(error) => {
+                    left += 1;
+                    eprintln!("nexus-workbench: session server: an old session copy stays for now: {error}");
+                }
+            }
+        }
+        left
+    }
+}
+
+/// Deletes the session server's old session copies once a minute while the host runs
+/// ([`crate::Workbench::delete_old_server_copies`]).
+pub(super) async fn delete_old_copies(host: Arc<Host>) {
+    loop {
+        if let Some(state) = host.state() {
+            host.computer
+                .workbench()
+                .delete_old_server_copies(state.backend.as_ref(), &state.info.computer_id)
+                .await;
+        }
+        tokio::time::sleep(ASK_AGAIN).await;
     }
 }
 
