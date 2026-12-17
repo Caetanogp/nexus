@@ -383,6 +383,44 @@ async fn at_most_three_browsers_run_and_the_one_idle_longest_closes() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[tokio::test]
+async fn a_fourth_browser_waits_for_a_busy_one_to_become_idle() {
+    let (browsers, _calls, _hub, dir) = browsers().await;
+    let mut acting = Vec::new();
+    for thread in ["a", "b", "c"] {
+        tool(&browsers, thread, "browser_tabs", json!({})).await;
+        acting.push(browsers.slot(thread));
+    }
+    let mut held = Vec::new();
+    for slot in &acting {
+        held.push(slot.acting.lock().await);
+    }
+    // Every browser acts: a call of another session is refused only after the wait.
+    tokio::time::pause();
+    let refused = tool(&browsers, "d", "browser_tabs", json!({})).await;
+    tokio::time::resume();
+    assert_eq!(refused["isError"], true, "{refused}");
+    // One action ends while two other sessions wait: each gets a browser in turn, and no more than the most run.
+    let end = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        held.clear();
+    };
+    let (d, e, ()) = tokio::join!(
+        tool(&browsers, "d", "browser_tabs", json!({})),
+        tool(&browsers, "e", "browser_tabs", json!({})),
+        end
+    );
+    for result in [&d, &e] {
+        assert_eq!(result["isError"], false, "{result}");
+    }
+    let running = lock(&browsers.slots)
+        .values()
+        .filter(|slot| lock(&slot.machine).is_some())
+        .count();
+    assert_eq!(running, MAX_BROWSERS);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// On a cloud machine the relay answers a browser call on the machine: the app hears no call, only the tabs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cloud_relay_runs_browser_calls_on_the_machine_not_in_the_app() {
