@@ -1161,6 +1161,12 @@ impl Workspace {
                 ))
                 // The project's cloud status chip (`projects_mode.rs`); nothing while projects are off.
                 .children(projects_mode::status_slot(self.project_link(&project.id, cx), palette))
+                // The set-up dialog, minimized (`project_clone_here_chip.rs`).
+                .children(
+                    gateway
+                        .then(|| super::project_clone_here::CloneHere::chip(self, &project.id, palette, cx))
+                        .flatten(),
+                )
                 // A folder whose Gateway project was deleted says so here (`gateway_project_delete.rs`).
                 .when_some(
                     (!gateway)

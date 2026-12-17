@@ -120,17 +120,50 @@ fn cancel_closes_it_while_it_clones(cx: &mut TestAppContext) {
     let (dialog, events) = dialog(cx, folder.clone(), cloner(Arc::default(), Arc::default()));
     dialog.update(cx, |dialog, cx| {
         dialog.start(cx);
-        // A click away does nothing while it clones; Cancel does.
+        // A click away minimizes while it clones; Cancel closes it.
         dialog.close(cx);
-        assert!(events.lock().unwrap().is_empty());
+        assert!(dialog.minimized.is_some());
         dialog.cancel(cx);
     });
     cx.run_until_parked();
     assert_eq!(
         *events.lock().unwrap(),
-        [CloneHereEvent::Closed],
+        [CloneHereEvent::Minimized, CloneHereEvent::Closed],
         "no Ready after Cancel"
     );
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[gpui_kit::test]
+fn minimized_it_clones_on_and_says_where_it_is(cx: &mut TestAppContext) {
+    let folder = temp("minimize");
+    let (dialog, events) = dialog(cx, folder.clone(), cloner(Arc::default(), Arc::default()));
+    dialog.update(cx, |dialog, cx| {
+        // Nothing to minimize before it clones.
+        dialog.minimize(cx);
+        assert!(dialog.minimized.is_none());
+        dialog.start(cx);
+        let (now, done, total) = dialog.progress();
+        assert_eq!((now.as_ref(), done, total), ("Cloning acme/checkout-web", 0, 3));
+        dialog.minimize(cx);
+        dialog.minimize(cx);
+        assert!(dialog.minimized.is_some());
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        *events.lock().unwrap(),
+        [CloneHereEvent::Minimized, CloneHereEvent::Ready(folder.clone())],
+        "once, and the clones went on to Ready"
+    );
+    dialog.update(cx, |dialog, cx| {
+        assert_eq!(dialog.progress().1, 3);
+        // Its exit fade ends, then it draws nothing; the chip brings it back.
+        let later = dialog.minimized.unwrap() + crate::motion::UI_EXIT;
+        assert!(dialog.hidden(later));
+        dialog.restore(cx);
+        assert!(dialog.minimized.is_none());
+        assert!(!dialog.hidden(later));
+    });
     let _ = std::fs::remove_dir_all(folder);
 }
 

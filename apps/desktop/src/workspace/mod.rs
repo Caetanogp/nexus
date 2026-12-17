@@ -281,6 +281,7 @@ mod picker_navigation;
 mod place_links;
 mod plans_off;
 mod project_clone_here;
+mod project_clone_here_chip;
 mod project_clone_here_folder;
 mod project_clone_here_setup;
 #[cfg(test)]
@@ -2888,6 +2889,11 @@ impl Workspace {
             }
         }
         if plain && key == "escape" {
+            // The set-up dialog minimizes while it clones, else closes (`project_clone_here.rs`).
+            if project_clone_here::CloneHere::escape(self, cx) {
+                cx.stop_propagation();
+                return;
+            }
             // Esc shuts whatever overlay or title field is open, and then leaves Settings. It never reaches a running
             // turn's Stop or an approval's Deny while one is open (`escape_tests.rs`).
             if self.escape_overlay(window, cx) {
