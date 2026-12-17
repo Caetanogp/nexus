@@ -155,6 +155,14 @@ impl Workbench {
         Ok(report)
     }
 
+    pub(crate) fn account_known_signed_out(&self, agent: SessionAgent, account: &Option<String>) -> bool {
+        self.inner.usage.state().plans.iter().any(|plan| {
+            plan.agent == agent
+                && plan.account == *account
+                && plan.no_reading == Some(crate::plans::NoReading::SignedOut)
+        })
+    }
+
     fn build_usage_report(
         &self,
         agent: Option<SessionAgent>,

@@ -113,12 +113,13 @@ impl Workbench {
         identity: Option<&str>,
         project: &str,
         requested: ChildTransport,
+        allow_local_fallback: bool,
     ) -> Result<ChildTransport> {
         let place = self
             .saved_session_start_place(scope, identity, project)?
             .unwrap_or(self.config().subsessions_runs_on);
         Ok(match resolve(place, requested) {
-            ChildTransport::Gateway if !self.offers_cloud() => ChildTransport::Local,
+            ChildTransport::Gateway if allow_local_fallback && !self.offers_cloud() => ChildTransport::Local,
             transport => transport,
         })
     }

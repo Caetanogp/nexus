@@ -56,6 +56,7 @@ pub fn reads_signed_out(error: &str) -> bool {
 pub struct Seen {
     pub email: Option<String>,
     pub signed_in: bool,
+    pub(crate) signed_out: bool,
     pub session: Option<f64>,
     pub weekly: Option<f64>,
     /// The limits of one model family (`Weekly · Fable`): the family's name and how much is used.
@@ -164,6 +165,7 @@ impl Accounts {
                 let seen = Seen {
                     email: plan.email.clone(),
                     signed_in: plan.signed_in || plan.error.is_some(),
+                    signed_out: plan.no_reading == Some(crate::plans::NoReading::SignedOut),
                     session: limit("Session"),
                     weekly: limit("Weekly"),
                     scoped,

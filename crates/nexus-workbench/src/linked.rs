@@ -25,6 +25,7 @@ mod reports;
 mod result_resume;
 pub mod results;
 pub mod spend;
+pub(crate) mod start_account;
 pub(crate) mod steer;
 
 use std::collections::{HashMap, HashSet};
@@ -32,6 +33,7 @@ use std::sync::MutexGuard;
 
 use serde::{Deserialize, Serialize};
 
+use crate::accounts;
 use crate::driver::{self, auto_mode_refusal, mode_choices, modes_within};
 use crate::event::{
     Effort, PermissionMode, Project, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, Via,
@@ -46,6 +48,7 @@ pub use halts::Halt;
 pub(crate) struct ChildCheckout {
     pub(crate) project: Project,
     worktree: NewWorktree,
+    account_lock: Option<accounts::launch::LaunchLock>,
 }
 
 impl ChildCheckout {
@@ -76,6 +79,7 @@ impl ChildCheckout {
 /// A child [`Workbench::start_child`] saved, before its worktree is made.
 pub(crate) struct StartedChild {
     pub(crate) summary: ThreadSummary,
+    pub(crate) account: Option<String>,
     /// The branch its worktree gets: decided before the worktree is made, so the start's reply can name it. None for
     /// a review child, and for a keyed retry of a child still starting.
     pub(crate) branch: Option<String>,
@@ -285,6 +289,9 @@ pub enum OrchCode {
     /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
     /// the agent off for subsessions ([`SubsessionAgents`]).
     AgentNotAllowed,
+    AccountUnavailable,
+    AccountSelectionUnsupported,
+    AccountRouteUnsupported,
     /// The project a start names is not open in Nexus, or is archived.
     ProjectNotOpen,
     /// The project a start names is not trusted in Nexus.
@@ -388,9 +395,22 @@ enum Starter {
     Person,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ChildAdmission<'a> {
     Preview,
-    Start { approved_project: Option<&'a str> },
+    Start {
+        approved_project: Option<&'a str>,
+        account: Option<&'a str>,
+    },
+}
+
+impl<'a> ChildAdmission<'a> {
+    fn account(self) -> Option<&'a str> {
+        match self {
+            Self::Preview => None,
+            Self::Start { account, .. } => account,
+        }
+    }
 }
 
 /// The session a new one is linked to: its parent, who started it (`agent`, `person` or `crew`), and its group: the
@@ -654,7 +674,7 @@ impl Workbench {
     /// asked mode and effort brought under its parent's and every ancestor's.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
-        self.start_child_with_project(parent_id, child, None)
+        self.start_child_with_project(parent_id, child, None, None)
             .await
             .map(|started| started.summary)
     }
@@ -665,9 +685,18 @@ impl Workbench {
         parent_id: &str,
         child: StartChild,
         approved_project: Option<&str>,
+        account: Option<&str>,
     ) -> Result<StartedChild, OrchError> {
-        self.start_linked(parent_id, child, approved_project, Starter::Agent)
-            .await
+        self.start_linked(
+            parent_id,
+            child,
+            ChildAdmission::Start {
+                approved_project,
+                account,
+            },
+            Starter::Agent,
+        )
+        .await
     }
 
     /// Starts a subsession of `parent_id` that the person asked for from the app ("Run in a subsession" on their
@@ -696,9 +725,17 @@ impl Workbench {
             project: None,
             repo,
         };
-        self.start_linked(parent_id, child, None, Starter::Person)
-            .await
-            .map(|started| started.summary)
+        self.start_linked(
+            parent_id,
+            child,
+            ChildAdmission::Start {
+                approved_project: None,
+                account: None,
+            },
+            Starter::Person,
+        )
+        .await
+        .map(|started| started.summary)
     }
 
     /// The repository a person's subsession of `parent` works in, in a project that is a folder of repositories: the
@@ -733,7 +770,7 @@ impl Workbench {
         &self,
         parent_id: &str,
         child: StartChild,
-        approved_project: Option<&str>,
+        admission: ChildAdmission<'_>,
         starter: Starter,
     ) -> Result<StartedChild, OrchError> {
         if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
@@ -780,13 +817,14 @@ impl Workbench {
                 .worktree
                 .as_ref()
                 .map(|worktree| worktree.branch.clone());
+            let account = self.retry_start_account(&existing, child.agent, admission.account())?;
             return Ok(StartedChild {
                 summary: existing.summary,
                 branch,
+                account,
             });
         }
         let prompt = child.prompt.clone();
-        let admission = ChildAdmission::Start { approved_project };
         let (record, checkout, from) = match starter {
             Starter::Agent => {
                 let group_id = self.turn_under_way(parent_id);
@@ -811,8 +849,13 @@ impl Workbench {
         };
         let summary = record.summary.clone();
         let branch = checkout.branch().map(str::to_string);
+        let account = start_account::reported(&record, admission.account().is_some());
         self.launch_child(record, checkout, prompt, from, vec![]);
-        Ok(StartedChild { summary, branch })
+        Ok(StartedChild {
+            summary,
+            branch,
+            account,
+        })
     }
 
     /// Shows a child [`Workbench::admit_in`] saved, and sets it up in the background: its worktree, then `prompt` from
@@ -989,7 +1032,7 @@ impl Workbench {
             .map_or(p.project_id.as_str(), |root| root.summary.project_id.as_str());
         let approved_project = match admission {
             ChildAdmission::Preview => None,
-            ChildAdmission::Start { approved_project } => approved_project,
+            ChildAdmission::Start { approved_project, .. } => approved_project,
         };
         let (place, worktree) = match trust {
             CallerTrust::Free => (
@@ -1060,6 +1103,12 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(&p.id)? {
             return refuse(OrchCode::Halted, refusal);
         }
+        let via = child_via(child.agent, p.via);
+        let (account, account_lock) = match admission.account() {
+            Some(selector) => self.reserve_start_account(child.agent, via, selector)?,
+            None if child.agent == p.agent => (p.account.clone(), None),
+            None => (self.active_account_of(child.agent), None),
+        };
         let now = now_ms();
         let record = ThreadRecord {
             summary: ThreadSummary {
@@ -1072,15 +1121,9 @@ impl Workbench {
                 permission_mode: mode,
                 effort: self.effort_under_all(child.agent, child.effort, &chain),
                 fast: false,
-                via: child_via(child.agent, p.via),
+                via,
                 provider: None,
-                // The parent's plan account for the same agent. A Claude account is no Codex login, so a child of
-                // another agent starts where that agent's new sessions start: its account chosen in Settings.
-                account: if child.agent == p.agent {
-                    p.account.clone()
-                } else {
-                    self.active_account_of(child.agent)
-                },
+                account,
                 status: ThreadStatus::Starting,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -1141,7 +1184,8 @@ impl Workbench {
             worktree.branch = Some(crate::branch_for(&config.branch_prefix, prompt, &record.summary.id));
         }
         if matches!(admission, ChildAdmission::Start { .. }) {
-            self.store().insert_thread(&record)?;
+            self.store()
+                .insert_thread_with_account_pin(&record, admission.account().is_some())?;
             if let Some(live) = self.live(&parent.summary.id)
                 && let Err(error) = self.arm_result_resume_in(trees, &root, &parent.summary.id, &live)
             {
@@ -1150,7 +1194,14 @@ impl Workbench {
             self.register_session_sync(&record.summary.id, self.inherited_sync_identity(parent).as_ref());
             trees.entry(root).or_default().starts += 1;
         }
-        Ok((record, ChildCheckout { project, worktree }))
+        Ok((
+            record,
+            ChildCheckout {
+                project,
+                worktree,
+                account_lock,
+            },
+        ))
     }
 
     /// The repository a child of `parent` in `project` makes its worktree from ([`crate::subsession_repo`]): the one
@@ -1189,7 +1240,11 @@ impl Workbench {
         from: Option<Sender>,
         images: Vec<crate::event::Image>,
     ) {
-        let ChildCheckout { project, worktree } = checkout;
+        let ChildCheckout {
+            project,
+            worktree,
+            account_lock: _account_lock,
+        } = checkout;
         let made = async {
             let _update_activity = UpdateActivity::begin(self)?;
             if let Some(reason) = self.start_gone(&id, &project)? {

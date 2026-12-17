@@ -10,7 +10,7 @@ use tokio::sync::watch;
 
 use crate::event::{PermissionMode, SessionAgent, Via};
 use crate::linked::cloud::{ChildTransport, Location};
-use crate::linked::{ChildAdmission, OrchCode, OrchError, StartChild, keyed_id};
+use crate::linked::{ChildAdmission, OrchCode, OrchError, StartChild, keyed_id, start_account};
 use crate::{Result, Workbench};
 
 mod place;
@@ -390,22 +390,6 @@ impl Workbench {
         Ok(())
     }
 
-    /// The MCP start tool. `placement` is where the agent asks the child to run (its `location`, else the project's Runs
-    /// on default). The person's choice settles whether, and where: the saved place for the project wins over the
-    /// agent's request ([`StartPlace`]), and the card lets the person pick either place.
-    pub(crate) async fn request_placed_start(
-        &self,
-        parent: &str,
-        child: StartChild,
-        placement: crate::linked::cloud::Placement,
-        grant: &str,
-        identity: Option<String>,
-    ) -> std::result::Result<Value, OrchError> {
-        let requested = self.place_child(parent, &placement)?;
-        self.request_session_start(parent, child, grant, identity, requested)
-            .await
-    }
-
     /// Starts the admitted `child` on `transport` and answers the tool.
     async fn start_placed(
         &self,
@@ -413,8 +397,12 @@ impl Workbench {
         child: StartChild,
         project: &str,
         transport: ChildTransport,
+        account: Option<&str>,
     ) -> std::result::Result<Value, OrchError> {
         if transport == ChildTransport::Gateway {
+            if account.is_some() {
+                return Err(start_account::route_refusal("Cloud subsession placement"));
+            }
             // A refusal names the place: the person may have picked Cloud on the card for a local request.
             let started = self
                 .start_child_on(parent, child, transport)
@@ -429,14 +417,17 @@ impl Workbench {
             );
         }
         // Its branch is named before its worktree is made: the reply gives it although the worktree comes after.
-        self.start_child_with_project(parent, child, Some(project))
-            .await
-            .map(|started| {
-                let runs_as = self.runs_as(&started.summary);
-                let branch = started.branch.or_else(|| started.summary.worktree.map(|w| w.branch));
-                json!({"choice":"new", "session_id":started.summary.id, "branch":branch, "location":"local",
-                   "status":"starting", "runsAs":runs_as})
-            })
+        let started = self
+            .start_child_with_project(parent, child, Some(project), account)
+            .await?;
+        let runs_as = self.runs_as(&started.summary);
+        let branch = started.branch.or_else(|| started.summary.worktree.map(|w| w.branch));
+        let mut reply = json!({"choice":"new", "session_id":started.summary.id, "branch":branch, "location":"local",
+            "status":"starting", "runsAs":runs_as});
+        if let Some(account) = started.account {
+            reply["account"] = json!(account);
+        }
+        Ok(reply)
     }
 
     fn previous_start_choice(
@@ -445,6 +436,7 @@ impl Workbench {
         child: &StartChild,
         identity: Option<&str>,
         key: &str,
+        account: Option<&str>,
     ) -> std::result::Result<Option<Value>, OrchError> {
         let parent = &caller.summary.id;
         if let Some(identity) = identity
@@ -456,26 +448,41 @@ impl Workbench {
         }
         // A keyed child already exists: a lost reply never causes another choice or another child.
         let Some(existing) = self.reader().thread(&keyed_id(parent, key))? else {
+            if account.is_some() && self.store().cloud_child_by_key(parent, key)?.is_some() {
+                return Err(start_account::route_refusal("The existing cloud subsession"));
+            }
             return Ok(None);
         };
         self.caller_trusted(caller)?
             .check_target(self, child.project.as_deref())?;
+        let account = self.retry_start_account(&existing, child.agent, account)?;
         let runs_as = self.runs_as(&existing.summary);
-        Ok(Some(
-            json!({"choice":"new", "session_id":existing.summary.id, "branch":existing.summary.worktree.map(|w|w.branch), "status":existing.summary.status, "runsAs":runs_as}),
-        ))
+        let mut reply = json!({"choice":"new", "session_id":existing.summary.id,
+            "branch":existing.summary.worktree.map(|w|w.branch), "status":existing.summary.status, "runsAs":runs_as});
+        if let Some(account) = account {
+            reply["account"] = json!(account);
+        }
+        Ok(Some(reply))
     }
 
-    /// Used by the authenticated MCP start tool. The start_child admission checks still apply after consent.
-    /// Refused for an unknown or ambiguous explicit model (`unknown_model`).
-    pub(crate) async fn request_session_start(
+    /// The authenticated MCP start tool. The person's saved place and answer settle where the child runs.
+    /// An account selection needs a local plan route. Admission checks it again after consent.
+    pub(crate) async fn request_placed_start(
         &self,
         parent: &str,
         mut child: StartChild,
+        placement: crate::linked::cloud::Placement,
+        account: Option<&str>,
         grant: &str,
         identity: Option<String>,
-        requested: ChildTransport,
     ) -> std::result::Result<Value, OrchError> {
+        let requested = self.place_child(parent, &placement).map_err(|error| {
+            if account.is_some() && error.gateway_code.as_deref() == Some("device_unavailable") {
+                start_account::route_refusal("Placement on another computer")
+            } else {
+                error
+            }
+        })?;
         let key = child.key.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         if key.is_empty() || key.chars().count() > crate::linked::MAX_KEY {
             return Err(OrchError::new(
@@ -491,7 +498,13 @@ impl Workbench {
         if !self.in_scope(&record.scope) {
             return Err(cancelled());
         }
-        if let Some(answer) = self.previous_start_choice(&record, &child, identity.as_deref(), &key)? {
+        if account.is_some() {
+            start_account::check_support(child.agent)?;
+            if placement.location == Location::Cloud {
+                return Err(start_account::route_refusal("Cloud subsession placement"));
+            }
+        }
+        if let Some(answer) = self.previous_start_choice(&record, &child, identity.as_deref(), &key, account)? {
             return Ok(answer);
         }
         let model = self
@@ -509,7 +522,7 @@ impl Workbench {
         if identity != self.inner.host.session_choice_identity() {
             return Err(cancelled());
         }
-        if let Some(answer) = self.previous_start_choice(&record, &child, identity.as_deref(), &key)? {
+        if let Some(answer) = self.previous_start_choice(&record, &child, identity.as_deref(), &key, account)? {
             return Ok(answer);
         }
         // A fresh app has no catalog until one is asked for: load it, as `start_child` does, so the first child is not
@@ -523,6 +536,7 @@ impl Workbench {
             identity.as_deref(),
             &record.summary.project_id,
             requested,
+            account.is_none(),
         )? == ChildTransport::Gateway
         {
             // A cloud child makes no worktree here. A local start the card picks instead is admitted in full again.
@@ -545,8 +559,20 @@ impl Workbench {
         // pull request's checkout.
         let placed = match review {
             Some(_) => ChildTransport::Local,
-            None => self.placed(&record.scope, identity.as_deref(), &project.id, requested)?,
+            None => self.placed(
+                &record.scope,
+                identity.as_deref(),
+                &project.id,
+                requested,
+                account.is_none(),
+            )?,
         };
+        if let Some(selector) = account {
+            if placed == ChildTransport::Gateway {
+                return Err(start_account::route_refusal("Cloud subsession placement"));
+            }
+            self.select_start_account(child.agent, preview.summary.via, selector)?;
+        }
         let saved = self.saved_session_start_preference(&record.scope, identity.as_deref(), &project.id)?;
         let cross_project = project.id != record.summary.project_id;
         let preference = if !cross_project {
@@ -584,7 +610,7 @@ impl Workbench {
                         cross_project,
                         review,
                         location: review.is_none().then(|| place::location_of(placed)),
-                        cloud: review.is_none() && self.offers_cloud(),
+                        cloud: account.is_none() && review.is_none() && self.offers_cloud(),
                     },
                     answer,
                 },
@@ -630,7 +656,7 @@ impl Workbench {
             Some(location) if review.is_none() => place::transport_of(location, placed),
             _ => placed,
         };
-        self.start_placed(parent, child, &project.id, transport).await
+        self.start_placed(parent, child, &project.id, transport, account).await
     }
 }
 

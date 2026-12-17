@@ -3222,6 +3222,9 @@ impl Workbench {
     /// The rotation state of a plan session that can move between turns.
     fn live_plan_rotation(&self, summary: &ThreadSummary) -> Option<MutexGuard<'_, Accounts>> {
         Self::plan_accounts(summary).filter(|folders| folders.moves_running_session)?;
+        if self.reader().account_is_pinned(&summary.id).ok()? {
+            return None;
+        }
         self.rotation_of(summary.agent)
     }
 
@@ -6566,8 +6569,18 @@ impl Workbench {
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
         let stopped = |live: &Live| live.state().stop.is_some();
+        let pinned = if record.summary.parent_thread_id.is_some() && Self::plan_accounts(&record.summary).is_some() {
+            match self.reader().account_is_pinned(&thread_id) {
+                Ok(pinned) => pinned,
+                Err(error) => return fail(self, UNSAVED.into(), Some(error)),
+            }
+        } else {
+            false
+        };
         let account = if request.provider.is_some() {
             None
+        } else if pinned {
+            record.summary.account.clone()
         } else if let Some(folders) = Self::plan_accounts(&record.summary) {
             match self.rotate(&record, folders).await {
                 Ok(account) => account,
@@ -6576,6 +6589,15 @@ impl Workbench {
             }
         } else {
             record.summary.account.clone()
+        };
+        let _account_lock = if let Some(id) = account.as_deref().filter(|_| pinned) {
+            match self.hold_start_account(agent, id) {
+                Ok(lock) => Some(lock),
+                Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
+                Err(error) => return fail(self, error.message, None),
+            }
+        } else {
+            None
         };
         if let Some(account) = &account {
             match self.account_dir(record.summary.agent, account) {

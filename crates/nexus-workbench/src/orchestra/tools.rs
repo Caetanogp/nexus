@@ -154,7 +154,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                  branch from the default branch. It may run any of these agents: {labels}. {route} Nexus first asks \
                  the person where to run it, unless they saved a preference. If the answer has choice here, continue \
                  the task in this session: no subsession exists. Otherwise the subsession works on its own, on the \
-                 branch the answer names. A \
+                 branch the answer names. The answer includes its account ID when known. A \
                  {nesting} subsession can start subsessions of its own. With project, it runs \
                  in another project open in Nexus and trusted there. A subsession in another project can't hand off. \
                  After you start it, end your turn: its result arrives as a message. Never wait longer than 60 \
@@ -169,6 +169,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "properties": {
                     "agent": {"type": "string", "enum": agents,
                         "description": "The agent the subsession runs, on this session's route or the person's own sign-in to it. nexus: Nexus's agent, on any model the organization allows."},
+                    "account": {"type": "string",
+                        "description": "The account ID from check_usage for this agent. Use own for its own login. Supported on local plan routes for agents with multiple accounts. Cloud placement refuses account selection even when Cloud is unavailable. Omit to keep default routing. An unpinned Claude login can settle after the reply, which leaves account absent."},
                     "prompt": {"type": "string", "description": "The subsession's first message: the whole task, 1 to 32000 characters."},
                     "title": {"type": "string", "description": "A short name for the subsession, at most 80 characters."},
                     "model": {"type": "string", "description": MODEL_DESCRIPTION},
@@ -454,7 +456,7 @@ pub(crate) enum Call {
     /// A `tools/call` result.
     Now(Value),
     Wait(Wait),
-    Start(StartChild, Placement),
+    Start(StartChild, Placement, Option<String>),
 }
 
 /// Calls `name` for the session `caller` with `args`. None: no such tool.
@@ -478,8 +480,11 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
     let answer = match name {
         START => {
             return Some(
-                match start_args(args).and_then(|child| Ok((child, placement_args(args)?))) {
-                    Ok((child, placement)) => Call::Start(child, placement),
+                match start_args(args).and_then(|child| {
+                    let account = args.get("account").map(|_| string(args, "account")).transpose()?;
+                    Ok((child, placement_args(args)?, account))
+                }) {
+                    Ok((child, placement, account)) => Call::Start(child, placement, account),
                     Err(error) => Call::Now(result(Err(error))),
                 },
             );

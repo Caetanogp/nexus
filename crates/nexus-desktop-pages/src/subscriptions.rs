@@ -713,40 +713,37 @@ fn finish_sign_out(logout: &Spawn) -> Result<(), String> {
 fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String> {
     let Some(id) = id else { return sign_out_original(agent) };
     let root = accounts_root().ok_or("This computer has no app data folder.")?;
-    // A linked profile is the person's own: Remove forgets it here and never signs it out.
-    if accounts::linked(&root, agent, &id).is_some() {
-        return accounts::remove(&root, agent, &id);
-    }
-    let dir = accounts::dir(&root, agent, &id)?;
-    // A removal's account id comes from a plan reading, and only Claude Code's and Codex's carry one; both have a
-    // sign-out. An agent without one keeps no login to sign out here.
-    if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
-        let mut env = plan_env(agent);
-        if let Some(variable) = accounts::account_variable(agent) {
-            env.insert(variable.into(), dir.to_string_lossy().into_owned());
-        }
-        let logout = Spawn {
-            program,
-            args: args.iter().map(|arg| arg.to_string()).collect(),
-            env,
-            cwd: dir,
-        };
-        // A sign-out that fails or hangs does not keep the folder.
-        runtime()?.block_on(async {
-            match process::spawn(&logout) {
-                Ok(mut child) => {
-                    if tokio::time::timeout(Duration::from_secs(10), child.wait())
-                        .await
-                        .is_err()
-                    {
-                        log::warn!("signing {id} out did not end; removing it anyway");
-                    }
-                }
-                Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
+    accounts::remove_with_sign_out(&root, agent, &id, |dir| {
+        // A removal's account id comes from a plan reading, and only Claude Code's and Codex's carry one; both have a
+        // sign-out. An agent without one keeps no login to sign out here.
+        if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
+            let mut env = plan_env(agent);
+            if let Some(variable) = accounts::account_variable(agent) {
+                env.insert(variable.into(), dir.to_string_lossy().into_owned());
             }
-        });
-    }
-    accounts::remove(&root, agent, &id)
+            let logout = Spawn {
+                program,
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                env,
+                cwd: dir.to_path_buf(),
+            };
+            // A sign-out that fails or hangs does not keep the folder.
+            runtime()?.block_on(async {
+                match process::spawn(&logout) {
+                    Ok(mut child) => {
+                        if tokio::time::timeout(Duration::from_secs(10), child.wait())
+                            .await
+                            .is_err()
+                        {
+                            log::warn!("signing {id} out did not end; removing it anyway");
+                        }
+                    }
+                    Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
+                }
+            });
+        }
+        Ok(())
+    })
 }
 
 // ---------------------------------------------------------------- the state

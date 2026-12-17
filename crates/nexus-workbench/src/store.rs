@@ -156,6 +156,7 @@ create table if not exists threads (
   effort text,
   worktree text,
   account text,
+  account_pinned integer not null default 0,
   fork_from text,
   seed text,
   automatic_title integer not null default 0,
@@ -458,6 +459,14 @@ impl Target {
     }
 }
 
+fn account_is_pinned(db: &Connection, thread_id: &str) -> Result<bool> {
+    db.prepare_cached("select account_pinned from threads where id = ?1")
+        .and_then(|mut statement| statement.query_row([thread_id], |row| row.get(0)))
+        .optional()
+        .map(|value| value.unwrap_or(false))
+        .map_err(sql)
+}
+
 fn memory_flags() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
@@ -547,6 +556,10 @@ impl Reader {
 
     pub fn thread(&self, id: &str) -> Result<Option<ThreadRecord>> {
         self.with(|db| thread(db, id))
+    }
+
+    pub(crate) fn account_is_pinned(&self, thread_id: &str) -> Result<bool> {
+        self.with(|db| account_is_pinned(db, thread_id))
     }
 
     pub fn events_after(&self, thread_id: &str, after: i64) -> Result<Vec<StoredEvent>> {
@@ -867,6 +880,7 @@ impl Store {
             ("threads", "effort", "text"),
             ("threads", "worktree", "text"),
             ("threads", "account", "text"),
+            ("threads", "account_pinned", "integer not null default 0"),
             ("threads", "fork_from", "text"),
             ("threads", "seed", "text"),
             ("threads", "provider", "text"),
@@ -1485,6 +1499,10 @@ impl Store {
     }
 
     pub fn insert_thread(&self, record: &ThreadRecord) -> Result<()> {
+        self.insert_thread_with_account_pin(record, false)
+    }
+
+    pub(crate) fn insert_thread_with_account_pin(&self, record: &ThreadRecord, account_pinned: bool) -> Result<()> {
         let s = &record.summary;
         crate::local_acp::require_builtin(s.agent)?;
         self.db
@@ -1494,10 +1512,10 @@ impl Store {
                    archived, effort, worktree, account, fork_from, seed, automatic_title, parent_thread_id, spawned_by,
                    group_id, depth, delivered_seq, orchestration, halt, listed_at, pinned, source_thread_id, limit_stop,
                    snoozed_until, settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from,
-                   cross_project, merged_head)
+                   cross_project, merged_head, account_pinned)
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21,
                    ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41,
-                   ?42, ?43, ?44, ?45, ?46, ?47, ?48)",
+                   ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49)",
                 params![
                     s.id,
                     s.project_id,
@@ -1548,6 +1566,7 @@ impl Store {
                     handoff_json(s),
                     s.cross_project,
                     s.aside.merged_head,
+                    account_pinned,
                 ],
             )
             .map_err(name_clash)?;
@@ -1574,7 +1593,9 @@ impl Store {
         if changed != 1 {
             return Err("The session changed before the handoff.".into());
         }
-        self.insert_thread(next)?;
+        let preserve_account = old.summary.agent == next.summary.agent && old.summary.account == next.summary.account;
+        let pinned = preserve_account && account_is_pinned(&tx, &old.summary.id)?;
+        self.insert_thread_with_account_pin(next, pinned)?;
         tx.execute(
             "update threads set handoff_at = ?2 where id = ?1",
             params![next.summary.id, handoff_at],
@@ -1647,7 +1668,10 @@ impl Store {
                    settled_at = ?32, settled_by = ?33, keep_listed = ?34, side_chat = ?35, name = ?36, agent = ?37,
                    pull_requests = ?38, fast = ?39,
                    acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42,
-                   merged_head = ?43, idle_reaped = case when ?13 or ?26 is not null then 2 else idle_reaped end
+                   merged_head = ?43,
+                   account_pinned = case when account is not ?17 or agent != ?37 or via != ?5 or provider is not ?41
+                       then 0 else account_pinned end,
+                   idle_reaped = case when ?13 or ?26 is not null then 2 else idle_reaped end
                  where id = ?1 and known_identity(agent,via)",
             )
             .map_err(sql)?
@@ -2394,6 +2418,7 @@ mod tests {
     fn opens_a_file_from_before_effort_worktrees_accounts_and_links() {
         let db = Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
         let old_schema = SCHEMA
+            .replace("  account_pinned integer not null default 0,\n", "")
             .replace(
                 "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  -- Durable permission to resume a non-live parent for child results.
   idle_reaped integer not null default 0,\n  merged_head text\n",

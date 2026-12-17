@@ -382,7 +382,7 @@ fn entry(
     };
     AgentUsage {
         agent,
-        account: public_account(login.1.clone()),
+        account: crate::accounts::public_id(login.1.as_deref()),
         plan: plan.and_then(public_tier),
         active: reading.is_some_and(|reading| reading.active),
         payer,
@@ -508,14 +508,6 @@ fn usage_limit(read: &LimitReading<'_>, now: DateTime<Utc>) -> Option<UsageLimit
         fetched_at: read.at,
         age_s: read.at.map(|at| (now - at).num_seconds().max(0)),
     })
-}
-
-fn public_account(account: Option<String>) -> String {
-    match account {
-        None => "own".into(),
-        Some(id) if crate::accounts::valid_id(&id) => id,
-        Some(id) => uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, id.as_bytes()).to_string(),
-    }
 }
 
 /// Model and window names may contain spaces and punctuation. Exclude paths, addresses and control characters.

@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::event::{SessionAgent, SessionKind};
 use crate::harness::harness;
 
+pub(crate) mod launch;
+
 pub type Result<T> = std::result::Result<T, String>;
 
 /// Where new plan sessions of one agent start, as Settings chose it: an extra account (`account`), else the agent's
@@ -116,6 +118,17 @@ pub fn memory_profiles(
     }
     profiles
 }
+
+/// The non-secret identifier shown in plan usage reports and MCP start results.
+pub(crate) fn public_id(account: Option<&str>) -> String {
+    match account {
+        None => OWN.into(),
+        Some(id) if valid_id(id) => id.into(),
+        Some(id) => uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, id.as_bytes()).to_string(),
+    }
+}
+
+pub(crate) const OWN: &str = "own";
 
 /// An id `add` makes: `a_` and the time it was made, in milliseconds, so the folders' names sort oldest first.
 pub fn valid_id(id: &str) -> bool {
@@ -310,6 +323,19 @@ fn holds_login(agent: SessionAgent, dir: &Path) -> bool {
     dir.is_dir() && files.iter().any(|file| dir.join(file).is_file())
 }
 
+/// No login files in an extra profile that uses the agent's file-based defaults.
+pub(crate) fn missing_login(agent: SessionAgent, dir: &Path) -> bool {
+    if holds_login(agent, dir) {
+        return false;
+    }
+    // A configuration can select a different credential source. On macOS, Claude also uses the keychain.
+    match agent {
+        SessionAgent::Claude => !cfg!(target_os = "macos") && dir.join("settings.json").symlink_metadata().is_err(),
+        SessionAgent::Codex => dir.join("config.toml").symlink_metadata().is_err(),
+        _ => false,
+    }
+}
+
 /// A new account of `agent` in `root`, sharing what `home` (the agent's own folder) has. It is signed out until the
 /// agent's login runs with its folder.
 pub fn add(root: &Path, agent: SessionAgent, home: &Path) -> Result<String> {
@@ -394,13 +420,25 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Removes the account's folder: its links, never what they point to. A linked account loses only its link file:
 /// the profile it names is the person's.
 pub fn remove(root: &Path, agent: SessionAgent, id: &str) -> Result<()> {
+    remove_with_sign_out(root, agent, id, |_| Ok(()))
+}
+
+/// Signs out a managed profile and removes it while holding the account's removal lock.
+pub fn remove_with_sign_out(
+    root: &Path,
+    agent: SessionAgent,
+    id: &str,
+    sign_out: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let _lock = valid_id(id).then(|| launch::for_removal(root, agent, id)).transpose()?;
     if let Some(profile) = linked(root, agent, id) {
         forget(root, agent, &profile)?;
         return std::fs::remove_file(link_file(root, agent, id))
             .map_err(|error| format!("Could not forget the account: {error}"));
     }
-    std::fs::remove_dir_all(dir(root, agent, id)?)
-        .map_err(|error| format!("Could not remove the account's folder: {error}"))
+    let dir = dir(root, agent, id)?;
+    sign_out(&dir)?;
+    std::fs::remove_dir_all(dir).map_err(|error| format!("Could not remove the account's folder: {error}"))
 }
 
 #[cfg(test)]

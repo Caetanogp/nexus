@@ -15,6 +15,8 @@ mod read_session_result;
 mod session_choice;
 #[path = "orchestra/session_place.rs"]
 mod session_place;
+#[path = "orchestra/start_account.rs"]
+mod start_account;
 use crate::support;
 
 #[cfg(unix)]
