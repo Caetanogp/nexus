@@ -1962,10 +1962,12 @@ async fn a_crash_mid_turn_resumes_by_itself() {
         notices(&events),
         ["Claude Code stopped unexpectedly. Resuming your turn."]
     );
+    // Nexus resumed it: the notice stands for the Continue, and no row says the person wrote it.
     assert!(
-        events
+        !events
             .iter()
-            .any(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+            .any(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE)),
+        "{events:#?}"
     );
     let ended = s.host.ended.lock().unwrap_or_else(|p| p.into_inner()).clone();
     assert_eq!(ended.first().map(|(_, end)| end.exit_code), Some(3));

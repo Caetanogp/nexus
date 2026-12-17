@@ -713,7 +713,12 @@ pub async fn serve_as(
     if let Some(idle) = idle {
         idle.abort();
     }
-    workbench.shutdown().await;
+    // The sessions it cuts say what happened: on a cloud machine the machine stopped (it sleeps or restarts), not Nexus.
+    if on_cloud {
+        workbench.shutdown_machine().await;
+    } else {
+        workbench.shutdown().await;
+    }
     drop(credential_recorder);
     if let Some(shells) = shells {
         // Nothing an app left open outlives the host.

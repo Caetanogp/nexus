@@ -37,9 +37,13 @@ impl Log {
         self.at(minutes_ago, end(TurnStatus::Interrupted))
             .at(minutes_ago, notice_of(notice))
     }
+    /// Nexus resumed the turn: its notice stands for the Continue the agent read.
     fn resumed(self, minutes_ago: i64) -> Log {
         self.at(minutes_ago, notice_of(RESUME_NOTICE))
-            .at(minutes_ago, user(CONTINUE))
+    }
+    /// As an older host logged a resume: the Continue as a `User` row after the notice.
+    fn resumed_by_older_host(self, minutes_ago: i64) -> Log {
+        self.resumed(minutes_ago).at(minutes_ago, user(CONTINUE))
     }
     fn decide(&self, halted: bool) -> bool {
         should_resume(&self.0, halted, NOW)
@@ -74,8 +78,15 @@ fn notice_of(text: &str) -> WbEvent {
 fn resumes_a_turn_cut_by_either_kind_of_restart() {
     // Hard death: `recover` ended the turn at startup.
     assert!(Log::default().person(30).work(5).cut(0, CLOSED_NOTICE).decide(false));
-    // Clean stop: the host ended it as it quit.
+    // Clean stop: the host ended it as it quit, or as its machine shut down.
     assert!(Log::default().person(30).work(5).cut(4, QUIT_NOTICE).decide(false));
+    assert!(
+        Log::default()
+            .person(30)
+            .work(5)
+            .cut(4, MACHINE_STOP_NOTICE)
+            .decide(false)
+    );
     // An approval that expired with the turn does not count as the agent's work, nor as a message.
     let expired = WbEvent::ApprovalResolved {
         request_id: "r".into(),
@@ -192,7 +203,6 @@ fn a_crash_resumes_within_the_same_limits() {
     let crashed = |log: Log, minutes_ago| {
         log.at(minutes_ago, end(TurnStatus::Interrupted))
             .at(minutes_ago, notice_of(&crash_notice("Claude Code")))
-            .at(minutes_ago, user(CONTINUE))
     };
     // The first crash after the person's message resumes, unless the person halted the session.
     let first = Log::default().person(30).work(5);
@@ -230,11 +240,10 @@ fn a_crash_resume_counts_as_a_resume_for_a_restart() {
         .work(5)
         .at(1, end(TurnStatus::Interrupted))
         .at(1, notice_of(&crash_notice("Codex")))
-        .at(1, user(CONTINUE))
         .work(1)
         .cut(0, CLOSED_NOTICE);
     assert!(!log.decide(false));
-    // A log written before the exit code left the notice still counts its resume.
+    // A log written before the exit code left the notice, with its Continue row, still counts its resume.
     let older = Log::default()
         .person(30)
         .work(5)
@@ -244,4 +253,34 @@ fn a_crash_resume_counts_as_a_resume_for_a_restart() {
         .work(1)
         .cut(0, CLOSED_NOTICE);
     assert!(!older.decide(false));
+}
+
+/// An older host logged each resume's Continue as a `User` row: that row is not the person's message, so the count
+/// still stops at three. The person's own Continue, later in the turn, is theirs and starts it again.
+#[test]
+fn an_older_hosts_continue_row_does_not_start_the_count_again() {
+    let thrice = |resumed: fn(Log, i64) -> Log| {
+        let log = Log::default().person(100).work(90).cut(80, QUIT_NOTICE);
+        let log = resumed(log, 80).work(60).cut(55, QUIT_NOTICE);
+        let log = resumed(log, 55).work(40).cut(30, QUIT_NOTICE);
+        resumed(log, 30)
+    };
+    assert!(
+        !thrice(Log::resumed_by_older_host)
+            .work(10)
+            .cut(0, CLOSED_NOTICE)
+            .decide(false)
+    );
+    // Today's log: the person clicked Continue in the resumed turn.
+    let clicked = thrice(Log::resumed).work(20).at(15, user(CONTINUE)).work(10);
+    assert!(clicked.cut(0, CLOSED_NOTICE).decide(false));
+}
+
+#[test]
+fn a_resume_says_what_restarted() {
+    let machine = Log::default().person(30).work(5).cut(1, MACHINE_STOP_NOTICE);
+    assert_eq!(resume_notice(&machine.0), MACHINE_RESUME_NOTICE);
+    // The machine stopped once before, and the app quit this time.
+    let quit = machine.resumed(1).work(1).cut(0, QUIT_NOTICE);
+    assert_eq!(resume_notice(&quit.0), RESUME_NOTICE);
 }

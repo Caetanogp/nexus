@@ -380,11 +380,12 @@ pub fn controls_of(node: &AgentNode, capabilities: Option<&AgentCapabilities>) -
 }
 
 /// The core's notices for an agent process that ended without a crash. Its crashes are `error` events.
-const PROCESS_ENDED: [&str; 4] = [
-    "Stopped when Nexus quit.",
-    "Nexus closed while this session was working.",
-    "What the agent left running in the background stopped with it.",
-    "Agent restarted. Your next message resumes the conversation in a new process, which reads MCP servers, skills and settings again.",
+const PROCESS_ENDED: [&str; 5] = [
+    crate::restart_resume::QUIT_NOTICE,
+    crate::restart_resume::MACHINE_STOP_NOTICE,
+    crate::restart_resume::CLOSED_NOTICE,
+    crate::BACKGROUND_ENDED,
+    crate::RESTARTED,
 ];
 
 /// The tool calls that read a background command's output, and those that stop it, by name across Claude Code builds.

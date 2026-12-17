@@ -123,8 +123,8 @@ fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
     }
 }
 
-/// What a host that resumes cut turns says on the session.
-const RESUMING: &str = "Nexus restarted; resuming your turn.";
+/// What a host that resumes cut turns says on the session, when its machine's shutdown cut the turn.
+const RESUMING: &str = "The machine restarted; resuming your turn.";
 
 /// [`create`] on a workbench taken out of its [`Setup`].
 async fn create_on(workbench: &Workbench, project: &str, text: &str) -> String {
@@ -235,8 +235,8 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
         events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
     })
     .await;
-    // The machine stops cleanly mid-turn.
-    workbench.shutdown().await;
+    // The machine stops cleanly mid-turn, and the session says the machine stopped, not Nexus.
+    workbench.shutdown_machine().await;
     drop(workbench);
     let reopen = |resume_cut_turns| {
         let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
@@ -257,18 +257,25 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     };
     // The app's own service leaves the turn to the person's Continue.
     let off = reopen(false);
-    assert_eq!(resumed(&off.events(&id, 0).expect("events")), 0);
+    let cut = off.events(&id, 0).expect("events");
+    assert_eq!(resumed(&cut), 0);
+    assert!(
+        cut.iter()
+            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text == "Stopped when this machine shut down.")),
+        "{cut:#?}"
+    );
     off.shutdown().await;
     drop(off);
     // A cloud machine's host resumes it once.
     let on = reopen(true);
     let events = wait_for(&on, &id, |events| turn_ends(events).len() == 2).await;
     assert_eq!(resumed(&events), 1);
+    // The agent read Continue and finished; no row says the person wrote it.
     let continues = events
         .iter()
         .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
         .count();
-    assert_eq!(continues, 1);
+    assert_eq!(continues, 0);
     assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
     on.shutdown().await;
     drop(on);
@@ -2089,7 +2096,8 @@ async fn an_update_restart_resumes_the_cut_turn_at_the_next_start_once() {
         .into_iter()
         .filter(|event| matches!(&event.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
         .count();
-    assert_eq!(continues, 1);
+    // The start resumed it in Nexus's name, and the app sent nothing more: one resumed run, no row in the person's name.
+    assert_eq!(continues, 0);
     assert_eq!(host.launches.lock().expect("launches lock").len(), 2);
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);

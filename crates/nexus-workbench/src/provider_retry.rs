@@ -10,7 +10,10 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::event::WbEvent;
-use crate::{CONTINUE, SendContext, Workbench};
+use crate::{ByNexus, Workbench};
+
+/// What the log says where a retry's Continue goes to the agent: Nexus runs the turn again, not the person.
+pub(crate) const RETRY_NOTICE: &str = "Nexus is running the turn again.";
 
 /// How long each retry waits after the failed turn: three tries over about two minutes.
 pub(crate) const WAITS: [Duration; 3] = [
@@ -133,9 +136,7 @@ impl Workbench {
             if !this.busy_retry_due(&id, ended) {
                 return;
             }
-            let sent = this
-                .send_with(&id, CONTINUE, vec![], None, false, SendContext::default())
-                .await;
+            let sent = this.continue_by_nexus(&id, ByNexus::Notice(RETRY_NOTICE.into())).await;
             if let Err(error) = sent {
                 eprintln!("nexus-workbench: {id}: the turn could not run again: {error}");
                 let _ = this.append(

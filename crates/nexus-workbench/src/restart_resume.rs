@@ -3,26 +3,56 @@
 //! person to type "continue".
 //!
 //! A restart ends a cut turn one of two ways. A hard death (OOM, a kernel panic) leaves the session running, and
-//! `recover` ends the turn with [`CLOSED_NOTICE`]. A clean stop (a reboot, the pre-stop hook) ends it with
-//! [`QUIT_NOTICE`]. [`should_resume`] reads the log after either and decides.
+//! `recover` ends the turn with [`CLOSED_NOTICE`]. A clean stop ends it with [`stop_notice`]'s text: the machine's own
+//! shutdown (a reboot, sleep, the pre-stop hook) says the machine stopped, the app quitting says Nexus quit.
+//! [`should_resume`] reads the log after any of them and decides.
 //!
 //! An agent process that crashes mid-turn resumes the same way, with the same limits ([`should_resume_crash`]): its
 //! turn goes on with Continue, and the person's messages it never read follow as their own turns.
+//!
+//! Nexus resumes a turn in its own name. The agent reads Continue, and the log keeps the resume's notice in its place
+//! (`SendContext::by_nexus`): the transcript never shows a message the person did not write.
 
 use std::time::Duration;
 
 use crate::driver::Say;
 use crate::event::{StoredEvent, ThreadStatus, TurnStatus, WbEvent};
-use crate::{CONTINUE, SendContext, StartTurn, Workbench, now_ms};
+use crate::{ByNexus, CONTINUE, SendContext, StartTurn, Workbench, now_ms};
 
 /// What `recover` says on a session that was working when the host died.
 pub(crate) const CLOSED_NOTICE: &str = "Nexus closed while this session was working.";
-/// What a clean stop says on a session it cut mid-turn.
+/// What the app quitting says on a session it cut mid-turn.
 pub(crate) const QUIT_NOTICE: &str = "Stopped when Nexus quit.";
+/// What the machine's own shutdown says on a session it cut mid-turn: on a cloud machine Nexus did not quit.
+pub(crate) const MACHINE_STOP_NOTICE: &str = "Stopped when this machine shut down.";
+
+/// The notice a clean stop writes on a session it cut mid-turn. `machine`: the machine shut down under the host.
+pub(crate) fn stop_notice(machine: bool) -> &'static str {
+    if machine { MACHINE_STOP_NOTICE } else { QUIT_NOTICE }
+}
+
+/// Whether `text` says that a host stop cut the turn.
+fn cut_notice(text: &str) -> bool {
+    [CLOSED_NOTICE, QUIT_NOTICE, MACHINE_STOP_NOTICE].contains(&text)
+}
+
+/// What the resume of the turn the log's last stop cut says: the machine restarted when the machine's shutdown cut it,
+/// else Nexus did.
+fn resume_notice(events: &[StoredEvent]) -> &'static str {
+    let last_cut = events.iter().rev().find_map(|stored| match &stored.event {
+        WbEvent::Notice { text } if cut_notice(text) => Some(text.as_str()),
+        _ => None,
+    });
+    if last_cut == Some(MACHINE_STOP_NOTICE) {
+        MACHINE_RESUME_NOTICE
+    } else {
+        RESUME_NOTICE
+    }
+}
 /// What the session says when it resumes its turn by itself.
 pub(crate) const RESUME_NOTICE: &str = "Nexus restarted; resuming your turn.";
-/// [`RESUME_NOTICE`] as a cloud machine's host logged it before the desktop app resumed turns too: it still counts.
-const MACHINE_RESUME_NOTICE: &str = "The machine restarted; resuming your turn.";
+/// What the session says when it resumes a turn that the machine's own shutdown cut ([`MACHINE_STOP_NOTICE`]).
+pub(crate) const MACHINE_RESUME_NOTICE: &str = "The machine restarted; resuming your turn.";
 
 /// How the notice of a crash that resumes by itself ends ([`crash_notice`]).
 const CRASH_RESUMING: &str = "Resuming your turn.";
@@ -67,7 +97,7 @@ pub(crate) fn should_resume(events: &[StoredEvent], halted: bool, now: i64) -> b
                 ended_interrupted = *status == TurnStatus::Interrupted;
                 cut = false;
             }
-            WbEvent::Notice { text } if text == CLOSED_NOTICE || text == QUIT_NOTICE => {
+            WbEvent::Notice { text } if cut_notice(text) => {
                 cut |= ended_interrupted;
             }
             // Other notices, expired approvals and the like come with the end, not with the agent's work.
@@ -97,7 +127,7 @@ pub(crate) fn should_resume_crash(events: &[StoredEvent], halted: bool, now: i64
 fn resumes_left(events: &[StoredEvent], now: i64) -> bool {
     let mut resumes = 0;
     let mut last_resume = None;
-    // The `User` row of a resume follows its notice: it is not the person's message.
+    // An older log has a resume's Continue as a `User` row right after its notice: it is not the person's message.
     let mut resume_message_next = false;
     for stored in events {
         match &stored.event {
@@ -106,11 +136,13 @@ fn resumes_left(events: &[StoredEvent], now: i64) -> bool {
                 last_resume = Some(stored.at);
                 resume_message_next = true;
             }
-            WbEvent::User { from: None, .. } if !std::mem::take(&mut resume_message_next) => {
-                resumes = 0;
-                last_resume = None;
+            WbEvent::User { from: None, text, .. } => {
+                if !(std::mem::take(&mut resume_message_next) && text == CONTINUE) {
+                    resumes = 0;
+                    last_resume = None;
+                }
             }
-            _ => {}
+            _ => resume_message_next = false,
         }
     }
     resumes < MAX_RESUMES && last_resume.is_none_or(|at| now - at >= ms(RESUME_COOLDOWN))
@@ -151,20 +183,22 @@ impl Workbench {
             if !should_resume(&events, crate::linked::Halt::of(&record).is_some(), now) {
                 continue;
             }
-            if let Err(error) = self.append(
+            // Logged now, before the send waits: a resume after an update sees it at once (`resume_after_update`).
+            let notice = match self.append(
                 &id,
                 WbEvent::Notice {
-                    text: RESUME_NOTICE.into(),
+                    text: resume_notice(&events).into(),
                 },
             ) {
-                eprintln!("nexus-workbench: {id}: {error}");
-                continue;
-            }
+                Ok(notice) => notice.seq,
+                Err(error) => {
+                    eprintln!("nexus-workbench: {id}: {error}");
+                    continue;
+                }
+            };
             let this = self.clone();
             runtime.spawn(async move {
-                let sent = this
-                    .send_with(&id, CONTINUE, vec![], None, false, SendContext::default())
-                    .await;
+                let sent = this.continue_by_nexus(&id, ByNexus::Logged(notice)).await;
                 if let Err(error) = sent {
                     eprintln!("nexus-workbench: {id}: the cut turn could not resume: {error}");
                     let _ = this.append(
@@ -194,10 +228,20 @@ impl Workbench {
         should_resume_crash(&events, crate::linked::Halt::of(&record).is_some(), now_ms())
     }
 
-    /// After the crashed run ended (its notice is in the log): Continue resumes the turn, then `unread`, the person's
-    /// messages the crashed run never read, follow as they were sent. They are in the log already, so the person never
-    /// sends them again. Only if Continue cannot start does the session show an error and count them unread.
-    pub(crate) fn resume_crashed_turn(&self, thread_id: &str, unread: Vec<i64>) {
+    /// Continue to the agent of session `thread_id`, in Nexus's name: `row` stands for it in the log.
+    pub(crate) async fn continue_by_nexus(&self, thread_id: &str, row: ByNexus) -> crate::Result<()> {
+        let context = SendContext {
+            by_nexus: Some(row),
+            ..SendContext::default()
+        };
+        self.send_with(thread_id, CONTINUE, vec![], None, false, context).await
+    }
+
+    /// After the crashed run ended (its notice is in the log at `notice`): Continue resumes the turn under that notice,
+    /// then `unread`, the person's messages the crashed run never read, follow as they were sent. They are in the log
+    /// already, so the person never sends them again. Only if Continue cannot start does the session show an error and
+    /// count them unread.
+    pub(crate) fn resume_crashed_turn(&self, thread_id: &str, unread: Vec<i64>, notice: i64) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -224,8 +268,7 @@ impl Workbench {
             let sent = if running(&this) {
                 Ok(())
             } else {
-                this.send_with(&id, CONTINUE, vec![], None, false, SendContext::default())
-                    .await
+                this.continue_by_nexus(&id, ByNexus::Logged(notice)).await
             };
             let sent = match sent {
                 Err(error) if error == crate::linked::inbox::BUSY => Ok(()),
