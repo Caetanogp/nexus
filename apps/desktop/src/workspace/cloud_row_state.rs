@@ -96,6 +96,8 @@ pub(super) fn row_state(machine: Option<&CloudView>, delivery: &Delivery, own: S
     match (delivery, &line) {
         (Delivery::StartFailed(error), _) | (_, Some(StartLine::Failed(error))) => return failed(Some(error.clone())),
         _ if machine.info.state == CloudState::Failed => return failed(view.detail),
+        // A deleted machine never connects: what is on its way to it has failed. Quiet "Deleted" when nothing is.
+        _ if machine.info.state == CloudState::Gone && *delivery != Delivery::None => return failed(view.detail),
         _ => {}
     }
     let coming = match line {

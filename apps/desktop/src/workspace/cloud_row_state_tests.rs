@@ -124,6 +124,23 @@ fn a_failure_shows_over_a_message_on_its_way() {
     }
 }
 
+/// A deleted machine never connects: a message or a start on its way to it has failed, not "Connecting".
+#[test]
+fn a_message_to_a_deleted_machine_shows_as_failed_not_connecting() {
+    let gone = machine(CloudState::Gone, Link::Closed);
+    for delivery in [Delivery::Sending, Delivery::Starting] {
+        let state = row_state(Some(&gone), &delivery, Status::Idle, 0);
+        assert_eq!(
+            (state.mark, state.label.as_deref()),
+            (Status::Failed, Some("Failed")),
+            "{delivery:?}"
+        );
+    }
+    // With nothing on its way, the row keeps its quiet "Deleted".
+    let state = row_state(Some(&gone), &Delivery::None, Status::Idle, 0);
+    assert_eq!((state.mark, state.label.as_deref()), (Status::Idle, Some("Deleted")));
+}
+
 #[test]
 fn with_nothing_sent_the_row_says_what_the_machine_is() {
     let of = |machine: CloudView| {
