@@ -374,6 +374,8 @@ pub trait Backend: Send + Sync {
     fn load_month_report(&self);
     /// `MonthReportSaved`: the switch, after the change.
     fn set_month_report(&self, on: bool);
+    /// `ColourTheme`: the colour theme on the person's account. A backend without one sends nothing.
+    fn load_colour_theme(&self) {}
     /// `Tokens`.
     fn list_tokens(&self);
     /// `TokenCreated`, then `Tokens`.
@@ -615,6 +617,9 @@ impl Backend for Gateway {
     }
     fn set_month_report(&self, on: bool) {
         Gateway::set_month_report(self, on)
+    }
+    fn load_colour_theme(&self) {
+        Gateway::load_colour_theme(self)
     }
     fn list_tokens(&self) {
         Gateway::list_tokens(self)

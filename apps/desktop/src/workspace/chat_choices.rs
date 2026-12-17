@@ -139,6 +139,7 @@ impl Workspace {
             self.choices.org_settings = None;
         }
         account_gateway.load_org_settings();
+        self.load_colour_theme();
     }
 
     fn set_team(&mut self, slug: String, cx: &mut Context<Self>) {
