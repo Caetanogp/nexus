@@ -783,7 +783,7 @@ impl Host for HeadlessHost {
         self.client()
     }
     /// Gateway's session routes with this host's sign-in, read at each call: none while signed out. On a cloud
-    /// machine, the owner key of its session where Gateway grants one ([`crate::owner_key`]).
+    /// machine, the owner key of its session, never the machine's token ([`crate::owner_key`]).
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
         use nexus_workbench::linked::cloud::{CloudSessions, GatewaySessions};
         let machine = self.client()?;
