@@ -25,6 +25,12 @@ export async function sessionServerHeaders(role: Exclude<SessionServerRole, "ser
   return { "x-nexus-device-id": input.deviceId, "x-nexus-link-proof": base64(signature), "x-nexus-link-issued-at": issuedAt };
 }
 
+/**
+ * What this viewer reads from the session server, sent when it opens `live` and when it records consent. Gateway serves
+ * an account from the session server only once each of its phones says it can read it.
+ */
+export const SESSION_SERVER_VIEWER: Readonly<Record<string, string>> = { "x-nexus-viewer": "served-v1" };
+
 /** The viewer's proof headers. */
 export function sessionServerLiveHeaders(input: ProofInput): Promise<Record<string, string>> {
   return sessionServerHeaders("live", input);

@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::super::glyph;
-use super::super::project_settings_here::Here;
+use super::super::project_settings_here::{Here, SettingUp};
 use super::ProjectPage;
 use super::general::{section, section_head};
 use super::view::{list, note, primary_small, small_button};
@@ -111,16 +111,103 @@ impl ProjectPage {
             existing.into_any_element(),
             palette,
         );
+        let choices = list(vec![clone.into_any_element(), choose.into_any_element()], palette);
+        // A set-up cancelled from this tab: the choices fade back in (board M2).
+        let now = std::time::Instant::now();
+        let choices = if self.choices_back.rising(now) {
+            let id = ElementId::NamedInteger("project-here-choices-back".into(), self.choices_back.seq);
+            crate::motion::fade_in(choices, id).into_any_element()
+        } else {
+            choices.into_any_element()
+        };
         section(
             section_head("Folder", Some("Not on this computer yet".into()), None, palette),
             None,
             v_flex()
                 .id("project-here-none")
                 .debug_selector(|| "project-here-none".into())
-                .child(list(vec![clone.into_any_element(), choose.into_any_element()], palette))
+                .child(choices)
                 .child(div().mt(px(8.)).child(note(
                     Lucide::Info,
                     "Once a folder is linked, you pick where new sessions run and whether agents trust it.",
+                    palette,
+                ))),
+            palette,
+        )
+    }
+
+    /// The Folder section while the set-up dialog is minimized (board C3): one row with its progress, Cancel and Open.
+    pub(super) fn render_setting_up(&self, setting_up: &SettingUp, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let open = primary_small("project-here-setting-up-open", None, "Open", true, palette).on_click(cx.listener(
+            |this, _, window, cx| {
+                this.here_do(window, cx, |workspace, _, _, window, cx| {
+                    Here::open_set_up(workspace, window, cx)
+                });
+            },
+        ));
+        let cancel = small_button("project-here-setting-up-cancel", None, "Cancel", false, true, palette).on_click(
+            cx.listener(|this, _, window, cx| {
+                this.here_do(window, cx, |workspace, _, _, _, cx| Here::cancel_set_up(workspace, cx));
+            }),
+        );
+        let tile = div()
+            .flex_none()
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(crate::tokens::radius::CONTROL))
+            .bg(palette.selected)
+            .child(glyph(Lucide::Download, palette.icon).size(px(14.)));
+        // Monochrome: the bar is ink on the selected fill; a failure says so in words, not colour.
+        let bar = div().h(px(4.)).w_full().rounded(px(2.)).bg(palette.selected).child(
+            div()
+                .h_full()
+                .rounded(px(2.))
+                .bg(palette.foreground)
+                .w(relative(setting_up.fraction())),
+        );
+        let row = h_flex()
+            .id("project-here-setting-up")
+            .debug_selector(|| "project-here-setting-up".into())
+            .items_start()
+            .min_h(px(60.))
+            .p(px(12.))
+            .gap(px(12.))
+            .text_size(px(13.5))
+            .child(tile)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(palette.foreground)
+                            .child(setting_up.now.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(palette.muted)
+                            .child(setting_up.line()),
+                    )
+                    .when(!setting_up.failed, |text| text.child(div().pt(px(8.)).child(bar))),
+            )
+            .child(h_flex().flex_none().pt(px(2.)).gap(px(8.)).child(cancel).child(open));
+        section(
+            section_head("Folder", Some("Setting up on this computer".into()), None, palette),
+            None,
+            v_flex()
+                .child(crate::motion::fade_in(
+                    list(vec![row.into_any_element()], palette),
+                    "project-here-setting-up-in",
+                ))
+                .child(div().mt(px(8.)).child(note(
+                    Lucide::Info,
+                    "It keeps going while you work. The sidebar chip opens it too.",
                     palette,
                 ))),
             palette,

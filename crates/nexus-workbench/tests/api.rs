@@ -615,6 +615,30 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// A start that asks for fast mode gets it where its agent and payer allow it (`driver::fast_allowed`): Claude Code on
+/// any payer, Codex only on the person's plan. A start that does not ask starts without it.
+#[tokio::test]
+async fn a_start_asks_for_fast_mode_where_its_payer_allows_it() {
+    let s = setup("start-fast");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let create = |agent: &str, fast: Value| {
+        json!({
+            "projectId": project["id"], "agent": agent, "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null, "fast": fast
+        })
+    };
+    for (agent, fast, started) in [
+        ("claude", json!(true), true),
+        ("claude", Value::Null, false),
+        ("codex", json!(true), false),
+    ] {
+        let created = call(&s.api, "wb_thread_create", create(agent, fast.clone())).await;
+        assert_eq!(created["fast"] == true, started, "{agent} {fast}");
+    }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// Create, approve, send, interrupt and the session's events, all through `Api::call`.
 #[tokio::test]
 async fn drives_a_session_through_the_shared_commands() {

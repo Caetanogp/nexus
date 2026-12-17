@@ -339,7 +339,7 @@ async fn ended(gateway: &mut Gateway, id: &str) -> (String, Option<String>) {
 }
 
 #[tokio::test]
-async fn the_sealed_copy_goes_once_gateway_holds_the_whole_session() {
+async fn the_sealed_copy_stays_after_gateway_holds_the_whole_session() {
     let mut opened = open();
     // Sealed sync put all three events in Gateway before.
     opened
@@ -349,42 +349,18 @@ async fn the_sealed_copy_goes_once_gateway_holds_the_whole_session() {
     opened.hello().await;
     let sync_id = opened.sync_id.clone();
     assert_eq!(opened.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
-    let appended = |last_seq| Down::Appended {
+    opened.gateway.send(Down::Appended {
         session_id: sync_id.clone(),
-        last_seq,
+        last_seq: 2,
         placeholders: Vec::new(),
-    };
-    let confirmed = || opened.wb.store().kept(&identity()).expect("kept")[0].confirmed;
-    assert!(!confirmed(), "sealed sync goes on until Gateway takes an append");
-    // Part of it: the sealed copy stays.
-    opened.gateway.send(appended(1));
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(opened.account.1.lock().expect("deleted").is_empty(), "one event short");
-    assert!(confirmed());
-    // A sealed upload holds the session's sync lock: the sealed copy waits for it.
-    let lock = opened.wb.session_sync_lock("local-a");
-    let sealing = lock.lock().await;
-    opened.gateway.send(appended(2));
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let kept = opened.wb.store().kept(&identity()).expect("kept");
+    assert!(kept[0].confirmed && !kept[0].sealed_deleted);
     assert!(
         opened.account.1.lock().expect("deleted").is_empty(),
-        "not beside a sealed upload"
+        "phones that read only sealed sync keep the session"
     );
-    drop(sealing);
-    let kept = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let kept = opened.wb.store().kept(&identity()).expect("kept");
-            if kept.iter().any(|kept| kept.sealed_deleted) {
-                return kept;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("in time");
-    assert_eq!(kept[0].sync_id, sync_id);
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(*opened.account.1.lock().expect("deleted"), [sync_id], "deleted once");
     opened.close();
 }
 

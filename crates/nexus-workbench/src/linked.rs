@@ -115,9 +115,8 @@ pub(crate) const PAUSED: &str = "The person's session and its subsessions are pa
 /// pasted spec, log or long report: the cap only bounds memory. A local agent reads its prompt from a pipe, not from
 /// its command line, so no system limit on arguments applies.
 pub const MAX_PROMPT: usize = 1_000_000;
-/// The most a cloud child's prompt or message may hold, in characters: Gateway takes it, and this is the bound cloud
-/// starts were checked against. Only the cloud path keeps it.
-pub(crate) const MAX_CLOUD_PROMPT: usize = 32_000;
+/// The most a cloud child's prompt or message may hold, in characters: the longest Gateway takes.
+pub(crate) const MAX_CLOUD_PROMPT: usize = 100_000;
 const MAX_TITLE: usize = 80;
 pub(crate) const MAX_KEY: usize = 64;
 

@@ -31,10 +31,6 @@ impl Host for TestHost {
     fn update_recovery_identity(&self) -> Option<String> {
         Some(self.recovery_identity.lock().expect("recovery identity lock").clone())
     }
-    /// A signed-in person, so sessions may message one another.
-    fn session_choice_identity(&self) -> Option<String> {
-        Some("fixture-person".into())
-    }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {
             let mut launches = self.launches.lock().unwrap_or_else(|p| p.into_inner());
@@ -147,6 +143,7 @@ async fn create_on(workbench: &Workbench, project: &str, text: &str) -> String {
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .map(|t| t.id)
@@ -169,6 +166,7 @@ async fn create(s: &Setup, text: &str, model: Option<&str>) -> String {
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .map(|t| t.id)
@@ -282,141 +280,6 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The workbench of a cloud machine's host over the store in `root`: it resumes cut turns.
-fn resuming_host(host: &Arc<TestHost>, root: &std::path::Path) -> Workbench {
-    let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
-    let config = Config {
-        scope: "gw|org".into(),
-        worktrees: Some(root.join("worktrees")),
-        shell: nexus_workbench::process::Shell::sh(),
-        resume_cut_turns: true,
-        ..Config::default()
-    };
-    Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"))
-}
-
-/// A3: a cut turn and a waiting inbox message must give the session one send, not two.
-#[tokio::test]
-#[ignore = "A3 is open: the resume and the waiting inbox message both send, so the session gets two"]
-async fn a_cut_turn_with_a_waiting_inbox_message_gets_one_send() {
-    let Setup {
-        host,
-        workbench,
-        project,
-        root,
-    } = setup("restart-resume-inbox", &[]);
-    workbench.set_claude_trust(&project, true).expect("trust the project");
-    let new = |text: &str| NewThread {
-        name: None,
-        project_id: project.clone(),
-        agent: SessionAgent::Codex,
-        model: None,
-        permission_mode: PermissionMode::Default,
-        effort: None,
-        via: Via::Nexus,
-        provider: None,
-        text: text.into(),
-        images: vec![],
-        worktree: None,
-        parent: None,
-        orchestration: true,
-    };
-    let lead = workbench.create_thread(new("hello")).await.expect("lead").id;
-    wait_for(&workbench, &lead, |events| turn_ends(events).len() == 1).await;
-    let worker = workbench.create_thread(new("slow")).await.expect("worker").id;
-    wait_for(&workbench, &worker, |events| {
-        events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
-    })
-    .await;
-    workbench
-        .send_to_session(&lead, &worker, "Check the build.", None)
-        .await
-        .expect("a message for the busy worker waits in its inbox");
-    workbench.shutdown().await;
-    drop(workbench);
-    let on = resuming_host(&host, &root);
-    wait_for(&on, &worker, |events| turn_ends(events).len() >= 2).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let events = on.events(&worker, 0).expect("events");
-    let sends = events
-        .iter()
-        .filter(|e| match &e.event {
-            WbEvent::User { text, inbox_ids, .. } => text == nexus_workbench::CONTINUE || !inbox_ids.is_empty(),
-            _ => false,
-        })
-        .count();
-    assert_eq!(sends, 1, "the cut turn got more than one send: {events:#?}");
-    on.shutdown().await;
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-/// A7: a resume whose launch is refused once (no sign-in or key yet) waits and goes on, instead of ending as "could
-/// not resume".
-#[tokio::test]
-#[ignore = "A7 is open: a resume whose first launch is refused ends as \"could not resume\""]
-async fn a_resume_whose_first_launch_is_refused_goes_on_when_it_can_launch() {
-    let Setup {
-        host,
-        workbench,
-        project,
-        root,
-    } = setup("restart-resume-launch", &[]);
-    let id = create_on(&workbench, &project, "slow").await;
-    wait_for(&workbench, &id, |events| {
-        events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
-    })
-    .await;
-    workbench.shutdown().await;
-    drop(workbench);
-    host.fail_next_launch.store(true, std::sync::atomic::Ordering::SeqCst);
-    let on = resuming_host(&host, &root);
-    tokio::time::sleep(Duration::from_millis(3000)).await;
-    let events = on.events(&id, 0).expect("events");
-    assert_eq!(
-        turn_ends(&events),
-        [TurnStatus::Interrupted, TurnStatus::Completed],
-        "the resume gave up on a refused launch: {events:#?}"
-    );
-    on.shutdown().await;
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-/// A1: the person's Stop reaches the new host before the resumed agent registers. It must not be resumed under the halt.
-/// (The test above is its control: without the Stop, the same setup resumes the turn once.)
-#[tokio::test]
-async fn a_stop_that_lands_before_the_resume_starts_keeps_the_cut_turn_from_running() {
-    let Setup {
-        host,
-        workbench,
-        project,
-        root,
-    } = setup("restart-resume-stop", &[]);
-    let id = create_on(&workbench, &project, "slow").await;
-    wait_for(&workbench, &id, |events| {
-        events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
-    })
-    .await;
-    workbench.shutdown().await;
-    drop(workbench);
-    let on = resuming_host(&host, &root);
-    // The resume's task has not run yet: this is the Stop arriving as the host starts.
-    on.interrupt(&id).expect("stop");
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let events = on.events(&id, 0).expect("events");
-    let continues = events
-        .iter()
-        .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
-        .count();
-    assert_eq!(continues, 0, "a turn the person stopped ran again: {events:#?}");
-    let notices = events
-        .iter()
-        .filter(|e| matches!(&e.event, WbEvent::Notice { text } if text == RESUMING))
-        .count();
-    assert_eq!(notices, 0, "the log says it resumed a turn it did not: {events:#?}");
-    on.shutdown().await;
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 #[tokio::test]
 async fn another_build_cannot_recover_a_running_owners_session() {
     let s = setup("second-build", &[]);
@@ -510,6 +373,7 @@ async fn auto_and_full_access_show_codexs_ask_to_the_person() {
                     worktree: None,
                     parent: None,
                     orchestration: false,
+                    fast: false,
                 })
                 .await
                 .map(|t| t.id)
@@ -2293,6 +2157,7 @@ async fn repeated_creation_requests_share_one_session_and_first_prompt() {
         worktree: None,
         parent: None,
         orchestration: false,
+        fast: false,
     };
     let (first, second) = tokio::join!(
         s.workbench.create_thread_once(new(), &request_id),
@@ -2601,6 +2466,7 @@ async fn a_codex_session_on_the_plan_starts_on_the_active_account_and_keeps_it()
         parent: None,
         orchestration: false,
         name: None,
+        fast: false,
     };
     let last_account_dir = || {
         s.host

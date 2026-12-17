@@ -108,12 +108,17 @@ impl Palette {
     /// the window's appearance. A window that stays opaque (the panel, a detached window, a theme's preview) takes
     /// `solid()` of it.
     pub fn for_choice(choice: ThemeChoice, appearance: WindowAppearance) -> Palette {
-        Palette::solid_for(Palette::is_dark(choice, appearance)).frosted(crate::frost::shown())
+        let dark = Palette::is_dark(choice, appearance);
+        // A colour theme is flat colours: Transparency does not apply under it (`colour_theme`).
+        if crate::colour_theme::covers(dark) {
+            return Palette::solid_for(dark);
+        }
+        Palette::solid_for(dark).frosted(crate::frost::shown())
     }
 
-    /// The solid palette, as an opaque window draws it.
+    /// The solid palette, as an opaque window draws it, in the account's colour theme when one is worn.
     pub fn solid_for(dark: bool) -> Palette {
-        if dark { Palette::dark() } else { Palette::light() }
+        crate::colour_theme::worn(if dark { Palette::dark() } else { Palette::light() })
     }
 
     /// This palette's theme, solid.

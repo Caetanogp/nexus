@@ -22,8 +22,8 @@ pub use result_snapshot::ResultReader;
 /// How long `Runs::call` waits for a command's answer.
 const CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
 
-/// How often a message asks Gateway for the session it goes to, and for how long: the project's setup may run nine
-/// minutes first.
+/// How often a message asks Gateway for the session it goes to, and how long it goes on with no answer. While Gateway
+/// says the session still starts, the message waits: the project's setup runs as long as it keeps printing.
 const SESSION_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 const SESSION_MOST: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -38,19 +38,19 @@ where
     Fut: Future<Output = Result<nexus_cloud::desktop::sessions::CloudSession, nexus_cloud::Error>>,
 {
     const GONE: &str = "This session is gone, so the message was not sent.";
-    let since = std::time::Instant::now();
+    let mut since = std::time::Instant::now();
     loop {
         match read().await {
             Ok(session) => match session.thread_id.clone() {
                 Some(thread) => return Ok(thread),
                 None if session.ended() => return Err(GONE.into()),
-                None => {}
+                None => since = std::time::Instant::now(),
             },
             Err(nexus_cloud::Error::NotFound) => return Err(GONE.into()),
             Err(_) => {}
         }
         if since.elapsed() >= most {
-            return Err("The session did not start on its machine, so the message was not sent.".into());
+            return Err("Nexus could not reach the session, so the message was not sent.".into());
         }
         tokio::time::sleep(look).await;
     }
@@ -785,6 +785,7 @@ impl Runs {
                     orchestration: None,
                     name: None,
                     files,
+                    fast: None,
                 };
                 let call = if args.files.is_empty() {
                     "wb_thread_create"
@@ -838,24 +839,35 @@ mod tests {
             thread_id: thread.map(String::from),
             ..CloudSession::default()
         };
-        let wait = |answers: Vec<Result<CloudSession, Error>>| async move {
+        let wait = |answers: Vec<Result<CloudSession, Error>>, most| async move {
             let answers = RefCell::new(answers);
             let read = || {
                 let next = answers.borrow_mut().remove(0);
                 async move { next }
             };
-            thread_once_started(read, Duration::from_millis(1), Duration::from_secs(5)).await
+            thread_once_started(read, Duration::from_millis(1), most).await
         };
-        let started = wait(vec![
-            Err(Error::Network("offline".into())),
-            Ok(session(State::Starting, None)),
-            Ok(session(State::Running, Some("t_1"))),
-        ]);
+        let long = Duration::from_secs(5);
+        let started = wait(
+            vec![
+                Err(Error::Network("offline".into())),
+                Ok(session(State::Starting, None)),
+                Ok(session(State::Running, Some("t_1"))),
+            ],
+            long,
+        );
         assert_eq!(started.await.as_deref(), Ok("t_1"));
         for gone in [Err(Error::NotFound), Ok(session(State::Failed, None))] {
-            let error = wait(vec![gone]).await.expect_err("it is gone");
+            let error = wait(vec![gone], long).await.expect_err("it is gone");
             assert!(!error.contains("cs_"), "{error}");
         }
+        // A setup longer than the limit: Gateway still says the session starts, so the message still waits.
+        let mut slow: Vec<_> = (0..200).map(|_| Ok(session(State::Starting, None))).collect();
+        slow.push(Ok(session(State::Running, Some("t_2"))));
+        assert_eq!(wait(slow, Duration::from_millis(100)).await.as_deref(), Ok("t_2"));
+        // No answer at all gives up.
+        let silent = (0..1000).map(|_| Err(Error::Network("offline".into()))).collect();
+        assert!(wait(silent, Duration::from_millis(100)).await.is_err());
     }
 
     #[test]

@@ -330,6 +330,7 @@ async fn a_paired_host_syncs_its_sessions_until_it_is_revoked() {
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .expect("thread")
