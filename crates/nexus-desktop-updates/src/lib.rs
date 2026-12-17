@@ -620,4 +620,7 @@ pub async fn fetch_newest<F: Feed>(
 }
 
 #[cfg(test)]
+#[path = "release_line_tests.rs"]
+mod release_line_tests;
+#[cfg(test)]
 mod tests;
