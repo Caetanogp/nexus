@@ -179,7 +179,10 @@ fn executor_threads() -> HashSet<String> {
         };
         let name = match fs::read_to_string(task.path().join("comm")) {
             Ok(name) => name,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            // A thread that ended after the listing: its entry is gone (NotFound), or its open entry reads ESRCH.
+            Err(error) if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH) => {
+                continue;
+            }
             Err(error) => panic!("failed to read thread name: {error}"),
         };
         assert!(
