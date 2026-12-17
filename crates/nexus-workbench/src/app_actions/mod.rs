@@ -18,6 +18,7 @@
 //!
 //! Agents read and change only the settings on an allowlist ([`settings`]), in a window too.
 
+pub mod acp_setup;
 mod confirm;
 mod outside;
 mod owned;
@@ -79,6 +80,8 @@ pub enum Runs {
     Undo,
     /// A disabled settings proposal or its status, scoped to a direct Desktop run.
     Mcp(mcp::Action),
+    /// Local custom ACP help, proposal or review status.
+    AcpSetup(acp_setup::Action),
 }
 
 /// One entry in the catalog.
@@ -166,6 +169,30 @@ pub trait Targets {
 
 /// Every action, in the order `find_app_action` lists them.
 pub const CATALOG: &[Action] = &[
+    Action {
+        id: acp_setup::HELP,
+        summary: "Help set up a custom ACP agent in Desktop. Show configuration examples and review steps.",
+        args: store::no_args,
+        tier: Tier::Read,
+        runs: Runs::AcpSetup(acp_setup::Action::Help),
+        ui: None,
+    },
+    Action {
+        id: acp_setup::PROPOSE,
+        summary: "Add a custom ACP agent profile. Propose a draft for human review in Desktop.",
+        args: acp_setup::Action::proposal_args,
+        tier: Tier::Confirm,
+        runs: Runs::AcpSetup(acp_setup::Action::Propose),
+        ui: None,
+    },
+    Action {
+        id: acp_setup::STATUS,
+        summary: "Check the review status of this run's latest custom ACP agent proposal.",
+        args: store::no_args,
+        tier: Tier::Read,
+        runs: Runs::AcpSetup(acp_setup::Action::Status),
+        ui: None,
+    },
     Action {
         id: mcp::ADD,
         summary: "Add a personal MCP server. Propose a disabled save for Desktop review.",
@@ -427,13 +454,9 @@ pub fn find(query: Option<&str>) -> Vec<&'static Action> {
 
 /// Discover actions available from Outside access.
 pub fn find_outside(query: Option<&str>) -> Vec<&'static Action> {
-    find_available(query, false)
-}
-
-pub(crate) fn find_available(query: Option<&str>, mcp_setup: bool) -> Vec<&'static Action> {
     find(query)
         .into_iter()
-        .filter(|action| mcp_setup || !matches!(action.runs, Runs::Mcp(_)))
+        .filter(|action| !matches!(action.runs, Runs::Mcp(_) | Runs::AcpSetup(_)))
         .collect()
 }
 
@@ -456,7 +479,7 @@ pub fn run_store(
             OrchCode::BadInput,
             format!("{} runs in a window, through do_app_action.", action.id),
         )),
-        Runs::Mcp(_) | Runs::Undo => Err(OrchError::new(
+        Runs::Mcp(_) | Runs::AcpSetup(_) | Runs::Undo => Err(OrchError::new(
             OrchCode::BadInput,
             format!("{} runs only through do_app_action.", action.id),
         )),

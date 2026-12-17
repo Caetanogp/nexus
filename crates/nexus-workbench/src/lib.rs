@@ -459,6 +459,10 @@ pub trait Host: Send + Sync + 'static {
     fn window(&self, _call: app_actions::WindowCall) -> std::result::Result<serde_json::Value, linked::OrchError> {
         Err(app_actions::window::unavailable())
     }
+    /// The local Desktop review adapter for custom ACP setup.
+    fn acp_setup(&self) -> Option<Arc<dyn app_actions::acp_setup::Review>> {
+        None
+    }
     fn mcp_setup(&self) -> Option<Arc<dyn app_actions::mcp::Store>> {
         None
     }
