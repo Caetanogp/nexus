@@ -214,6 +214,16 @@ impl Workspace {
         self.side.shared_terminal()?.read(cx).command_now(execution)
     }
 
+    /// How a row outside the Workbench names `target`: an agent's command by its title in the Commands list, never by
+    /// its execution id.
+    pub(in crate::workspace) fn workbench_target_label(&self, target: &Target, cx: &App) -> String {
+        let name = match target {
+            Target::Terminal(execution) => self.command_now(execution, cx).map(|now| now.title),
+            _ => None,
+        };
+        target.label(name.as_deref())
+    }
+
     /// Stop command `execution` of the session on screen, as its Stop in the Commands list does.
     pub(in crate::workspace) fn stop_command(&mut self, execution: &str, cx: &mut Context<Self>) {
         if let Some(commands) = self.side.shared_terminal().cloned() {
@@ -418,6 +428,7 @@ impl Workspace {
         let id = self.navigation_id()?;
         let state = self.side.navigation.get(&id)?;
         let target = state.unread.last()?.clone();
+        let label = self.workbench_target_label(&target, cx);
         Some(
             h_flex()
                 .gap(px(8.))
@@ -427,7 +438,7 @@ impl Workspace {
                     "Workbench activity · {} {} · {}",
                     state.unread.len(),
                     if state.unread.len() == 1 { "update" } else { "updates" },
-                    target.label()
+                    label
                 )))
                 .child(
                     crate::side::chip("workbench-view-latest", "View latest", false, palette).on_click(
@@ -452,7 +463,12 @@ impl Workspace {
         let id = self.navigation_id()?;
         let state = self.side.navigation.get(&id)?;
         let label = status::resume_label(state.manual, state.unread.len())?;
-        let tip: SharedString = status::resume_tip(state.unread.last().or(state.latest.as_ref())).into();
+        let newest = state
+            .unread
+            .last()
+            .or(state.latest.as_ref())
+            .map(|target| self.workbench_target_label(target, cx));
+        let tip: SharedString = status::resume_tip(newest.as_deref()).into();
         Some(
             h_flex()
                 .id("workbench-resume-following")

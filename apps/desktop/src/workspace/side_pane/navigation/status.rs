@@ -1,8 +1,6 @@
 //! Whether the Workbench follows the agent, in the words its head shows. It follows by default, and a click inside it
 //! pauses it. While it follows, the head shows nothing. While it is paused, the head shows a "Resume following" pill,
 //! with the count of updates the person missed, and a click on it follows the agent again.
-use super::Target;
-
 /// The pill's words while paused: "Resume following", with "· 2 new" once updates were missed. None while following.
 pub(in crate::workspace) fn resume_label(manual: bool, unread: usize) -> Option<String> {
     if !manual {
@@ -14,11 +12,9 @@ pub(in crate::workspace) fn resume_label(manual: bool, unread: usize) -> Option<
     })
 }
 
-/// The pill's tooltip: why the Workbench stopped, the newest update it skipped, and what a click does.
-pub(in crate::workspace) fn resume_tip(latest: Option<&Target>) -> String {
-    let newest = latest
-        .map(|target| format!(" Newest: {}.", target.label()))
-        .unwrap_or_default();
+/// The pill's tooltip: why the Workbench stopped, the newest update it skipped (`Target::label`), and what a click does.
+pub(in crate::workspace) fn resume_tip(newest: Option<&str>) -> String {
+    let newest = newest.map(|label| format!(" Newest: {label}.")).unwrap_or_default();
     format!("Paused: you clicked in the Workbench.{newest} Click to follow the agent again.")
 }
 

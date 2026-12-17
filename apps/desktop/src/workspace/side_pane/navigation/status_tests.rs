@@ -18,13 +18,9 @@ fn paused_offers_the_way_back_and_counts_what_it_missed() {
 
 #[test]
 fn the_tip_says_why_it_paused_and_names_the_newest_update() {
-    let changes = Target::Changes("src/a.rs".into());
     assert_eq!(
-        resume_tip(Some(&changes)),
-        format!(
-            "Paused: you clicked in the Workbench. Newest: {}. Click to follow the agent again.",
-            changes.label()
-        )
+        resume_tip(Some("Changes · src/a.rs")),
+        "Paused: you clicked in the Workbench. Newest: Changes · src/a.rs. Click to follow the agent again."
     );
     assert_eq!(
         resume_tip(None),
