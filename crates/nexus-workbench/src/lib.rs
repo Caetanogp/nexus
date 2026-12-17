@@ -74,6 +74,7 @@ pub mod diff_comment;
 pub mod diff_source;
 pub mod dirs;
 pub mod draft;
+pub mod draft_boundary;
 pub mod draft_write;
 pub mod driver;
 pub mod event;
@@ -7740,7 +7741,7 @@ impl Workbench {
                         self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })?;
                     }
                     self.record_watch_turn(thread_id, live, Some(&turn))?;
-                    self.end_main_replies(live);
+                    self.end_main_replies(thread_id, live);
                     // The same words as the turn's error, inside the turn: the screen shows them once, as a quiet line.
                     if let (Some(_), Some(text)) = (busy_retry, &error) {
                         self.append_from(thread_id, live, WbEvent::Notice { text: text.clone() })?;
@@ -8035,7 +8036,7 @@ impl Workbench {
         started: Instant,
     ) {
         // Text held back shows before the run's last events.
-        self.finish_replies(thread_id, live, |_| true);
+        self.finish_replies(thread_id, live, draft_boundary::DraftTarget::All);
         let turn_order = live.turn_order();
         let (
             turns,
@@ -8718,7 +8719,7 @@ impl Workbench {
             }
             state.turns.front().map(|turn| turn.id.clone())
         };
-        self.finish_replies(thread_id, &live, |_| true);
+        self.finish_replies(thread_id, &live, draft_boundary::DraftTarget::All);
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
         // Its wait ends, and what that carried goes back (linked `interrupt`). A result message's turn settles at
         // its end: a queued message may still carry results in front of it.
@@ -9582,7 +9583,7 @@ impl Unwritten {
 }
 
 /// A streamed message as the screen keys its draft: the message id and the sub-agent call it belongs to, if any.
-type StreamKey = (String, Option<String>);
+type StreamKey = draft_boundary::DraftKey;
 
 /// What the screen has of a streamed message: its text, and that text's length in UTF-16 units (JavaScript's).
 #[derive(Debug, Clone, PartialEq, Eq)]

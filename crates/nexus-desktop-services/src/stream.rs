@@ -6,13 +6,13 @@
 //!
 //! A delta with an `offset` carries only what follows that many UTF-16 units of the text sent before. One that does
 //! not fit what is held (the session opened mid-answer) drops that message's text: the final event brings it whole.
-//! A sub-agent's text (`parent`) streams apart from the main answer, as `subagent.ts` keeps it: its key is prefixed
-//! with its call, and it shows inside the sub-agent's open row, never as the main answer.
+//! A sub-agent's text streams inside its own row, identified by the parent call and message id.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use nexus_workbench::event::{Delta, TaskStatus, WbEvent};
+use nexus_workbench::draft_boundary::{DraftBoundary, DraftTarget};
+use nexus_workbench::event::{Delta, WbEvent};
 
 /// The text each session's messages have streamed so far, in the order they began.
 #[derive(Debug, Default)]
@@ -20,31 +20,40 @@ pub struct Streams(HashMap<String, Vec<Draft>>);
 
 #[derive(Debug)]
 struct Draft {
-    key: String,
+    id: String,
+    parent: Option<String>,
     text: String,
     /// Offsets count UTF-16 units. Keep the count so each suffix scans only its own text.
     utf16_len: u64,
 }
 
 impl Draft {
-    fn new(key: String, text: &str) -> Self {
+    fn from_delta(delta: &Delta) -> Self {
         Self {
-            key,
-            text: text.to_string(),
-            utf16_len: utf16_len(text),
+            id: delta.id.clone(),
+            parent: delta.parent.clone(),
+            text: delta.text.clone(),
+            utf16_len: utf16_len(&delta.text),
         }
+    }
+
+    fn matches(&self, target: DraftTarget<'_>) -> bool {
+        target.matches(&self.id, self.parent.as_deref())
     }
 }
 
 impl Streams {
     /// Takes a delta. True when what a session shows changed.
     pub fn delta(&mut self, delta: &Delta) -> bool {
-        let key = draft_key(&delta.id, delta.parent.as_deref());
+        let target = DraftTarget::Item {
+            id: &delta.id,
+            parent: delta.parent.as_deref(),
+        };
         let messages = self.0.entry(delta.thread_id.clone()).or_default();
-        let at = messages.iter().position(|draft| draft.key == key);
+        let at = messages.iter().position(|draft| draft.matches(target));
         match (delta.offset, at) {
-            (None, Some(at)) => messages[at] = Draft::new(key, &delta.text),
-            (None, None) => messages.push(Draft::new(key, &delta.text)),
+            (None, Some(at)) => messages[at] = Draft::from_delta(delta),
+            (None, None) => messages.push(Draft::from_delta(delta)),
             (Some(offset), Some(at)) if messages[at].utf16_len == offset => {
                 let draft = &mut messages[at];
                 draft.text.push_str(&delta.text);
@@ -54,7 +63,7 @@ impl Streams {
             (Some(_), Some(at)) => {
                 messages.remove(at);
             }
-            (Some(0), None) => messages.push(Draft::new(key, &delta.text)),
+            (Some(0), None) => messages.push(Draft::from_delta(delta)),
             (Some(_), None) => return false,
         }
         if messages.is_empty() {
@@ -71,24 +80,8 @@ impl Streams {
             return false;
         };
         let before = messages.len();
-        match event {
-            WbEvent::Text { id, parent, .. } => {
-                let key = draft_key(id, parent.as_deref());
-                messages.retain(|draft| draft.key != key)
-            }
-            // A sub-agent may keep writing across turns.
-            WbEvent::TurnStart { .. } | WbEvent::TurnEnd { .. } => messages.retain(|draft| draft.key.contains(SEP)),
-            // A sub-agent's end drops its own drafts.
-            WbEvent::Task {
-                status,
-                tool_use_id: Some(call),
-                ..
-            } if *status != TaskStatus::Running => {
-                let prefix = draft_key("", Some(call));
-                messages.retain(|draft| !draft.key.starts_with(&prefix))
-            }
-            WbEvent::Session { .. } | WbEvent::Error { .. } => messages.clear(),
-            _ => {}
+        if let Some(boundary) = DraftBoundary::of(event) {
+            messages.retain(|draft| !draft.matches(boundary.target));
         }
         let changed = messages.len() != before;
         if messages.is_empty() {
@@ -103,9 +96,8 @@ impl Streams {
             return;
         };
         for event in events {
-            if let WbEvent::Text { id, parent, .. } = event {
-                let key = draft_key(id, parent.as_deref());
-                messages.retain(|draft| draft.key != key);
+            if let Some(target) = DraftBoundary::of(event).and_then(DraftBoundary::after_history_read) {
+                messages.retain(|draft| !draft.matches(target));
                 if messages.is_empty() {
                     self.0.remove(thread);
                     break;
@@ -116,36 +108,24 @@ impl Streams {
 
     /// What session `thread` is still writing, its messages one after the other; None when nothing streams.
     pub fn text(&self, thread: &str) -> Option<String> {
-        self.joined(thread, |key| !key.contains(SEP))
+        self.joined(thread, DraftTarget::Lead)
     }
 
     /// What the sub-agent of call `parent` in session `thread` is still writing; None when nothing streams.
     pub fn agent_text(&self, thread: &str, parent: &str) -> Option<String> {
-        let prefix = draft_key("", Some(parent));
-        self.joined(thread, |key| key.starts_with(&prefix))
+        self.joined(thread, DraftTarget::Child(parent))
     }
 
-    fn joined(&self, thread: &str, mine: impl Fn(&str) -> bool) -> Option<String> {
+    fn joined(&self, thread: &str, target: DraftTarget<'_>) -> Option<String> {
         let messages = self.0.get(thread)?;
         let text = messages
             .iter()
-            .filter(|draft| mine(&draft.key))
+            .filter(|draft| draft.matches(target))
             .map(|draft| draft.text.as_str())
             .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
         (!text.is_empty()).then_some(text)
-    }
-}
-
-/// What parts a sub-agent's draft key: its call, then its message id (`subagent.ts`'s `SEP`).
-const SEP: char = '\u{0}';
-
-/// A draft's key: the main answer's is its message id; a sub-agent's is prefixed with its call (`draftKey`).
-fn draft_key(id: &str, parent: Option<&str>) -> String {
-    match parent {
-        Some(parent) => format!("{parent}{SEP}{id}"),
-        None => id.to_string(),
     }
 }
 
@@ -348,11 +328,19 @@ mod tests {
         assert_eq!(streams.text("t"), None);
         // A sub-agent writes on past the turn, until it ends.
         assert_eq!(streams.agent_text("t", "toolu_1").as_deref(), Some("inside"));
-        let ended = serde_json::from_value::<WbEvent>(json!({
-            "kind": "task", "taskId": "a1", "toolUseId": "toolu_1", "taskType": "local_agent", "agentType": null,
-            "status": "completed", "description": "", "toolCount": null, "totalTokens": null, "durationMs": null
-        }));
-        assert!(streams.event("t", &ended.expect("event")));
+        sub.parent = Some("toolu_10".into());
+        sub.text = "another child".into();
+        assert!(streams.delta(&sub));
+        let task = |status| {
+            serde_json::from_value::<WbEvent>(json!({
+                "kind": "task", "taskId": "a1", "toolUseId": "toolu_1", "taskType": "local_agent",
+                "status": status, "description": ""
+            }))
+            .expect("task event")
+        };
+        assert!(!streams.event("t", &task("running")));
+        assert!(streams.event("t", &task("completed")));
+        assert_eq!(streams.agent_text("t", "toolu_10").as_deref(), Some("another child"));
         assert_eq!(streams.agent_text("t", "toolu_1"), None);
     }
 

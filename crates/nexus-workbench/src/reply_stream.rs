@@ -10,6 +10,7 @@
 //! starts one, nothing inside an open code fence counts, and a bold `**Title:**` line waits for the text under it.
 //! Text held back shows once its message has had no new text for [`IDLE_FLUSH`].
 
+use crate::draft_boundary::DraftTarget;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -82,8 +83,7 @@ pub const PARAGRAPH_EVERY: Duration = Duration::from_millis(400);
 /// A screen that read the log again gets the shown text back this soon.
 const RESEND_AFTER: Duration = Duration::from_millis(50);
 
-/// A streamed message: its id and the sub-agent call it belongs to (None: the main answer).
-pub(crate) type Key = (String, Option<String>);
+pub(crate) use crate::draft_boundary::DraftKey as Key;
 
 /// The streamed messages of one running session, and what the screen has of each.
 #[derive(Debug, Default)]
@@ -202,11 +202,11 @@ impl ReplyFilter {
             .min()
     }
 
-    /// The messages `ends` picks are over (turn end, stop, error): their held text, and they are forgotten.
-    pub(crate) fn finish(&mut self, ends: impl Fn(&Key) -> bool) -> Vec<(Key, String)> {
+    /// Return held text for the target and forget its drafts.
+    pub(crate) fn finish(&mut self, target: DraftTarget<'_>) -> Vec<(Key, String)> {
         let mut out = Vec::new();
         self.tracks.retain(|key, track| {
-            if !ends(key) {
+            if !target.matches(&key.0, key.1.as_deref()) {
                 return true;
             }
             if track.held() {
@@ -217,14 +217,9 @@ impl ReplyFilter {
         out
     }
 
-    /// The message's final text arrived and replaces its draft: nothing of it is held any more.
-    pub(crate) fn forget(&mut self, key: &Key) {
-        self.tracks.remove(key);
-    }
-
-    /// The lead turn ended. Keep tracks for sub-agents that may still be writing.
-    pub(crate) fn end_main(&mut self) {
-        self.tracks.retain(|(_, parent), _| parent.is_some());
+    /// Forget drafts without publishing their held text.
+    pub(crate) fn discard(&mut self, target: DraftTarget<'_>) {
+        target.remove_from(&mut self.tracks);
     }
 
     /// The screen read the log again and has no draft: each message's shown text goes out again soon.

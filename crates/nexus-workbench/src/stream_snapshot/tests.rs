@@ -203,6 +203,53 @@ async fn a_steered_turn_cannot_flush_its_draft_after_completion() {
     )));
 }
 #[test]
+fn a_task_end_flushes_only_its_held_reply() {
+    let (wb, owner, live) = fixture();
+    wb.set_reply_streaming(crate::reply_stream::ReplyStreaming::Whole);
+    for parent in ["child", "other"] {
+        wb.handle(
+            "side",
+            &live,
+            Out::Delta {
+                id: "same-id".into(),
+                parent: Some(parent.into()),
+                text: parent.into(),
+            },
+        )
+        .expect("hold the child reply");
+    }
+    let task = |status| {
+        Out::Event(
+            serde_json::from_value(json!({
+                "kind": "task", "taskId": "task", "toolUseId": "child", "taskType": "local_agent",
+                "status": status, "description": ""
+            }))
+            .expect("task event"),
+        )
+    };
+    wb.handle("side", &live, task("running")).expect("task progress");
+    assert!(
+        owner
+            .emitted
+            .lock()
+            .expect("fixture emissions")
+            .iter()
+            .all(|emit| !matches!(emit, Emit::Delta(_)))
+    );
+
+    wb.handle("side", &live, task("completed")).expect("task completes");
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    let flushed: Vec<_> = emitted
+        .iter()
+        .filter_map(|emit| match emit {
+            Emit::Delta(delta) => Some((delta.parent.as_deref(), delta.text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(flushed, [(Some("child"), "child")]);
+}
+
+#[test]
 fn coherent_snapshot_survives_log_reads_and_final_text_removes_exact_partial() {
     let (wb, _, live) = fixture();
     // Full cumulative text is kept even inside the ordinary50ms sent-delta throttle.
@@ -409,6 +456,27 @@ fn logical_partial_has_a_bounded_size_and_keeps_subagents_separate() {
     assert_eq!(partial.messages.len(), 1);
     partial.event(&serde_json::from_value::<WbEvent>(json!({"kind":"task","taskId":"t","toolUseId":"child","taskType":"local_agent","status":"completed","description":""})).expect("valid completed subagent task event"));
     assert!(partial.messages.is_empty());
+}
+
+#[test]
+fn turn_start_preserves_snapshot_drafts_and_final_text_blocks_only_its_item() {
+    let mut partial = Partial::default();
+    partial.delta("active", None, "lead draft");
+    partial.delta("active", Some("child"), "child draft");
+    partial.event(&WbEvent::TurnStart { turn_id: "next".into() });
+    assert_eq!(partial.messages.len(), 2);
+
+    partial.event(&text("unseen"));
+    partial.delta("unseen", None, "late");
+    partial.delta("unseen", Some("child"), "same id from child");
+    assert_eq!(
+        partial
+            .messages
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>(),
+        ["lead draft", "child draft", "same id from child"]
+    );
 }
 
 #[test]

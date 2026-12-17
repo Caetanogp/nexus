@@ -1,7 +1,8 @@
 //! Streamed text to the screen through the "Show replies" filter ([`crate::reply_stream`]): what it lets through, what
 //! its clock lets out later, and what happens to held text when a message or turn ends.
 
-use crate::event::{Delta, TaskStatus, WbEvent};
+use crate::draft_boundary::{DraftBoundary, DraftTarget, Publication};
+use crate::event::{Delta, WbEvent};
 use crate::reply_stream::{Key, ReplyStreaming};
 use crate::{Emit, Live, Sent, Workbench, delta_due, delta_suffix};
 use std::collections::HashMap;
@@ -96,23 +97,21 @@ impl Workbench {
     }
 
     /// The lead turn ends. A sub-agent may still be writing.
-    pub(crate) fn end_main_replies(&self, live: &Live) {
-        let mut state = live.state();
-        state.replies.end_main();
-        state.streamed.retain(|(_, parent), _| parent.is_some());
+    pub(crate) fn end_main_replies(&self, thread_id: &str, live: &Live) {
+        self.settle_replies(thread_id, live, DraftBoundary::turn_end());
     }
 
-    /// Shows the held text of the messages `ends` picks, which are over, and forgets them.
-    pub(crate) fn finish_replies(&self, thread_id: &str, live: &Live, ends: impl Fn(&Key) -> bool) {
+    /// Shows the held text of the messages in the target, then forgets them.
+    pub(crate) fn finish_replies(&self, thread_id: &str, live: &Live, target: DraftTarget<'_>) {
         let visible = self.shown(thread_id);
         let mut state = live.state();
-        let held = state.replies.finish(&ends);
+        let held = state.replies.finish(target);
         if visible {
             for (key, text) in held {
                 self.show_reply(thread_id, &mut state.streamed, key, text);
             }
         }
-        state.streamed.retain(|key, _| !ends(key));
+        target.remove_from(&mut state.streamed);
     }
 
     /// The run `live` stops: what it holds shows, under the session it runs.
@@ -126,30 +125,27 @@ impl Workbench {
             .find(|(_, current)| Arc::ptr_eq(current, live))
             .map(|(thread_id, _)| thread_id.clone());
         if let Some(thread_id) = thread_id {
-            self.finish_replies(&thread_id, live, |_| true);
+            self.finish_replies(&thread_id, live, DraftTarget::All);
         }
     }
 
     /// Settle drafts before publishing their boundary. Final text and TurnEnd discard the drafts they replace.
     /// A sub-agent's end, an error or a new session shows held text before clearing it.
     pub(crate) fn replies_before(&self, thread_id: &str, live: &Live, event: &WbEvent) {
-        match event {
-            WbEvent::Text { id, parent, .. } => {
+        if let Some(boundary) = DraftBoundary::of(event) {
+            self.settle_replies(thread_id, live, boundary);
+        }
+    }
+
+    fn settle_replies(&self, thread_id: &str, live: &Live, boundary: DraftBoundary<'_>) {
+        match boundary.publication {
+            Publication::Keep => {}
+            Publication::Discard => {
                 let mut state = live.state();
-                let key = (id.clone(), parent.clone());
-                state.replies.forget(&key);
-                state.streamed.remove(&key);
+                state.replies.discard(boundary.target);
+                boundary.target.remove_from(&mut state.streamed);
             }
-            WbEvent::TurnEnd { .. } => self.end_main_replies(live),
-            WbEvent::Task {
-                tool_use_id: Some(call),
-                status,
-                ..
-            } if *status != TaskStatus::Running => {
-                self.finish_replies(thread_id, live, |(_, parent)| parent.as_deref() == Some(call.as_str()))
-            }
-            WbEvent::Session { .. } | WbEvent::Error { .. } => self.finish_replies(thread_id, live, |_| true),
-            _ => {}
+            Publication::Flush => self.finish_replies(thread_id, live, boundary.target),
         }
     }
 
