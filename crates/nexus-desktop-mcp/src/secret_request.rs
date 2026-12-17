@@ -61,8 +61,6 @@ pub use nexus_workbench::mcp_servers::SECRET_WAIT as WAIT;
 pub const FOLDER: &str = "secret-files";
 use nexus_workbench::app_tools::{SECRET_MAX_NAME as MAX_NAME, SECRET_MAX_REASON as MAX_REASON};
 const MAX_VALUE: usize = 64 * 1024;
-/// Open requests at once, across sessions.
-const MAX_OPEN: usize = 4;
 
 /// An open request, as the windows see it. Never the value.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -146,10 +144,6 @@ impl Secrets {
         }
         if pending.values().any(|open| open.request.thread_id == thread) {
             return Err("This session already waits for a secret. Ask for one at a time.".into());
-        }
-        // Each waiting call holds one of the app socket's few connections.
-        if pending.len() >= MAX_OPEN {
-            return Err("Too many sessions wait for a secret. Try again when one is answered.".into());
         }
         let request = SecretRequest {
             id: uuid::Uuid::new_v4().to_string(),
@@ -566,6 +560,21 @@ mod tests {
         let _first = secrets.ask("a", "run", "Token", "Why.", Delivery::Local).expect("ask");
         assert!(secrets.ask("a", "run", "Other", "Why.", Delivery::Local).is_err());
         assert!(secrets.ask("b", "run", "Other", "Why.", Delivery::Local).is_ok());
+    }
+
+    /// Sessions do not share a cap: each waiting call holds its own socket connection, and the socket lets extra
+    /// connections wait instead of closing them.
+    #[test]
+    fn many_sessions_wait_for_a_secret_at_once() {
+        let secrets = Secrets::default();
+        let open: Vec<_> = (0..8)
+            .map(|n| {
+                secrets
+                    .ask(&format!("s{n}"), "run", "Token", "Why.", Delivery::Local)
+                    .unwrap_or_else(|error| panic!("session {n}: {error}"))
+            })
+            .collect();
+        assert_eq!(secrets.open().len(), open.len());
     }
 
     #[test]

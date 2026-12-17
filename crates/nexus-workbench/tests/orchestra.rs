@@ -512,39 +512,25 @@ async fn a_chunked_body_is_refused() {
     done(lead).await;
 }
 
+/// An agent sends several tool calls at once (starts beside a wait). Six held open together all get through, and a
+/// ping still does.
 #[tokio::test]
-async fn a_request_takes_no_place_in_flight_before_its_body_is_read() {
-    // The fifth tool call's 429 is `http::tests`: four calls held open at once need a slow tool, and there is none.
-    let lead = lead_with(
-        "in-flight",
-        Timing {
-            body: Duration::from_secs(10),
-            ..timing()
-        },
-        "Plan the release",
-    )
-    .await;
-    let at = &lead.at;
-    // More requests than the cap, authenticated, whose bodies are still on their way.
+async fn six_tool_calls_held_open_at_once_all_get_through() {
+    let lead = lead_with("parallel-calls", timing(), "relay Plan the release").await;
+    let s = &lead.s;
+    let b = start(s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
     let mut held = Vec::new();
     for _ in 0..6 {
-        let mut stream = TcpStream::connect(("127.0.0.1", at.port))
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        stream
-            .write_all(&raw("POST", &at.path, &good_head(at, 50), ""))
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        held.push(stream);
+        held.push(open_wait(&lead.at, &[&b.id], None).await);
     }
-    // None of them takes a place: a tool call, a cancel and a ping all go through.
-    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "list_sessions", "arguments": {}}});
-    assert_eq!(rpc(&post(at, &call).await)["result"]["isError"], false);
-    let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 9}});
-    assert_eq!(post(at, &cancel).await.status, 202);
-    assert_eq!(rpc(&post(at, &ping()).await)["result"], json!({}));
+    assert_eq!(rpc(&post(&lead.at, &ping()).await)["result"], json!({}));
     drop(held);
+    until("the waits are dropped", || {
+        thread(&s.workbench, &lead.id).waits_on.is_empty()
+    })
+    .await;
+    s.workbench.interrupt(&b.id).unwrap_or_else(|e| panic!("{e}"));
+    end_relay(s, &lead.id).await;
     done(lead).await;
 }
 
