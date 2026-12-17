@@ -8,7 +8,8 @@
 //!
 //! Migration: sealed sync leaves a session alone once Gateway confirms it holds it, by its `appended` or its `hello`
 //! (`Workbench::held_sessions`). Once Gateway holds the session's last event, its sealed copy and key copies go, under
-//! the session's sync lock.
+//! the session's sync lock, but only while Gateway says every phone reads the session server (`viewersReady`, in the
+//! `hello` and in each `viewers` message).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -115,7 +116,12 @@ pub(super) async fn run(computer: Arc<dyn Computer>, state: State, link: Link, f
     // Nothing uploads before Gateway says what it holds.
     loop {
         match inbox.recv().await {
-            Some(Down::Hello { sessions, .. }) => {
+            Some(Down::Hello {
+                sessions,
+                viewers_ready,
+                ..
+            }) => {
+                serving.wb().set_viewers_ready(&serving.identity, viewers_ready);
                 uploads.held = sessions
                     .into_iter()
                     .map(|held| (held.session_id, held.last_seq))
@@ -127,6 +133,7 @@ pub(super) async fn run(computer: Arc<dyn Computer>, state: State, link: Link, f
                 }
                 break;
             }
+            Some(Down::Viewers { ready }) => serving.wb().set_viewers_ready(&serving.identity, ready),
             Some(_) => {}
             None => return forward.abort(),
         }
@@ -224,9 +231,11 @@ impl Serving {
 
     /// Deletes the sealed copy and key copies of one session Gateway now holds whole, with sealed sync's own delete
     /// (`DELETE /v1/threads/{t}`), and keeps that it is gone. One a tick; a failure waits [`SEALED_RETRY`]. It holds
-    /// the session's sync lock, so no sealed upload runs beside it, and sealed sync skips the session after it.
+    /// the session's sync lock, so no sealed upload runs beside it, and sealed sync skips the session after it. Only
+    /// while Gateway says every phone reads the session server (`Workbench::viewers_ready`): until then, phones that
+    /// read only sealed sync need the copy.
     async fn migrate(&self, uploads: &mut Uploads, own: &[Served], kept: &HashMap<String, Kept>) {
-        if !plan::SEALED_COPIES_GO {
+        if !self.wb().viewers_ready(&self.identity) {
             return;
         }
         let now = Instant::now();
@@ -242,7 +251,10 @@ impl Serving {
                 continue;
             }
             let lock = self.wb().session_sync_lock(&session.local);
-            let _sealing = lock.lock().await;
+            // A sealed upload holds it: try on a later tick, so Gateway's messages are read meanwhile.
+            let Ok(_sealing) = lock.try_lock() else {
+                continue;
+            };
             // Read under the lock: a sealed upload that just ended may have changed the sealed copy.
             let target = self.wb().store().sync_target(&session.local).ok().flatten();
             let Some(target) = target.filter(|target| target.identity == self.identity && !target.deleted) else {
@@ -396,6 +408,7 @@ impl Serving {
                 expected,
                 id,
             } => self.error(uploads, &code, session_id, expected, id),
+            Down::Viewers { ready } => self.wb().set_viewers_ready(&self.identity, ready),
             Down::Watching { session_id, viewers } => {
                 uploads.viewers.insert(session_id.clone(), viewers);
                 // The next tick sends `control` for it at once.

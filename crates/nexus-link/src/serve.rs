@@ -34,6 +34,10 @@ pub const END_TO_END_ORG: &str = "end_to_end_org";
 pub const UNAVAILABLE: &str = "session_server_unavailable";
 /// The 403 Gateway answers while it has no record of the person's yes on this device.
 pub const NOT_ENABLED: &str = "remote_control_not_enabled";
+/// The header that names the `serve` contract this computer speaks, and its value: it keeps sealed copies until
+/// Gateway says every phone reads the session server (`viewersReady`). Gateway answers a computer without it as an
+/// end-to-end organization's, so an older build stays on sealed sync. It goes on the dial and on every proved call.
+pub const CONTRACT_HEADER: (&str, &str) = ("x-nexus-serve", "viewers-v1");
 /// How many messages wait for the socket before a sender waits for room.
 const OUTBOX: usize = 64;
 
@@ -74,7 +78,8 @@ pub trait Computer: Send + Sync + 'static {
     fn serve(&self, link: Link) -> BoxFuture<'static, ()>;
 }
 
-/// The headers of one dial: the token, the client, and the device's proof for the `serve` role.
+/// The headers of one dial: the token, the client, the device's proof for the `serve` role, and the contract
+/// ([`CONTRACT_HEADER`]).
 pub fn headers(target: &Target, issued_at_ms: i64, sign: &dyn Fn(&str) -> [u8; 64]) -> Vec<(String, String)> {
     let origin = auth::origin(&target.gateway);
     let issued_at = auth::rfc3339(issued_at_ms);
@@ -85,6 +90,7 @@ pub fn headers(target: &Target, issued_at_ms: i64, sign: &dyn Fn(&str) -> [u8; 6
         ("x-nexus-device-id".into(), target.device_id.clone()),
         ("x-nexus-link-proof".into(), auth::b64(&sign(&proof))),
         ("x-nexus-link-issued-at".into(), issued_at),
+        (CONTRACT_HEADER.0.into(), CONTRACT_HEADER.1.into()),
     ]
 }
 

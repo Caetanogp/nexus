@@ -1,40 +1,71 @@
-//! Sessions the session server holds: sealed sync goes on beside it while sealed copies stay
-//! (`device_link::serve::plan::SEALED_COPIES_GO`), and takes them back alone when Gateway refuses the `serve` socket.
+//! Sessions the session server holds: sealed sync goes on beside it until Gateway says every phone reads the session
+//! server (`viewersReady`), and takes them back alone when Gateway refuses the `serve` socket.
 use super::*;
 
 #[tokio::test]
-async fn a_served_session_keeps_sealing_and_a_deleted_sealed_copy_seals_again_whole() {
+async fn a_served_session_keeps_sealing_until_every_phone_reads_the_session_server() {
     let f = Fixture::new();
     f.thread("a");
     f.event("a", "one");
-    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1, "sealed first");
-    let old = f.target("a").sync_id;
-
-    // This computer serves its sessions, and Gateway confirmed it holds "a": sealed sync still takes its new events.
     f.backend.controls.store(true, Ordering::SeqCst);
     f.backend.gateway_trust.store(true, Ordering::SeqCst);
     f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
     let identity = f.backend.identity.clone();
-    f.wb.store().keep_served(&identity, &old, "a").expect("kept");
-    f.wb.store().confirm_served(&identity, &old).expect("confirmed");
+    let sync_id = f.target("a").sync_id;
+    f.wb.store().keep_served(&identity, &sync_id, "a").expect("kept");
+    f.wb.store().confirm_served(&identity, &sync_id).expect("confirmed");
+    assert_eq!(
+        f.wb.sync_sessions_once().await.confirmed_events,
+        1,
+        "Gateway has not said a word: some phone may read only sealed sync"
+    );
+
+    // Gateway says every phone reads the session server: sealed sync leaves the session alone.
+    f.wb.set_viewers_ready(&identity, true);
     f.event("a", "two");
     f.ready();
-    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1);
-    assert_eq!(f.target("a").sync_id, old);
+    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 0);
 
-    // An earlier build deleted its sealed copy: it seals again, whole, under a new id, and stays served under the old.
-    f.backend.delete(&old).await.expect("sealed copy gone");
-    f.wb.store().mark_sealed_deleted(&identity, &old).expect("marked");
+    // The serve socket deleted its sealed copy, then a phone that reads only sealed sync signed in: Gateway takes its
+    // word back, and the session seals again, whole, under a new id.
+    f.backend.delete(&sync_id).await.expect("sealed copy gone");
+    f.wb.store().mark_sealed_deleted(&identity, &sync_id).expect("marked");
+    f.wb.set_viewers_ready(&identity, false);
     f.ready();
     assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 2);
     let new = f.target("a").sync_id;
-    assert_ne!(new, old);
+    assert_ne!(new, sync_id);
     let kept = f.wb.store().kept(&identity).expect("kept");
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].sync_id, new);
-    assert_eq!(kept[0].server_id, old, "the session server's copy keeps its id");
-    assert!(!kept[0].sealed_deleted && kept[0].confirmed);
+    assert_eq!(kept[0].server_id, sync_id, "the session server's copy keeps its id");
+    assert!(!kept[0].sealed_deleted);
     assert!(f.wb.has_thread("a"), "never deleted as if deleted elsewhere");
+}
+
+#[tokio::test]
+async fn sealed_sync_goes_on_while_gateway_s_store_is_full() {
+    let f = Fixture::new();
+    f.thread("a");
+    f.event("a", "one");
+    f.backend.controls.store(true, Ordering::SeqCst);
+    f.backend.gateway_trust.store(true, Ordering::SeqCst);
+    f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
+    let identity = f.backend.identity.clone();
+    f.wb.set_viewers_ready(&identity, true);
+    let sync_id = f.target("a").sync_id;
+
+    // The socket took the session, and Gateway has not said it holds it.
+    f.wb.store().keep_served(&identity, &sync_id, "a").expect("kept");
+    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1);
+
+    // Gateway's store is full: its sealed copy is still there, so sealed sync takes the new event.
+    f.wb.store().confirm_served(&identity, &sync_id).expect("confirmed");
+    let full = crate::device_link::serve::tagged(&identity, "store_full");
+    f.wb.store()
+        .set_link_setting(crate::device_link::serve::STATE_KEY, &full)
+        .expect("full");
+    f.event("a", "two");
+    f.ready();
+    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1);
 }
 
 #[tokio::test]

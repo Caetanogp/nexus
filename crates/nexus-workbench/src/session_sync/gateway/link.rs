@@ -95,11 +95,7 @@ impl GatewayBackend {
         let origin = nexus_link::auth::origin(&access.gateway);
         let proof = nexus_link::auth::session_server_proof(role, &origin, computer_id, &device, &issued_at);
         let signature = self.sign_link(proof.as_bytes()).ok_or("this device cannot sign")?;
-        let headers = [
-            ("x-nexus-device-id".to_string(), device),
-            ("x-nexus-link-issued-at".to_string(), issued_at),
-            ("x-nexus-link-proof".to_string(), nexus_link::auth::b64(&signature)),
-        ];
+        let headers = proved_headers(device, issued_at, &signature);
         self.client
             .exchange(method, path, &headers, body)
             .await
@@ -109,6 +105,18 @@ impl GatewayBackend {
 
 /// Where Gateway keeps whether this device agreed to Remote control.
 const CONSENT_PATH: &str = "/v1/computers/consent";
+
+/// The device's proof and the `serve` contract ([`nexus_link::serve::CONTRACT_HEADER`]) for one proved call. Without
+/// the contract, Gateway answers as for an end-to-end organization.
+fn proved_headers(device: String, issued_at: String, signature: &[u8; 64]) -> [(String, String); 4] {
+    let (contract, version) = nexus_link::serve::CONTRACT_HEADER;
+    [
+        ("x-nexus-device-id".to_string(), device),
+        ("x-nexus-link-issued-at".to_string(), issued_at),
+        ("x-nexus-link-proof".to_string(), nexus_link::auth::b64(signature)),
+        (contract.to_string(), version.to_string()),
+    ]
+}
 
 /// Whether Gateway's answer to a session server deletion means the copy is gone. A 404: the server holds no such
 /// session. A 403 `remote_control_not_enabled` or a 409 `end_to_end_org`: Gateway deleted this device's sessions

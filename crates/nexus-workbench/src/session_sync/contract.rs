@@ -295,6 +295,10 @@ pub struct ConsentRecord {
     /// The organization keeps end-to-end encrypted sessions: sealed sync only, and the question is not asked.
     #[serde(default)]
     pub end_to_end: bool,
+    /// Every phone on the account reads the session server, so a served session's sealed copy may go. Absent reads
+    /// as false.
+    #[serde(default)]
+    pub viewers_ready: bool,
 }
 
 /// Who this computer is on the device link, for [`Backend::link_access`].

@@ -63,11 +63,6 @@ pub(crate) fn request_expiry(now: i64, expires_at: &Value) -> i64 {
     time_ms(expires_at).map_or(latest, |at| at.min(latest))
 }
 
-/// Whether a served session's sealed copy goes once Gateway holds it whole. Off until a released phone reads the
-/// session server: while off, every session stays on sealed sync too, and a sealed copy deleted before seals again
-/// under a new id (`Workbench::held_sessions`), so phones that read only sealed sync still see every session.
-pub(crate) const SEALED_COPIES_GO: bool = false;
-
 /// Whether a session's sealed copy and key copies go now: Gateway's session server holds its last event (`held`,
 /// numbered from 0, against `last`, numbered from 1), and sealed sync put a copy in Gateway (`confirmed` events, or a
 /// key `epoch` for a staged batch).

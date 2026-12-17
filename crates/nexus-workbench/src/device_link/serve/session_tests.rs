@@ -183,12 +183,37 @@ struct Opened {
 }
 
 impl Opened {
-    /// Hello both ways, with Gateway holding nothing.
+    /// Hello both ways, with Gateway holding nothing, and some phone that reads only sealed sync.
     async fn hello(&mut self) {
+        self.hello_with(false).await;
+    }
+
+    /// Hello both ways, with Gateway holding nothing, and its word on whether every phone reads the session server.
+    async fn hello_with(&mut self, viewers_ready: bool) {
         assert!(matches!(self.gateway.next(|_| true).await, Up::Hello { .. }));
         self.gateway.send(Down::Hello {
             server_time: json!(0),
             sessions: Vec::new(),
+            viewers_ready,
+        });
+    }
+
+    /// The sealed copies the account deleted in Gateway.
+    fn deleted(&self) -> Vec<String> {
+        self.account.1.lock().expect("deleted").clone()
+    }
+
+    /// Gateway holds the whole session, and sealed sync put all of it in Gateway before.
+    async fn held_whole(&mut self) {
+        self.wb
+            .store()
+            .sync_test_write("update session_sync_threads set confirmed = 3, epoch = 0", []);
+        let sync_id = self.sync_id.clone();
+        assert_eq!(self.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
+        self.gateway.send(Down::Appended {
+            session_id: sync_id,
+            last_seq: 2,
+            placeholders: Vec::new(),
         });
     }
 
@@ -339,28 +364,63 @@ async fn ended(gateway: &mut Gateway, id: &str) -> (String, Option<String>) {
 }
 
 #[tokio::test]
-async fn the_sealed_copy_stays_after_gateway_holds_the_whole_session() {
+async fn the_sealed_copy_stays_while_some_phone_reads_only_sealed_sync() {
     let mut opened = open();
-    // Sealed sync put all three events in Gateway before.
-    opened
-        .wb
-        .store()
-        .sync_test_write("update session_sync_threads set confirmed = 3, epoch = 0", []);
     opened.hello().await;
-    let sync_id = opened.sync_id.clone();
-    assert_eq!(opened.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
-    opened.gateway.send(Down::Appended {
-        session_id: sync_id.clone(),
-        last_seq: 2,
-        placeholders: Vec::new(),
-    });
+    opened.held_whole().await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let kept = opened.wb.store().kept(&identity()).expect("kept");
     assert!(kept[0].confirmed && !kept[0].sealed_deleted);
     assert!(
-        opened.account.1.lock().expect("deleted").is_empty(),
+        opened.deleted().is_empty(),
         "phones that read only sealed sync keep the session"
     );
+    opened.close();
+}
+
+#[tokio::test]
+async fn the_sealed_copy_goes_once_every_phone_reads_the_session_server() {
+    let mut opened = open();
+    opened.hello_with(true).await;
+    // A sealed upload holds the session's sync lock: the sealed copy waits for it.
+    let lock = opened.wb.session_sync_lock("local-a");
+    let sealing = lock.lock().await;
+    opened.held_whole().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(opened.deleted().is_empty(), "not beside a sealed upload");
+    drop(sealing);
+    let kept = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let kept = opened.wb.store().kept(&identity()).expect("kept");
+            if kept.iter().any(|kept| kept.sealed_deleted) {
+                return kept;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("in time");
+    assert_eq!(kept[0].sync_id, opened.sync_id);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(opened.deleted(), [opened.sync_id.clone()], "deleted once");
+    opened.close();
+}
+
+#[tokio::test]
+async fn the_sealed_copy_stays_when_gateway_takes_back_its_word_before_the_delete() {
+    let mut opened = open();
+    opened.hello_with(true).await;
+    let lock = opened.wb.session_sync_lock("local-a");
+    let sealing = lock.lock().await;
+    opened.held_whole().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    // A released phone signed in: Gateway turns `viewersReady` off while the delete waits for the lock.
+    opened.gateway.send(Down::Viewers { ready: false });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(sealing);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(opened.deleted().is_empty());
+    assert!(!opened.wb.viewers_ready(&identity()));
     opened.close();
 }
 

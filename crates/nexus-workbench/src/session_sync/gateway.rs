@@ -26,6 +26,8 @@ mod approval;
 mod approval_tests;
 mod cache;
 mod computer;
+#[cfg(test)]
+mod consent_tests;
 mod control;
 mod forward;
 #[cfg(test)]
