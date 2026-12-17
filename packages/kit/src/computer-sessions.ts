@@ -148,11 +148,13 @@ type RequestInput = {
  * expiry: on the link the computer is online because it answered (`online`).
  *
  * `served`: the request goes over Gateway's session server, as {@link readServedPresence} reads the computer. The
- * phone's device trust is not checked, and `devices` may be empty.
+ * phone's device trust is not checked, and `devices` may be empty. The payload is then the bare operation: the
+ * computer adds the route fields from what Gateway tells it (`fixtures/served-requests.json` is the contract).
  */
 export async function computerRequestPayload(input: RequestInput & { online?: boolean; served?: boolean }): Promise<{ id: string; runnerDeviceId: string; payload: Record<string, unknown> }> {
   const { route, selected } = input.served ? servedRequest(input) : await prepareRequest(input);
-  return { id: route.id, runnerDeviceId: route.runnerDeviceId, payload: { ...route, kind: "computerRequest", operation: selected } };
+  const payload = input.served ? { ...selected } : { ...route, kind: "computerRequest", operation: selected };
+  return { id: route.id, runnerDeviceId: route.runnerDeviceId, payload };
 }
 
 function servedRequest(input: RequestInput) {

@@ -43,6 +43,12 @@ pub(crate) fn refusal_reply(body: &Value, code: &str, message: &str) -> Value {
     reply
 }
 
+/// Whether `body` reads as a request: the fields `link_request` parses, and an operation the computer takes.
+#[cfg(test)]
+pub(crate) fn readable(body: &Value) -> bool {
+    serde_json::from_value::<Body>(body.clone()).is_ok_and(|body| body.operation.valid())
+}
+
 impl Api {
     /// Answers `body` from `phone`. Returns the reply JSON for the link's `reply`.
     pub(crate) async fn link_request(&self, phone: &str, body: Value) -> Value {

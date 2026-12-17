@@ -770,10 +770,10 @@ describe("over a live device link", () => {
   }
 
   it("gives a phone that is not trusted yet the start and model menus over Gateway's session server, and nothing else", async () => {
+    // Over the session server the request is the bare operation: the computer builds the rest.
     const answer = (payload: Record<string, unknown>) => {
-      const kind = (payload.operation as { kind: string }).kind;
-      const result = kind === "describeProjects" ? { kind: "projects", projects: [project] } : { kind: "sessionSettings", session: sessionSettings };
-      return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result };
+      const result = payload.kind === "describeProjects" ? { kind: "projects", projects: [project] } : { kind: "sessionSettings", session: sessionSettings };
+      return { version: 1, kind: "computerReply", computerId, result };
     };
     let carried = true;
     const served = (threadId?: string) => setup({ settings: true, pending: true, threadId }).then(async (run) => {
@@ -788,7 +788,7 @@ describe("over a live device link", () => {
     const start = await served();
     start.session.setActive(true);
     await vi.waitFor(() => expect(start.session.snapshot().projects).toEqual([project]));
-    expect(start.fake.requests[0]).toMatchObject({ kind: "computerRequest", computerId, senderDeviceId: FIXTURE.deviceId, operation: { kind: "describeProjects" } });
+    expect(start.fake.requests[0]).toEqual({ kind: "describeProjects" });
     expect(start.run.posts).toEqual([]);
     start.session.setActive(false);
 

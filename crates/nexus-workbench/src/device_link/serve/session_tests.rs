@@ -236,29 +236,7 @@ fn open() -> Opened {
         sync_id: sync_id.clone(),
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
     });
-    let state = State {
-        backend: account.clone(),
-        access: LinkAccess {
-            gateway: "https://gw.example".into(),
-            tenant_id: "org".into(),
-            person_id: "person-a".into(),
-            token: "token".into(),
-            client: "test".into(),
-        },
-        device: "dev_computer".into(),
-        info: Info {
-            available: true,
-            computer_id: "computer".into(),
-            name: "Test computer".into(),
-            enabled: true,
-            scope: None,
-            runner_device_id: Some("dev_computer".into()),
-            generation: 1,
-        },
-        switch: true,
-        enabled: true,
-        untrusted: false,
-    };
+    let state = state(account.clone());
     let (outbox, up) = mpsc::channel(64);
     let (down, inbox) = mpsc::unbounded_channel();
     let full = Arc::new(AtomicUsize::new(0));
@@ -281,6 +259,61 @@ fn open() -> Opened {
         account,
         gateway: Gateway { up, down },
         socket,
+    }
+}
+
+/// The link host's state for the test computer.
+fn state(account: Arc<Account>) -> State {
+    State {
+        backend: account,
+        access: LinkAccess {
+            gateway: "https://gw.example".into(),
+            tenant_id: "org".into(),
+            person_id: "person-a".into(),
+            token: "token".into(),
+            client: "test".into(),
+        },
+        device: "dev_computer".into(),
+        info: Info {
+            available: true,
+            computer_id: "computer".into(),
+            name: "Test computer".into(),
+            enabled: true,
+            scope: None,
+            runner_device_id: Some("dev_computer".into()),
+            generation: 1,
+        },
+        switch: true,
+        enabled: true,
+        untrusted: false,
+    }
+}
+
+/// The phone's requests over the session server, as `packages/kit` sends them: each reads as a request here.
+#[test]
+fn a_phone_request_from_the_session_server_reads_as_a_request() {
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../packages/kit/src/fixtures/served-requests.json"
+    ))
+    .expect("fixture");
+    let requests = contract["requests"].as_array().expect("requests");
+    assert!(!requests.is_empty());
+    let state = state(Arc::new(Account(identity(), Default::default())));
+    for message in requests {
+        // Gateway passes the phone's `request` on as it is, with the phone's device and its own deadline.
+        let delivered = json!({"type": "request", "id": message["id"], "request": message["request"], "device": "dev_phone", "expiresAt": 10_000});
+        let Ok(Down::Request {
+            id,
+            request,
+            device,
+            expires_at,
+        }) = serde_json::from_value::<Down>(delivered)
+        else {
+            panic!("not a request: {message}");
+        };
+        let expiry = super::plan::request_expiry(0, &expires_at);
+        let body = super::request_body(&state, &id, request, &device, 0, expiry);
+        assert!(crate::computer::link_request::readable(&body), "{body}");
     }
 }
 

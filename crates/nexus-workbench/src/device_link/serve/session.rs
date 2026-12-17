@@ -488,23 +488,8 @@ impl Serving {
     /// (`plan::request_expiry`).
     fn request(&self, id: String, request: Value, device: String, expires_at: &Value) {
         let now = self.state.backend.control_now();
-        let body = json!({
-            "version": 1,
-            "kind": "computerRequest",
-            "scope": {
-                "gateway": self.state.access.gateway,
-                "tenantId": self.state.access.tenant_id,
-                "personId": self.state.access.person_id,
-            },
-            "computerId": self.state.info.computer_id,
-            "id": id,
-            "senderDeviceId": device,
-            "runnerDeviceId": self.state.device,
-            "generation": self.state.info.generation,
-            "issuedAt": now,
-            "expiresAt": plan::request_expiry(now, expires_at),
-            "operation": request,
-        });
+        let expiry = plan::request_expiry(now, expires_at);
+        let body = request_body(&self.state, &id, request, &device, now, expiry);
         let computer = self.computer.clone();
         let up = self.up.clone();
         tokio::spawn(async move {
@@ -512,6 +497,28 @@ impl Serving {
             let _ = up.send(Up::Reply { id, reply });
         });
     }
+}
+
+/// The body `Api::link_request` reads for a request from the socket: `request` is the phone's bare operation
+/// (`packages/kit/src/fixtures/served-requests.json`), issued `now` for this computer and expiring at `expiry`.
+fn request_body(state: &State, id: &str, request: Value, device: &str, now: i64, expiry: i64) -> Value {
+    json!({
+        "version": 1,
+        "kind": "computerRequest",
+        "scope": {
+            "gateway": state.access.gateway,
+            "tenantId": state.access.tenant_id,
+            "personId": state.access.person_id,
+        },
+        "computerId": state.info.computer_id,
+        "id": id,
+        "senderDeviceId": device,
+        "runnerDeviceId": state.device,
+        "generation": state.info.generation,
+        "issuedAt": now,
+        "expiresAt": expiry,
+        "operation": request,
+    })
 }
 
 #[cfg(test)]
