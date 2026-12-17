@@ -266,7 +266,7 @@ fn retry_after(response: &tungstenite::http::Response<Option<Vec<u8>>>) -> Optio
 }
 
 /// The code of Gateway's JSON error answer: `{"code": …}` or `{"error": {"code": …}}`.
-pub(crate) fn error_code(body: &[u8]) -> Option<String> {
+pub fn error_code(body: &[u8]) -> Option<String> {
     let answer: serde_json::Value = serde_json::from_slice(body).ok()?;
     let code = answer
         .get("code")

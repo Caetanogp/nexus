@@ -10,7 +10,8 @@
 //! again with the host connection's waits ([`crate::gateway::Waits`]): 1 s doubled up to 30 s with jitter, and
 //! `Retry-After` when Gateway sends one; a 503 (`session_server_unavailable`) waits the same way. An organization with
 //! end-to-end encrypted sessions keeps the computer on today's path with 409 `end_to_end_org`: [`State::Refused`],
-//! dialled again after the long wait. A 403 `remote_control_not_enabled` means Gateway has not recorded the person's
+//! dialled again after the long wait. An open socket that Gateway closes after `bye{end_to_end_org}` is refused the
+//! same way. A 403 `remote_control_not_enabled` means Gateway has not recorded the person's
 //! yes: the computer records it ([`Computer::consent`]) and dials again once. A close with 1000 (and `bye{replaced}`)
 //! means another `serve` socket took this computer: it waits the long wait too, and does not fight it.
 
@@ -95,9 +96,23 @@ enum Ended {
     Replaced,
     /// Closed with 1008: access ended.
     Revoked,
+    /// Closed with `bye{end_to_end_org}`: the organization turned on end-to-end encrypted sessions.
+    Refused(&'static str),
     Stopped,
     /// The target changed, or the computer closed the socket: dial again at once.
     Changed,
+}
+
+/// How a socket ended that Gateway closed with `code`, after a `bye` with the reason `bye`. The reason comes first:
+/// Gateway closes an end-to-end organization's socket with 1008 too, and that computer goes back to today's path.
+fn closed(code: Option<u16>, bye: Option<&str>) -> Ended {
+    match (code, bye) {
+        (_, Some(END_TO_END_ORG)) => Ended::Refused(END_TO_END_ORG),
+        (Some(1000), _) | (_, Some("replaced")) => Ended::Replaced,
+        (Some(1008), _) => Ended::Revoked,
+        (Some(1012), _) => Ended::Lost("gateway_restart"),
+        _ => Ended::Lost("network"),
+    }
 }
 
 /// What to do after a refused dial: the state to show and how long to wait.
@@ -164,6 +179,11 @@ pub async fn run(computer: Arc<dyn Computer>, mut stop: watch::Receiver<bool>, w
                     }
                     Ended::Revoked => {
                         computer.state(State::Down("revoked".into()));
+                        waits.refused
+                    }
+                    Ended::Refused(code) => {
+                        delay = waits.first;
+                        computer.state(State::Refused(code.into()));
                         waits.refused
                     }
                     Ended::Lost(reason) => {
@@ -272,13 +292,7 @@ async fn serve(
                         Err(_) => eprintln!("nexus-link: serve socket: a message from Gateway did not read"),
                     },
                     Some(Ok(Frame::Close(frame))) => {
-                        let code = frame.map(|frame| u16::from(frame.code));
-                        return match (code, bye.as_deref()) {
-                            (Some(1000), _) | (_, Some("replaced")) => Ended::Replaced,
-                            (Some(1008), _) => Ended::Revoked,
-                            (Some(1012), _) => Ended::Lost("gateway_restart"),
-                            _ => Ended::Lost("network"),
-                        };
+                        return closed(frame.map(|frame| u16::from(frame.code)), bye.as_deref());
                     }
                     Some(Err(_)) | None => return Ended::Lost("network"),
                     Some(Ok(_)) => {}
