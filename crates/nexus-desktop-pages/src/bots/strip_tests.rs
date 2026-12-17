@@ -135,6 +135,10 @@ fn the_plan_lists_this_computers_logins_with_set_up(cx: &mut TestAppContext) {
     let (_, set_up) = paid(&page, cx, logins);
     click(cx, "bot-pay-gauge");
     assert!(cx.debug_bounds("bot-account-0").is_some(), "the bot's login");
+    assert!(
+        cx.debug_bounds("bot-account-switching").is_some(),
+        "Switch accounts automatically, shared with sessions"
+    );
     click(cx, "bot-account-1-setup");
     assert_eq!(*set_up.borrow(), [Some("a_3".to_string())]);
 }

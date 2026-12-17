@@ -62,7 +62,7 @@ mod plan_accounts;
 mod repos;
 pub mod sessions;
 
-pub use bot_plan::BotAccounts;
+pub use bot_plan::{BotAccounts, PlanLogin, PlanLogins};
 pub use plan_accounts::MAIN as MAIN_ACCOUNT;
 pub use repos::RepositoryList;
 

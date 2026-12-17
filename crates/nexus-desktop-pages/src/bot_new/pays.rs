@@ -30,8 +30,8 @@ pub(super) struct NewPays {
     pub open: bool,
     /// The person's pick. None: the plan, where the bot can run on one.
     pub payer: Option<Payer>,
-    /// The cloud account of the login picked (`""`: the one every machine gets).
-    pub account: String,
+    /// The login picked, to pin for the bot (`""`: the agent's own). None: the bot follows new sessions.
+    pub account: Option<String>,
 }
 
 impl NewBotForm {
@@ -62,7 +62,7 @@ impl NewBotForm {
     }
 
     fn pay_strip(&self, cx: &App) -> Option<Strip> {
-        who_pays::strip(&self.pay_bot(), &self.pay_facts(cx), Some(&self.pays.account))
+        who_pays::strip(&self.pay_bot(), &self.pay_facts(cx), self.pays.account.as_deref())
     }
 
     /// What Create bot sends as the payer. None without the window's links: Gateway's default.
@@ -74,17 +74,20 @@ impl NewBotForm {
         })
     }
 
-    /// Saves the login picked for bot `id`, once Gateway made it. Nothing to save for the default login.
+    /// Pins the login picked for bot `id`, once Gateway made it. Nothing to save while it follows new sessions.
     pub(super) fn save_account(&self, id: &str) {
-        if self.pays.account.is_empty() || self.pays.payer == Some(Payer::Budget) {
+        let Some(login) = self.pays.account.clone() else {
+            return;
+        };
+        if self.pays.payer == Some(Payer::Budget) {
             return;
         }
         let Some(cloud) = nexus_desktop_sessions::cloud::get() else {
             return;
         };
-        let (bot, account) = (id.to_string(), self.pays.account.clone());
+        let bot = id.to_string();
         nexus_desktop_sessions::code_run::runtime().spawn_blocking(move || {
-            if let Err(error) = cloud.set_bot_account(&bot, &account) {
+            if let Err(error) = cloud.set_bot_login(&bot, Some(&login)) {
                 eprintln!("nexus-desktop: new bot account: {error}");
             }
         });
@@ -108,7 +111,7 @@ impl NewBotForm {
     }
 
     fn pick_new_account(&mut self, account: String, cx: &mut Context<Self>) {
-        self.pays.account = account;
+        self.pays.account = Some(account);
         cx.notify();
     }
 
@@ -125,7 +128,7 @@ impl NewBotForm {
         self.pays.links.as_ref()?;
         let bot = self.pay_bot();
         let facts = self.pay_facts(cx);
-        let strip = who_pays::strip(&bot, &facts, Some(&self.pays.account))?;
+        let strip = who_pays::strip(&bot, &facts, self.pays.account.as_deref())?;
         let (used, low) = match strip.gauge.unwrap_or(Gauge::Empty) {
             Gauge::Empty => (None, false),
             Gauge::Used { percent, low } => (Some(percent), low),
@@ -206,7 +209,7 @@ impl NewBotForm {
                 let pick = |id: String| {
                     click(cx.listener(move |this: &mut Self, _, _, cx| this.pick_new_account(id.clone(), cx)))
                 };
-                let rows = login_rows(facts, Some(&self.pays.account), "new-bot-account", set_up, &pick);
+                let rows = login_rows(facts, self.pays.account.as_deref(), "new-bot-account", set_up, &pick);
                 let body = GaugeBody::Rows {
                     heading: "This bot will run on".into(),
                     rows,

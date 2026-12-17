@@ -46,6 +46,9 @@ pub struct PayLinks {
     pub set_up: SetUp,
 }
 
+/// The line under the checked login of a bot with no pin.
+const FOLLOWS: &str = "Follows New sessions";
+
 /// Wide enough for a long work email beside its plan, and two meters under it: the session gauge's width.
 const GAUGE_WIDTH: f32 = 320.;
 
@@ -62,9 +65,10 @@ impl BotPage {
         who_pays::strip(bot, &self.pay_facts(cx), self.picked())
     }
 
-    /// The cloud account the bot runs on, once read: `""` is the one every machine gets.
+    /// The login pinned for the bot, once read: `""` is the agent's own. None: it follows the login new sessions start
+    /// on.
     fn picked(&self) -> Option<&str> {
-        self.pay.accounts.as_ref().map(|accounts| accounts.picked.as_str())
+        self.pay.accounts.as_ref()?.pinned.as_deref()
     }
 
     /// What the window knows now about plans and the person's budget. Nothing known without links.
@@ -116,18 +120,16 @@ impl BotPage {
         self.bots.update(cx, |bots, cx| bots.set_pays(&id, pays, cx));
     }
 
-    /// The bot runs on cloud account `account` from its next run. The check moves at once; a failed save reads the
-    /// account again, so the gauge never shows a pick that did not stick.
-    fn pick_account(&mut self, account: String, cx: &mut Context<Self>) {
+    /// The bot runs on login `login` from its next run, pinned: it no longer follows new sessions. The check moves at
+    /// once; a failed save reads the pin again, so the gauge never shows a pick that did not stick.
+    fn pick_account(&mut self, login: String, cx: &mut Context<Self>) {
         let Some(cloud) = nexus_desktop_sessions::cloud::get() else {
             return;
         };
-        if let Some(accounts) = self.pay.accounts.as_mut() {
-            accounts.picked = account.clone();
-        }
+        self.pay.accounts.get_or_insert_default().pinned = Some(login.clone());
         let bot = self.id.clone();
         let saved =
-            nexus_desktop_sessions::code_run::runtime().spawn_blocking(move || cloud.set_bot_account(&bot, &account));
+            nexus_desktop_sessions::code_run::runtime().spawn_blocking(move || cloud.set_bot_login(&bot, Some(&login)));
         cx.spawn(async move |this, cx| {
             let failed = match saved.await {
                 Ok(Ok(())) => return,
@@ -247,7 +249,7 @@ impl BotPage {
                 let body = GaugeBody::Rows {
                     heading: "This bot runs on".into(),
                     rows,
-                    after: Vec::new(),
+                    after: vec![switching_row(palette, cx)],
                 };
                 (body, plan_links(cx))
             }
@@ -277,7 +279,30 @@ impl BotPage {
         let pick = |id: String| click(cx.listener(move |this: &mut Self, _, _, cx| this.pick_account(id.clone(), cx)));
         login_rows(facts, self.picked(), "bot-account", set_up, &pick)
     }
+}
 
+/// "Switch accounts automatically", the one setting sessions use too: near a limit, a run starts on the login with the
+/// most left. It saves at once, as the session's row does.
+pub(crate) fn switching_row<V: 'static>(palette: Palette, cx: &mut Context<V>) -> AnyElement {
+    use nexus_workbench::event::SessionAgent;
+    let on = subscriptions::switching(SessionAgent::Claude);
+    let flip = click(cx.listener(move |_: &mut V, _, _, cx| {
+        subscriptions::note_switching(SessionAgent::Claude, !on);
+        let saving = subscriptions::set_switching(SessionAgent::Claude, !on);
+        cx.spawn(async move |_, _| {
+            if let Err(error) = saving.await {
+                subscriptions::note_switching(SessionAgent::Claude, on);
+                eprintln!("nexus-desktop: bot switching: {error}");
+            }
+        })
+        .detach();
+        cx.notify();
+    }));
+    let caption = "Near a limit, a run starts on the account with the most left".to_string();
+    plan_rows::switching_row("bot-account-switching", on, caption, flip, palette)
+}
+
+impl BotPage {
     /// The login the bot runs on, by name, for the Overview's Account row. None while unread.
     pub(super) fn bot_login_name(&self, cx: &App) -> Option<String> {
         let facts = self.pay_facts(cx);
@@ -393,6 +418,8 @@ pub(crate) fn login_rows(
     set_up: Option<SetUp>,
     pick: &dyn Fn(String) -> Click,
 ) -> Vec<PlanRow> {
+    // A bot with no pin follows New sessions: its checked row says so (issue #1816).
+    let follows = picked.is_none();
     let picked = who_pays::bot_login(facts, picked).map(|login| login.plan.account.clone());
     let now = nexus_workbench::now_ms();
     facts
@@ -418,15 +445,13 @@ pub(crate) fn login_rows(
                 OnCloud::NotSetUp => Some("Not set up on Cloud".into()),
                 OnCloud::SettingUp => Some("Approve in your browser…".into()),
             };
-            let ready = match cloud {
-                OnCloud::Ready(id) => Some(id.clone()),
-                _ => None,
-            };
+            // A ready row's pick pins its login.
+            let ready = matches!(cloud, OnCloud::Ready(_)).then(|| who_pays::login_key(plan).to_string());
             PlanRow {
                 id: format!("{prefix}-{ix}").into(),
                 name: subscriptions::login_name(plan).into(),
                 plan: Some(subscriptions::plan_name(plan).into()),
-                hint: None,
+                hint: (checked && follows).then(|| FOLLOWS.into()),
                 end,
                 state,
                 warn,
@@ -438,7 +463,8 @@ pub(crate) fn login_rows(
                     .flatten()
                     .map(Into::into),
                 extra: None,
-                click: ready.filter(|_| !checked).map(pick),
+                // The followed login can be pinned too.
+                click: ready.filter(|_| !checked || follows).map(pick),
             }
         })
         .collect()

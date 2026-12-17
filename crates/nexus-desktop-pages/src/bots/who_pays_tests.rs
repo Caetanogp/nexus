@@ -58,16 +58,31 @@ fn a_plan_bot_shows_its_own_logins_usage() {
     let bot = claude_bot(BotPays::Plan);
     let gauge = |picked| super::strip(&bot, &facts, picked).unwrap().gauge;
     let used = |percent| Some(Gauge::Used { percent, low: false });
-    assert_eq!(gauge(None), used(46), "not read yet: the one every machine gets");
+    assert_eq!(gauge(None), used(46), "no pin, no active login read: the agent's own");
     assert_eq!(gauge(Some("")), used(46));
-    assert_eq!(gauge(Some("c_2")), used(4), "another login: its own usage");
+    assert_eq!(gauge(Some("a_2")), used(4), "another login: its own usage");
     assert_eq!(
-        gauge(Some("c_9")),
+        gauge(Some("a_9")),
         Some(Gauge::Empty),
-        "an account no login here was approved for: never a guess"
+        "a login no longer on this computer: never a guess"
     );
     let unread = super::strip(&bot, &budget(Some(0.1)), Some("")).unwrap();
     assert_eq!(unread.gauge, Some(Gauge::Empty), "never the budget's number");
+}
+
+/// With no pin, the bot follows the login new sessions start on (issue #1816).
+#[test]
+fn a_bot_with_no_pin_follows_new_sessions() {
+    let mut work = login(Some("a_2"), OnCloud::Ready("c_2".into()), 4);
+    work.plan.active = true;
+    let facts = PayFacts {
+        logins: Some(vec![login(None, OnCloud::Ready(String::new()), 46), work]),
+        ..budget(None)
+    };
+    let followed = bot_login(&facts, None).map(|login| login_key(&login.plan));
+    assert_eq!(followed, Some("a_2"));
+    let pinned = bot_login(&facts, Some("")).map(|login| login_key(&login.plan));
+    assert_eq!(pinned, Some(""), "a pin holds");
 }
 
 #[test]
@@ -200,14 +215,14 @@ fn a_run_note_sets_up_the_login_the_run_takes() {
             plan_fix(&facts(vec![active.clone(), own(OnCloud::NotSetUp)]), Some("")),
             PlanFix::SetUp { login, .. } if login.account.is_none()
         ),
-        "the run takes the agent's own login"
+        "the pinned login: the agent's own"
     );
     assert!(
         matches!(
-            plan_fix(&facts(vec![own(OnCloud::NotSetUp), active.clone()]), Some("c_9")),
+            plan_fix(&facts(vec![own(OnCloud::NotSetUp), active.clone()]), None),
             PlanFix::SetUp { login, .. } if login.account.as_deref() == Some("a_2")
         ),
-        "an account no login here stands for: the one new sessions start on"
+        "no pin: the one new sessions start on"
     );
     assert_eq!(
         plan_fix(&facts(vec![own(OnCloud::SettingUp)]), None),

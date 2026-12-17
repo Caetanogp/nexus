@@ -86,7 +86,11 @@ fn the_gauge_picks_who_pays_and_the_login(cx: &mut TestAppContext) {
     click(cx, "new-bot-pay-gauge");
     assert!(cx.debug_bounds("new-bot-account-0").is_some(), "This bot will run on");
     click(cx, "new-bot-account-1");
-    assert_eq!(form.read_with(cx, |form, _| form.pays.account.clone()), "c_2");
+    assert_eq!(
+        form.read_with(cx, |form, _| form.pays.account.clone()).as_deref(),
+        Some("a_2"),
+        "the login is pinned for the new bot"
+    );
     click(cx, "new-bot-pays-budget");
     assert_eq!(pays(&form, cx), Some(BotPays::Credits));
     assert!(
