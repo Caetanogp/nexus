@@ -190,6 +190,14 @@ impl Tabs {
         })
     }
 
+    /// The tab a full browser closes for the agent's new tab: the oldest tab the agent opened. Never a tab the person
+    /// opened, the one on screen, one the agent is acting on, or one still loading. None when no such tab is idle.
+    pub fn oldest_agent_idle(&self) -> Option<usize> {
+        self.tabs.iter().enumerate().position(|(index, tab)| {
+            index != self.current && tab.agent_created && tab.activity.is_none() && !tab.loading.loading
+        })
+    }
+
     /// A new tab at `url` (empty for a blank one), on screen. [`FULL`] when every tab is taken.
     pub fn add(&mut self, url: &str) -> Result<usize, &'static str> {
         if self.full() {
@@ -303,6 +311,28 @@ mod tests {
             tab.activity = Some("browser_read".into());
         }
         assert_eq!(tabs.oldest_idle(None), None, "every other tab is busy");
+    }
+
+    #[test]
+    fn the_agent_makes_room_only_from_its_own_idle_tabs() {
+        let mut tabs = Tabs::default();
+        for index in 0..MAX_TABS {
+            tabs.add(&format!("http://t{index}.test/")).unwrap();
+        }
+        tabs.select(0);
+        assert_eq!(tabs.oldest_agent_idle(), None, "every tab is the person's");
+        for index in [0, 3, 5, 7, 9] {
+            tabs.tabs[index].agent_created = true;
+        }
+        tabs.tabs[3].activity = Some("browser_click".into());
+        tabs.tabs[5].loading.loading = true;
+        assert_eq!(
+            tabs.oldest_agent_idle(),
+            Some(7),
+            "not the tab on screen, one the agent acts on, or one loading"
+        );
+        tabs.tabs[7].activity = Some("browser_read".into());
+        assert_eq!(tabs.oldest_agent_idle(), Some(9));
     }
 
     #[test]

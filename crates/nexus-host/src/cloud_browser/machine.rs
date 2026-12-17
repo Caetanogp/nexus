@@ -56,6 +56,17 @@ impl State {
         self.tabs.iter_mut().find(|tab| tab.target == target)
     }
 
+    /// The tab a full browser closes for a new one: the oldest tab other than the active one. None while a tab is free.
+    fn oldest_inactive(&self) -> Option<TabState> {
+        if self.tabs.len() < MAX_TABS {
+            return None;
+        }
+        self.tabs
+            .iter()
+            .find(|tab| self.active.as_deref() != Some(tab.id.as_str()))
+            .cloned()
+    }
+
     /// The tab of page `target`, added when it is new and the browser holds fewer than [`MAX_TABS`].
     fn add(&mut self, target: &str, url: &str, title: &str) -> Option<String> {
         if let Some(tab) = self.by_target(target) {
@@ -260,9 +271,16 @@ impl Machine {
             .or_else(|| state.tabs.first().map(|tab| tab.id.clone()))
     }
 
+    /// A new blank tab. A full browser first closes its oldest tab other than the active one: every tab on the
+    /// machine's browser is the agent's, and one action runs at a time, so no other tab is in use.
     async fn new_tab(&self) -> Result<String, String> {
-        if lock(&self.state).tabs.len() >= MAX_TABS {
-            return Err("The browser holds no more tabs. Open the address in a tab from browser_tabs.".into());
+        let oldest = lock(&self.state).oldest_inactive();
+        if let Some(oldest) = oldest {
+            self.devtools
+                .call(None, "Target.closeTarget", json!({"targetId": oldest.target}))
+                .await?;
+            let mut state = lock(&self.state);
+            state.tabs.retain(|tab| tab.id != oldest.id);
         }
         let created = self
             .devtools

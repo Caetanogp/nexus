@@ -52,6 +52,9 @@ const SCRIPT_WAIT: Duration = Duration::from_secs(4);
 const INVALID: &str = "This browser tool credential is invalid or expired.";
 const TOOK_OVER: &str = "The person took over the browser.";
 const PAUSED: &str = "Browser access is paused. Wait for the person to resume it.";
+/// A full browser with no idle tab the agent opened: the agent never closes the person's tabs.
+const NO_ROOM: &str = "Every browser tab is the person's or in use, and the agent closes only idle tabs it opened. \
+                       Open the address in a tab from browser_tabs.";
 
 /// The window and browser that take an agent's call for the session `thread`, and the guard the call runs under.
 pub type AdmittedBrowser = (AnyWindowHandle, Entity<Browser>, Guard);
@@ -310,9 +313,7 @@ impl Browser {
         if !allowed {
             return Err("Open this session's Browser tab and enable agent control first.".into());
         }
-        if self.tabs.full() {
-            return Err("The browser holds no more tabs. Open the address in a tab from browser_tabs.".into());
-        }
+        self.make_room_for_agent(cx)?;
         let shown = self.tabs.current;
         let index = self.tabs.add(url).map_err(String::from)?;
         let tab = &mut self.tabs.tabs[index];
@@ -325,6 +326,25 @@ impl Browser {
         self.agent_tab = Some(id.clone());
         cx.notify();
         Ok(id)
+    }
+
+    /// A full browser makes room for the agent's new tab: the oldest idle tab the agent opened closes
+    /// ([`Tabs::oldest_agent_idle`](super::tabs::Tabs::oldest_agent_idle)). The person's tabs stay. Refused only when
+    /// no tab the agent opened is idle.
+    pub(super) fn make_room_for_agent(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.tabs.full() {
+            return Ok(());
+        }
+        let index = self.tabs.oldest_agent_idle().ok_or(NO_ROOM)?;
+        let Some(closed) = self.tabs.close(index) else {
+            return Err(NO_ROOM.into());
+        };
+        if self.agent_tab.as_deref() == Some(closed.id.as_str()) {
+            self.agent_tab = None;
+        }
+        self.pages.remove(&closed.id);
+        self.close_popups(Some(&closed.id), cx);
+        Ok(())
     }
 
     pub fn answer_request_id(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) {
@@ -348,6 +368,7 @@ impl Browser {
     fn apply_permission_answer(&mut self, request: &access::Request, answer: Answer, cx: &mut Context<Self>) {
         match answer {
             Answer::Allow if request.tab.is_none() => {
+                let _ = self.make_room_for_agent(cx);
                 let shown = self.tabs.current;
                 let had_tabs = !self.tabs.tabs.is_empty();
                 if let Ok(index) = self.tabs.add(&request.url) {
