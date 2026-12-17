@@ -284,7 +284,7 @@ pub struct Running {
 pub enum BlockReason {
     /// The person stopped or interrupted it, or one of its ancestors.
     Halted,
-    /// Its tree reached its limit on automatic turns, empty waits or spend: a person message to the root goes on.
+    /// Its tree is paused by the loop guard ([`crate::Limits::loop_guard`]): a person message to the root goes on.
     Paused,
     /// It waits for the person to answer an approval.
     Approval,

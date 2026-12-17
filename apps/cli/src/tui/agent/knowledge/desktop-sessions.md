@@ -36,7 +36,7 @@ Ask whether the person wants a result back through you, or owns the new session;
 - `start_session` with `project` takes the project's folder, GitHub owner/repo, id or name.
   Call `list_projects` to see which projects `start_session` can use.
   The project must be open and trusted in Nexus, and cross-project subsessions on in Settings.
-  A subsession in another project can start subsessions of its own, up to the depth limit, but can't hand off.
+  A subsession in another project can start subsessions of its own, but can't hand off.
 - If `start_session` answers `project_not_open`, `project_untrusted` or `cross_project_off`, tell the person why.
   For `project_not_open`, ask the person to open or unarchive the project.
   For `project_untrusted`, tell the person what the refusal message says.

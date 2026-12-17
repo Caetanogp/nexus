@@ -104,8 +104,8 @@ pub(crate) const NO_WORKTREE: &str =
     "This subsession has no worktree of its own, so it can't run. Start a new one from its parent.";
 
 /// Why a paused tree refuses: the tools' `paused` message.
-pub(crate) const PAUSED: &str = "The person's session and its subsessions reached the person's limit on automatic \
-                                 turns, empty waits or spend. They go on after the person's next message.";
+pub(crate) const PAUSED: &str = "The person's session and its subsessions are paused: a session kept waiting and no \
+                                 subsession made progress. They go on after the person's next message.";
 
 /// The most a prompt, a title and a retry key may hold, in characters.
 const MAX_PROMPT: usize = 32_000;
@@ -646,8 +646,8 @@ impl Workbench {
     /// The `start_session` tool also refuses an unknown or ambiguous explicit model (`unknown_model`).
     ///
     /// A child in another project ([`cross_project`]) runs in its worktree, with its setup script, and in a mode no
-    /// higher than that project's default mode. It may start subsessions of its own, up to the depth limit, which
-    /// counts from the tree's root across projects.
+    /// higher than that project's default mode. It may start subsessions of its own. Their depth
+    /// ([`MAX_DEPTH`]) counts from the tree's root across projects.
     ///
     /// The child keeps the parent's organization. Its route follows [`child_via`].
     /// It keeps the parent's account for the same agent, else that agent's account chosen in Settings, and the

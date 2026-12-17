@@ -155,7 +155,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                  the person where to run it, unless they saved a preference. If the answer has choice here, continue \
                  the task in this session: no subsession exists. Otherwise the subsession works on its own, on the \
                  branch the answer names. A \
-                 {nesting} subsession can start subsessions of its own, up to the depth limit. With project, it runs \
+                 {nesting} subsession can start subsessions of its own. With project, it runs \
                  in another project open in Nexus and trusted there. A subsession in another project can't hand off. \
                  After you start it, end your turn: its result arrives as a message. Never wait longer than 60 \
                  seconds. When you replace a subsession with another session, archive the \
