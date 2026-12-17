@@ -85,22 +85,42 @@ fn an_empty_box_sends_nothing(cx: &mut TestAppContext) {
     assert_eq!(gateway.messages(), Vec::<String>::new());
 }
 
+/// While a run is live, Send queues the message, as a session's Send does while a turn runs, and the placeholder says
+/// so. Once the runs end it reads "Message {name}" again.
 #[gpui_kit::test]
-fn while_a_run_is_live_the_message_queues(cx: &mut TestAppContext) {
-    let (_, gateway, cx) = open(cx, bot(None), vec![card("brun_1", "running", Some("first"))]);
-    // Queue slides in: with less motion it is in its final place when the click lands.
+fn while_a_run_is_live_send_queues_the_message(cx: &mut TestAppContext) {
+    let (page, gateway, cx) = open(cx, bot(None), vec![card("brun_1", "running", Some("first"))]);
+    let placeholder = |cx: &mut gpui_kit::VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.composer.as_ref().expect("the box").placeholder.clone()
+        })
+    };
+    assert_eq!(placeholder(cx), "Enter queues for after this run");
+    // Send slides in: with less motion it is in its final place when the click lands.
     cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_input("second");
     draw(cx);
-    let queue = cx.debug_bounds("bot-chat-queue").expect("Queue shows");
+    assert!(cx.debug_bounds("bot-chat-queue").is_none(), "no Queue pill");
+    let send = cx.debug_bounds("bot-chat-send").expect("Send shows");
     gateway.set(MESSAGES, card("brun_2", "queued", Some("second")));
     gateway.set(
         CHAT,
         json!({ "runs": [card("brun_2", "queued", Some("second")), card("brun_1", "running", Some("first"))] }),
     );
-    cx.simulate_click(queue.center(), Default::default());
+    cx.simulate_click(send.center(), Default::default());
     draw(cx);
     assert_eq!(gateway.messages(), ["second"]);
+
+    gateway.set(
+        CHAT,
+        json!({ "runs": [card("brun_2", "done", Some("second")), card("brun_1", "done", Some("first"))] }),
+    );
+    page.update(cx, |page, cx| {
+        let id = page.id.clone();
+        page.bots.update(cx, |bots, cx| bots.open_chat(&id, cx));
+    });
+    draw(cx);
+    assert!(placeholder(cx).starts_with("Message "), "{}", placeholder(cx));
 }
 
 #[gpui_kit::test]
