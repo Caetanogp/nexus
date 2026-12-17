@@ -3028,6 +3028,35 @@ impl Host for GpuiHost {
         })
     }
 
+    /// The same setting as the other usage data the app sends (`nexus_desktop_core::usage`): off until the person
+    /// allows it, off for `NEXUS_TELEMETRY=off` and `DO_NOT_TRACK`, and never on in a build from source.
+    fn message_counts_on(&self) -> bool {
+        nexus_desktop_core::usage::allowed()
+    }
+
+    fn upload_message_counts(
+        &self,
+        nexus_session: String,
+        body: Value,
+    ) -> BoxFuture<'static, nexus_workbench::CountsUpload> {
+        let client = self.client().filter(|_| nexus_desktop_core::usage::allowed());
+        Box::pin(async move {
+            use nexus_workbench::CountsUpload;
+            let Some(client) = client else {
+                return CountsUpload::Skipped;
+            };
+            let path = format!(
+                "/v1/agents/sessions/{}/message-counts",
+                nexus_client::url::enc(&nexus_session)
+            );
+            match tokio::time::timeout(Duration::from_secs(5), client.put(&path, body)).await {
+                Ok(Ok(_)) => CountsUpload::Sent,
+                Ok(Err(error)) => counts_outcome(&error),
+                Err(_) => CountsUpload::Failed,
+            }
+        })
+    }
+
     fn price(&self, model: &str, usage: &Usage) -> Option<f64> {
         let catalog = self.prices.read().ok()?;
         let prices = &catalog.prices;
@@ -3710,6 +3739,21 @@ fn end_refused(error: &nexus_client::Error) -> bool {
         if (400..500).contains(&core.status) && !matches!(core.status, 401 | 403 | 408 | 429))
 }
 
+/// How Gateway's refusal of a message-counts upload reads. An older Gateway answers 404 or 405 (no such route), and a
+/// 400 or a 403 will not change on a second try: none of them is shown or sent again for that session. A 401, a
+/// 408, a 429, a 5xx or no answer is tried again at the next send.
+fn counts_outcome(error: &nexus_client::Error) -> nexus_workbench::CountsUpload {
+    use nexus_workbench::CountsUpload;
+    match error {
+        nexus_client::Error::Core(core)
+            if (400..500).contains(&core.status) && !matches!(core.status, 401 | 408 | 429) =>
+        {
+            CountsUpload::NotSupported
+        }
+        _ => CountsUpload::Failed,
+    }
+}
+
 use nexus_workbench::agent_launch::{Catalog, load_catalog, model_key};
 
 /// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
@@ -3728,6 +3772,41 @@ pub mod test_agents;
 pub mod tests {
     use super::*;
     use nexus_client::agent_entries::Agent as ClientAgent;
+
+    #[test]
+    fn a_refused_counts_upload_is_not_sent_again_but_a_failed_one_is() {
+        use nexus_client::{CoreError, Transport};
+        use nexus_workbench::CountsUpload;
+        let status = |status: u16, code: Option<&str>| {
+            nexus_client::Error::from(CoreError {
+                status,
+                message: "x".into(),
+                code: code.map(String::from),
+                interval: None,
+                details: None,
+            })
+        };
+        // An older Gateway has no route (404); the others will not change on a second try.
+        for refused in [status(404, None), status(404, Some("not_found")), status(405, None)] {
+            assert_eq!(counts_outcome(&refused), CountsUpload::NotSupported);
+        }
+        assert_eq!(
+            counts_outcome(&status(403, Some("not_session_owner"))),
+            CountsUpload::NotSupported
+        );
+        assert_eq!(
+            counts_outcome(&status(400, Some("bad_input"))),
+            CountsUpload::NotSupported
+        );
+        // A busy or signed-out Gateway, and a lost network, are the next send's to try again.
+        for failed in [status(401, None), status(429, None), status(503, None)] {
+            assert_eq!(counts_outcome(&failed), CountsUpload::Failed);
+        }
+        assert_eq!(
+            counts_outcome(&nexus_client::Error::Transport(Transport::Timeout)),
+            CountsUpload::Failed
+        );
+    }
 
     mod sign_in;
 

@@ -92,6 +92,9 @@ pub mod idle_hold;
 pub mod inline_media;
 mod input_receipts;
 pub mod interrupt;
+mod message_counts;
+mod message_counts_upload;
+pub use message_counts::CountsUpload;
 pub mod limit_stop;
 pub mod lines;
 pub mod link_menu;
@@ -374,6 +377,16 @@ pub trait Host: Send + Sync + 'static {
     /// After it exited: end the Nexus agent session. True when Gateway took the end, or answered that it never will;
     /// false when asking again later could still end it.
     fn ended(&self, nexus_session: String, end: ProcessEnd) -> BoxFuture<'static, bool>;
+    /// Whether this host sends the counts of the messages a Nexus agent session saw (`message_counts`): numbers only.
+    /// A host that follows a usage-data setting answers with it. Off by default: nothing is then read or sent.
+    fn message_counts_on(&self) -> bool {
+        false
+    }
+    /// Sends one Nexus agent session's message counts (`PUT /v1/agents/sessions/{id}/message-counts`) and says how it
+    /// went. Never called while [`Host::message_counts_on`] is false.
+    fn upload_message_counts(&self, _nexus_session: String, _body: Value) -> BoxFuture<'static, CountsUpload> {
+        Box::pin(async { CountsUpload::Skipped })
+    }
     /// Revokes a signed-out run's in-memory launcher grant.
     fn end_local_run(&self, _run: &str) {}
     /// One model call's list price in USD, if the model is known.
@@ -1531,6 +1544,8 @@ struct Inner {
     /// linked session's checks and its row's insert, so two starts at once count each other.
     trees: Mutex<HashMap<String, linked::Tree>>,
     subscriptions: Mutex<linked::messages::Subscriptions>,
+    /// When each Nexus agent session last sent its message counts ([`message_counts`]).
+    message_uploads: Mutex<message_counts::Uploads>,
     /// Linked sessions' results on their way to their parents, and the parents' waits ([`linked::results`]).
     links: Mutex<linked::results::Links>,
     /// The agents' MCP server, bound on the first start of a session with orchestration on ([`orchestra`]).
@@ -2416,6 +2431,7 @@ impl Workbench {
                 settings_gates: Mutex::new(HashMap::new()),
                 trees: Mutex::new(HashMap::new()),
                 subscriptions: Mutex::default(),
+                message_uploads: Mutex::default(),
                 links: Mutex::new(linked::results::Links::default()),
                 orchestra: tokio::sync::OnceCell::new(),
                 triggers: tokio::sync::OnceCell::new(),
@@ -7845,6 +7861,7 @@ impl Workbench {
                     }
                     // Its agent may have merged a subsession's branch: that subsession archives itself.
                     self.after_turn_merges(thread_id);
+                    self.message_counts_after_turn(thread_id, live);
                     self.keep_transcript(thread_id, live);
                     if let Some((turn_id, released)) = next {
                         if let Some(seq) = released {
@@ -8394,6 +8411,8 @@ impl Workbench {
             if let Err(error) = self.store().close_session(&session) {
                 eprintln!("nexus-workbench: {thread_id}: {error}");
             }
+            // Before the end: Gateway may refuse counts for a session it has closed.
+            self.message_counts_at_end(thread_id, &session).await;
             self.inner
                 .host
                 .ended(

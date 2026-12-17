@@ -70,6 +70,8 @@ mod pushed_branches;
 #[path = "store/inbox.rs"]
 mod inbox;
 mod inbox_notes;
+#[path = "store/message_counts.rs"]
+mod message_counts;
 pub(crate) use inbox::{InboxRow, NewInbox};
 pub(crate) use inbox_notes::Note;
 pub use inbox_notes::{InboxKind, InboxNote};
@@ -878,6 +880,7 @@ impl Store {
         db.execute_batch(local_children::SCHEMA).map_err(sql)?;
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
+        db.execute_batch(message_counts::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
