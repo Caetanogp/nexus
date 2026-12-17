@@ -207,6 +207,7 @@ pub(super) fn plan_rows(rows: &[Row], cx: &mut Context<Workspace>) -> Vec<PlanRo
                 hint: row.choice.hint.clone().map(Into::into),
                 end,
                 state: None,
+                warn: false,
                 off: false,
                 dim: false,
                 meters: Vec::new(),

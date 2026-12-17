@@ -177,3 +177,40 @@ fn the_budget_gauge_turns_low_at_eighty_percent_and_stays_empty_unread() {
     let unread = strip(&claude_bot(BotPays::Credits), &PayFacts::default()).unwrap();
     assert_eq!(unread.gauge, Some(Gauge::Empty));
 }
+
+/// A run note sets up the login the bot's run takes, in place; with no Claude login here, it signs in.
+#[test]
+fn a_run_note_sets_up_the_login_the_run_takes() {
+    let facts = |logins: Vec<BotLogin>| PayFacts {
+        logins: Some(logins),
+        ..budget(None)
+    };
+    let own = |cloud| login(None, cloud, 10);
+    let mut active = login(Some("a_2"), OnCloud::NotSetUp, 10);
+    active.plan.active = true;
+
+    assert_eq!(plan_fix(&budget(None), Some("")), PlanFix::Unread);
+    assert_eq!(plan_fix(&facts(Vec::new()), Some("")), PlanFix::SignIn);
+    assert_eq!(
+        plan_fix(&facts(vec![own(OnCloud::Ready(String::new()))]), Some("")),
+        PlanFix::Ready("Your Claude login".into())
+    );
+    assert!(
+        matches!(
+            plan_fix(&facts(vec![active.clone(), own(OnCloud::NotSetUp)]), Some("")),
+            PlanFix::SetUp { login, .. } if login.account.is_none()
+        ),
+        "the run takes the agent's own login"
+    );
+    assert!(
+        matches!(
+            plan_fix(&facts(vec![own(OnCloud::NotSetUp), active.clone()]), Some("c_9")),
+            PlanFix::SetUp { login, .. } if login.account.as_deref() == Some("a_2")
+        ),
+        "an account no login here stands for: the one new sessions start on"
+    );
+    assert_eq!(
+        plan_fix(&facts(vec![own(OnCloud::SettingUp)]), None),
+        PlanFix::SettingUp
+    );
+}

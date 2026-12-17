@@ -67,6 +67,29 @@ pub fn resets_line(plan: &PlanUsage, now: i64) -> Option<String> {
     (!parts.is_empty()).then(|| format!("Resets: {}", parts.join(" · ")))
 }
 
+/// "Used up until today at 3:50 PM" when the session's or the week's limit is used up: the last of those to reset.
+/// None while the login has some left.
+pub fn used_up_line(plan: &PlanUsage, now: i64) -> Option<String> {
+    let spent: Vec<&Limit> = row_limits(plan)
+        .filter(|limit| subscriptions::used_pct(limit) >= 100)
+        .collect();
+    if spent.is_empty() {
+        return None;
+    }
+    let until = spent
+        .iter()
+        .filter_map(|limit| limit.resets_at)
+        .filter(|at| *at > now)
+        .max();
+    Some(match until {
+        Some(at) => format!(
+            "Used up until {}",
+            nexus_workbench::limit_stop::resets_on(at, now, &chrono::Local)
+        ),
+        None => "Used up".into(),
+    })
+}
+
 /// "Switch accounts automatically", with `caption` under it. The whole row toggles: a bigger target than the switch
 /// alone. `on` is the setting now; `click` flips it.
 pub fn switching_row(id: &'static str, on: bool, caption: String, click: Click, palette: Palette) -> AnyElement {

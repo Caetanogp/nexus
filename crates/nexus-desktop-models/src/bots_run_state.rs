@@ -167,7 +167,7 @@ fn waits_for(reason: &RunReason) -> Option<Note> {
         }
         RunReasonCode::NoPlan => (
             "Connect your Claude plan to start this".into(),
-            Some("Or change who pays below the message box."),
+            Some("Or change who pays in the gauge."),
             Some(Act::Connect),
         ),
         // The computer with the sign-in is off: it starts when that computer is back, with nothing to do here.

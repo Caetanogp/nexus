@@ -150,6 +150,7 @@ pub(super) fn plan_rows(
                 hint: None,
                 end,
                 state: None,
+                warn: false,
                 off: false,
                 dim: !accounts.moves && !row.checked,
                 meters: super::account_chip::meters(plan),
