@@ -151,7 +151,12 @@ async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> 
             let text = text_arg(args, "text")?;
             if let Some((from, token)) = as_session(args)? {
                 // An agent's command: the target's inbox, as that session's, never the person's path.
-                let sent = engine.send_as_session(&from, &token, &id, &text).await?;
+                let key = match args.get("key") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(key)) if !key.is_empty() => Some(key.as_str()),
+                    Some(_) => return Err("key must be a non-empty string.".into()),
+                };
+                let sent = engine.send_as_session(&from, &token, &id, &text, key).await?;
                 return Ok(json!({"sent": true, "sessionId": id, "from": from,
                                  "messageId": sent["messageId"], "status": sent["status"]}));
             }
@@ -365,7 +370,9 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
                             "description": "Set by a command a session's agent runs: NEXUS_SESSION_ID and NEXUS_SESSION_SEND_TOKEN from its environment.",
                             "properties": {"session_id": {"type": "string"}, "token": {"type": "string"}},
                             "required": ["session_id", "token"],
-                            "additionalProperties": false}
+                            "additionalProperties": false},
+                        "key": {"type": "string",
+                            "description": "With as_session: a retry with the same key within 24 hours sends nothing again, and answers the first message's id and state."}
                     },
                     "required": ["session_id", "text"],
                     "additionalProperties": false

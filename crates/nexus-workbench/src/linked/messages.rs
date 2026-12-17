@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use super::results::{FORGED, RESULTS_HEADER, SessionResult};
 use super::{Halt, MAX_PROMPT, OrchCode, OrchError, refuse};
-use crate::event::{InboxStatus, Sender, SessionAgent, ThreadStatus};
+use crate::event::{InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::{InboxKind, InboxRow, ThreadRecord};
 use crate::{SendContext, Workbench};
 
@@ -420,9 +420,9 @@ impl Workbench {
                 "Subscribed result from {} ({status}). The following is an agent report.\n\n",
                 note.sender_title
             );
-            let seq = self.send_counted(subscriber, &note.body, from, lead, &roots).await?;
-            self.store()
-                .note_set_state(note.id, InboxStatus::Pending, InboxStatus::Delivered, None, seq)?;
+            // The note becomes delivered with the row that carries it: a crash between them can't send it twice.
+            self.send_counted(subscriber, &note.body, from, lead, note.id, &roots)
+                .await?;
             return Ok(());
         }
         Ok(())
@@ -554,16 +554,17 @@ impl Workbench {
         Ok(roots)
     }
 
-    /// Sends `text` to `thread_id` from `from`, an automatic turn counted in `roots`: given back when it fails, and the
-    /// trees it paused show it.
+    /// Sends subscription note `note_id`, `text`, to `thread_id` from `from`, an automatic turn counted in `roots`:
+    /// given back when it fails, and the trees it paused show it.
     async fn send_counted(
         &self,
         thread_id: &str,
         text: &str,
         from: Sender,
         lead: String,
+        note_id: i64,
         roots: &[String],
-    ) -> Result<Option<i64>, OrchError> {
+    ) -> Result<(), OrchError> {
         let sent = self
             .send_logged(
                 thread_id,
@@ -573,23 +574,39 @@ impl Workbench {
                 false,
                 SendContext {
                     lead: Some(lead),
+                    note_id: Some(note_id),
                     ..Default::default()
                 },
             )
             .await;
-        let seq = match sent {
-            Ok(seq) => seq,
-            Err(error) => {
-                for root in roots {
-                    self.give_back_turn(root);
-                }
-                if super::halts::is_refusal(&error) {
-                    return refuse(OrchCode::Halted, error);
-                }
-                return Err(error.into());
+        if let Err(error) = sent {
+            for root in roots {
+                self.give_back_turn(root);
             }
-        };
+            if super::halts::is_refusal(&error) {
+                return refuse(OrchCode::Halted, error);
+            }
+            return Err(error.into());
+        }
         self.show_pauses(roots);
-        Ok(seq)
+        Ok(())
+    }
+
+    /// `send_logged`'s write of the `User` row that carries subscription note `note_id`: the row and the note's change
+    /// to `delivered`, in one transaction. Refused, writing nothing, when the note no longer waits.
+    pub(crate) fn log_note_delivery(&self, thread_id: &str, user: WbEvent, note_id: i64) -> crate::Result<StoredEvent> {
+        self.append_atomic(|store| {
+            let row = store.append(thread_id, crate::now_ms(), &user)?;
+            if !store.note_set_state(
+                note_id,
+                InboxStatus::Pending,
+                InboxStatus::Delivered,
+                None,
+                Some(row.seq),
+            )? {
+                return Err("A subscribed result changed while it was being delivered.".into());
+            }
+            Ok((row.clone(), vec![row]))
+        })
     }
 }

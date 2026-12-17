@@ -1923,6 +1923,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("sessions name --clear", "Remove the session's name"),
     (
+        "sessions send --key",
+        "In a session: the same key again within 24 hours sends nothing again; default: a key from the sender, target and text",
+    ),
+    (
         "sessions start --cloud",
         "Start a headless cloud session through Gateway, signed in, not in Nexus for desktop",
     ),

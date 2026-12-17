@@ -232,7 +232,7 @@ impl Workbench {
     }
 
     /// A retry: the message `sender_id` already sent `target_id` with `key`, as it stands now. None without a key, or
-    /// for a key not used yet. The caller asks under the target's message gate, so two sends with one key can't both
+    /// for a key not used within the time to live ([`TTL_MS`]). The caller asks under the target's message gate, so two sends with one key can't both
     /// miss it.
     pub(crate) fn inbox_repeat(
         &self,
@@ -241,7 +241,7 @@ impl Workbench {
         key: Option<&str>,
     ) -> Result<Option<InboxRow>, OrchError> {
         match key {
-            Some(key) => Ok(self.reader().inbox_keyed(sender_id, target_id, key)?),
+            Some(key) => Ok(self.reader().inbox_keyed(sender_id, target_id, key, now_ms())?),
             None => Ok(None),
         }
     }
@@ -386,6 +386,11 @@ impl Workbench {
                 return Ok(Vec::new());
             }
             let mut batch = self.store().inbox_pending(thread_id, BATCH)?;
+            // One sender per turn: its `User` row names that sender, and a parent's message resets the watch budget
+            // (`send_logged`'s `from_parent`). The first row (a reservation first) picks it; the rest wait a turn.
+            if let Some(sender) = batch.first().map(|row| row.sender_id.clone()) {
+                batch.retain(|row| row.sender_id == sender);
+            }
             batch.sort_unstable_by_key(|row| row.id);
             let Some(first) = batch.first() else {
                 return Ok(Vec::new());

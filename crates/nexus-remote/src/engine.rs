@@ -395,11 +395,19 @@ impl Engine {
 
     /// `nexus sessions send` run by session `from`'s agent, with its run's grant `token`: the message goes to
     /// `thread_id`'s inbox as that session's (`Api::send_as_session`). Its `messageId` and `status`. A service too old
-    /// to know the call refuses it: the message never falls back to the person's path.
-    pub async fn send_as_session(&self, from: &str, token: &str, thread_id: &str, text: &str) -> Result<Value, String> {
+    /// to know the call refuses it: the message never falls back to the person's path. A retry with the same `key`
+    /// sends nothing again.
+    pub async fn send_as_session(
+        &self,
+        from: &str,
+        token: &str,
+        thread_id: &str,
+        text: &str,
+        key: Option<&str>,
+    ) -> Result<Value, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "from": from, "token": token, "threadId": thread_id, "text": text });
+                let args = json!({ "from": from, "token": token, "threadId": thread_id, "text": text, "key": key });
                 Self::relay(remote, "wb_send_as_session", args).await
             }
             None => {
@@ -409,6 +417,7 @@ impl Engine {
                         token: token.into(),
                         thread_id: thread_id.into(),
                         text: text.into(),
+                        key: key.map(str::to_string),
                     })
                     .await
             }

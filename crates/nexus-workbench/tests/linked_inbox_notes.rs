@@ -6,7 +6,7 @@ use crate::support;
 
 use std::time::Duration;
 
-use nexus_workbench::event::{InboxStatus, SessionAgent, StoredEvent, WbEvent};
+use nexus_workbench::event::{InboxStatus, Sender, SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::linked::results::{RESULTS_HEADER, receipt_of};
 use nexus_workbench::store::InboxKind;
 use nexus_workbench::{NewThread, Wait, WaitMode};
@@ -55,6 +55,69 @@ async fn a_result_message_is_a_note_read_with_its_row() {
             .is_empty()
     );
     s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A subscribed result and the row that carries it are written together. When the note's write fails, as a crash
+/// between the two would leave it, no row is logged either: the result goes out once, after the next start.
+#[tokio::test]
+async fn a_subscribed_result_and_its_row_are_written_together() {
+    let s = setup("notes-subscription-atomic", nexus_workbench::Limits::default());
+    let watcher = root(&s, new_root(&s.project, "Prepare a report")).await;
+    let worker = root(
+        &s,
+        NewThread {
+            agent: SessionAgent::Codex,
+            ..new_root(&s.project, "Earlier work")
+        },
+    )
+    .await;
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the store");
+    db.execute_batch(
+        "create trigger crash_note before update of state on inbox when old.kind = 'subscription' \
+         begin select raise(abort, 'crash'); end;",
+    )
+    .expect("make the note's write fail");
+    let carried = |events: &[StoredEvent]| {
+        events
+            .iter()
+            .filter(|e| {
+                matches!(&e.event, WbEvent::User { from: Some(Sender::Session { thread_id, .. }), .. }
+                    if *thread_id == worker.id)
+            })
+            .count()
+    };
+    s.workbench
+        .subscribe_session(&watcher.id, &worker.id)
+        .expect("subscribe");
+    s.workbench.send(&worker.id, "First result").await.expect("a turn");
+    wait_for(&s.workbench, &worker.id, |events| turn_ends(events).len() == 2).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(carried(&s.workbench.events(&watcher.id, 0).expect("events")), 0);
+    let notes = s
+        .workbench
+        .inbox_notes(&watcher.id, InboxKind::Subscription)
+        .expect("notes");
+    assert_eq!(
+        notes.iter().map(|note| note.state).collect::<Vec<_>>(),
+        [InboxStatus::Pending]
+    );
+
+    db.execute_batch("drop trigger crash_note").expect("writes work again");
+    drop(db);
+    s.workbench.shutdown().await;
+    let reopened = reopen(&s, nexus_workbench::Limits::default());
+    wait_for(&reopened, &watcher.id, |events| carried(events) == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(carried(&reopened.events(&watcher.id, 0).expect("events")), 1);
+    let notes = reopened
+        .inbox_notes(&watcher.id, InboxKind::Subscription)
+        .expect("notes");
+    assert_eq!(
+        notes.iter().map(|note| note.state).collect::<Vec<_>>(),
+        [InboxStatus::Delivered]
+    );
+    reopened.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
 

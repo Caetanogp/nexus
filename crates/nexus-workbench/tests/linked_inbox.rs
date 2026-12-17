@@ -456,6 +456,68 @@ async fn an_expired_message_bounces_and_gives_back_its_turn() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// A retry with a key finds the first message while its time to live runs; the same key after it sends a new one.
+#[tokio::test]
+async fn a_key_reused_after_its_time_to_live_sends_again() {
+    let s = setup("inbox-key-ttl", Limits::default());
+    let a = root(&s, new_root(&s.project, "Lead")).await;
+    let b = root(&s, new_root(&s.project, "Worker")).await;
+    busy(&s, &b.id).await;
+    let send = || {
+        s.workbench
+            .send_to_session(&a.id, &b.id, "Check the build.", Some("k1"))
+    };
+    let first = send().await.expect("sent").message_id.expect("id");
+    assert_eq!(send().await.expect("the retry").message_id, Some(first));
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the store");
+    db.execute("update inbox set created_at = 0, expires_at = 0 where id = ?1", [first])
+        .expect("age the message");
+    drop(db);
+    let later = send().await.expect("sent again").message_id.expect("id");
+    assert_ne!(later, first, "a key past its time to live names a new message");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// One delivery carries one sender's messages: each carrying `User` row names the sender of every message in it.
+#[tokio::test]
+async fn a_delivery_names_the_sender_of_every_message_it_carries() {
+    let s = setup("inbox-one-sender", Limits::default());
+    slow(&s, "1500");
+    let a = root(&s, new_root(&s.project, "Lead")).await;
+    let c = root(&s, new_root(&s.project, "Reviewer")).await;
+    let b = root(&s, new_root(&s.project, "Worker")).await;
+    busy(&s, &b.id).await;
+    let mut sender_of = std::collections::HashMap::new();
+    for (from, text) in [
+        (&a, "From the lead."),
+        (&c, "From the reviewer."),
+        (&a, "Again from the lead."),
+    ] {
+        let sent = s.workbench.message_session(&from.id, &b.id, text).await.expect("sent");
+        assert_eq!(sent.status, MessageStatus::Queued);
+        sender_of.insert(sent.message_id.expect("id"), from.id.clone());
+    }
+    let events = wait_for(&s.workbench, &b.id, |events| {
+        sender_of.keys().all(|id| carriers(events, *id).len() == 1)
+    })
+    .await;
+    for event in &events {
+        if let WbEvent::User { from, inbox_ids, .. } = &event.event
+            && !inbox_ids.is_empty()
+        {
+            let Some(Sender::Session { thread_id, .. }) = from else {
+                panic!("a carrier with no sender: {event:?}")
+            };
+            for id in inbox_ids {
+                assert_eq!(&sender_of[id], thread_id, "message {id} in row {}", event.seq);
+            }
+        }
+    }
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// Invariant 11: Backpressure: the 21st waiting message from one session to another is refused with `inbox_full`, and spends
 /// no turn.
 #[tokio::test]

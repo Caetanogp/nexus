@@ -546,12 +546,58 @@ fn an_agent_sends_as_its_session_and_the_person_as_themself() {
     );
     let calls = seen.lock().expect("seen").calls.clone();
     let sends: Vec<&Value> = calls.iter().filter(|call| call["name"] == "send_message").collect();
+    let mut as_session = sends[0]["args"].clone();
+    as_session.as_object_mut().map(|args| args.remove("key"));
     assert_eq!(
-        sends[0]["args"],
+        as_session,
         json!({"session_id": "t_1", "text": "Check the build",
                "as_session": {"session_id": "t_lead", "token": "send-token"}})
     );
     assert_eq!(sends[1]["args"], json!({"session_id": "t_1", "text": "hi"}));
+}
+
+/// A session's message carries a key, so an agent that runs the same send again after a timeout reaches the first
+/// message: the same sender, target and text give the same key, and `--key` names it. The person's message has none.
+#[test]
+fn a_session_send_carries_a_key_that_a_retry_repeats() {
+    let dir = temp("send-key");
+    let (socket, seen) = fake_app(&dir, false, None);
+    let agent = [
+        ("NEXUS_SESSION_ID", "t_lead"),
+        ("NEXUS_SESSION_SEND_TOKEN", "send-token"),
+    ];
+    for words in [
+        &["sessions", "send", "t_1", "Check the build"][..],
+        &["sessions", "send", "t_1", "Check the build"][..],
+        &["sessions", "send", "t_1", "Check the tests"][..],
+        &["sessions", "send", "t_1", "Check the build", "--key", "k1"][..],
+    ] {
+        let sent = run_with(&dir, &socket, words, "", &agent);
+        assert_eq!(sent.code, 0, "{}", sent.err);
+    }
+    let before = seen.lock().expect("seen").calls.len();
+    let person = run(&dir, &socket, &["sessions", "send", "t_1", "hi", "--key", "k1"], "");
+    assert_eq!(person.code, 2, "{}", person.err);
+    assert!(
+        person.err.contains("--key is for a session's message"),
+        "{}",
+        person.err
+    );
+    assert_eq!(
+        seen.lock().expect("seen").calls.len(),
+        before,
+        "nothing reached the app"
+    );
+    let calls = seen.lock().expect("seen").calls.clone();
+    let keys: Vec<&str> = calls
+        .iter()
+        .filter(|call| call["name"] == "send_message")
+        .map(|call| call["args"]["key"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(keys[0].len(), 64, "{keys:?}");
+    assert_eq!(keys[0], keys[1], "a retry repeats the key");
+    assert_ne!(keys[0], keys[2], "another text has another key");
+    assert_eq!(keys[3], "k1");
 }
 
 /// In a Nexus session the CLI never reuses the person's saved grant: it asks for access as a client of its own. A start
