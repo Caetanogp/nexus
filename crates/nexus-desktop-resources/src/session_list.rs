@@ -61,7 +61,12 @@ pub fn hold_words(hold: Hold) -> Option<String> {
         Hold::Keeps { commands, .. } if commands > 0 => Some(format!("keeps {}", count(commands, "command"))),
         Hold::Keeps { crew: true, .. } => Some("keeps its crew".into()),
         Hold::Keeps { watched: true, .. } => Some("keeps a watched command".into()),
-        Hold::Keeps { stops_in_ms, .. } | Hold::Idle { stops_in_ms } => Some(stops_in(stops_in_ms)),
+        Hold::Keeps {
+            stops_in_ms: Some(ms), ..
+        }
+        | Hold::Idle { stops_in_ms: ms } => Some(stops_in(ms)),
+        // Only a watched command leaves no time, and the arm above names it.
+        Hold::Keeps { stops_in_ms: None, .. } => Some("keeps a watched command".into()),
     }
 }
 

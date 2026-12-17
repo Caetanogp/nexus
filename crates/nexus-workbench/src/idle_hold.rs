@@ -34,7 +34,8 @@ pub enum Hold {
     Working,
     /// A wake-up the agent set keeps it until the wake-up's grace ends.
     Waking,
-    /// Commands, sub-agents or linked sessions keep it, at most [`BACKGROUND_IDLE_FACTOR`] times the idle time.
+    /// A watched command keeps it while the command runs (`stops_in_ms` is `None`). Background tasks or linked sessions
+    /// keep it at most [`BACKGROUND_IDLE_FACTOR`] times the idle time.
     #[serde(rename_all = "camelCase")]
     Keeps {
         /// Background tasks the agent left running.
@@ -43,7 +44,8 @@ pub enum Hold {
         crew: bool,
         /// A watched terminal command runs.
         watched: bool,
-        stops_in_ms: u64,
+        /// Until the idle stop ends it. `None` while a watched command runs: no time bounds it.
+        stops_in_ms: Option<u64>,
     },
     /// Nothing keeps it: it stops after the idle time.
     #[serde(rename_all = "camelCase")]
@@ -53,7 +55,13 @@ pub enum Hold {
 impl Hold {
     /// The idle stop ends the session now.
     pub fn stops_now(self) -> bool {
-        matches!(self, Hold::Keeps { stops_in_ms: 0, .. } | Hold::Idle { stops_in_ms: 0 })
+        matches!(
+            self,
+            Hold::Keeps {
+                stops_in_ms: Some(0),
+                ..
+            } | Hold::Idle { stops_in_ms: 0 }
+        )
     }
 }
 
@@ -66,15 +74,16 @@ pub fn hold(facts: Facts, idle_after: Duration) -> Hold {
     if facts.waking {
         return Hold::Waking;
     }
-    // Work left in the background, linked sessions at work, or a watched command get the background-work time: a task
-    // whose end was never reported must not hold a process forever.
+    // A watched command keeps it while it runs: Nexus's own record says it runs, and its exit notice reaches only a
+    // running agent. Work left in the background gets the background-work time: a task whose end was never reported
+    // must not hold a process forever. So do linked sessions: a stopped parent starts again for their results.
     let left = |after: Duration| after.saturating_sub(facts.quiet).as_millis() as u64;
     if facts.background > 0 || facts.crew || facts.watched {
         Hold::Keeps {
             commands: facts.background,
             crew: facts.crew,
             watched: facts.watched,
-            stops_in_ms: left(idle_after * BACKGROUND_IDLE_FACTOR),
+            stops_in_ms: (!facts.watched).then(|| left(idle_after * BACKGROUND_IDLE_FACTOR)),
         }
     } else {
         Hold::Idle {
@@ -164,7 +173,27 @@ mod tests {
     }
 
     #[test]
-    fn background_work_crew_or_a_watched_command_keep_it_for_the_longer_time() {
+    fn a_watched_command_keeps_it_however_long_it_is_quiet() {
+        for facts in [
+            Facts {
+                watched: true,
+                ..quiet(100 * IDLE)
+            },
+            Facts {
+                watched: true,
+                background: 1,
+                crew: true,
+                ..quiet(100 * IDLE)
+            },
+        ] {
+            let held = hold(facts, IDLE);
+            assert!(!held.stops_now(), "{facts:?}");
+            assert!(matches!(held, Hold::Keeps { stops_in_ms: None, .. }), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn background_work_or_crew_keep_it_for_the_longer_time() {
         for facts in [
             Facts {
                 background: 2,
@@ -174,14 +203,10 @@ mod tests {
                 crew: true,
                 ..quiet(IDLE)
             },
-            Facts {
-                watched: true,
-                ..quiet(IDLE)
-            },
         ] {
             let held = hold(facts, IDLE);
             assert!(!held.stops_now(), "{facts:?}");
-            assert!(matches!(held, Hold::Keeps { stops_in_ms, .. } if stops_in_ms == 11 * 30 * 60_000));
+            assert!(matches!(held, Hold::Keeps { stops_in_ms: Some(ms), .. } if ms == 11 * 30 * 60_000));
             assert!(
                 hold(
                     Facts {
@@ -215,12 +240,23 @@ mod tests {
         let held = Hold::Keeps {
             commands: 1,
             crew: false,
-            watched: true,
-            stops_in_ms: 5,
+            watched: false,
+            stops_in_ms: Some(5),
         };
         assert_eq!(
             serde_json::to_value(held).expect("test setup"),
-            serde_json::json!({ "kind": "keeps", "commands": 1, "crew": false, "watched": true, "stopsInMs": 5 })
+            serde_json::json!({ "kind": "keeps", "commands": 1, "crew": false, "watched": false, "stopsInMs": 5 })
+        );
+        // No time bounds a watched hold: null, not a number a JS reader rounds.
+        let watched = Hold::Keeps {
+            commands: 0,
+            crew: false,
+            watched: true,
+            stops_in_ms: None,
+        };
+        assert_eq!(
+            serde_json::to_value(watched).expect("test setup"),
+            serde_json::json!({ "kind": "keeps", "commands": 0, "crew": false, "watched": true, "stopsInMs": null })
         );
     }
 }

@@ -352,3 +352,34 @@ async fn an_archived_session_gets_the_notice_and_stays_archived() {
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+/// The idle stop keeps a session while its watched command runs, past the background-work time, so the exit notice
+/// reaches the agent.
+#[tokio::test]
+async fn the_idle_stop_keeps_a_session_while_its_watched_command_runs() {
+    let s = setup_with("watch-idle-hold", bounded(), false, |config| nexus_workbench::Config {
+        terminal: true,
+        shell: nexus_workbench::process::Shell::sh(),
+        idle_after: std::time::Duration::from_millis(50),
+        ..config
+    });
+    record_launches(&s);
+    let session = idle_session(&s).await;
+    let gate = s.root.join("gate");
+    let id = run_watched(&s.workbench, &session.id, "hold", &gated(&gate, "exit 0")).await;
+
+    // Past the background-work time (12 x 50 ms), which stopped the session before.
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    s.workbench.reap_idle();
+    assert!(
+        s.workbench.is_live(&session.id),
+        "stopped while its watched command ran"
+    );
+
+    open(&gate);
+    wait_command_ended(&s.workbench, &session.id, &id).await;
+    wait_for(&s.workbench, &session.id, |events| watch_notices(events).len() == 1).await;
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}

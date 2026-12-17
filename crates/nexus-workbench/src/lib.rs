@@ -9402,11 +9402,13 @@ impl Workbench {
         self.send(thread_id, CONTINUE).await
     }
 
-    /// Stops agents that have had nothing to do for `idle_after`. Call it once a minute. Work the agent left running
-    /// in the background keeps it, unless nothing at all was heard from it for [`BACKGROUND_IDLE_FACTOR`] times as long
-    /// (a task whose end was never reported must not hold a process forever). So do linked sessions at work, or results
-    /// it has not read. A wake-up the agent set keeps it until its grace past its time ([`wake::Timing`]): at most an
-    /// hour and that grace. It also offers pending child results again ([`linked::results`]).
+    /// Stops agents that have had nothing to do for `idle_after`. Call it once a minute. A watched command keeps it for
+    /// as long as the command runs, since its exit notice reaches only a running agent. Work the agent left running in
+    /// the background keeps it, unless nothing at all was heard from it for [`BACKGROUND_IDLE_FACTOR`] times as long (a
+    /// task whose end was never reported must not hold a process forever). So do linked sessions at work, or results it
+    /// has not read: a stopped parent starts again for them. A wake-up the agent set keeps it until its grace past its
+    /// time ([`wake::Timing`]): at most an hour and that grace. It also offers pending child results again
+    /// ([`linked::results`]).
     pub fn reap_idle(&self) {
         let idle_after = self.config().idle_after;
         self.sweep_links();

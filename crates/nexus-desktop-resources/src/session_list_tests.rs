@@ -38,16 +38,23 @@ fn a_loaded_row_says_why_it_stays() {
         commands: 1,
         crew: false,
         watched: false,
-        stops_in_ms: 1,
+        stops_in_ms: Some(1),
     };
     assert_eq!(loaded(keeps), "Loaded · keeps 1 command");
     let crew = Hold::Keeps {
         commands: 0,
         crew: true,
         watched: false,
-        stops_in_ms: 1,
+        stops_in_ms: Some(1),
     };
     assert_eq!(loaded(crew), "Loaded · keeps its crew");
+    let watched = Hold::Keeps {
+        commands: 0,
+        crew: false,
+        watched: true,
+        stops_in_ms: None,
+    };
+    assert_eq!(loaded(watched), "Loaded · keeps a watched command");
     assert_eq!(
         loaded(Hold::Idle {
             stops_in_ms: 18 * 60_000 - 5
