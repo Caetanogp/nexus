@@ -482,3 +482,20 @@ async fn uploads_follow_gateways_answers_and_a_redelivered_command_runs_once() {
 
     opened.close();
 }
+
+#[tokio::test]
+async fn a_new_title_sends_the_list_row_again() {
+    let mut opened = open();
+    opened.hello().await;
+    let is_row = |up: &Up| matches!(up, Up::Session { .. });
+    opened.gateway.next(is_row).await;
+    // An automatic title: the session's time stays as it was.
+    let mut record = opened.record.clone();
+    record.summary.title = "Fix the login page".into();
+    opened.wb.store().save_thread(&record).expect("saved");
+    match opened.gateway.next(is_row).await {
+        Up::Session { summary, .. } => assert_eq!(summary.title, "Fix the login page"),
+        _ => unreachable!(),
+    }
+    opened.close();
+}

@@ -131,8 +131,16 @@ pub enum Down {
         #[serde(default)]
         expires_at: Value,
     },
-    #[serde(rename = "request")]
-    Request { id: String, request: Value, device: String },
+    /// `request` is the bare operation; the computer builds the request body around it.
+    #[serde(rename = "request", rename_all = "camelCase")]
+    Request {
+        id: String,
+        request: Value,
+        device: String,
+        /// When Gateway stops waiting for the reply, when it says.
+        #[serde(default)]
+        expires_at: Value,
+    },
     #[serde(rename = "watching", rename_all = "camelCase")]
     Watching { session_id: String, viewers: u32 },
     #[serde(rename = "error", rename_all = "camelCase")]

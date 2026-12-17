@@ -31,8 +31,6 @@ const UPLOAD_GAP: Duration = Duration::from_secs(10);
 const UPLOADING: usize = 2;
 /// How often a watched session's `control` is read again.
 const CONTROL_EVERY: Duration = Duration::from_secs(5);
-/// How long a request from the socket stays admissible: inside every operation's admission.
-const REQUEST_TTL_MS: i64 = 15_000;
 /// How long after a failed delete a sealed copy is tried again.
 const SEALED_RETRY: Duration = Duration::from_secs(60);
 
@@ -58,12 +56,14 @@ struct Uploads {
     sealed_retry: HashMap<String, Instant>,
 }
 
+/// A session's list row as last sent: a change to any part of it sends it again.
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
     server_id: String,
     updated_at: i64,
     status: &'static str,
     archived: bool,
+    summary: Summary,
 }
 
 /// The parts of the link host one socket uses.
@@ -242,12 +242,6 @@ impl Serving {
             updated_at: session.updated_at,
             status: plan::status(&session.status, session.last),
             archived: session.archived,
-        };
-        if uploads.rows.get(&session.sync_id) == Some(&row) {
-            return;
-        }
-        self.send(Up::Session {
-            session_id: server_id.to_string(),
             summary: Summary {
                 title: session.title.clone(),
                 project_name: session.project_name.clone(),
@@ -256,6 +250,13 @@ impl Serving {
                 model: session.model.clone(),
                 origin: self.origin.clone(),
             },
+        };
+        if uploads.rows.get(&session.sync_id) == Some(&row) {
+            return;
+        }
+        self.send(Up::Session {
+            session_id: server_id.to_string(),
+            summary: row.summary.clone(),
             status: row.status.to_string(),
             archived: session.archived.then_some(true),
         });
@@ -379,7 +380,12 @@ impl Serving {
                 let expiry = plan::command_expiry(&action, &issued_at, &expires_at);
                 self.command(id, &session_id, action, device, expiry)
             }
-            Down::Request { id, request, device } => self.request(id, request, device),
+            Down::Request {
+                id,
+                request,
+                device,
+                expires_at,
+            } => self.request(id, request, device, &expires_at),
             _ => {}
         }
     }
@@ -478,8 +484,9 @@ impl Serving {
     }
 
     /// Answers a request through the link's request code (`Api::link_request`): the bare operation goes in the
-    /// request body a phone seals today, issued now for this computer.
-    fn request(&self, id: String, request: Value, device: String) {
+    /// request body a phone seals today, issued now for this computer, and expiring when Gateway's `expires_at` says
+    /// (`plan::request_expiry`).
+    fn request(&self, id: String, request: Value, device: String, expires_at: &Value) {
         let now = self.state.backend.control_now();
         let body = json!({
             "version": 1,
@@ -495,7 +502,7 @@ impl Serving {
             "runnerDeviceId": self.state.device,
             "generation": self.state.info.generation,
             "issuedAt": now,
-            "expiresAt": now + REQUEST_TTL_MS,
+            "expiresAt": plan::request_expiry(now, expires_at),
             "operation": request,
         });
         let computer = self.computer.clone();
