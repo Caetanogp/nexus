@@ -202,22 +202,26 @@ impl CloudUi {
 
     /// Gateway refused a project start: the session runs on this computer, in the folder here that has the
     /// repository, else with the offer to clone it: the repository to offer comes back, for the window to open the
-    /// missing-folder dialog. The refusal is not kept as the person's pick.
+    /// missing-folder dialog. The refusal is not kept as the person's pick. `own` is the Gateway project's own folder
+    /// here for that repository (`Workspace::own_copy_on`): it goes first, as it may have no remote to match.
     pub(super) fn run_here_after_refusal(
         &mut self,
         form: &mut CodeForm,
         projects: &[CodeProject],
+        own: Option<String>,
     ) -> Option<CloudRepo> {
         let repo = self.repo.clone().filter(|_| self.on);
         self.on = false;
         self.run_picked = true;
         let key = repo.as_ref().and_then(super::repo_groups::cloud_repo_key);
-        let copy = projects
-            .iter()
-            .find(|project| {
-                project.machine.is_none() && key.is_some() && super::repo_groups::repo_key(&project.remotes) == key
-            })
-            .map(|project| project.id.clone());
+        let copy = own.filter(|_| repo.is_some()).or_else(|| {
+            projects
+                .iter()
+                .find(|project| {
+                    project.machine.is_none() && key.is_some() && super::repo_groups::repo_key(&project.remotes) == key
+                })
+                .map(|project| project.id.clone())
+        });
         match copy {
             Some(copy) => {
                 form.project = Some(copy);
