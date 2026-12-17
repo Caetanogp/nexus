@@ -46,7 +46,7 @@ pub fn runnable(setup: &LocalSetup, windows: bool) -> Option<&str> {
 }
 
 /// Runs `script` in `folder` with the platform's shell, `NEXUS_PROJECT_ROOT` set to the folder, and waits for it
-/// (at most [`crate::setup::TIMEOUT`]). Call it off the UI thread.
+/// (until it is silent for [`crate::setup::SILENCE`]). Call it off the UI thread.
 pub fn run(folder: &Path, script: &str) -> FolderRun {
     let place = [(PROJECT_ROOT.to_string(), folder.to_string_lossy().into_owned())];
     let spawn = crate::setup::shell_in(script, folder, &place, &Shell::Login);
@@ -61,9 +61,9 @@ pub fn run(folder: &Path, script: &str) -> FolderRun {
         }
     };
     let mut log = String::new();
-    let outcome = runtime.block_on(crate::setup::run(
+    let outcome = runtime.block_on(crate::setup::run_until_silent(
         &spawn,
-        crate::setup::TIMEOUT,
+        crate::setup::SILENCE,
         std::future::pending(),
         |output| keep(&mut log, &output),
     ));

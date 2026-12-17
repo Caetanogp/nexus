@@ -20,8 +20,9 @@ use crate::event::{Image, SetupStatus, ThreadSummary, WbEvent};
 use crate::process::{self, Shell, Spawn};
 use crate::{AdmittedExecution, Result, Workbench};
 
-/// A setup that runs longer than this is stopped (a first `npm ci` in a big repository takes minutes, not ten).
-pub const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// A setup that prints nothing for this long is stopped as hung. One that keeps printing runs as long as it needs: a
+/// first `npm ci` or a cold build in a big repository can take far longer than ten minutes.
+pub const SILENCE: Duration = Duration::from_secs(10 * 60);
 /// How often what the script printed is written to the log while it runs.
 const FLUSH_EVERY: Duration = Duration::from_secs(1);
 /// The output kept in the log: its first `KEEP` bytes, then only its last `TAIL` (where a failure says why).
@@ -48,6 +49,26 @@ pub struct Outcome {
 pub async fn run(
     spawn: &Spawn,
     timeout: Duration,
+    stop: impl Future<Output = ()>,
+    flush: impl FnMut(String),
+) -> Outcome {
+    run_limited(spawn, timeout, false, stop, flush).await
+}
+
+/// [`run`], but `silence` counts from its last output: a script that keeps printing is never stopped for its time.
+pub async fn run_until_silent(
+    spawn: &Spawn,
+    silence: Duration,
+    stop: impl Future<Output = ()>,
+    flush: impl FnMut(String),
+) -> Outcome {
+    run_limited(spawn, silence, true, stop, flush).await
+}
+
+async fn run_limited(
+    spawn: &Spawn,
+    timeout: Duration,
+    from_last_output: bool,
     stop: impl Future<Output = ()>,
     mut flush: impl FnMut(String),
 ) -> Outcome {
@@ -80,7 +101,12 @@ pub async fn run(
     let mut cut: Option<SetupStatus> = None;
     let exit = loop {
         tokio::select! {
-            Some(chunk) = rx.recv() => output.push(&chunk),
+            Some(chunk) = rx.recv() => {
+                output.push(&chunk);
+                if from_last_output {
+                    deadline.as_mut().reset(tokio::time::Instant::now() + timeout);
+                }
+            }
             _ = tick.tick() => {
                 let ready = output.take();
                 if !ready.is_empty() {
@@ -372,7 +398,7 @@ impl Workbench {
             let spawn = tokio::task::spawn_blocking(move || shell(&script, &worktree, &project, &login)).await;
             let outcome = match spawn {
                 Ok(spawn) => {
-                    run(&spawn, TIMEOUT, stop.notified(), |output| {
+                    run_until_silent(&spawn, SILENCE, stop.notified(), |output| {
                         let _ = wb.append(&thread_id, event(SetupStatus::Running, output, None, None));
                     })
                     .await
@@ -475,7 +501,7 @@ mod tests {
         let mut flushed = Vec::new();
         let outcome = run(
             &sh("echo one; echo two >&2; exit 4"),
-            TIMEOUT,
+            SILENCE,
             std::future::pending(),
             |out| flushed.push(out),
         )
@@ -484,7 +510,7 @@ mod tests {
         assert!(all.contains("one\n") && all.contains("two\n"), "{all:?}");
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Failed, Some(4)));
 
-        let outcome = run(&sh("true"), TIMEOUT, std::future::pending(), |_| {}).await;
+        let outcome = run(&sh("true"), SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Done, Some(0)));
     }
 
@@ -494,7 +520,7 @@ mod tests {
         let script = sh("(for i in $(seq 1 120); do echo tick; sleep 0.05; done) & exit 0");
         // The login-shell lookup in `sh` stays outside the timer.
         let started = Instant::now();
-        let outcome = run(&script, TIMEOUT, std::future::pending(), |_| {}).await;
+        let outcome = run(&script, SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!(outcome.status, SetupStatus::Done);
         assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
     }
@@ -563,7 +589,7 @@ mod tests {
         let mut flushed = Vec::new();
         let outcome = run(
             &sh("echo early; sleep 1.5; echo late; sleep 2.5"),
-            TIMEOUT,
+            SILENCE,
             std::future::pending(),
             |out| flushed.push(out),
         )
@@ -588,6 +614,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_script_that_keeps_printing_runs_past_the_silence_limit() {
+        // 3 s of output, a line each 0.1 s, against a 1 s silence limit.
+        let script = sh("i=0; while [ $i -lt 30 ]; do echo tick; sleep 0.1; i=$((i+1)); done; echo finished");
+        let mut flushed = Vec::new();
+        let outcome = run_until_silent(&script, Duration::from_secs(1), std::future::pending(), |out| {
+            flushed.push(out)
+        })
+        .await;
+        assert_eq!(outcome.status, SetupStatus::Done, "{flushed:?}");
+        assert!(outcome.duration > Duration::from_secs(1));
+        assert!((flushed.concat() + &outcome.rest).ends_with("finished\n"));
+    }
+
+    #[tokio::test]
+    async fn a_silent_script_is_stopped_after_the_silence_limit() {
+        let script = sh("echo begun; sleep 30");
+        let started = Instant::now();
+        let outcome = run_until_silent(&script, Duration::from_millis(300), std::future::pending(), |_| {}).await;
+        assert_eq!(outcome.status, SetupStatus::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
     async fn stop_ends_the_script_and_what_it_started() {
         let marker = std::env::temp_dir().join(format!("nexus-setup-stop-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
@@ -598,7 +647,7 @@ mod tests {
         let mut flushed = Vec::new();
         let outcome = run(
             &script,
-            TIMEOUT,
+            SILENCE,
             tokio::time::sleep(Duration::from_millis(300)),
             |out| flushed.push(out),
         )
@@ -615,7 +664,7 @@ mod tests {
     async fn a_missing_shell_fails_without_running() {
         let mut spawn = sh("true");
         spawn.program = PathBuf::from("/nonexistent/shell");
-        let outcome = run(&spawn, TIMEOUT, std::future::pending(), |_| {}).await;
+        let outcome = run(&spawn, SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Failed, None));
         assert!(outcome.rest.contains("Could not start"));
     }
@@ -644,7 +693,7 @@ mod tests {
     async fn a_long_progress_bar_neither_hangs_nor_fills_the_log() {
         let outcome = run(
             &sh("i=0; while [ $i -lt 20000 ]; do printf '\\r[%05d]' $i; i=$((i+1)); done; echo; echo done"),
-            TIMEOUT,
+            SILENCE,
             std::future::pending(),
             |_| {},
         )

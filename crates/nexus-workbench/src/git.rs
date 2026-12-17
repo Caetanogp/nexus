@@ -239,7 +239,12 @@ fn read_capped(pipe: impl std::io::Read, cap: usize) -> Vec<u8> {
     capture_capped(pipe, cap).0
 }
 
-fn capture_capped(mut pipe: impl std::io::Read, cap: usize) -> (Vec<u8>, bool) {
+fn capture_capped(pipe: impl std::io::Read, cap: usize) -> (Vec<u8>, bool) {
+    capture_noting(pipe, cap, || {})
+}
+
+/// [`capture_capped`], calling `noted` each time the pipe gives bytes.
+fn capture_noting(mut pipe: impl std::io::Read, cap: usize, mut noted: impl FnMut()) -> (Vec<u8>, bool) {
     let mut kept = Vec::new();
     let mut chunk = [0u8; 64 * 1024];
     let mut complete = true;
@@ -247,6 +252,7 @@ fn capture_capped(mut pipe: impl std::io::Read, cap: usize) -> (Vec<u8>, bool) {
         match pipe.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
+                noted();
                 let room = cap.saturating_sub(kept.len());
                 complete &= n <= room;
                 kept.extend_from_slice(&chunk[..n.min(room)]);
@@ -1683,18 +1689,51 @@ pub fn switch(dir: &Path, name: &str) -> Result<(), String> {
     git(dir, &["switch", "--quiet", "--", name]).map(|_| ())
 }
 
-/// How long a push may take. A big first push over a slow link takes minutes; a remote that never answers is given
-/// up on here, rather than holding the commit button for good. A `pre-push` hook runs inside the push, so its time
-/// counts too.
-pub const PUSH_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// How long a push may print nothing. git reports its progress about once a second while it sends, and a `pre-push`
+/// hook (tests, a build) prints as it runs, so a push that works never goes quiet this long however long it takes. A
+/// remote that never answers is given up on here, rather than holding the commit button for good.
+pub const PUSH_SILENCE: Duration = Duration::from_secs(5 * 60);
 
-/// Pushes `branch` to `origin` and tracks it there, within [`PUSH_LIMIT`].
+/// Pushes `branch` to `origin` and tracks it there, until it is silent for [`PUSH_SILENCE`].
 pub fn push(dir: &Path, branch: &str) -> Result<(), String> {
-    push_within(dir, branch, PUSH_LIMIT)
+    push_within(dir, branch, PUSH_SILENCE)
 }
 
-fn push_within(dir: &Path, branch: &str, limit: Duration) -> Result<(), String> {
-    git_timed(dir, &["push", "--quiet", "--set-upstream", "origin", branch], limit).map(|_| ())
+fn push_within(dir: &Path, branch: &str, silence: Duration) -> Result<(), String> {
+    let mut command = git_command(dir);
+    // Progress, also with no terminal: each report shows the push is alive.
+    command.args(["push", "--progress", "--set-upstream", "origin", branch]);
+    let out = run_within(command, None, silence, true, false, OUTPUT_CAP)
+        .map_err(|error| format!("Could not run git: {error}"))?
+        .ok_or_else(|| {
+            format!(
+                "The push printed nothing for {}: the remote didn't answer, or a git hook such as pre-push hung.",
+                seconds(silence)
+            )
+        })?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(without_progress(&out.stderr))
+    }
+}
+
+/// git's error output without its progress reports (`Writing objects:  50% (1/2)`), which a failure does not need.
+fn without_progress(stderr: &str) -> String {
+    const PROGRESS: [&str; 6] = [
+        "Enumerating objects:",
+        "Counting objects:",
+        "Delta compression",
+        "Compressing objects:",
+        "Writing objects:",
+        "Total ",
+    ];
+    stderr
+        .split(['\n', '\r'])
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty() && !PROGRESS.iter().any(|start| line.starts_with(start)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Where the checked-out branch stands against another branch: the commits each has that the other lacks.
@@ -1786,13 +1825,13 @@ pub(crate) fn seconds(limit: Duration) -> String {
 /// stall it). Past `limit` it is killed with everything it started (its own process group: git's ssh, gh's git), and
 /// the answer is None. For the network, where a remote that hangs would hold the caller forever.
 pub(crate) fn output_within(command: std::process::Command, limit: Duration) -> std::io::Result<Option<Ran>> {
-    run_within(command, None, limit, false, OUTPUT_CAP)
+    run_within(command, None, limit, false, false, OUTPUT_CAP)
 }
 
 /// [`output_within`] for repository code: when it ends, what it left running in its process group is killed too, so a
 /// child it left behind (or one that waits for a secret to appear) does not outlive it.
 pub(crate) fn output_ending_all(command: std::process::Command, limit: Duration) -> std::io::Result<Option<Ran>> {
-    run_within(command, None, limit, true, OUTPUT_CAP)
+    run_within(command, None, limit, false, true, OUTPUT_CAP)
 }
 
 /// [`output_ending_all`], with `input` written to the command's input when there is one.
@@ -1802,7 +1841,7 @@ pub(crate) fn output_ending_all_with_input(
     input: Option<Vec<u8>>,
     limit: Duration,
 ) -> std::io::Result<Option<Ran>> {
-    run_within(command, input, limit, true, OUTPUT_CAP)
+    run_within(command, input, limit, false, true, OUTPUT_CAP)
 }
 
 /// [`output_within`], with `input` written to the command's input (on a thread of its own, so a command that writes
@@ -1813,13 +1852,16 @@ fn output_within_input(
     input: Option<Vec<u8>>,
     limit: Duration,
 ) -> std::io::Result<Option<Ran>> {
-    run_within(command, input, limit, false, GIT_LISTING_CAP)
+    run_within(command, input, limit, false, false, GIT_LISTING_CAP)
 }
 
+/// Runs `command` and kills it past `limit`: counted from its start, or with `from_last_output`, from the last bytes it
+/// printed on either output.
 fn run_within(
     mut command: std::process::Command,
     input: Option<Vec<u8>>,
     limit: Duration,
+    from_last_output: bool,
     end_leftovers: bool,
     cap: usize,
 ) -> std::io::Result<Option<Ran>> {
@@ -1837,17 +1879,34 @@ fn run_within(
             let _ = pipe.write_all(&input);
         });
     }
+    let started = Instant::now();
+    // Milliseconds from `started` to the last output.
+    let heard = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let read = |pipe: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = std::sync::mpsc::channel();
+        let heard = heard.clone();
         std::thread::spawn(move || {
-            let bytes = pipe.map(|pipe| capture_capped(pipe, cap)).unwrap_or_default();
+            let note = || {
+                heard.store(
+                    started.elapsed().as_millis() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+            };
+            let bytes = pipe.map(|pipe| capture_noting(pipe, cap, note)).unwrap_or_default();
             let _ = tx.send(bytes);
         });
         rx
     };
     let stdout = read(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
     let stderr = read(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
-    let deadline = Instant::now() + limit;
+    let deadline = || {
+        let from = if from_last_output {
+            Duration::from_millis(heard.load(std::sync::atomic::Ordering::Relaxed))
+        } else {
+            Duration::ZERO
+        };
+        started + from + limit
+    };
     let status = loop {
         if let Some(status) = child.try_wait()? {
             if end_leftovers {
@@ -1855,7 +1914,7 @@ fn run_within(
             }
             break status;
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline() {
             // SIGTERM first, so git removes the lock it holds; SIGKILL if it has not ended shortly.
             process::terminate(Some(child.id()));
             let grace = Instant::now() + Duration::from_secs(2);
@@ -1888,25 +1947,26 @@ fn run_within(
     }))
 }
 
-/// git, killed with what it started after `limit`: for the network, where a remote that hangs would hold the caller
-/// forever.
-fn git_timed(dir: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
+/// git in `dir` for the network: no prompt for a password, no optional locks, no fsmonitor.
+fn git_command(dir: &Path) -> std::process::Command {
     let mut command = process::command("git");
     command
         .arg("-C")
         .arg(dir)
         .args(["-c", "core.fsmonitor=false"])
-        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
+    command
+}
+
+/// git, killed with what it started after `limit`: for the network, where a remote that hangs would hold the caller
+/// forever.
+fn git_timed(dir: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
+    let mut command = git_command(dir);
+    command.args(args);
     let out = output_within(command, limit)
         .map_err(|error| format!("Could not run git: {error}"))?
-        .ok_or_else(|| {
-            format!(
-                "The remote didn't answer within {} (or a git hook, such as pre-push, ran too long).",
-                seconds(limit)
-            )
-        })?;
+        .ok_or_else(|| format!("The remote didn't answer within {}.", seconds(limit)))?;
     if out.success {
         Ok(out.stdout.trim().to_string())
     } else {
@@ -2378,6 +2438,42 @@ mod tests {
         std::thread::sleep(Duration::from_secs(3));
         assert!(!marker.exists(), "the push's transport outlived the deadline");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A pre-push hook that runs longer than the silence limit, printing as it goes, is not cut: the push lands.
+    #[cfg(unix)]
+    #[test]
+    fn a_push_whose_hook_keeps_printing_runs_past_the_silence_limit() {
+        let root = scratch_repo("push-slow-hook");
+        let remote = root.join(".remote.git");
+        git(&root, &["init", "--quiet", "--bare", &remote.to_string_lossy()]).unwrap_or_else(|e| panic!("{e}"));
+        git(&root, &["remote", "add", "origin", &remote.to_string_lossy()]).unwrap_or_else(|e| panic!("{e}"));
+        let hooks = root.join(".hooks");
+        std::fs::create_dir_all(&hooks).unwrap_or_else(|e| panic!("{e}"));
+        // 3 s of a hook, a line each 0.1 s, against a 1 s silence limit.
+        process::write_fake_script(
+            &hooks.join("pre-push"),
+            "#!/bin/sh\ni=0; while [ $i -lt 30 ]; do echo testing >&2; sleep 0.1; i=$((i+1)); done\n",
+        );
+        git(&root, &["config", "core.hooksPath", &hooks.to_string_lossy()]).unwrap_or_else(|e| panic!("{e}"));
+        let started = Instant::now();
+        push_within(&root, "main", Duration::from_secs(1)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(started.elapsed() > Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(
+            git(&remote, &["rev-parse", "--verify", "main"]).is_ok(),
+            "the push did not land"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_push_says_why_without_its_progress() {
+        let stderr = "Enumerating objects: 3, done.\nWriting objects:  50% (1/2)\rWriting objects: 100% (2/2), done.\n\
+                      Total 2 (delta 0)\nremote: error: refused\n ! [remote rejected] main -> main\n";
+        assert_eq!(
+            without_progress(stderr),
+            "remote: error: refused\n ! [remote rejected] main -> main"
+        );
     }
 
     /// A GitHub CLI call that hangs is given up on; one that prints more than a pipe holds still finishes.

@@ -933,7 +933,7 @@ pub enum SetupStatus {
     Done,
     /// Exited with another code, or could not start.
     Failed,
-    /// Ran past [`crate::setup::TIMEOUT`] and was stopped.
+    /// Printed nothing for [`crate::setup::SILENCE`], or ran past a hook's timeout, and was stopped.
     TimedOut,
     /// Stopped by the person ([`crate::Workbench::stop_setup`]).
     Stopped,
