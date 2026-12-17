@@ -1,0 +1,356 @@
+//! The bot's model chip in the strip under its message box, and the session's model panel over it (boards C1 to C3).
+//! The panel lists the bot's agent's models; Reasoning and Speed are the bot's. A pick saves at once
+//! (`Bots::pick_model`); a refused one puts the chip back and says why in the box's note line. A run at work keeps its
+//! model: the chat marks where the next runs change.
+
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use nexus_client::bots::Bot;
+use nexus_desktop_agents::agent_maker;
+use nexus_desktop_code_view::dock_parts::fast_hint;
+use nexus_desktop_composer::marks::{ModelChipLook, maker_mark, model_chip};
+use nexus_desktop_models::bots::WriteState;
+use nexus_desktop_models::bots::model_pick::ModelChange;
+use nexus_desktop_new_session::form::LaunchRow;
+use nexus_desktop_new_session::host::ModelPanelHost;
+use nexus_desktop_new_session::menus::model_panel_width;
+use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, render_model_detail};
+use nexus_desktop_new_session::model_panel::{PanelParts, enter_hint, panel_keys, render_model_panel};
+use nexus_desktop_new_session::model_row::{ModelRowLook, render_model_row};
+use nexus_desktop_ui::menu::{MenuTrigger as _, menu_layer};
+use nexus_workbench::agent_models::Model;
+use nexus_workbench::event::SessionAgent;
+
+use super::BotPage;
+use super::model_words::{self, bot_agent};
+use crate::palette::Palette;
+
+/// The panel's state: open, its search and the highlighted row.
+#[derive(Default)]
+pub(super) struct ModelPanel {
+    open: bool,
+    cursor: usize,
+    search: Option<Entity<InputState>>,
+    _search: Option<Subscription>,
+}
+
+/// The bot's agent and its catalog, as the window lists them. None for an agent this build does not run.
+struct Shown {
+    agent: SessionAgent,
+    catalog: Vec<Model>,
+}
+
+impl BotPage {
+    fn shown(&self, bot: &Bot, cx: &App) -> Option<Shown> {
+        let agent = bot_agent(&bot.agent)?;
+        let catalog = self
+            .composer_links
+            .as_ref()
+            .map(|links| (links.catalog)(agent, cx))
+            .unwrap_or_default();
+        Some(Shown { agent, catalog })
+    }
+
+    fn panel_rows(&self, cx: &App) -> Vec<(LaunchRow, String)> {
+        let Some(bot) = self.bots.read(cx).bot(&self.id).cloned() else {
+            return Vec::new();
+        };
+        let Some(shown) = self.shown(&bot, cx) else {
+            return Vec::new();
+        };
+        let query = self
+            .models
+            .search
+            .as_ref()
+            .map(|search| search.read(cx).value().to_string())
+            .unwrap_or_default();
+        model_words::rows(shown.agent, &shown.catalog, &query)
+    }
+
+    fn toggle_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.models.open {
+            self.dismiss_model_panel(window, cx);
+            return;
+        }
+        self.models.open = true;
+        let search = self
+            .models
+            .search
+            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("Search models")));
+        let search = search.clone();
+        search.update(cx, |search, cx| search.set_value("", window, cx));
+        search.focus_handle(cx).focus(window, cx);
+        self.models._search = Some(cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.models.cursor = 0;
+                cx.notify();
+            }
+        }));
+        let bot = self.bots.read(cx).bot(&self.id).cloned();
+        self.models.cursor = bot
+            .and_then(|bot| {
+                self.panel_rows(cx)
+                    .iter()
+                    .position(|(row, _)| model_words::picked(row, bot.model.as_deref()))
+            })
+            .unwrap_or(0);
+        cx.notify();
+    }
+
+    /// A key in the open panel: Up and Down move the highlight, Enter picks it, Escape closes.
+    fn panel_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let rows = self.panel_rows(cx);
+        match key {
+            "up" => self.models.cursor = self.models.cursor.saturating_sub(1),
+            "down" => self.models.cursor = (self.models.cursor + 1).min(rows.len().saturating_sub(1)),
+            "enter" => match rows.into_iter().nth(self.models.cursor) {
+                Some((row, _)) => self.pick_panel_model(row, window, cx),
+                None => return false,
+            },
+            "escape" => self.dismiss_model_panel(window, cx),
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// The chip, with the panel over it while open.
+    pub(super) fn render_model_chip(
+        &mut self,
+        bot: &Bot,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let shown = self.shown(bot, cx)?;
+        let model = bot.model.as_deref();
+        let levels = model_words::efforts(shown.agent, &shown.catalog, model);
+        let has_fast =
+            nexus_desktop_models::effort::has_fast(shown.agent, model_words::bot_via(bot), &shown.catalog, model);
+        let effort = model_words::session_effort(bot.effort);
+        let effort_words = model_words::effort_words(&levels, effort, bot.fast.filter(|_| has_fast));
+        let name: SharedString = model_words::model_name(shown.agent, &shown.catalog, model).into();
+        let waiting = *self.bots.read(cx).picking(&self.id) == WriteState::Sending;
+        let open = self.models.open;
+        let tip: SharedString = match &effort_words {
+            Some(words) => format!("{name} · Effort {words}").into(),
+            None => name.clone(),
+        };
+        let chip = model_chip(
+            "bot-model-chip",
+            ModelChipLook {
+                maker: agent_maker(shown.agent),
+                model: name,
+                effort: effort_words.map(SharedString::from),
+                shield: None,
+                waiting,
+                open,
+            },
+            palette,
+        )
+        .debug_selector(|| "bot-model-chip".into())
+        .when(!open, |chip| {
+            chip.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        })
+        .menu_trigger(
+            open,
+            cx,
+            |this: &Self| this.models.open,
+            |this, window, cx| this.toggle_models(window, cx),
+        );
+        let panel = crate::motion::presence("bot-model-panel", open, cx).map(|phase| {
+            let panel = self.render_panel(bot, &shown, palette, window, cx);
+            menu_layer(phase.menu("bot-model-panel-pop", 4., panel), Anchor::BottomLeft)
+        });
+        Some(
+            div()
+                .relative()
+                .min_w_0()
+                .flex_shrink(1.)
+                .child(chip)
+                .children(panel)
+                .into_any_element(),
+        )
+    }
+
+    fn render_panel(
+        &mut self,
+        bot: &Bot,
+        shown: &Shown,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows = self.panel_rows(cx);
+        self.models.cursor = self.models.cursor.min(rows.len().saturating_sub(1));
+        let items: Vec<AnyElement> = rows
+            .iter()
+            .enumerate()
+            .map(|(ix, (row, name))| {
+                let look = ModelRowLook {
+                    name: name.clone(),
+                    // As the session's panel: the agent beside each of its models.
+                    runs_by: Some(nexus_workbench::driver::label(row.agent).to_string()),
+                    mark: Some(maker_mark(agent_maker(row.agent), 13., palette)),
+                    favorite: false,
+                    picked: model_words::picked(row, bot.model.as_deref()),
+                };
+                div()
+                    .w_full()
+                    .pb(px(1.))
+                    .child(render_model_row(self, ix, row.clone(), look, palette, cx))
+                    .into_any_element()
+            })
+            .collect();
+        let list = div()
+            .id("bot-model-list")
+            .size_full()
+            .overflow_y_scroll()
+            .children(items);
+        let detail = rows
+            .get(self.models.cursor)
+            .map(|(row, name)| self.render_detail(bot, shown, row.clone(), name.clone(), palette, cx));
+        let search = self
+            .models
+            .search
+            .as_ref()
+            .map(|search| Input::new(search).appearance(false).into_any_element())
+            .unwrap_or_else(|| div().into_any_element());
+        let parts = PanelParts {
+            width: model_panel_width(f32::from(window.viewport_size().width)),
+            frosted: false,
+            search,
+            list: list.into_any_element(),
+            keys: panel_keys(enter_hint(None, false), false, palette),
+            detail: detail.map(IntoElement::into_any_element),
+        };
+        div()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.panel_key(&event.keystroke.key, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(render_model_panel(parts, palette, cx))
+            .into_any_element()
+    }
+
+    /// The right pane: the model, its Reasoning and, on a model with one, its Speed. A bot has no permission modes
+    /// here: those are the bot's own setting.
+    fn render_detail(
+        &self,
+        bot: &Bot,
+        shown: &Shown,
+        row: LaunchRow,
+        name: String,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let model = row.model.as_deref();
+        let picked = model_words::picked(&row, bot.model.as_deref());
+        let has_fast =
+            nexus_desktop_models::effort::has_fast(shown.agent, model_words::bot_via(bot), &shown.catalog, model);
+        let look = DetailLook {
+            mark: maker_mark(agent_maker(row.agent), 16., palette),
+            name,
+            pin: None,
+            configured: None,
+            providers: Vec::new(),
+            plan: None,
+            who_pays: None,
+            efforts: model_words::efforts(shown.agent, &shown.catalog, model),
+            // Another row's level starts at Default: a pick there moves the bot to that model.
+            effort: picked.then(|| model_words::session_effort(bot.effort)).flatten(),
+            speed: has_fast.then(|| {
+                let fast = picked && bot.fast.unwrap_or(false);
+                (fast, fast_hint(shown.agent, None))
+            }),
+            modes: Vec::new(),
+            mode_words: ("", ""),
+            in_session: true,
+        };
+        with_note(
+            render_model_detail(row, look, palette, cx),
+            "This bot's model. A run at work keeps its model; the next run uses the new one.",
+            palette,
+        )
+    }
+
+    fn pick(&mut self, change: ModelChange, cx: &mut Context<Self>) {
+        let id = self.id.clone();
+        self.bots.update(cx, |bots, cx| bots.pick_model(&id, change, cx));
+    }
+}
+
+/// The detail pane with a quiet line at its foot that says what a pick changes (boards C2 and N2).
+pub(crate) fn with_note(pane: Div, note: &'static str, palette: Palette) -> Div {
+    pane.min_h_full().child(
+        div()
+            .mt_auto()
+            .text_size(px(12.))
+            .text_color(palette.muted)
+            .debug_selector(|| "model-detail-note".into())
+            .child(note),
+    )
+}
+
+impl ModelPanelHost for BotPage {
+    fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.models.open {
+            return;
+        }
+        self.models.open = false;
+        if let Some(composer) = &self.composer {
+            composer.input.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn picker_cursor(&self, _: &App) -> usize {
+        self.models.cursor
+    }
+
+    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.models.cursor != ix {
+            self.models.cursor = ix;
+            cx.notify();
+        }
+    }
+
+    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        let bot = self.bots.read(cx).bot(&self.id).cloned();
+        if bot.is_some_and(|bot| !model_words::picked(&row, bot.model.as_deref())) {
+            self.pick(
+                ModelChange::Model {
+                    agent: None,
+                    model: row.model,
+                },
+                cx,
+            );
+        }
+        self.dismiss_model_panel(window, cx);
+    }
+
+    /// Reasoning and Speed belong to a model: on a row that is not the bot's, the pick moves the bot there first.
+    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
+        let bot = self.bots.read(cx).bot(&self.id).cloned();
+        let moved = bot.is_some_and(|bot| !model_words::picked(&row, bot.model.as_deref()));
+        let change = match pick {
+            DetailPick::Effort { effort, .. } => ModelChange::Effort(effort.and_then(model_words::bot_effort)),
+            DetailPick::Fast(on) => ModelChange::Fast(on),
+            _ => return,
+        };
+        if moved {
+            self.pick(
+                ModelChange::Model {
+                    agent: None,
+                    model: row.model,
+                },
+                cx,
+            );
+        }
+        self.pick(change, cx);
+        cx.notify();
+    }
+}

@@ -1,18 +1,18 @@
-//! The who-pays strip under a bot's message box: the payer, which opens the "Who pays" menu, and the gauge, which
-//! opens what the payer has left. The rules are in `who_pays.rs`. Both pop-ups open over `MENU_IN` and leave over
-//! `MENU_OUT` (`motion::presence`); with less motion they show at once.
+//! The usage gauge in a bot's strip, as the session's (board C4). Its popover says who pays at the top, with the
+//! choice where the bot has one, then what the payer has left. The rules are in `who_pays.rs`. The popover opens over
+//! `MENU_IN` and leaves over `MENU_OUT` (`motion::presence`); with less motion it shows at once.
 
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::{Bot, BotPays};
 use nexus_cloud::desktop::BotAccounts;
+use nexus_desktop_new_session::model_detail::{section, segment, track};
 use nexus_desktop_ui::menu::{MenuTrigger as _, glass_menu_box, menu_divider, menu_label, menu_layer, menu_row};
-use nexus_desktop_ui::usage_donut::usage_donut;
+use nexus_desktop_ui::usage_donut::{usage_donut, usage_gauge};
 
 use super::BotPage;
 use super::who_pays::{self, AccountRow, BudgetWords, Gauge, PayFacts, Payer, Strip};
@@ -30,14 +30,6 @@ pub struct PayLinks {
     pub open_page: OpenPage,
 }
 
-/// Which pop-up of the strip is open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Pop {
-    Payer,
-    Gauge,
-}
-
-const MENU_WIDTH: f32 = 260.;
 const GAUGE_WIDTH: f32 = 300.;
 
 impl BotPage {
@@ -63,9 +55,9 @@ impl BotPage {
             .unwrap_or_default()
     }
 
-    fn toggle_pop(&mut self, pop: Pop, cx: &mut Context<Self>) {
-        self.pay.pop = (self.pay.pop != Some(pop)).then_some(pop);
-        if self.pay.pop == Some(Pop::Gauge) {
+    fn toggle_gauge(&mut self, cx: &mut Context<Self>) {
+        self.pay.open = !self.pay.open;
+        if self.pay.open {
             self.read_accounts(cx);
         }
         cx.notify();
@@ -90,8 +82,8 @@ impl BotPage {
         .detach();
     }
 
+    /// Who pays from now on. The popover stays open: what the new payer has left shows under the choice.
     fn pick_payer(&mut self, payer: Payer, cx: &mut Context<Self>) {
-        self.pay.pop = None;
         let pays = match payer {
             Payer::Plan => BotPays::Plan,
             Payer::Budget => BotPays::Credits,
@@ -128,8 +120,8 @@ impl BotPage {
 
     /// A run's "Switch account": the gauge's account list.
     pub(super) fn open_accounts(&mut self, cx: &mut Context<Self>) {
-        if self.pay.pop != Some(Pop::Gauge) {
-            self.toggle_pop(Pop::Gauge, cx);
+        if !self.pay.open {
+            self.toggle_gauge(cx);
         }
     }
 
@@ -139,123 +131,62 @@ impl BotPage {
     }
 
     pub(super) fn open_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
-        self.pay.pop = None;
+        self.pay.open = false;
         if let Some(open) = self.pay.links.as_ref().map(|links| links.open_page.clone()) {
             open(page, window, cx);
         }
         cx.notify();
     }
 
-    /// The strip, right under the message box. None where the bot has no choice to show (its own runner).
-    pub(super) fn render_pay_strip(
-        &mut self,
-        bot: &Bot,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// The session's usage gauge in the bot's strip (board C4). Its popover says who pays at the top, with the choice
+    /// where the bot has one, then what the payer has left. None where the bot runs on the person's own runner, whose
+    /// sign-in pays.
+    pub(super) fn render_gauge(&mut self, bot: &Bot, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let strip = self.pay_strip(bot, cx)?;
+        // A company bot has no gauge of the person's: its ring stays empty, and the popover says who pays.
+        let (used, low) = match strip.gauge.unwrap_or(Gauge::Empty) {
+            Gauge::Empty => (None, false),
+            Gauge::Used { percent, low } => (Some(percent), low),
+        };
+        let open = self.pay.open;
+        let hint: SharedString = match strip.payer {
+            Payer::Plan => "Runs on your Claude plan",
+            Payer::Budget => "Runs on the Nexus budget",
+        }
+        .into();
+        let gauge = usage_gauge("bot-pay-gauge", hint, open, palette)
+            .debug_selector(|| "bot-pay-gauge".into())
+            .menu_trigger(
+                open,
+                cx,
+                |this: &Self| this.pay.open,
+                |this, _, cx| this.toggle_gauge(cx),
+            )
+            .child(usage_donut(used, low, palette))
+            .children(used.map(|used| format!("{used}%")));
+        let budget = self.pay_facts(cx).budget;
         let saving = matches!(
             self.bots.read(cx).saving(&self.id),
             nexus_desktop_models::bots::WriteState::Sending
         );
-        let payer = self.render_payer(&strip, saving, palette, cx);
-        let gauge = strip.gauge.map(|gauge| self.render_gauge(&strip, gauge, palette, cx));
-        Some(
-            h_flex()
-                .debug_selector(|| "bot-pay-strip".into())
-                .w_full()
-                .justify_end()
-                .pt(px(6.))
-                .gap(px(4.))
-                .child(payer)
-                .children(gauge)
-                .into_any_element(),
-        )
-    }
-
-    fn render_payer(&mut self, strip: &Strip, saving: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let (icon, label) = match strip.payer {
-            Payer::Plan => (Lucide::Sparkles, "Claude plan"),
-            Payer::Budget => (Lucide::Wallet, "Nexus budget"),
-        };
-        let chip = chip("bot-payer", palette)
-            .child(Icon::new(icon).size(px(13.)).text_color(palette.muted))
-            .child(label)
-            .when(saving, |chip| chip.opacity(0.5));
-        if let Some(reason) = strip.locked {
-            return chip
-                .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-                .into_any_element();
-        }
-        let open = self.pay.pop == Some(Pop::Payer);
-        let chip = chip
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .when(open, |chip| chip.bg(palette.hover))
-            .child(Icon::new(Lucide::ChevronDown).size(px(12.)).text_color(palette.faint))
-            .menu_trigger(
-                open,
-                cx,
-                |this: &Self| this.pay.pop == Some(Pop::Payer),
-                |this, _, cx| this.toggle_pop(Pop::Payer, cx),
-            );
-        let menu = crate::motion::presence("bot-payer-menu", open, cx).map(|phase| {
-            let current = strip.payer;
-            let row = |id: &'static str, label: &'static str, payer: Payer, cx: &mut Context<Self>| {
-                menu_row(id, label.into(), None, current == payer, palette)
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_payer(payer, cx)))
-            };
-            let body = glass_menu_box("bot-payer-menu-box", MENU_WIDTH, palette)
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_pop(Pop::Payer, cx)))
-                .child(menu_label("Who pays", palette))
-                .child(row("bot-pays-plan", "Claude plan", Payer::Plan, cx))
-                .child(row("bot-pays-budget", "Nexus budget", Payer::Budget, cx))
-                .child(menu_divider(palette))
-                .child(
-                    menu_row("bot-pays-link", "Link a plan…".into(), None, false, palette)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_page(PageId::Cloud, window, cx))),
-                )
-                .child(note(who_pays::EVERY_RUN, palette).px(px(10.)).py(px(6.)));
-            pop_layer(phase.menu("bot-payer-menu-pop", 4., body))
-        });
-        div().relative().child(chip).children(menu).into_any_element()
-    }
-
-    fn render_gauge(&mut self, strip: &Strip, gauge: Gauge, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let (used, low) = match gauge {
-            Gauge::Empty => (None, false),
-            Gauge::Used { percent, low } => (Some(percent), low),
-        };
-        let open = self.pay.pop == Some(Pop::Gauge);
-        let chip = chip("bot-pay-gauge", palette)
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .when(open, |chip| chip.bg(palette.hover))
-            .child(usage_donut(used, low, palette))
-            .children(used.map(|used| format!("{used}%")))
-            .menu_trigger(
-                open,
-                cx,
-                |this: &Self| this.pay.pop == Some(Pop::Gauge),
-                |this, _, cx| this.toggle_pop(Pop::Gauge, cx),
-            );
-        let payer = strip.payer;
-        let budget = self.pay_facts(cx).budget;
         let card = crate::motion::presence("bot-pay-gauge-card", open, cx).map(|phase| {
             let body = glass_menu_box("bot-pay-gauge-box", GAUGE_WIDTH, palette)
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_pop(Pop::Gauge, cx)));
-            let body = match payer {
-                Payer::Plan => self.render_accounts(body, palette, cx),
-                Payer::Budget => render_budget(body, budget.as_ref(), palette, cx),
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_gauge(cx)))
+                .child(render_who_pays(&strip, saving, palette, cx))
+                .child(menu_divider(palette));
+            let body = match (strip.payer, strip.gauge) {
+                (_, None) => body.child(link("bot-pay-usage", "Usage in Settings", PageId::Usage, palette, cx)),
+                (Payer::Plan, _) => self.render_accounts(body, palette, cx),
+                (Payer::Budget, _) => render_budget(body, budget.as_ref(), palette, cx),
             };
             pop_layer(phase.menu("bot-pay-gauge-pop", 4., body))
         });
-        div().relative().child(chip).children(card).into_any_element()
+        Some(div().relative().child(gauge).children(card).into_any_element())
     }
 
-    fn close_pop(&mut self, pop: Pop, cx: &mut Context<Self>) {
-        if self.pay.pop == Some(pop) {
-            self.pay.pop = None;
+    fn close_gauge(&mut self, cx: &mut Context<Self>) {
+        if self.pay.open {
+            self.pay.open = false;
             cx.notify();
         }
     }
@@ -314,12 +245,68 @@ impl BotPage {
     }
 }
 
-/// What the strip keeps: its links to the window, the open pop-up and the accounts last read.
+/// What the gauge keeps: its links to the window, whether its popover is open and the accounts last read.
 #[derive(Default)]
 pub(super) struct PayState {
     pub links: Option<PayLinks>,
-    pub pop: Option<Pop>,
+    pub open: bool,
     pub accounts: Option<BotAccounts>,
+}
+
+/// Who pays, at the top of the gauge's popover: the model panel's segmented track where the bot has a choice, else the
+/// payer and why it is fixed. A pick saves for every run from now on.
+fn render_who_pays(strip: &Strip, saving: bool, palette: Palette, cx: &mut Context<BotPage>) -> Div {
+    let block = v_flex()
+        .debug_selector(|| "bot-who-pays".into())
+        .px(px(10.))
+        .py(px(6.))
+        .gap(px(6.))
+        .child(section("Who pays", palette));
+    if let Some(reason) = strip.locked {
+        let payer = match strip.payer {
+            Payer::Plan => "Claude plan",
+            Payer::Budget => "Nexus budget",
+        };
+        return block
+            .child(div().text_size(px(13.)).text_color(palette.foreground).child(payer))
+            .child(note(reason, palette));
+    }
+    let option = |id: &'static str, icon: Lucide, label: &'static str, payer: Payer, cx: &mut Context<BotPage>| {
+        segment(
+            id.into(),
+            h_flex()
+                .gap(px(6.))
+                .child(Icon::new(icon).size(px(13.)))
+                .child(label)
+                .into_any_element(),
+            strip.payer == payer,
+            palette,
+        )
+        .debug_selector(move || id.into())
+        .when(strip.payer != payer, |button| {
+            button.on_click(cx.listener(move |this, _, _, cx| this.pick_payer(payer, cx)))
+        })
+    };
+    block
+        .child(
+            track(palette)
+                .when(saving, |track| track.opacity(0.5))
+                .child(option(
+                    "bot-pays-plan",
+                    Lucide::Sparkles,
+                    "Claude plan",
+                    Payer::Plan,
+                    cx,
+                ))
+                .child(option(
+                    "bot-pays-budget",
+                    Lucide::Wallet,
+                    "Nexus budget",
+                    Payer::Budget,
+                    cx,
+                )),
+        )
+        .child(note(who_pays::EVERY_RUN, palette))
 }
 
 /// The person's own budget: what is used of it and when it resets.
@@ -382,18 +369,6 @@ fn bar(share: f32, palette: Palette) -> Div {
         .rounded(px(2.))
         .bg(palette.border)
         .child(div().h_full().w(relative(share)).rounded(px(2.)).bg(fill))
-}
-
-fn chip(id: &'static str, palette: Palette) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .debug_selector(move || id.into())
-        .h(px(24.))
-        .px(px(8.))
-        .gap(px(6.))
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .text_color(palette.muted)
 }
 
 fn note(text: impl Into<SharedString>, palette: Palette) -> Div {

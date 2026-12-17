@@ -1,0 +1,82 @@
+use nexus_client::bots::BotEffort;
+use nexus_workbench::agent_models::Model;
+use nexus_workbench::event::{Effort, SessionAgent};
+
+use super::*;
+
+fn model(id: &str, name: &str, efforts: &[Effort], default: bool) -> Model {
+    Model {
+        id: id.into(),
+        name: name.into(),
+        efforts: efforts.to_vec(),
+        synthetic_default: default,
+        resolved_id: None,
+        fast: false,
+    }
+}
+
+/// Bots name Claude Code by the registry's id; the sessions name it `claude`. An agent this build has not is none.
+#[test]
+fn a_bot_names_its_agent_either_way() {
+    assert_eq!(bot_agent("claude-code"), Some(SessionAgent::Claude));
+    assert_eq!(bot_agent("claude"), Some(SessionAgent::Claude));
+    assert_eq!(bot_agent("codex"), Some(SessionAgent::Codex));
+    assert_eq!(bot_agent("cursor"), None);
+}
+
+/// The panel offers only the levels a bot carries, and the bot's level reads back as the session's.
+#[test]
+fn levels_a_bot_cannot_carry_are_not_offered() {
+    let catalog = [model(
+        "gpt-6",
+        "GPT-6",
+        &[Effort::Minimal, Effort::Low, Effort::High, Effort::Ultra],
+        false,
+    )];
+    let offered: Vec<Effort> = efforts(SessionAgent::Codex, &catalog, Some("gpt-6"))
+        .into_iter()
+        .map(|(effort, _)| effort)
+        .collect();
+    assert!(
+        !offered.contains(&Effort::Minimal) && !offered.contains(&Effort::Ultra),
+        "{offered:?}"
+    );
+    assert!(offered.contains(&Effort::High), "{offered:?}");
+    assert_eq!(session_effort(Some(BotEffort::Xhigh)), Some(Effort::Xhigh));
+    assert_eq!(session_effort(Some(BotEffort::Unknown)), None);
+    assert_eq!(bot_effort(Effort::Ultra), None);
+}
+
+/// A search keeps the models whose name or id holds it; the default entry is the row with no model.
+#[test]
+fn rows_follow_the_search_and_the_default_has_no_model() {
+    let catalog = [
+        model("default", "Default (Opus 5.5)", &[], true),
+        model("claude-sonnet-5-5", "Sonnet 5.5", &[], false),
+    ];
+    let all = rows(SessionAgent::Claude, &catalog, "");
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].0.model, None);
+    let found = rows(SessionAgent::Claude, &catalog, "SONNET");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0.model.as_deref(), Some("claude-sonnet-5-5"));
+    assert!(picked(&found[0].0, Some("anthropic/claude-sonnet-5-5")));
+}
+
+/// The chip names the catalog's model, else the bot's id; it says Default for no level, and Fast only when on.
+#[test]
+fn the_chip_says_the_model_and_its_level() {
+    let levels = [(Effort::Low, "Low"), (Effort::High, "High")];
+    let catalog = [model("claude-sonnet-5-5", "Sonnet 5.5", &[], false)];
+    assert_eq!(
+        model_name(SessionAgent::Claude, &catalog, Some("claude-sonnet-5-5")),
+        "Sonnet 5.5"
+    );
+    assert_eq!(model_name(SessionAgent::Claude, &catalog, Some("gone-1")), "gone-1");
+    assert_eq!(effort_words(&levels, None, None).as_deref(), Some("Default"));
+    assert_eq!(
+        effort_words(&levels, Some(Effort::High), Some(true)).as_deref(),
+        Some("High · Fast")
+    );
+    assert_eq!(effort_words(&[], None, Some(false)), None);
+}

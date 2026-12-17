@@ -340,8 +340,8 @@ impl BotPage {
                 schedules
             }
         };
-        // Who pays, as under the chat's message box: the same chips and menus.
-        let pays = self.render_pay_strip(bot, palette, cx).map(|strip| {
+        // Who pays, as under the chat's message box: the same gauge, whose popover holds the choice.
+        let pays = self.render_gauge(bot, palette, cx).map(|strip| {
             h_flex()
                 .debug_selector(|| "bot-overview-pays".into())
                 .w_full()
