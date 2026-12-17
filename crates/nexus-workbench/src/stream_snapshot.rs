@@ -24,7 +24,8 @@ pub struct Snapshot {
     pub more: bool,
     pub messages: Vec<Message>,
 }
-/// Independent of LiveState: store -> live registry -> partial is the only nested lock order.
+/// Snapshot reads and durable writes take store, registry, then partial.
+/// Withdrawal takes LiveState, then partial. A partial guard never takes another lock.
 /// In particular, reading a log must not erase logical text, unlike sent-suffix bookkeeping.
 pub(crate) struct Partial {
     pub(crate) incarnation: String,
@@ -118,6 +119,15 @@ impl Partial {
                 self.finalized.insert((id.to_owned(), parent.map(str::to_owned)));
             }
             DraftTarget::Lead | DraftTarget::Child(_) | DraftTarget::All => {}
+        }
+    }
+
+    pub(crate) fn withdraw(&mut self, target: DraftTarget<'_>) {
+        let before = self.messages.len();
+        self.messages
+            .retain(|message| !target.matches(&message.id, message.parent.as_deref()));
+        if self.messages.len() != before {
+            self.revision += 1;
         }
     }
 

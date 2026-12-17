@@ -205,6 +205,69 @@ async fn a_steered_turn_cannot_flush_its_draft_after_completion() {
         Emit::Delta(delta) if delta.id == "abandoned" && delta.parent.is_none()
     )));
 }
+#[tokio::test(start_paused = true)]
+async fn withdrawal_clears_one_published_draft_and_its_pending_flush() {
+    let (wb, owner, live) = fixture();
+    owner
+        .locked_delta_producer
+        .set(Arc::downgrade(&live))
+        .expect("one timer producer");
+    for (id, parent, text) in [
+        ("same-id", None, "First paragraph.\n\nHeld tail"),
+        ("same-id", Some("child"), "Child draft"),
+        ("another", None, "Another lead draft"),
+    ] {
+        wb.handle(
+            "side",
+            &live,
+            Out::Delta {
+                id: id.into(),
+                parent: parent.map(str::to_owned),
+                text: text.into(),
+            },
+        )
+        .expect("stream draft");
+    }
+    let before = wb.thread_stream("side", 0).expect("initial snapshot");
+    assert_eq!(before.messages.len(), 3);
+
+    wb.handle(
+        "side",
+        &live,
+        Out::WithdrawDraft {
+            id: "same-id".into(),
+            parent: None,
+        },
+    )
+    .expect("withdraw only the lead item");
+    let after = wb.thread_stream("side", 0).expect("snapshot after withdrawal");
+    assert!(after.revision > before.revision);
+    assert_eq!(after.through_seq, before.through_seq);
+    let remaining: Vec<_> = after
+        .messages
+        .iter()
+        .map(|draft| (draft.id.as_str(), draft.parent.as_deref()))
+        .collect();
+    assert_eq!(remaining, [("same-id", Some("child")), ("another", None)]);
+
+    wb.flush_due_replies("side", &live, Instant::now() + crate::reply_stream::IDLE_FLUSH);
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    let mut target = Vec::new();
+    let mut others = Vec::new();
+    for emit in emitted.iter() {
+        if let Emit::Delta(delta) = emit {
+            if delta.id == "same-id" && delta.parent.is_none() {
+                target.push((delta.text.as_str(), delta.offset));
+            } else {
+                others.push(delta.text.as_str());
+            }
+        }
+    }
+    assert_eq!(target, [("First paragraph.\n\n", None), ("", None)]);
+    others.sort_unstable();
+    assert_eq!(others, ["Another lead draft", "Child draft"]);
+}
+
 #[test]
 fn a_task_end_flushes_only_its_held_reply() {
     let (wb, owner, live) = fixture();

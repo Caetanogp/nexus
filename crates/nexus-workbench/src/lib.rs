@@ -7155,6 +7155,9 @@ impl Workbench {
                     })?;
                 }
             }
+            Out::WithdrawDraft { id, parent } => {
+                self.withdraw_reply(thread_id, live, &id, parent.as_deref());
+            }
             Out::Delta { id, text, parent } => {
                 if parent.is_none() {
                     // Streamed content can precede the spontaneous turn's completed message.

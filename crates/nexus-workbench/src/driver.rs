@@ -367,6 +367,8 @@ pub enum Out {
         text: String,
         parent: Option<String>,
     },
+    /// Withdraw an exact draft. The producer must stop streaming the withdrawn item.
+    WithdrawDraft { id: String, parent: Option<String> },
     /// The conversation is live under this id, on this model, with this version of the agent.
     Init {
         native_id: String,

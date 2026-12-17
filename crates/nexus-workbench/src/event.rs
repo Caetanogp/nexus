@@ -1384,7 +1384,7 @@ pub struct StoredEvent {
 /// `offset` None: `text` is the whole text so far. Some(n): `text` follows the first n UTF-16 units (a JavaScript
 /// string's length) of what was sent before, so a long answer is not sent again every 50 ms. The whole text is sent
 /// first, and again after the screen reads the session's log (`Workbench::events`), which is how a screen that missed
-/// a part asks for it.
+/// a part asks for it. An empty whole replacement withdraws the draft. An empty suffix leaves it unchanged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Delta {
@@ -1397,6 +1397,35 @@ pub struct Delta {
     /// Left out when None, so a whole text reads as it always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<u64>,
+}
+
+/// What a wire delta does to its draft.
+pub enum DeltaUpdate {
+    Full,
+    Suffix(u64),
+    Unchanged,
+    Withdraw,
+}
+
+impl Delta {
+    pub(crate) fn withdraw(thread_id: &str, id: &str, parent: Option<&str>) -> Self {
+        Self {
+            thread_id: thread_id.into(),
+            id: id.into(),
+            text: String::new(),
+            parent: parent.map(str::to_owned),
+            offset: None,
+        }
+    }
+
+    pub fn update(&self) -> DeltaUpdate {
+        match (self.offset, self.text.is_empty()) {
+            (None, false) => DeltaUpdate::Full,
+            (Some(offset), false) => DeltaUpdate::Suffix(offset),
+            (Some(_), true) => DeltaUpdate::Unchanged,
+            (None, true) => DeltaUpdate::Withdraw,
+        }
+    }
 }
 
 /// One model call's token counts, as Claude Code reports them.
