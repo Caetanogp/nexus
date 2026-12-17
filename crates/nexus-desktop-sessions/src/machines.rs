@@ -113,6 +113,13 @@ fn not_connected_yet() -> String {
     nexus_desktop_ui::i18n::tr("Not connected to this machine yet.").into()
 }
 
+/// An upload's call that got no answer: the link dropped. It names the machine, not the server: clouds upload too.
+const ANSWER_LOST: &str = "The machine's answer was lost.";
+
+/// An upload's answer this app could not read.
+pub const UPLOAD_UNREAD: &str =
+    "The machine answered the upload in a form this app can't read. Update Nexus and try again.";
+
 /// How a server's connection is made: over SSH in the app, a stand-in in the tests.
 pub type Links = Arc<dyn Fn(&MachineSetting) -> Arc<dyn Link> + Send + Sync>;
 
@@ -1163,11 +1170,12 @@ impl Machines {
             |chunk| {
                 let answered = self.call(machine, "wb_attachment_chunk", json!(chunk));
                 async move {
-                    let value = answered
-                        .await
-                        .map_err(|_| "The server's answer was lost.".to_string())??;
-                    serde_json::from_value::<nexus_workbench::attachments::Progress>(value)
-                        .map_err(|error| error.to_string())
+                    let value = answered.await.map_err(|_| ANSWER_LOST.to_string())??;
+                    // An older or newer host: the parser's words go to the log, not to the person.
+                    serde_json::from_value::<nexus_workbench::attachments::Progress>(value).map_err(|error| {
+                        eprintln!("nexus-desktop: upload answer not read: {error}");
+                        UPLOAD_UNREAD.to_string()
+                    })
                 }
             },
             |upload_id| {
@@ -1176,12 +1184,7 @@ impl Machines {
                     "wb_attachment_cancel",
                     json!({ "uploadId": upload_id, "threadId": thread_id }),
                 );
-                async move {
-                    answered
-                        .await
-                        .map_err(|_| "The server's answer was lost.".to_string())?
-                        .map(drop)
-                }
+                async move { answered.await.map_err(|_| ANSWER_LOST.to_string())?.map(drop) }
             },
         )
         .await

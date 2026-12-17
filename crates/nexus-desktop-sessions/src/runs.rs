@@ -182,6 +182,15 @@ impl Relay {
         Ok(thread)
     }
 
+    /// An error of this machine in plain words: a cloud machine's in the cloud's words, a server's in ssh's.
+    fn plain_error(&self, error: &str) -> String {
+        if self.machines.is_cloud(&self.machine) {
+            crate::cloud::words::cloud_error(None, error)
+        } else {
+            crate::machine_view::plain_error(error)
+        }
+    }
+
     /// `call` with `args` on the server; its answer goes to `then` on the runtime, and a failure to the window.
     fn run(&self, call: &'static str, args: Value, then: impl FnOnce(Value) -> Option<CodeEvent> + Send + 'static) {
         let answered = self.request(call, args);
@@ -358,7 +367,7 @@ impl Runs {
                             thread_id,
                             text,
                             attachments,
-                            error: crate::machine_view::plain_error(&error),
+                            error: relay.plain_error(&error),
                         },
                     };
                     let _ = events.unbounded_send(event);

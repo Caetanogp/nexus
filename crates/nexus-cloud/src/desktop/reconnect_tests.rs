@@ -112,7 +112,7 @@ impl CloudEnv for TestEnv {
 
 pub(super) struct Rig {
     _boat: FakeBoat,
-    _gateway: FakeGateway,
+    pub(super) gateway: FakeGateway,
     pub(super) env: Arc<TestEnv>,
     pub(super) cloud: Cloud,
     pub(super) id: String,
@@ -152,7 +152,7 @@ pub(super) async fn running() -> Rig {
     assert_eq!(cloud.inner.cloud_setting(&id).expect("saved").state, CloudState::Ready);
     Rig {
         _boat: boat,
-        _gateway: gateway,
+        gateway,
         env,
         cloud,
         id,

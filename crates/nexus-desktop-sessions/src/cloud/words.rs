@@ -56,7 +56,8 @@ pub fn cloud_view(info: &CloudInfo, status: &Status, now: i64) -> StatusView {
             Tone::Warn,
             Some(
                 info.error
-                    .clone()
+                    .as_deref()
+                    .map(|error| cloud_error(None, error))
                     .unwrap_or_else(|| "This cloud machine stopped working. Try again.".into()),
             ),
             Some(Action::Retry),
@@ -72,6 +73,9 @@ pub fn cloud_view(info: &CloudInfo, status: &Status, now: i64) -> StatusView {
         CloudState::Ready => match status {
             Status::Connected { update: None, .. } => view("Ready", Tone::Ok, None, None),
             Status::Closed => view("Offline", Tone::Off, None, Some(Action::Retry)),
+            // Its link: the relay's or Gateway's words, never ssh's. The host is set up in the start's own steps.
+            Status::Unreachable { error, .. } => view("Offline", Tone::Off, Some(cloud_error(None, error)), Some(Action::Retry)),
+            Status::Connecting { attempt: 1 } => view("Connecting…", Tone::Busy, None, None),
             other => status_view(other),
         },
     }
@@ -145,7 +149,9 @@ pub fn coming(machine: &CloudView, now: i64) -> Option<Coming> {
     let error = progress
         .and_then(|progress| {
             let words = progress.code.as_deref().and_then(|code| refusal(0, code));
-            words.map(String::from).or_else(|| progress.error.clone())
+            words
+                .map(String::from)
+                .or_else(|| progress.error.as_deref().map(|error| cloud_error(None, error)))
         })
         .or_else(|| cloud_view(info, &machine.status, now).detail);
     Some(Coming {
@@ -379,6 +385,49 @@ pub fn refused(error: &nexus_cloud::Error) -> String {
         nexus_cloud::Error::Other(line) if line == "Sign in to Nexus to use your cloud machine." => line.clone(),
         nexus_cloud::Error::Network(_) | nexus_cloud::Error::Other(_) => start_refusal(0, None).into(),
     }
+}
+
+/// What a person reads when the cloud machine's link or Gateway's answer is not a sentence they can act on.
+pub const CANT_REACH: &str = "Can't reach the cloud machine right now. Try again in a moment.";
+
+/// A cloud machine's error in plain words: Gateway's code first, when the app knows it, then `error` itself when it
+/// is the app's own sentence. Transport and parser noise ("HTTP 502", "connection reset", a serde error, a bare
+/// `sandbox_not_ready` code) reads as [`CANT_REACH`].
+pub fn cloud_error(code: Option<&str>, error: &str) -> String {
+    if let Some(words) = code.and_then(|code| refusal(0, code)) {
+        return words.into();
+    }
+    let error = error.trim();
+    if error.is_empty() || is_noise(error) {
+        return CANT_REACH.into();
+    }
+    error.into()
+}
+
+/// Words no person can act on: from the HTTP client, the socket, the JSON parser, or a code with no sentence.
+fn is_noise(error: &str) -> bool {
+    const NOISE: [&str; 17] = [
+        "http ",
+        "http/",
+        "refused:",
+        "sandbox_",
+        "connection reset",
+        "connection refused",
+        "connection closed",
+        "broken pipe",
+        "timed out",
+        "os error",
+        "answer was lost",
+        "error sending request",
+        "gateway is unreachable",
+        " at line ",
+        "missing field",
+        "invalid type",
+        "eof while parsing",
+    ];
+    let lower = error.to_lowercase();
+    let bare_code = !error.contains(' ') && error.contains('_');
+    bare_code || NOISE.iter().any(|noise| lower.contains(noise))
 }
 
 /// Settings › Cloud's GitHub step once it is done, before its dates: through the person's GitHub connector, or the

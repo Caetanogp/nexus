@@ -1222,6 +1222,71 @@ fn a_running_or_waking_machine_never_reads_as_a_new_one() {
     assert_eq!(words::cloud_view(&live.info, &connected, now()).label, "Ready");
 }
 
+/// A cloud error reads in plain words: Gateway's code first, never transport or parser noise, the app's own sentence
+/// kept. The start line, a failed machine and an offline machine all read it so, never in ssh's words.
+#[test]
+fn a_cloud_error_reads_in_plain_words_everywhere_it_shows() {
+    use words::{CANT_REACH, cloud_error};
+    let busy = words::refusal(0, "cloud_busy").expect("words for cloud_busy");
+    assert_eq!(cloud_error(Some("cloud_busy"), "HTTP 429"), busy);
+    for noise in [
+        "HTTP 502",
+        "sandbox_not_ready",
+        "The cloud provider refused: sandbox_unreachable.",
+        "connection reset by peer (os error 104)",
+        "missing field `uploadId` at line 1 column 20",
+        "The server's answer was lost.",
+        "Nexus Gateway is unreachable: error sending request",
+        "",
+    ] {
+        assert_eq!(cloud_error(None, noise), CANT_REACH, "{noise:?}");
+    }
+    let expired = "The machine's disk expired after 14 days asleep, so it cannot be woken.";
+    assert_eq!(cloud_error(None, expired), expired);
+
+    let view = |state, status: Status, error: Option<&str>| CloudView {
+        id: "cm_1".into(),
+        info: machine_info(state),
+        status,
+        progress: error.map(|error| CloudProgress {
+            machine: "cm_1".into(),
+            step: CloudStep::Start,
+            detail: None,
+            error: Some(error.into()),
+            code: None,
+            wake: false,
+        }),
+        read: false,
+    };
+    let failed_step = view(CloudState::Creating, Status::Closed, Some("HTTP 502"));
+    assert_eq!(
+        words::machine_line(&failed_step, now()),
+        Some(StartLine::Failed(CANT_REACH.into()))
+    );
+    let mut failed = machine_info(CloudState::Failed);
+    failed.error = Some("sandbox_unreachable".into());
+    assert_eq!(
+        words::cloud_view(&failed, &Status::Closed, now()).detail.as_deref(),
+        Some(CANT_REACH)
+    );
+    // Offline: not "The server is up but not taking SSH connections".
+    let refused = Status::Unreachable {
+        error: "connection refused".into(),
+        retry_in_secs: 5,
+    };
+    let offline = words::cloud_view(&machine_info(CloudState::Ready), &refused, now());
+    assert_eq!(
+        (offline.label, offline.detail.as_deref()),
+        ("Offline", Some(CANT_REACH))
+    );
+    // The cloud host is set up in the start's own steps: no "the first time takes a minute".
+    let connecting = Status::Connecting { attempt: 1 };
+    assert_eq!(
+        words::cloud_view(&machine_info(CloudState::Ready), &connecting, now()).detail,
+        None
+    );
+}
+
 #[test]
 fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     assert_eq!(

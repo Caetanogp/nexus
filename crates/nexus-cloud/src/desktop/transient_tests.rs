@@ -112,3 +112,25 @@ async fn a_wake_that_never_connects_stops_counting() {
     assert!(live.asleep.load(Ordering::SeqCst));
     let _ = std::fs::remove_dir_all(&rig.env.data);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sleeping_sessions_history_waits_out_a_gateway_blip() {
+    let rig = running().await;
+    // Gateway answers 503 for a moment, then is back: the read asks again and gets the page.
+    rig.gateway.refuse(Some((503, "overloaded")));
+    let read = rig.cloud.history(&rig.id, "t_1", history::Page::Tail, 50);
+    let back = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        rig.gateway.refuse(None);
+    };
+    let (read, ()) = futures::join!(read, back);
+    assert!(read.is_ok(), "{read:?}");
+
+    // A refusal that lasts fails at once, with no wait.
+    rig.gateway.refuse(Some((403, "forbidden")));
+    let asked = Instant::now();
+    let refused = rig.cloud.history(&rig.id, "t_1", history::Page::Tail, 50).await;
+    assert!(refused.is_err());
+    assert!(asked.elapsed() < Duration::from_millis(250), "{:?}", asked.elapsed());
+    let _ = std::fs::remove_dir_all(&rig.env.data);
+}

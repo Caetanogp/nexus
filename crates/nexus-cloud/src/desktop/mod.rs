@@ -1817,6 +1817,8 @@ impl Cloud {
         limit: usize,
     ) -> Result<history::HistoryPage, String> {
         let owner = self.inner.owner()?;
+        // A dropped connection, a 5xx or a 429 often clears in a second: Gateway's client asks a read again before the
+        // session says it failed (`nexus_client::client`, 250 ms then 1 s). A second loop here would stack on its waits.
         let gateway = self.inner.provider(owner)?;
         let page = gateway.gateway()?.history(id, thread, page, limit).await?;
         self.inner.still(owner)?;
