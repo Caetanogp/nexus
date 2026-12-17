@@ -8004,7 +8004,10 @@ impl Workbench {
                 refused,
                 resets_at,
             } => {
-                let summary = self.record(thread_id)?.summary;
+                let mut summary = self.record(thread_id)?.summary;
+                // The limits are the login the process started on. A pick for the session (`ThreadPatch::account`)
+                // changes the summary at once, but the running process keeps its login until its next start.
+                summary.account = live.state().connection.selected_account.clone();
                 let at = now_ms();
                 if summary.provider.is_none()
                     && summary.via == Via::Subscription
