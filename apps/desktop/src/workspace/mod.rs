@@ -38,7 +38,6 @@ mod cite_selection;
 mod claude_trust;
 mod clone_form;
 mod clones;
-mod cloud_account_chip;
 mod cloud_accounts;
 mod cloud_asleep;
 mod cloud_codex;
@@ -50,6 +49,7 @@ mod cloud_ending;
 mod cloud_memory;
 mod cloud_plan_login;
 mod cloud_questions;
+mod cloud_ready;
 mod cloud_row_state;
 mod cloud_saved;
 #[cfg(test)]

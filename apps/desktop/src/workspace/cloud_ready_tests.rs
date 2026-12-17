@@ -8,7 +8,7 @@ use nexus_workbench::event::{SessionAgent, Via};
 use nexus_workbench::plans::{PlanUsage, read_claude};
 use serde_json::json;
 
-use super::{choices, chosen, picked};
+use super::{OnCloud, on_cloud};
 use crate::cloud::CloudAccount;
 use crate::code_run::AgentAccess;
 use crate::workspace::machine_source::MachineSource;
@@ -64,37 +64,20 @@ pub(in crate::workspace) fn three() -> Vec<PlanUsage> {
 }
 
 #[test]
-fn the_active_account_comes_first_then_every_other_with_or_without_an_approval() {
-    let ids = |own: bool, extras: &[&str]| -> Vec<(String, bool)> {
-        choices(&three(), &approved(own, extras))
-            .into_iter()
-            .map(|choice| (choice.id, choice.ready))
-            .collect()
-    };
-    let row = |id: &str, ready: bool| (id.to_string(), ready);
+fn an_account_is_ready_with_an_approval_and_waits_only_while_its_own_approval_runs() {
+    let setup = approved(true, &["a_1"]);
+    let [own, work, home] = three().try_into().expect("three logins");
+    assert_eq!(on_cloud(&setup, &own, None), OnCloud::Ready);
+    assert_eq!(on_cloud(&setup, &work, None), OnCloud::Ready);
+    assert_eq!(on_cloud(&setup, &home, None), OnCloud::NotSetUp);
+    assert_eq!(on_cloud(&setup, &home, Some((Some("a_2"), false))), OnCloud::SettingUp);
+    // Another account's approval, or this one's that failed: Set up again.
+    assert_eq!(on_cloud(&setup, &home, Some((Some("a_1"), false))), OnCloud::NotSetUp);
+    assert_eq!(on_cloud(&setup, &home, Some((Some("a_2"), true))), OnCloud::NotSetUp);
+    // The agent's own login is account None, not every account.
     assert_eq!(
-        ids(true, &["a_1"]),
-        [row("a_1", true), row("", true), row("a_2", false)]
-    );
-    // An account not allowed on Cloud yet is still offered: a pick asks for its approval.
-    assert_eq!(ids(false, &[]), [row("a_1", false), row("", false), row("a_2", false)]);
-}
-
-#[test]
-fn a_pick_no_longer_offered_falls_back_to_the_active_account() {
-    let all = choices(&three(), &approved(true, &["a_1"]));
-    assert_eq!(
-        chosen(&all, Some("")).map(|choice| choice.name.as_str()),
-        Some("own@acme.dev")
-    );
-    // An account that left this computer since the pick.
-    assert_eq!(
-        chosen(&all, Some("a_9")).map(|choice| choice.name.as_str()),
-        Some("work@acme.dev")
-    );
-    assert_eq!(
-        chosen(&all, None).map(|choice| choice.name.as_str()),
-        Some("work@acme.dev")
+        on_cloud(&approved(false, &[]), &own, Some((None, false))),
+        OnCloud::SettingUp
     );
 }
 
@@ -142,41 +125,51 @@ fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> Option<gpui_kit:
     cx.debug_bounds(selector)
 }
 
+/// Cloud shows this computer's plan chip: for two accounts, or for one that is not set up on Cloud yet.
 #[gpui_kit::test]
-fn the_chip_shows_only_for_a_cloud_start_on_the_plan_with_two_accounts(cx: &mut TestAppContext) {
+fn the_plan_chip_shows_on_cloud_for_two_accounts_or_one_to_set_up(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(approved(true, &["a_1"]), cx);
-    assert!(drawn(cx, "launch-cloud-account").is_some());
-    let mut without = |change: fn(&mut Workspace)| {
+    assert!(drawn(cx, "launch-account").is_some());
+    let mut shown = |change: &dyn Fn(&mut Workspace)| {
         workspace.update(cx, |workspace, cx| {
-            workspace.cloud_ui.on = true;
             workspace.code_form.via = Some(Via::Subscription);
+            workspace.plan_probe.set_reading(Some(Ok(three())));
             workspace.cloud_ui.account = Some(Ok(approved(true, &["a_1"])));
             change(workspace);
             cx.notify();
         });
-        drawn(cx, "launch-cloud-account").is_none()
+        drawn(cx, "launch-account").is_some()
     };
-    assert!(without(|workspace| workspace.cloud_ui.on = false));
-    assert!(without(|workspace| workspace.code_form.via = Some(Via::Nexus)));
-    // One Claude account here: nothing to pick, approved or not.
-    assert!(without(|workspace| {
+    assert!(!shown(&|workspace| workspace.code_form.via = Some(Via::Nexus)));
+    let only_work = |workspace: &mut Workspace| {
         let one = three().into_iter().filter(|plan| plan.active).collect();
         workspace.plan_probe.set_reading(Some(Ok(one)));
+    };
+    // One account that works on Cloud: nothing to pick.
+    assert!(!shown(&only_work));
+    // One account not set up on Cloud: the chip offers its Set up.
+    assert!(shown(&|workspace| {
+        only_work(workspace);
+        workspace.cloud_ui.account = Some(Ok(approved(true, &[])));
     }));
 }
 
+/// A row not set up on Cloud can't be picked: a click on it moves no check, and its Set up shows.
 #[gpui_kit::test]
-fn a_pick_holds_for_the_start_and_the_active_account_is_no_pick(cx: &mut TestAppContext) {
+fn an_account_not_on_cloud_is_greyed_out_with_set_up(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(approved(true, &["a_1"]), cx);
-    let pick = |cx: &mut VisualTestContext, row: &'static str| {
-        let chip = drawn(cx, "launch-cloud-account").expect("the chip");
-        cx.simulate_click(chip.center(), Modifiers::none());
-        let row = drawn(cx, row).expect("the account's row");
-        cx.simulate_click(row.center(), Modifiers::none());
-        cx.run_until_parked();
-        workspace.read_with(cx, |workspace, _| picked(workspace))
-    };
-    assert_eq!(workspace.read_with(cx, |workspace, _| picked(workspace)), None);
-    assert_eq!(pick(cx, "launch-cloud-account-1").as_deref(), Some(""));
-    assert_eq!(pick(cx, "launch-cloud-account-0"), None);
+    let chip = drawn(cx, "launch-account").expect("the chip");
+    cx.simulate_click(chip.center(), Modifiers::none());
+    // Rows follow the probe's order: own, work, home. Only home has no approval.
+    assert!(drawn(cx, "launch-account-setup-2").is_some());
+    assert!(drawn(cx, "launch-account-setup-0").is_none());
+    let home = drawn(cx, "launch-account-2").expect("home's row");
+    cx.simulate_click(
+        home.origin + gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.is_active_account(Some("a_1")), "the check stays on work");
+    });
 }

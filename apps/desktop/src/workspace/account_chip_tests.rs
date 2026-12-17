@@ -124,7 +124,7 @@ fn the_chip_offers_the_accounts_and_a_pick_moves_the_check(cx: &mut gpui_kit::Te
         workspace.code_form.via = Some(Via::Nexus);
         assert!(workspace.render_plan_chip(None, palette, cx).is_none());
         workspace.code_form.via = Some(Via::Subscription);
-        // In the cloud, this computer's logins do not run it.
+        // On Cloud before its setup is read, no account's cloud state is known.
         workspace.cloud_ui.on = true;
         assert!(workspace.render_plan_chip(None, palette, cx).is_none());
         workspace.cloud_ui.on = false;

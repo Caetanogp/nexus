@@ -2,7 +2,8 @@
 //! agent's plan accounts new sessions start on, what each has left, and whether sessions move to another account near
 //! a limit.
 //! A pick saves the agent's account, as the Settings radio does; running sessions keep theirs. The chip shows for any
-//! agent with two or more signed-in accounts, so an agent that gains accounts gets it with no change here.
+//! agent with two or more signed-in accounts, so an agent that gains accounts gets it with no change here. A new cloud
+//! session paid by the Claude plan gets the same chip and menu, with each account's cloud state (`cloud_ready.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
@@ -12,12 +13,14 @@ use gpui_kit::*;
 use nexus_workbench::event::{SessionAgent, Via};
 use nexus_workbench::plans::{Limit, PlanUsage};
 
+use super::cloud_ready::{self, OnCloud};
 use super::code_dock::{menu_label, menu_row};
 use super::new_code::{DROP, LaunchMenu, UsageParts, menu_under_box};
 use super::overlay::OverlaySlot as _;
-use super::{MenuTrigger, Workspace, menu_item_hover};
+use super::{MenuTrigger, Workspace, menu_item_hover, status_glyph};
 use crate::motion::{self, TweenExt as _};
 use crate::pages::subscriptions::{self, LOW_LEFT};
+use crate::pages::ui;
 use crate::palette::Palette;
 
 /// Wide enough for a long work email beside its plan, and two meters under it.
@@ -67,10 +70,12 @@ fn row_limits(plan: &PlanUsage) -> impl Iterator<Item = &Limit> {
 }
 
 impl Workspace {
-    /// The chip's accounts: the session pays with the person's plan on this computer, and the agent has two or more.
+    /// The chip's accounts: the session pays with the person's plan, here or on Cloud, and the agent has two or more.
+    /// On Cloud, one account with no cloud approval yet shows the chip too, so its Set up is one click away.
     fn chip_accounts(&self) -> Vec<&PlanUsage> {
         let agent = self.code_form.agent;
-        let here = self.harness_machine().is_none() && !self.cloud_ui.on;
+        let cloud = cloud_ready::cloud_setup(self);
+        let here = self.harness_machine().is_none() && (!self.cloud_ui.on || cloud.is_some());
         let has_accounts = nexus_workbench::harness::harness(agent).accounts().is_some();
         if !here || !has_accounts || self.code_form.effective_via() != Via::Subscription {
             return vec![];
@@ -79,7 +84,26 @@ impl Workspace {
             return vec![];
         };
         let choices = account_choices(plans, agent);
-        if choices.len() > 1 { choices } else { vec![] }
+        let not_set_up = |setup| {
+            choices
+                .iter()
+                .any(|plan| !cloud_ready::works_on_cloud(setup, plan.account.as_deref()))
+        };
+        if choices.len() > 1 || cloud.is_some_and(not_set_up) {
+            choices
+        } else {
+            vec![]
+        }
+    }
+
+    /// Whether new sessions of the form's agent start on plan account `account` already.
+    pub(super) fn is_active_account(&self, account: Option<&str>) -> bool {
+        let agent = self.code_form.agent;
+        self.plan_probe.plans().is_some_and(|plans| {
+            account_choices(plans, agent)
+                .iter()
+                .any(|plan| plan.active && plan.account.as_deref() == account)
+        })
     }
 
     /// Whether the New session composer shows the account chip (the agent has two or more plan accounts here).
@@ -89,7 +113,14 @@ impl Workspace {
 
     /// Next account's key: new sessions start on the account after the active one, saved as a pick in the menu.
     pub(super) fn next_account(&mut self, cx: &mut Context<Self>) {
-        if let Some(account) = next_account(&self.chip_accounts()) {
+        // On Cloud, only to an account that works there.
+        let cloud = cloud_ready::cloud_setup(self);
+        let accounts: Vec<_> = self
+            .chip_accounts()
+            .into_iter()
+            .filter(|plan| cloud.is_none_or(|setup| cloud_ready::works_on_cloud(setup, plan.account.as_deref())))
+            .collect();
+        if let Some(account) = next_account(&accounts) {
             self.pick_account(account, cx);
         }
     }
@@ -184,12 +215,22 @@ impl Workspace {
 
     fn render_account_menu(&self, accounts: &[&PlanUsage], palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let agent = self.code_form.agent;
+        let cloud = cloud_ready::cloud_setup(self);
+        let held = cloud_ready::held(self, cx);
         let rows: Vec<_> = accounts
             .iter()
             .enumerate()
             .map(|(ix, plan)| {
+                // `held` is the approval waiting now; each row compares its own account with it.
+                let held = held.as_ref().map(|(account, failed)| (account.as_deref(), *failed));
+                let on_cloud = cloud.map(|setup| cloud_ready::on_cloud(setup, plan, held));
+                let row = account_row(ix, plan, on_cloud, palette, cx);
+                if on_cloud.is_some_and(|on| on != OnCloud::Ready) {
+                    return row;
+                }
                 let account = plan.account.clone();
-                account_row(ix, plan, palette)
+                row.cursor_pointer()
+                    .hover(|style| menu_item_hover(style, palette))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_account(account.clone(), cx)))
             })
             .collect();
@@ -337,17 +378,58 @@ pub(super) fn switching_row(
 }
 
 /// One account: its name and plan, checked when new sessions start on it, and what its session and week have left.
-fn account_row(ix: usize, plan: &PlanUsage, palette: Palette) -> Stateful<Div> {
+/// On Cloud (`on_cloud`), an account with no cloud approval yet is greyed out, with Set up in the check's place, or a
+/// turning mark while its approval waits. The caller makes a row that can be picked clickable.
+fn account_row(
+    ix: usize,
+    plan: &PlanUsage,
+    on_cloud: Option<OnCloud>,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let off = on_cloud.is_some_and(|on| on != OnCloud::Ready);
     let meters: Vec<_> = row_limits(plan).map(|limit| meter(limit, palette)).collect();
+    let end = match on_cloud {
+        Some(OnCloud::NotSetUp) => {
+            let plan = plan.clone();
+            ui::button(
+                SharedString::from(format!("launch-account-setup-{ix}")),
+                "Set up",
+                palette,
+            )
+            .h(px(22.))
+            .px(px(10.))
+            .text_size(px(12.))
+            .debug_selector(move || format!("launch-account-setup-{ix}"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                cloud_ready::set_up(this, &plan, window, cx);
+            }))
+            .into_any_element()
+        }
+        Some(OnCloud::SettingUp) => status_glyph("setting-up", Lucide::LoaderCircle, palette.muted, px(14.)),
+        _ => div()
+            .flex_none()
+            .size(px(14.))
+            .when(plan.active, |slot| {
+                slot.child(Icon::new(Lucide::Check).size(px(14.)).text_color(palette.foreground))
+            })
+            .into_any_element(),
+    };
+    let state = match on_cloud {
+        Some(OnCloud::NotSetUp) => Some("Not set up on Cloud"),
+        Some(OnCloud::SettingUp) => Some("Approve in your browser…"),
+        _ => None,
+    };
+    let selector = format!("launch-account-{ix}");
     v_flex()
-        .id(SharedString::from(format!("launch-account-{ix}")))
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
         .w_full()
         .px(px(10.))
         .py(px(6.))
         .gap(px(6.))
         .rounded(px(8.))
-        .cursor_pointer()
-        .hover(|style| menu_item_hover(style, palette))
         .child(
             h_flex()
                 .gap(px(8.))
@@ -357,6 +439,7 @@ fn account_row(ix: usize, plan: &PlanUsage, palette: Palette) -> Stateful<Div> {
                         .min_w_0()
                         .truncate()
                         .text_size(px(13.5))
+                        .when(off, |name| name.text_color(palette.faint))
                         .child(subscriptions::login_name(plan)),
                 )
                 .child(
@@ -364,13 +447,13 @@ fn account_row(ix: usize, plan: &PlanUsage, palette: Palette) -> Stateful<Div> {
                         .flex_none()
                         .text_size(px(12.))
                         .text_color(palette.faint)
+                        .when(off, |name| name.opacity(0.7))
                         .child(subscriptions::plan_name(plan)),
                 )
-                .child(div().flex_none().size(px(14.)).when(plan.active, |slot| {
-                    slot.child(Icon::new(Lucide::Check).size(px(14.)).text_color(palette.foreground))
-                })),
+                .child(end),
         )
-        .when(!meters.is_empty(), |row| {
+        .children(state.map(|state| div().text_size(px(12.)).text_color(palette.muted).child(state)))
+        .when(!meters.is_empty() && !off, |row| {
             row.child(h_flex().gap(px(12.)).children(meters))
         })
 }
