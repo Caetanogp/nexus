@@ -39,7 +39,7 @@ use crate::event::{
     Effort, PermissionMode, Project, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, Via,
     WbEvent,
 };
-use crate::harness::{effort_under, harness};
+use crate::harness::harness;
 use crate::store::ThreadRecord;
 use crate::{NewWorktree, ThreadPatch, UpdateActivity, Workbench, git, now_ms, short_id, title_of};
 use caller_trust::CallerTrust;
@@ -97,7 +97,7 @@ pub const SPAWNED_BY_CREW: &str = "crew";
 /// Design decision D4 said only agents start subsessions, and the person's own starts (`nexus sessions start`, New
 /// session) make an independent session with no parent. Proposal (it revisits D4): the person may also start one under
 /// a session they are in. It goes through the agent's admission ([`Workbench::admit_child`]: the limits, the halts, the
-/// worktree and its repository, the mode and effort ceilings), nests under the parent like the agent's children, and
+/// worktree and its repository, the permission ceiling), nests under the parent like the agent's children, and
 /// its result comes back to the parent like theirs. What differs: no consent card (the person asked), no group (it is
 /// no turn's fan-out), and its first prompt is the person's own message, not one from the parent. `nexus sessions
 /// start` still makes an independent session.
@@ -122,8 +122,7 @@ const MAX_TITLE: usize = 80;
 pub(crate) const MAX_KEY: usize = 64;
 
 /// How far up a chain of parents is followed ([`Workbench::ancestors`]). It is also the deepest a subsession may be,
-/// whatever the limits say: below it the walk would miss an ancestor, and with it that ancestor's mode, effort and
-/// halt.
+/// whatever the limits say: below it the walk would miss an ancestor, and with it that ancestor's mode and halt.
 const MAX_CHAIN: usize = 16;
 
 /// The deepest level a subsession may be at when no depth limit is set ([`MAX_CHAIN`]).
@@ -380,7 +379,7 @@ pub struct StartChild {
     pub title: Option<String>,
     /// None: the parent's model when the agent is the same, else the agent's default.
     pub model: Option<String>,
-    /// Never above the parent's.
+    /// None inherits the immediate parent's effort where the agent supports it.
     pub effort: Option<Effort>,
     /// Never above the parent's; None: the parent's.
     pub permission_mode: Option<PermissionMode>,
@@ -463,9 +462,18 @@ fn mode_label(mode: PermissionMode) -> &'static str {
     }
 }
 
-/// [`effort_under`] for a session of `agent` under an ancestor of another agent. A ceiling `agent` has stays the
-/// ceiling, for the model's default too. One it lacks (Codex's `none`, `minimal` or `ultra` for Claude Code) becomes
-/// its nearest: `low` below its range, and no ceiling above it, so the default stays the default.
+/// Inherit only when no effort was selected. A different agent can have a different range.
+fn child_effort(agent: SessionAgent, selected: Option<Effort>, parent: &ThreadSummary) -> Option<Effort> {
+    selected.or_else(|| {
+        if agent == parent.agent {
+            parent.effort
+        } else {
+            effort_across(agent, None, parent.effort)
+        }
+    })
+}
+
+/// Map effort between agents for inheritance and scheduled work.
 pub(crate) fn effort_across(agent: SessionAgent, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
     harness(agent).child_effort(effort, ceiling)
 }
@@ -676,7 +684,7 @@ impl Workbench {
     ///
     /// The child keeps the parent's organization. Its route follows [`child_via`].
     /// It keeps the parent's account for the same agent, else that agent's account chosen in Settings, and the
-    /// asked mode and effort brought under its parent's and every ancestor's.
+    /// requested permission mode within every ancestor's permissions. Effort belongs to the child.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
         self.start_child_with_project(parent_id, child, None, None)
@@ -706,8 +714,8 @@ impl Workbench {
 
     /// Starts a subsession of `parent_id` that the person asked for from the app ("Run in a subsession" on their
     /// message), with `prompt` as its first message ([`SPAWNED_BY_PERSON`], which says what changed from design
-    /// decision D4). It runs the parent's agent, model and effort, in the parent's mode (each brought under every
-    /// ancestor's), in a worktree of its own made from the repository the parent works in. It passes the same
+    /// decision D4). It runs the parent's agent, model and effort, with permissions bounded by
+    /// every ancestor, in a worktree of its own made from the repository the parent works in. It passes the same
     /// admission as [`Workbench::start_child`] and is refused for the same reasons, with the same codes; it asks no
     /// consent (the person asked), joins no group, and its first message is the person's.
     pub async fn start_person_child(&self, parent_id: &str, prompt: &str) -> Result<ThreadSummary, OrchError> {
@@ -1124,7 +1132,7 @@ impl Workbench {
                 agent: child.agent,
                 model,
                 permission_mode: mode,
-                effort: self.effort_under_all(child.agent, child.effort, &chain),
+                effort: child_effort(child.agent, child.effort, p),
                 fast: false,
                 via,
                 provider: None,
@@ -1443,16 +1451,6 @@ impl Workbench {
         }
     }
 
-    /// The effort the session runs at: the saved one brought under one its agent has not answered yet
-    /// ([`effort_under`]).
-    fn effort_in_force(&self, record: &ThreadRecord) -> Option<Effort> {
-        let saved = record.summary.effort;
-        match self.pending(&record.summary.id).and_then(|p| p.effort) {
-            Some(pending) => effort_under(saved, pending),
-            None => saved,
-        }
-    }
-
     /// The highest mode a session under all of `ancestors` may run in: the lowest in force among them. None without
     /// ancestors.
     fn mode_ceiling(&self, ancestors: &[ThreadRecord]) -> Option<PermissionMode> {
@@ -1460,24 +1458,6 @@ impl Workbench {
             .iter()
             .map(|ancestor| self.mode_in_force(ancestor))
             .reduce(PermissionMode::lower)
-    }
-
-    /// The effort of a session of `agent` brought under every one of `ancestors`, nearest first: [`effort_under`] an
-    /// ancestor of the same agent, [`effort_across`] one of another.
-    fn effort_under_all(
-        &self,
-        agent: SessionAgent,
-        effort: Option<Effort>,
-        ancestors: &[ThreadRecord],
-    ) -> Option<Effort> {
-        ancestors.iter().fold(effort, |effort, ancestor| {
-            let ceiling = self.effort_in_force(ancestor);
-            if ancestor.summary.agent == agent {
-                effort_under(effort, ceiling)
-            } else {
-                effort_across(agent, effort, ceiling)
-            }
-        })
     }
 
     /// The session's parent, its parent's parent, and so on, nearest first, as far as their rows still exist. A row
@@ -1547,8 +1527,7 @@ impl Workbench {
         }
     }
 
-    /// The record with its mode and effort brought down to every ancestor's, saved when they change: a linked session
-    /// never resumes above a parent that was lowered while it was not running.
+    /// Recheck permissions on resume. The session keeps its own reasoning effort.
     pub(crate) fn clamp_to_ancestors(&self, record: ThreadRecord) -> crate::Result<ThreadRecord> {
         if record.summary.parent_thread_id.is_none() {
             return Ok(record);
@@ -1565,13 +1544,11 @@ impl Workbench {
             None => mode,
             Some(refusal) => *modes_within(record.summary.agent, mode).last().ok_or(refusal)?,
         };
-        let effort = self.effort_under_all(record.summary.agent, record.summary.effort, &ancestors);
-        if mode == record.summary.permission_mode && effort == record.summary.effort {
+        if mode == record.summary.permission_mode {
             return Ok(record);
         }
         let summary = self.change(&record.summary.id, |saved| {
             saved.summary.permission_mode = mode;
-            saved.summary.effort = effort;
         })?;
         Ok(ThreadRecord {
             summary: ThreadSummary {
@@ -1637,51 +1614,8 @@ impl Workbench {
         Ok(())
     }
 
-    /// Refuses `effort` for a linked session above what its ancestors allow ([`effort_under`]). Back to the model's
-    /// default too, under an ancestor with an effort of its own: the default may be higher.
-    pub(crate) fn check_effort(
-        &self,
-        thread_id: &str,
-        effort: Option<Effort>,
-        changes_model: bool,
-    ) -> crate::Result<()> {
-        let record = self.record(thread_id)?;
-        let ancestors = self.ancestors(&record)?;
-        let agent = record.summary.agent;
-        let allowed = self.effort_under_all(agent, effort, &ancestors);
-        if allowed == effort {
-            return Ok(());
-        }
-        if effort.is_none()
-            && let Some(top) = allowed
-        {
-            let top = top.as_str();
-            let alternative = if changes_model {
-                format!("pick a model that offers {top} effort or lower")
-            } else {
-                format!("pick {top} effort or lower")
-            };
-            return Err(format!(
-                "This session can't use the model's default level while a session it was started under runs at {top} \
-                 effort. Set the sessions it was started under to Default, or {alternative}."
-            ));
-        }
-        Err(match self.effort_under_all(agent, Some(Effort::Max), &ancestors) {
-            Some(top) => format!(
-                "This session can't run at a higher effort than the sessions it was started under: one is at {} \
-                 effort. Raise that session's effort first.",
-                top.as_str()
-            ),
-            None => "This session can't run at a higher effort than the sessions it was started under: one is at \
-                     the model's default. Pick low or medium, or the default."
-                .into(),
-        })
-    }
-
-    /// Brings every descendant of the session down under it: to `mode` when it runs above it, and with `effort`, to
-    /// the effort its ancestors allow now. Its saved values at once, a running agent's through the usual change (saved
-    /// when the agent accepts it; the next launch clamps it either way).
-    pub(crate) fn lower_descendants(&self, thread_id: &str, mode: Option<PermissionMode>, effort: bool) {
+    /// A permission downgrade applies to every descendant, including stopped sessions.
+    pub(crate) fn lower_descendants(&self, thread_id: &str, mode: PermissionMode) {
         let children = match self.store().children(thread_id) {
             Ok(children) => children,
             Err(error) => {
@@ -1692,9 +1626,7 @@ impl Workbench {
         for child in children {
             let id = &child.summary.id;
             let mut patch = ThreadPatch::default();
-            if let Some(mode) = mode
-                && self.mode_in_force(&child).rank() > mode.rank()
-            {
+            if self.mode_in_force(&child).rank() > mode.rank() {
                 // The highest mode its agent offers at or below. An agent with none (OpenCode, which offers only Ask
                 // first, under Plan only) stops, halted, and its next launch refuses to run (`clamp_to_ancestors`).
                 match modes_within(child.summary.agent, mode).last() {
@@ -1726,28 +1658,13 @@ impl Workbench {
                     },
                 }
             }
-            if effort {
-                match self.ancestors(&child) {
-                    Ok(ancestors) => {
-                        let now = self.effort_in_force(&child);
-                        let under = self.effort_under_all(child.summary.agent, now, &ancestors);
-                        if under != now {
-                            patch.effort = Some(under);
-                        }
-                    }
-                    Err(error) => eprintln!("nexus-workbench: {id}: {error}"),
+            // Updating a child propagates its permission change. Otherwise keep walking the tree here.
+            if patch.permission_mode.is_some() {
+                if let Err(error) = self.update(id, patch) {
+                    eprintln!("nexus-workbench: {id}: {error}");
                 }
-            }
-            // Its own update lowers its descendants in what it changes; the rest goes on from here.
-            let rest_mode = mode.filter(|_| patch.permission_mode.is_none());
-            let rest_effort = effort && patch.effort.is_none();
-            if (patch.permission_mode.is_some() || patch.effort.is_some())
-                && let Err(error) = self.update(id, patch)
-            {
-                eprintln!("nexus-workbench: {id}: {error}");
-            }
-            if rest_mode.is_some() || rest_effort {
-                self.lower_descendants(id, rest_mode, rest_effort);
+            } else {
+                self.lower_descendants(id, mode);
             }
         }
     }
@@ -1869,7 +1786,8 @@ mod tests {
     }
 
     #[test]
-    fn the_models_default_effort_never_lifts_a_session_above_its_ancestors() {
+    fn effort_conversion_respects_the_supplied_ceiling() {
+        use crate::harness::effort_under;
         use Effort::*;
         assert!(Low < Medium && Xhigh < Max);
         assert_eq!(effort_under(Some(Max), Some(Low)), Some(Low));
@@ -1885,7 +1803,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ancestor_of_another_agent_caps_the_default_with_an_effort_both_have() {
+    fn inherited_effort_maps_to_a_level_the_other_agent_supports() {
         use Effort::*;
         use SessionAgent::*;
         for agent in [Claude, Codex] {

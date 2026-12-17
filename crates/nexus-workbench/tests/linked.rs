@@ -18,7 +18,7 @@ use nexus_workbench::{Config, Limits, NewThread, OrchCode, StartChild, ThreadPat
 use support::*;
 
 #[tokio::test]
-async fn a_claude_child_inherits_scope_route_and_model_runs_in_its_own_worktree_and_takes_the_lower_mode_and_effort() {
+async fn a_claude_child_keeps_its_own_effort_and_inherits_the_parents_permissions_and_route() {
     let s = setup("claude", bounded());
     let lead = root(
         &s,
@@ -54,7 +54,7 @@ async fn a_claude_child_inherits_scope_route_and_model_runs_in_its_own_worktree_
     assert_eq!(started.model.as_deref(), Some("claude-lead"));
     assert_eq!(started.via, Via::Nexus);
     assert_eq!(started.permission_mode, PermissionMode::AcceptEdits);
-    assert_eq!(started.effort, Some(Effort::High));
+    assert_eq!(started.effort, Some(Effort::Max));
 
     let events = wait_for(&s.workbench, &started.id, |e| turn_ends(e).len() == 1).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
@@ -82,7 +82,7 @@ async fn a_claude_child_inherits_scope_route_and_model_runs_in_its_own_worktree_
             .windows(2)
             .any(|w| w == ["--permission-mode", "acceptEdits"])
     );
-    assert!(launch.args.windows(2).any(|w| w == ["--effort", "high"]));
+    assert!(launch.args.windows(2).any(|w| w == ["--effort", "max"]));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -116,7 +116,7 @@ async fn a_codex_child_of_a_claude_lead_on_gateway_takes_codexs_default_model_an
     assert_eq!(
         done.effort,
         Some(Effort::Low),
-        "under a parent on the model's default, a child may pick a lower effort"
+        "an explicit child effort wins over the parent's default"
     );
     assert_eq!(done.via, Via::Nexus);
     assert_eq!(done.account, None);
@@ -674,7 +674,7 @@ async fn f7_a_failed_start_ends_with_a_failed_turn_and_a_child_without_a_worktre
 }
 
 #[tokio::test]
-async fn raising_a_child_above_its_parent_is_refused() {
+async fn raising_a_childs_permissions_above_its_parent_is_refused() {
     let s = setup("raise", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let done = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
@@ -710,7 +710,7 @@ async fn raising_a_child_above_its_parent_is_refused() {
 }
 
 /// The parent's mode drops while its child is not running; the child's stored
-/// mode drops with it, and it runs at the lower mode and effort when it next runs.
+/// mode drops with it, and it runs with the lower mode and its own effort when it next runs.
 #[tokio::test]
 async fn e6_mode_clamp_on_resume() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
@@ -754,11 +754,11 @@ async fn e6_mode_clamp_on_resume() {
             thread(&s.workbench, &lead.id).pending.is_none()
         })
         .await;
-        // Both come down at once, and stay down at the next launch.
+        // Only permissions come down. The child keeps its effort across a restart.
         let lowered = thread(&s.workbench, &done.id);
         assert_eq!(
             (lowered.permission_mode, lowered.effort),
-            (PermissionMode::Default, Some(Effort::Low))
+            (PermissionMode::Default, Some(Effort::Xhigh))
         );
         s.workbench
             .send(&done.id, "And the tests")
@@ -768,13 +768,13 @@ async fn e6_mode_clamp_on_resume() {
         let resumed = thread(&s.workbench, &done.id);
         assert_eq!(
             (resumed.permission_mode, resumed.effort),
-            (PermissionMode::Default, Some(Effort::Low))
+            (PermissionMode::Default, Some(Effort::Xhigh))
         );
         let launch = launches_of(&s, &done.id).pop().unwrap_or_else(|| panic!("a launch"));
         match agent {
             SessionAgent::Claude => {
                 assert!(launch.args.windows(2).any(|w| w == ["--permission-mode", "default"]));
-                assert!(launch.args.windows(2).any(|w| w == ["--effort", "low"]));
+                assert!(launch.args.windows(2).any(|w| w == ["--effort", "xhigh"]));
             }
             SessionAgent::Codex => {
                 let native = Store::open(&s.root.join("workbench.sqlite3"))
@@ -788,7 +788,7 @@ async fn e6_mode_clamp_on_resume() {
                         .unwrap_or_else(|e| panic!("{e}")),
                     "untrusted"
                 );
-                assert!(launch.args.iter().any(|arg| arg == "model_reasoning_effort=\"low\""));
+                assert!(launch.args.iter().any(|arg| arg == "model_reasoning_effort=\"xhigh\""));
             }
             // Not among the agents this test runs.
             #[cfg(feature = "opencode")]
@@ -844,10 +844,8 @@ async fn u4_mode_clamp_reaches_grandchildren() {
     }
 }
 
-/// A child that names no effort runs at its parent's. Under a parent on the model's default, a child may pick a lower
-/// effort, never a higher one.
 #[tokio::test]
-async fn a_child_runs_at_its_parents_effort_and_under_the_default_picks_only_a_lower_one() {
+async fn a_child_inherits_effort_only_when_it_omits_the_level() {
     let s = setup("effort", bounded());
     let low = root(
         &s,
@@ -882,38 +880,36 @@ async fn a_child_runs_at_its_parents_effort_and_under_the_default_picks_only_a_l
         },
     )
     .await;
-    assert_eq!(higher.effort, None);
+    assert_eq!(higher.effort, Some(Effort::Max));
     let launch = launches_of(&s, &higher.id).pop().unwrap_or_else(|| panic!("a launch"));
-    assert!(!launch.args.iter().any(|arg| arg == "--effort"), "{:?}", launch.args);
+    assert!(launch.args.windows(2).any(|w| w == ["--effort", "max"]));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
 #[tokio::test]
-async fn raising_a_childs_effort_above_its_parent_is_refused() {
+async fn a_child_can_raise_its_effort_or_return_to_default_without_changing_the_parent() {
     let s = setup("raise-effort", bounded());
     let lead = root(
         &s,
         NewThread {
-            name: None,
-            effort: Some(Effort::High),
+            effort: Some(Effort::Medium),
             ..new_root(&s.project, "Plan the release")
         },
     )
     .await;
     let done = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
-    assert_eq!(done.effort, Some(Effort::High));
+    s.workbench
+        .update(&done.id, effort(Some(Effort::High)))
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &done.id, |_| {
+        let child = thread(&s.workbench, &done.id);
+        child.pending.is_none() && child.effort == Some(Effort::High)
+    })
+    .await;
     s.workbench.stop(&done.id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &done.id).await;
-    let error = s
-        .workbench
-        .update(&done.id, effort(Some(Effort::Max)))
-        .err()
-        .unwrap_or_default();
-    assert!(error.contains("high effort"), "{error}");
-    // The model's default may be higher too.
-    let default = s
-        .workbench
+    s.workbench
         .update(
             &done.id,
             ThreadPatch {
@@ -921,48 +917,15 @@ async fn raising_a_childs_effort_above_its_parent_is_refused() {
                 ..effort(None)
             },
         )
-        .err()
-        .unwrap_or_else(|| panic!("the ancestor's effort must prevent this update"));
-    assert_eq!(
-        default,
-        "This session can't use the model's default level while a session it was started under runs at high \
-         effort. Set the sessions it was started under to Default, or pick a model that offers high effort or lower."
-    );
-    let effort_only = s
-        .workbench
-        .update(&done.id, effort(None))
-        .err()
-        .unwrap_or_else(|| panic!("Default must be refused"));
-    assert_eq!(
-        effort_only,
-        "This session can't use the model's default level while a session it was started under runs at high \
-         effort. Set the sessions it was started under to Default, or pick high effort or lower."
-    );
-    assert_eq!(thread(&s.workbench, &done.id).model, done.model);
-    assert_eq!(thread(&s.workbench, &done.id).effort, Some(Effort::High));
-    s.workbench
-        .update(&done.id, effort(Some(Effort::Low)))
         .unwrap_or_else(|e| panic!("{e}"));
-    s.workbench
-        .update(&lead.id, effort(Some(Effort::Max)))
-        .unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &lead.id, |_| {
-        thread(&s.workbench, &lead.id).pending.is_none()
-    })
-    .await;
-    // Raising the parent leaves the child where it was; it may now go as high.
-    assert_eq!(thread(&s.workbench, &done.id).effort, Some(Effort::Low));
-    s.workbench
-        .update(&done.id, effort(Some(Effort::Max)))
-        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(thread(&s.workbench, &done.id).effort, None);
+    assert_eq!(thread(&s.workbench, &lead.id).effort, Some(Effort::Medium));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// Lowering a session's effort lowers its running child's through the child's agent, and its stopped grandchild's at
-/// once.
 #[tokio::test]
-async fn lowering_a_parents_effort_lowers_its_descendants() {
+async fn changing_parent_effort_leaves_running_and_stopped_descendants_alone() {
     let limits = Limits {
         max_depth: Some(2),
         ..bounded()
@@ -972,7 +935,7 @@ async fn lowering_a_parents_effort_lowers_its_descendants() {
         &s,
         NewThread {
             name: None,
-            effort: Some(Effort::Max),
+            effort: Some(Effort::Medium),
             ..new_root(&s.project, "Plan the release")
         },
     )
@@ -981,32 +944,26 @@ async fn lowering_a_parents_effort_lowers_its_descendants() {
         &s,
         &lead.id,
         StartChild {
-            effort: Some(Effort::Xhigh),
+            effort: Some(Effort::High),
             ..child(SessionAgent::Claude, "Lead the builders")
         },
     )
     .await;
-    let leaf = finished_child(
-        &s,
-        &middle.id,
-        StartChild {
-            effort: Some(Effort::High),
-            ..child(SessionAgent::Claude, "Build it")
-        },
-    )
-    .await;
+    let leaf = finished_child(&s, &middle.id, child(SessionAgent::Claude, "Build it")).await;
     s.workbench.stop(&leaf.id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &leaf.id).await;
     assert!(s.workbench.is_live(&middle.id));
     s.workbench
         .update(&lead.id, effort(Some(Effort::Low)))
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(thread(&s.workbench, &leaf.id).effort, Some(Effort::Low));
-    wait_for(&s.workbench, &middle.id, |_| {
-        let middle = thread(&s.workbench, &middle.id);
-        middle.pending.is_none() && middle.effort == Some(Effort::Low)
+    wait_for(&s.workbench, &lead.id, |_| {
+        thread(&s.workbench, &lead.id).pending.is_none()
     })
     .await;
+    assert_eq!(thread(&s.workbench, &leaf.id).effort, Some(Effort::High));
+    let middle = thread(&s.workbench, &middle.id);
+    assert!(middle.pending.is_none());
+    assert_eq!(middle.effort, Some(Effort::High));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -1168,7 +1125,7 @@ async fn a_parent_that_cant_be_read_never_lifts_the_clamp() {
             .update(&done.id, mode(PermissionMode::BypassPermissions))
             .is_err()
     );
-    assert!(s.workbench.update(&done.id, effort(Some(Effort::Max))).is_err());
+    assert!(s.workbench.update(&done.id, effort(Some(Effort::Max))).is_ok());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

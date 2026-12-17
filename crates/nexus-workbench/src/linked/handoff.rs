@@ -27,13 +27,12 @@ pub struct HandOff {
     pub title: Option<String>,
     /// None: the old session's model for the same agent, else the agent's default.
     pub model: Option<String>,
-    /// Never above the old session's.
+    /// None inherits the old session's effort where supported.
     pub effort: Option<Effort>,
 }
 
 struct HandoffAdmission {
     caller: ThreadRecord,
-    chain: Vec<ThreadRecord>,
     mode: crate::PermissionMode,
     root: String,
 }
@@ -190,24 +189,14 @@ impl Workbench {
                 ),
             );
         }
-        Ok(HandoffAdmission {
-            caller,
-            chain,
-            mode,
-            root,
-        })
+        Ok(HandoffAdmission { caller, mode, root })
     }
 
     fn admit_handoff(&self, caller_id: &str, hand_off: &HandOff) -> Result<StartedHandoff, OrchError> {
         let gate = self.settings_gate(caller_id);
         let _settings = gate.lock().unwrap_or_else(|p| p.into_inner());
         let mut trees = self.trees();
-        let HandoffAdmission {
-            caller,
-            chain,
-            mode,
-            root,
-        } = self.check_handoff(caller_id, hand_off, &trees)?;
+        let HandoffAdmission { caller, mode, root } = self.check_handoff(caller_id, hand_off, &trees)?;
         if self.missing_spend_prices() {
             return refuse(
                 OrchCode::UnpricedModel,
@@ -235,7 +224,7 @@ impl Workbench {
                     .filter(|model| !model.is_empty())
                     .or_else(|| c.model.clone().filter(|_| same_agent)),
                 permission_mode: mode,
-                effort: self.effort_under_all(hand_off.agent, hand_off.effort.or(c.effort), &chain),
+                effort: super::child_effort(hand_off.agent, hand_off.effort, c),
                 fast: false,
                 // The old session's account only for the same agent: a Claude account is no Codex login.
                 account: c.account.clone().filter(|_| same_agent),

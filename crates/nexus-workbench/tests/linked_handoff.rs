@@ -7,7 +7,7 @@ use crate::support;
 
 use std::path::PathBuf;
 
-use nexus_workbench::event::{HandoffFrom, Sender, SessionAgent, TurnStatus, Via};
+use nexus_workbench::event::{Effort, HandoffFrom, Sender, SessionAgent, TurnStatus, Via};
 use nexus_workbench::{HandOff, Limits, NewThread, NewWorktree, OrchCode, ThreadPatch};
 use support::*;
 
@@ -28,6 +28,7 @@ async fn a_claude_session_hands_off_to_codex_which_takes_its_worktree_place_and_
         &s,
         NewThread {
             name: Some("fixer".into()),
+            effort: Some(Effort::Medium),
             via: Via::Subscription,
             worktree: Some(NewWorktree::default()),
             ..new_root(&s.project, "Fix the login loop")
@@ -39,11 +40,15 @@ async fn a_claude_session_hands_off_to_codex_which_takes_its_worktree_place_and_
         .workbench
         .hand_off(
             &old.id,
-            hand_off(SessionAgent::Codex, "Continue the login fix: the test still fails."),
+            HandOff {
+                effort: Some(Effort::High),
+                ..hand_off(SessionAgent::Codex, "Continue the login fix: the test still fails.")
+            },
         )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((next.agent, next.via), (SessionAgent::Codex, Via::Subscription));
+    assert_eq!(next.effort, Some(Effort::High));
     assert_eq!(next.account, None, "never the old session's Claude account");
     assert_eq!(next.title, old.title);
     assert_eq!(next.name.as_deref(), Some("fixer"), "the name moves with the work");

@@ -179,7 +179,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                     "prompt": {"type": "string", "description": format!("The subsession's first message: the whole task, 1 to {MAX_PROMPT} characters ({MAX_CLOUD_PROMPT} on a cloud machine).")},
                     "title": {"type": "string", "description": "A short name for the subsession, at most 80 characters."},
                     "model": {"type": "string", "description": MODEL_DESCRIPTION},
-                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Never above this session's."},
+                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Choose a supported reasoning effort. Omit to inherit this session's effort where supported."},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "auto", "bypassPermissions"],
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers. Antigravity's Auto runs agy's own auto when the account offers it; otherwise it runs as Auto-accept edits, with commands run unasked inside the sandbox."},
                     "key": {"type": "string", "description": "1 to 64 characters. A retry with the same key returns the same subsession instead of a second one."},
@@ -290,7 +290,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                     "prompt": {"type": "string", "description": format!("The handoff: the new session's first message, 1 to {MAX_PROMPT} characters.")},
                     "title": {"type": "string", "description": "At most 80 characters; default: this session's title."},
                     "model": {"type": "string", "description": MODEL_DESCRIPTION},
-                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Never above this session's."}
+                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Choose a supported reasoning effort. Omit to inherit this session's effort where supported."}
                 },
                 "required": ["agent", "prompt"],
                 "additionalProperties": false
