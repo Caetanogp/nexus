@@ -109,6 +109,25 @@ pub struct NewBot {
     pub triggers: Vec<BotTriggerRequest>,
 }
 
+/// Gateway's code for a model the bot's agent cannot run.
+const AGENT_MODEL_MISMATCH: &str = "agent_model_mismatch";
+
+/// The line for a bot save Gateway refused (a model pick, or Create bot). A model the bot's agent cannot run says so
+/// plainly, with the agent's name; any other refusal reads as Gateway said it.
+pub fn refusal_line(error: &nexus_client::Error, agent: &str, model: Option<&str>) -> String {
+    match error {
+        nexus_client::Error::Core(core) if core.code.as_deref() == Some(AGENT_MODEL_MISMATCH) => {
+            let agent = match agent.strip_suffix("-code").unwrap_or(agent) {
+                "claude" => "Claude Code",
+                "codex" => "Codex",
+                other => other,
+            };
+            format!("{agent} can't run {}.", model.unwrap_or("this model"))
+        }
+        _ => error.to_string(),
+    }
+}
+
 /// Why the New bot form cannot be sent yet. Each names the one field to fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewBotError {
