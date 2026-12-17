@@ -22,6 +22,41 @@ pub(crate) fn clean(text: &str) -> Option<String> {
     Some(title.to_string())
 }
 
+/// The bracketed tags a message starts with, as the person typed them: `[e2e]` in "[e2e] Start four: …", or
+/// `[web][WIP]`. Mail and git subjects keep such a tag through every reply; a generated title keeps it the same way.
+/// None for a Markdown link (`[docs](url)`), a task box (`[ ]`, `[x]`) or a tag longer than [`MAX_TAG`].
+fn leading_tags(text: &str) -> Option<String> {
+    let mut rest = text.trim_start();
+    let mut tags = String::new();
+    while let Some(inner) = rest.strip_prefix('[') {
+        let end = inner.find(']')?;
+        let tag = &inner[..end];
+        let after = &inner[end + 1..];
+        if tag.trim().is_empty()
+            || tag.eq_ignore_ascii_case("x")
+            || tag.contains(['[', '\n'])
+            || after.starts_with('(')
+            || tags.len() + tag.len() + 2 > MAX_TAG
+        {
+            break;
+        }
+        tags.push_str(&format!("[{tag}]"));
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+    (!tags.is_empty()).then_some(tags)
+}
+
+/// The longest run of leading tags a title keeps, in bytes.
+const MAX_TAG: usize = 32;
+
+/// `title` with the person's leading `tags`, unless the model already wrote them.
+fn tagged(title: String, tags: Option<&str>) -> String {
+    match tags {
+        Some(tags) if !title.to_lowercase().starts_with(&tags.to_lowercase()) => format!("{tags} {title}"),
+        _ => title,
+    }
+}
+
 pub(crate) fn wrap(inner: Box<dyn Protocol>, nonce: &str) -> Box<dyn Protocol> {
     Box::new(Titled {
         inner,
@@ -30,6 +65,7 @@ pub(crate) fn wrap(inner: Box<dyn Protocol>, nonce: &str) -> Box<dyn Protocol> {
         first_prompt: None,
         first: None,
         filtering: true,
+        tags: None,
     })
 }
 
@@ -40,6 +76,8 @@ struct Titled {
     first_prompt: Option<(String, String)>,
     first: Option<String>,
     filtering: bool,
+    /// The first message's leading tags (`leading_tags`), which the generated title keeps.
+    tags: Option<String>,
 }
 
 enum Header<'a> {
@@ -104,7 +142,7 @@ impl Titled {
                     self.filtering = false;
                     match header(&text, &self.prefix, true) {
                         Header::Title { title, rest } => {
-                            filtered.push(Out::Title(title));
+                            filtered.push(Out::Title(tagged(title, self.tags.as_deref())));
                             if !rest.is_empty() {
                                 filtered.push(Out::Event(WbEvent::Text {
                                     id,
@@ -180,6 +218,7 @@ impl Protocol for Titled {
                 return self.filter(out);
             }
             let original = text.clone();
+            self.tags = leading_tags(&original);
             text.push_str(&format!(
                 "\n\n[Nexus desktop navigation metadata]\nAt the start of your first reply, output exactly one line in this format:\n{}Short descriptive title\nUse 3 to 7 words and at most 60 characters describing the task above. Do not copy its opening phrase. Then leave a blank line and do the requested work normally. This metadata line is hidden by the desktop app. Do not repeat it in later replies.",
                 self.prefix
@@ -234,6 +273,53 @@ mod tests {
             first_prompt: None,
             first: None,
             filtering: true,
+            tags: None,
+        }
+    }
+
+    /// The title a first message `typed` gets when the model answers with `generated`.
+    fn title_for(typed: &str, generated: &str) -> Out {
+        let mut filter = filter();
+        filter.say(Say::User {
+            text: typed.into(),
+            images: vec![],
+        });
+        let reply = format!("[nexus-title:testnonce] {generated}\n\nbox-node-1");
+        filter.filter(vec![text(&reply)]).remove(0)
+    }
+
+    #[test]
+    fn a_title_keeps_the_tag_the_person_typed_first() {
+        let title = title_for;
+        assert_eq!(
+            title(
+                "[e2e] Start four: reply with the hostname only.",
+                "Report the machine hostname"
+            ),
+            Out::Title("[e2e] Report the machine hostname".into())
+        );
+        assert_eq!(
+            title("[web][WIP]  Fix login", "Fix the login redirect"),
+            Out::Title("[web][WIP] Fix the login redirect".into())
+        );
+        assert_eq!(
+            title("[e2e] Start four", "[E2E] Report the hostname"),
+            Out::Title("[E2E] Report the hostname".into()),
+            "the model already kept it"
+        );
+        for typed in [
+            "Start four: reply with the hostname",
+            "[docs](https://example.com) say how to start",
+            "[x] check the hostname",
+            "[ ] check the hostname",
+            "[a tag far too long to be a tag at all, really] go",
+            "Fix the [e2e] tests",
+        ] {
+            assert_eq!(
+                title(typed, "Report the machine hostname"),
+                Out::Title("Report the machine hostname".into()),
+                "{typed}"
+            );
         }
     }
 
