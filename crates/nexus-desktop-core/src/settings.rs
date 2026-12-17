@@ -232,7 +232,7 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gateways: Vec<KnownGateway>,
     /// Code sessions whose agent is sent its pull request's failed checks and requested changes on its own
-    /// (src/pr_watch.rs), by session id, with how many times it was.
+    /// (src/pr_watch.rs), by session id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pull_request_wakes: BTreeMap<String, AutoWake>,
     /// The agent API's base URL for the agent pane (nexus-desktop-models' agent.rs); `NEXUS_AGENTS_API_URL` wins.
@@ -716,14 +716,12 @@ pub struct CloudAccountSetting {
     pub owner: Option<String>,
 }
 
-/// A session's switch that sends the agent the message on its own (Settings' `pullRequestWakes`), how many times
-/// it did, and the watch its agent armed.
+/// A session's switch that sends the agent the message on its own (Settings' `pullRequestWakes`), and the watch its
+/// agent armed. Neither has a cap: a `wakes` count an older app saved is read and dropped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoWake {
     #[serde(default)]
     pub on: bool,
-    #[serde(default)]
-    pub wakes: u32,
     /// The agent asked to be told (`watch_pull_request`): every change wakes it, with the switch off too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,

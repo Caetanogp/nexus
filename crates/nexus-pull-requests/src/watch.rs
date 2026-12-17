@@ -2,8 +2,8 @@
 //! session, every two minutes, `gh pr view` under a deadline (`pull_request::read`). A check that
 //! fails, a review that asks for changes and a new merge conflict each show a system notification (`notify`) and set
 //! "Needs you" (`needsYou`), once each: the same one is never told twice. With the
-//! session's switch on, the core also queues the agent a message that says what to fix ([`message`]), at most
-//! [`MAX_WAKES`] times per session. Every change reaches the windows as `wb:pull`.
+//! session's switch on, the core also queues the agent a message that says what to fix ([`message`]), with no cap: each
+//! one is real news on the pull request. Every change reaches the windows as `wb:pull`.
 //!
 //! A watch starts for a session whose pull request the app opened (at launch), for a session with a worktree active
 //! in the last three days (at launch), when a session's turn ends, and when its Changes pane asks. It stops when the
@@ -25,7 +25,7 @@
 //! has (`session_tools.rs`): one session may work on a pull request another opened.
 //! A watch the agent armed queues that same session a message ([`report`]) on a failed check,
 //! all checks green, a new review or comment, a new conflict, and a merge or a close, which also ends it. It needs no
-//! switch, but counts toward [`MAX_WAKES`]. The person sees it in the Pull request section and can turn it off.
+//! switch, and has no cap. The person sees it in the Pull request section and can turn it off.
 //!
 //! The watch also puts sessions aside and back (nexus-workbench's snooze.rs): a read that finds the pull
 //! request merged settles its session ([`settle`], `settling`), unless it still has work; its turn's end reads it
@@ -58,8 +58,6 @@ mod settling;
 pub const EVERY: Duration = Duration::from_secs(120);
 /// The longest wait after `gh` errors.
 const LONGEST: Duration = Duration::from_secs(30 * 60);
-/// How many times a session's agent is woken on its own, for the session's whole life (`nexus_workbench`'s).
-pub use nexus_workbench::app_tools::MAX_PULL_WAKES as MAX_WAKES;
 /// After `gh` was found missing, no session is read again for this long.
 const MISSING_FOR: Duration = Duration::from_secs(30 * 60);
 /// A session whose turn ended is looked at for a new pull request at most this often.
@@ -242,7 +240,6 @@ pub struct PullWatch {
     /// Something failed, asked for changes or conflicts since the person last looked at the session.
     pub needs_you: bool,
     pub auto_wake: bool,
-    pub wakes: u32,
     /// The agent asked to be told of every change (`watch_pull_request`).
     pub agent_watch: bool,
     /// When it was last read (ms since the epoch).
@@ -576,7 +573,7 @@ fn other_pulls(
 
 /// Whether news wakes the agent on its own: any news when it armed the watch, something to fix when the switch is on.
 pub fn wakes(auto: &AutoWake, news: &News) -> bool {
-    auto.wakes < MAX_WAKES && ((auto.agent && !news.is_empty()) || (auto.on && news.for_person()))
+    (auto.agent && !news.is_empty()) || (auto.on && news.for_person())
 }
 
 /// The message for the agent: the failing checks with their links, each review that asks for changes with its text,
@@ -771,7 +768,6 @@ fn edit_wake(shell: &impl Shell, thread_id: &str, edit: impl FnOnce(&mut AutoWak
 fn with_switch(shell: &impl Shell, mut state: PullWatch) -> PullWatch {
     let auto = auto_wake(shell, &state.thread_id);
     state.auto_wake = auto.on;
-    state.wakes = auto.wakes;
     state.agent_watch = auto.agent;
     state
 }
@@ -1137,12 +1133,7 @@ async fn tell(
     };
     let woke = match text.filter(|_| wakes(&auto, news)) {
         Some(text) => match shell.queue(&session.id, &text).await {
-            Ok(()) => {
-                let _ = shell.update_settings(|settings| {
-                    settings.pull_request_wakes.entry(session.id.clone()).or_default().wakes += 1;
-                });
-                true
-            }
+            Ok(()) => true,
             Err(error) => {
                 eprintln!("nexus-desktop: pull request watch: {error}");
                 false
@@ -1482,18 +1473,6 @@ async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Res
             .map(|folder| Host::of_repo(&folder))
             .unwrap_or_default(),
     };
-    let wakes = auto_wake(shell, thread_id).wakes;
-    if wakes >= MAX_WAKES {
-        let view = match host {
-            Host::GitHub => "gh pr view",
-            Host::GitLab => "glab mr view",
-        };
-        return Err(format!(
-            "This session was already sent {MAX_WAKES} messages about its {}, the most per session. Read it with \
-             `{view}` instead.",
-            host.request()
-        ));
-    }
     let status = refusal(host, read_target(shell, thread_id, target.as_deref()).await)?;
     edit_wake(shell, thread_id, |entry| {
         entry.agent = true;
@@ -1518,11 +1497,10 @@ async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Res
             change(shell, thread_id, |_| {});
         }
     }
-    let left = MAX_WAKES - wakes;
     Ok(format!(
         "Watching {} {} ({}), every two minutes. You will get a message as a new turn when a check fails, \
-         all checks pass, a review or comment arrives, a conflict appears, or it merges or closes. {left} of \
-         {MAX_WAKES} messages are left in this session. Call unwatch_pull_request to stop.",
+         all checks pass, a review or comment arrives, a conflict appears, or it merges or closes. Call \
+         unwatch_pull_request to stop.",
         status.host.request(),
         status.host.reference(status.number),
         status.url
@@ -1913,35 +1891,55 @@ mod tests {
     }
 
     #[test]
-    fn wakes_while_the_switch_is_on_and_at_most_three_times() {
+    fn wakes_while_the_switch_is_on() {
         let news = News {
             conflict: true,
             ..News::default()
         };
-        let switch = |on: bool, wakes: u32| AutoWake {
+        let switch = |on: bool| AutoWake {
             on,
-            wakes,
             ..AutoWake::default()
         };
-        assert!(!wakes(&switch(false, 0), &news));
-        for done in 0..MAX_WAKES {
-            assert!(wakes(&switch(true, done), &news));
-        }
-        assert!(!wakes(&switch(true, MAX_WAKES), &news));
-        assert!(!wakes(&switch(true, 0), &News::default()));
+        assert!(!wakes(&switch(false), &news));
+        assert!(wakes(&switch(true), &news));
+        assert!(!wakes(&switch(true), &News::default()));
         // A green run is not something to fix: the switch does not send it.
         let passed = News {
             passed: true,
             ..News::default()
         };
-        assert!(!wakes(&switch(true, 0), &passed));
+        assert!(!wakes(&switch(true), &passed));
+    }
+
+    /// An older app stopped waking a session after three messages and saved the count. The count is read and
+    /// ignored: the switch and the agent's own watch go on waking it, and the next save drops the count.
+    #[test]
+    fn a_saved_wake_count_no_longer_stops_the_wakes() {
+        let conflict = News {
+            conflict: true,
+            ..News::default()
+        };
+        let switch: AutoWake = serde_json::from_str(r#"{"on":true,"wakes":3}"#).expect("json");
+        assert!(wakes(&switch, &conflict));
+        let armed: AutoWake = serde_json::from_str(r#"{"wakes":99,"agent":true}"#).expect("json");
+        let merged = News {
+            ended: Some("MERGED".into()),
+            ..News::default()
+        };
+        assert!(wakes(&armed, &merged));
+        assert_eq!(serde_json::to_string(&switch).expect("json"), r#"{"on":true}"#);
+        let spent: AutoWake = serde_json::from_str(r#"{"on":false,"wakes":3}"#).expect("json");
+        assert_eq!(
+            spent,
+            AutoWake::default(),
+            "an entry left with only a count is empty, so it is dropped"
+        );
     }
 
     #[test]
-    fn a_watch_the_agent_armed_wakes_it_on_any_news_with_the_switch_off_and_within_the_same_cap() {
-        let armed = |wakes: u32| AutoWake {
+    fn a_watch_the_agent_armed_wakes_it_on_any_news_with_the_switch_off() {
+        let armed = AutoWake {
             agent: true,
-            wakes,
             ..AutoWake::default()
         };
         let passed = News {
@@ -1952,17 +1950,16 @@ mod tests {
             ended: Some("MERGED".into()),
             ..News::default()
         };
-        assert!(wakes(&armed(0), &passed));
-        assert!(wakes(&armed(2), &merged));
-        assert!(!wakes(&armed(MAX_WAKES), &merged));
-        assert!(!wakes(&armed(0), &News::default()));
+        assert!(wakes(&armed, &passed));
+        assert!(wakes(&armed, &merged));
+        assert!(!wakes(&armed, &News::default()));
     }
 
     #[test]
     fn an_entry_with_nothing_in_it_reads_as_the_default_and_the_agent_fields_stay_out_of_older_files() {
-        let old: AutoWake = serde_json::from_str(r#"{"on":true,"wakes":1}"#).expect("json");
+        let old: AutoWake = serde_json::from_str(r#"{"on":true}"#).expect("json");
         assert!(!old.agent && old.target.is_none());
-        assert_eq!(serde_json::to_string(&old).expect("json"), r#"{"on":true,"wakes":1}"#);
+        assert_eq!(serde_json::to_string(&old).expect("json"), r#"{"on":true}"#);
         let armed = AutoWake {
             agent: true,
             target: Some("42".into()),

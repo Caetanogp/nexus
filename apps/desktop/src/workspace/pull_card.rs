@@ -539,12 +539,7 @@ impl Workspace {
                 actions.child(
                     h_flex()
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_color(p.muted)
-                                .child(card::agent_watch_note(watch.wakes, host)),
-                        )
+                        .child(div().flex_1().text_color(p.muted).child(card::agent_watch_note(host)))
                         .child(
                             ui::ghost_button("pull-card-agent-off", "Turn off", p).when(!busy, |button| {
                                 button.on_click(cx.listener(move |this, _, _, cx| {
@@ -577,19 +572,7 @@ impl Workspace {
                         .build(window, cx)
                     })
                     .child(ui::switch("pull-card-switch", on, busy, p))
-                    .child(
-                        h_flex()
-                            .min_w(px(0.))
-                            .flex_wrap()
-                            .gap_x(px(6.))
-                            .child("Send on its own")
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(p.muted)
-                                    .child(card::wakes_left(watch.wakes)),
-                            ),
-                    ),
+                    .child(div().min_w(px(0.)).child("Send on its own")),
             );
         } else {
             bar = bar.child(div().flex_1());
