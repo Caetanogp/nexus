@@ -770,6 +770,28 @@ pub fn login_with(
     Some(checked_login(agent, output.as_ref()))
 }
 
+/// What a sign-in check gave: the agent's answer, or no answer at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginCheck {
+    /// The agent answered, or its settings said (an answer this module cannot read is [`Login::Unknown`]).
+    Read(Login),
+    /// The check did not end within its deadline, or could not start.
+    NoAnswer,
+}
+
+/// [`login_with`]'s sign-in alone, with a check that gave no answer told apart from an answer that says nothing
+/// known. `None` when the check is not run ([`status_command`]).
+pub fn check_login(agent: Agent, bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<LoginCheck> {
+    let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
+    if let Some(login) = settled_login_in(agent, home.map(String::as_str), &|name| env.get(name).cloned()) {
+        return Some(LoginCheck::Read(login));
+    }
+    Some(match status_output(agent, bin, env, cwd)? {
+        Some(output) => LoginCheck::Read(read_check(agent, Some(&output)).0),
+        None => LoginCheck::NoAnswer,
+    })
+}
+
 fn checked_login(agent: Agent, output: Option<&StatusOutput>) -> (Login, Option<String>, Option<String>) {
     let (login, plan) = read_check(agent, output);
     let account = output

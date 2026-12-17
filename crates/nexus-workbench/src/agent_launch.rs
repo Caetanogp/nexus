@@ -643,14 +643,15 @@ pub(crate) fn strip_gateway_env(env: &mut HashMap<String, String>) {
     });
 }
 
-/// Checks the local login using the same environment as the child.
+/// Checks the local login using the same environment as the child. A check that gives no answer in time (a slow
+/// network, a busy computer) does not stop the start: the agent starts, and its own sign-in error says what is wrong.
 pub(crate) async fn check_local_subscription(
     agent: SessionAgent,
     payer: Option<crate::computer::BillingPayer>,
     spawn: &crate::process::Spawn,
 ) -> Result<(), String> {
     use crate::computer::BillingPayer;
-    use nexus_local_agents::Login;
+    use nexus_local_agents::{Login, LoginCheck};
 
     if matches!(payer, Some(BillingPayer::ApiKey | BillingPayer::Gateway)) {
         return Err("This session's selected payer no longer matches its route.".into());
@@ -661,11 +662,16 @@ pub(crate) async fn check_local_subscription(
     // A login probe can outlive a stop request. Only the actual agent gets its launcher token.
     let mut spawn = spawn.clone();
     remove_mcp_grants(&mut spawn.env);
-    let login = tokio::task::spawn_blocking(move || {
-        nexus_local_agents::login_with(coding, &spawn.program, &spawn.env, &spawn.cwd).map(|(login, _, _)| login)
+    let checked = tokio::task::spawn_blocking(move || {
+        nexus_local_agents::check_login(coding, &spawn.program, &spawn.env, &spawn.cwd)
     })
     .await
     .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))?;
+    let login = match checked {
+        Some(LoginCheck::NoAnswer) => return Ok(()),
+        Some(LoginCheck::Read(login)) => Some(login),
+        None => None,
+    };
     match login {
         Some(Login::Plan) => Ok(()),
         Some(Login::Unknown) | None if payer.is_none() => Ok(()),
@@ -1033,6 +1039,37 @@ pub(crate) mod tests {
                 (codex_token.into(), "fake-codex-grant".into()),
             ]),
         }
+    }
+
+    /// The sign-in check outlives its deadline: the start goes on, plan payer or not. An answer that says nothing known
+    /// still stops a plan start.
+    #[tokio::test]
+    async fn a_sign_in_check_with_no_answer_in_time_does_not_stop_the_start() {
+        use crate::computer::BillingPayer;
+        let root = std::env::temp_dir().join(format!("nexus-slow-login-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("test directory");
+        let slow = fake_local_login(&root, "unused");
+        crate::process::write_fake_script(
+            &slow.program,
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '2.1.300\\n'; exit 0; fi\nsleep 30\n",
+        );
+        let agent = SessionAgent::Claude;
+        let started = std::time::Instant::now();
+        assert_eq!(
+            check_local_subscription(agent, Some(BillingPayer::Plan), &slow).await,
+            Ok(())
+        );
+        assert!(
+            started.elapsed() >= nexus_local_agents::STATUS_TIMEOUT,
+            "the check ran to its deadline"
+        );
+        assert_eq!(check_local_subscription(agent, None, &slow).await, Ok(()));
+        let unknown = fake_local_login(&root, "unrecognized status");
+        assert_eq!(
+            check_local_subscription(agent, Some(BillingPayer::Plan), &unknown).await,
+            Err("Could not verify the Claude Code subscription sign-in.".into())
+        );
+        std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[tokio::test]
