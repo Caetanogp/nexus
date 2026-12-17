@@ -69,6 +69,7 @@ mod plan_no_reading;
 mod project_place;
 #[cfg(unix)]
 mod pull_request_link;
+mod restart_resume_children;
 mod schedules;
 mod session_id;
 mod session_name;
