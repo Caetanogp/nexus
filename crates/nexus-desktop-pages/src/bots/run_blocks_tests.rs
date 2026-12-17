@@ -155,6 +155,35 @@ fn an_event_gateway_did_not_keep_holds_its_place_and_runs_never_share_a_number()
 }
 
 #[test]
+fn a_run_the_budget_refused_says_so_once_and_another_failed_run_keeps_its_rows() {
+    let refusal = "API Error: 402 person limit: this call may cost up to $2.70";
+    let failed_turn = WbEvent::TurnEnd {
+        turn_id: "u".into(),
+        status: TurnStatus::Error,
+        cost_usd: None,
+        duration_ms: 1000,
+        error: None,
+        cursor: None,
+    };
+    let log = read(vec![Some(user("prompt")), Some(text(refusal)), Some(failed_turn)]);
+    let mut refused = card("brun_1", "failed", Some("ok?"));
+    refused.reason = read_card(&json!({
+        "id": "brun_1", "botId": "bot_a", "status": "failed", "queuedAt": "2026-12-12T12:00:00Z",
+        "botSessionId": "bss_1", "sessions": [], "reason": { "code": "budget_limit", "level": "person" }
+    }))
+    .expect("a card")
+    .reason;
+    assert!(refused.reason.is_some(), "the card reads its reason");
+    let chat = chat_blocks(&[refused], |_| true, |_| &log);
+    assert_eq!(texts(&chat.blocks), ["you: ok?"]);
+    assert!(!chat.blocks.iter().any(|block| matches!(block, Block::Turn { .. })));
+    // A run that failed for another reason keeps what its agent said.
+    let other = card("brun_1", "failed", Some("ok?"));
+    let chat = chat_blocks(&[other], |_| true, |_| &log);
+    assert_eq!(texts(&chat.blocks), ["you: ok?", refusal]);
+}
+
+#[test]
 fn a_message_is_read_at_its_agents_first_event_not_when_its_run_started() {
     let running = card("brun_1", "running", Some("a"));
     let prompt = || Some(user("prompt"));

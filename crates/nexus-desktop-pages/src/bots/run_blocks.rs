@@ -9,7 +9,7 @@ use nexus_desktop_models::code_blocks::Block;
 use nexus_desktop_sessions::code;
 use nexus_desktop_sessions::machines::OMITTED;
 use nexus_desktop_sessions::transcript_reading::Receipt;
-use nexus_workbench::event::WbEvent;
+use nexus_workbench::event::{TurnStatus, WbEvent};
 
 /// Each run's rows number from `run << RUN_BITS`, so two runs never share a row's number.
 const RUN_BITS: u32 = 32;
@@ -145,8 +145,8 @@ fn run_blocks(log: &RunLog, base: i64) -> Vec<Block> {
         .collect()
 }
 
-/// A run the budget refused shows one note under it (`bots_run_state`): its error, and a notice with the same text,
-/// would say it again in raw words.
+/// A run the budget refused shows one note under it (`bots_run_state`). Its error, a notice with the same text, the
+/// agent's own "API Error" answer and its failed turn's line would say it again in raw words.
 fn drop_budget_errors(blocks: &mut Vec<Block>) {
     let errors: Vec<String> = blocks
         .iter()
@@ -158,9 +158,14 @@ fn drop_budget_errors(blocks: &mut Vec<Block>) {
     blocks.retain(|block| match block.inner() {
         Block::Error(..) => false,
         Block::Notice(text) => !errors.contains(text),
+        Block::Text(text) => !text.trim_start().starts_with(API_ERROR),
+        Block::Turn { status, .. } => *status == TurnStatus::Completed,
         _ => true,
     });
 }
+
+/// How Claude Code words a refused model call in its answer: "API Error: 402 …".
+const API_ERROR: &str = "API Error:";
 
 /// `time` (RFC 3339) in ms since 1970; 0 when it does not read.
 pub fn ms(time: &str) -> i64 {
