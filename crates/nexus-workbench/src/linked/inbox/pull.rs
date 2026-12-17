@@ -53,6 +53,14 @@ impl Workbench {
             }
             Ok((taken, events))
         })?;
+        if !taken.is_empty() {
+            let authority = self.inbox_setup_authority(&taken);
+            self.restrict_setup_input(caller_id, None, authority.as_ref());
+            let mut provenance = self.setup_provenance();
+            for row in &taken {
+                provenance.remove(&super::Evidence::Inbox(row.id));
+            }
+        }
         for row in &taken {
             self.inbox_refund(row);
         }

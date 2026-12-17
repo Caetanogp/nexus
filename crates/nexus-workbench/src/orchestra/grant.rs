@@ -50,9 +50,24 @@ pub struct Toolsets {
     pub browser: bool,
     pub terminal: bool,
     /// The app actions (`find_app_action` and `do_app_action`, [`super::actions`]).
-    pub app: bool,
+    pub app: AppActions,
     /// The bot tools ([`super::bots`]).
     pub bots: bool,
+}
+
+impl Toolsets {
+    pub(crate) fn app_actions(self) -> bool {
+        self.app != AppActions::None
+    }
+}
+
+/// Which app actions a run's tools can reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppActions {
+    #[default]
+    None,
+    Setup,
+    Full,
 }
 
 /// One run's grant. Clones share its open waits.

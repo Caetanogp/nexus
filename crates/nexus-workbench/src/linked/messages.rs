@@ -153,7 +153,7 @@ impl Workbench {
         text: &str,
         key: Option<&str>,
     ) -> Result<SentMessage, OrchError> {
-        self.send_to_session_with_timing(caller_id, target_id, text, key, MessageTiming::Normal)
+        self.send_to_session_with_timing(caller_id, target_id, text, key, MessageTiming::Normal, None)
             .await
     }
 
@@ -164,9 +164,12 @@ impl Workbench {
         text: &str,
         key: Option<&str>,
         timing: MessageTiming,
+        origin: Option<&crate::app_actions::setup_rights::Origin>,
     ) -> Result<SentMessage, OrchError> {
         if self.direct_child(caller_id, target_id).is_ok() {
-            return self.message_child_keyed(caller_id, target_id, text, key, timing).await;
+            return self
+                .message_child_keyed(caller_id, target_id, text, key, timing, origin)
+                .await;
         }
         if timing == MessageTiming::Interrupt {
             return refuse(OrchCode::BadInput, "interrupt is only for a direct local child.");

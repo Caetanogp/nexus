@@ -54,11 +54,11 @@ impl Resend {
     }
 
     pub(crate) fn is_inbox(&self) -> bool {
-        self.turn == StartTurn::Inbox
+        self.turn.kind == crate::StartKind::Inbox
     }
 
     pub(crate) fn is_idle_result(&self) -> bool {
-        self.turn == StartTurn::IdleResult
+        self.turn.kind == crate::StartKind::IdleResult
     }
 }
 
@@ -90,11 +90,12 @@ impl Workbench {
         let this = self.clone();
         Box::pin(async move {
             let Resend { say, seq, turn } = resend;
+            let idle_result = turn.kind == crate::StartKind::IdleResult;
             let started = match this.record(&thread_id) {
                 Ok(record) => this.start(record, say, seq, turn, retry_unread, None).await,
                 Err(error) => Err(error),
             };
-            if turn == StartTurn::IdleResult && !matches!(started, Ok(true)) {
+            if idle_result && !matches!(started, Ok(true)) {
                 this.cancel_result_resume(&thread_id, seq);
             }
             let took_prompt = matches!(started, Ok(true));
@@ -132,10 +133,10 @@ mod tests {
 
     #[test]
     fn keeps_only_a_claude_resumes_message() {
-        assert!(Resend::keep(SessionAgent::Claude, true, Some(say("hi")), 3, StartTurn::Person).is_some());
-        assert!(Resend::keep(SessionAgent::Claude, false, Some(say("hi")), 3, StartTurn::Person).is_none());
-        assert!(Resend::keep(SessionAgent::Codex, true, Some(say("hi")), 3, StartTurn::Person).is_none());
-        assert!(Resend::keep(SessionAgent::Claude, true, None, 3, StartTurn::Person).is_none());
+        assert!(Resend::keep(SessionAgent::Claude, true, Some(say("hi")), 3, StartTurn::PERSON).is_some());
+        assert!(Resend::keep(SessionAgent::Claude, false, Some(say("hi")), 3, StartTurn::PERSON).is_none());
+        assert!(Resend::keep(SessionAgent::Codex, true, Some(say("hi")), 3, StartTurn::PERSON).is_none());
+        assert!(Resend::keep(SessionAgent::Claude, true, None, 3, StartTurn::PERSON).is_none());
     }
 
     #[test]

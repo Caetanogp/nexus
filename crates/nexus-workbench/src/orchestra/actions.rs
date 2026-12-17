@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::tools::result;
+use super::{AppActions, tools::result};
 use crate::Workbench;
 use crate::app_actions::{self, Action, Owned, Runs, Tier};
 use crate::linked::{OrchCode, OrchError};
@@ -41,16 +41,14 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": FIND,
             "title": "Find a Nexus app action",
-            "description": "Finds Nexus app actions on the person's sessions, projects and settings. Returns each id, \
-                            summary, and args schema.",
+            "description": "Finds the Nexus app actions available to this session. Returns each id, summary, and args schema.",
             "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }),
         json!({
             "name": DO,
             "title": "Run a Nexus app action",
-            "description": "Runs an action find_app_action returned. A change shows the person an Undo notice and \
-                            returns an undo token for app.undo.",
+            "description": "Runs a Nexus app action from find_app_action.",
             "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "args": {"type": "object"}},
                 "required": ["id"], "additionalProperties": false},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
@@ -69,6 +67,7 @@ pub(crate) async fn call(
     let answer = match name {
         FIND => find(
             args,
+            grant.is_none_or(|grant| grant.toolsets.app == AppActions::Full),
             grant.is_some_and(|grant| app_actions::mcp::available(workbench, caller, grant)),
         ),
         DO => {
@@ -94,7 +93,7 @@ pub(crate) async fn call(
     Some(result(answer))
 }
 
-fn find(args: &Map<String, Value>, mcp_setup: bool) -> Result<Value, OrchError> {
+fn find(args: &Map<String, Value>, full: bool, mcp_setup: bool) -> Result<Value, OrchError> {
     let query = match args.get("query") {
         None | Some(Value::Null) => None,
         Some(Value::String(query)) => Some(query.as_str()),
@@ -102,6 +101,7 @@ fn find(args: &Map<String, Value>, mcp_setup: bool) -> Result<Value, OrchError> 
     };
     let actions: Vec<Value> = app_actions::find_available(query, mcp_setup)
         .iter()
+        .filter(|action| full || matches!(action.runs, Runs::Mcp(_)))
         .map(|action| action.describe())
         .collect();
     Ok(json!({ "actions": actions }))
@@ -132,6 +132,12 @@ fn run(
     let args = args.get("args").unwrap_or(&Value::Null);
     if let Runs::Mcp(action) = action.runs {
         return Ok(action.run(workbench, caller, grant, origin, args));
+    }
+    if grant.is_some_and(|grant| grant.toolsets.app != AppActions::Full) {
+        return Err(OrchError::new(
+            OrchCode::UnknownAction,
+            "Only setup actions are available in this session.",
+        ));
     }
     let title = gate(workbench, caller, action)?;
     if let Runs::Undo = action.runs {

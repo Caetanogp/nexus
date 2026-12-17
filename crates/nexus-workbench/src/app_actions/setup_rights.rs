@@ -50,7 +50,10 @@ pub(crate) fn direct_input() -> Option<Authority> {
     DESKTOP_INPUT.try_with(Clone::clone).ok().flatten()
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Origin {
+    scope: String,
+    run: String,
     turn: String,
     authority: Authority,
 }
@@ -60,9 +63,18 @@ impl Origin {
         &self.authority
     }
 
-    pub(crate) fn matches(&self, state: &LiveState, run: &str) -> bool {
+    pub(crate) fn scope(&self) -> &str {
+        &self.scope
+    }
+
+    pub(crate) fn current_authority(&self, wb: &Workbench, caller: &str) -> Option<Authority> {
+        let current = origin(wb, caller, &self.run)?;
+        (&current == self).then_some(current.authority)
+    }
+
+    pub(crate) fn matches(&self, state: &LiveState) -> bool {
         !state.unreserved_steers.crossed_result
-            && state.grant.as_ref().is_some_and(|grant| grant.agent_id == run)
+            && state.grant.as_ref().is_some_and(|grant| grant.agent_id == self.run)
             && state.turns.front().is_some_and(|turn| {
                 turn.phase == TurnPhase::Active
                     && turn.id == self.turn
@@ -74,31 +86,68 @@ impl Origin {
 pub(crate) fn bound_record(wb: &Workbench, caller: &str, run: &str) -> Option<ThreadRecord> {
     let record = wb.record(caller).ok()?;
     let current = wb.live(caller)?.state().grant.clone()?;
-    (current.agent_id == run
+    (wb.in_scope(&record.scope)
+        && current.agent_id == run
         && current.choice_identity == wb.inner.host.session_choice_identity()
-        && record.summary.parent_thread_id.is_none()
         && !record.summary.side_chat
         && !record.summary.archived)
         .then_some(record)
 }
 
-/// Capture the active turn's right to propose setup for this Desktop account.
-pub(crate) fn origin(
-    wb: &Workbench,
-    caller: &str,
-    run: &str,
-    account: &str,
-    available_for: impl FnOnce(&ThreadRecord) -> bool,
-) -> Option<Origin> {
+pub(crate) fn mode(wb: &Workbench, record: &ThreadRecord) -> Option<PermissionMode> {
+    let mode = wb.mode_in_force(record);
+    let ceiling = wb.mode_ceiling_of(&record.summary.id).ok()?;
+    Some(ceiling.map_or(mode, |ceiling| mode.lower(ceiling)))
+}
+
+pub(crate) fn eligible_record(wb: &Workbench, caller: &str, run: &str) -> Option<ThreadRecord> {
     let record = bound_record(wb, caller, run)?;
-    if !record.summary.orchestration || !available_for(&record) || wb.mode_in_force(&record) == PermissionMode::Plan {
-        return None;
-    }
+    (record.summary.orchestration && mode(wb, &record)? != PermissionMode::Plan).then_some(record)
+}
+
+/// Capture the active turn's right to propose setup for this Desktop account.
+pub(crate) fn origin(wb: &Workbench, caller: &str, run: &str) -> Option<Origin> {
+    let record = eligible_record(wb, caller, run)?;
     let live = wb.live(caller)?;
     let state = live.state();
+    let turn = state.turns.front()?;
     let origin = Origin {
-        turn: state.turns.front()?.id.clone(),
-        authority: account.to_owned().into(),
+        scope: record.scope,
+        run: run.into(),
+        turn: turn.id.clone(),
+        authority: turn.setup_authority.clone()?,
     };
-    origin.matches(&state, run).then_some(origin)
+    origin.matches(&state).then_some(origin)
+}
+
+mod provenance;
+pub(crate) use provenance::{Evidence, Provenance};
+
+/// Keep authority only when every item carries the same authority.
+pub(crate) fn shared(mut authorities: impl Iterator<Item = Option<Authority>>) -> Option<Authority> {
+    let first = authorities.next()??;
+    authorities
+        .all(|authority| authority.as_ref() == Some(&first))
+        .then_some(first)
+}
+
+impl Workbench {
+    pub(crate) fn setup_provenance(&self) -> std::sync::MutexGuard<'_, Provenance> {
+        self.inner
+            .setup_provenance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Input returned into an existing run can only take rights away.
+    pub(crate) fn restrict_setup_input(&self, session: &str, run: Option<&str>, authority: Option<&Authority>) {
+        if let Some(live) = self.live(session) {
+            let mut state = live.state();
+            if run.is_none_or(|run| state.grant.as_ref().is_some_and(|grant| grant.agent_id == run))
+                && let Some(turn) = state.turns.front_mut()
+            {
+                turn.restrict_setup(authority);
+            }
+        }
+    }
 }

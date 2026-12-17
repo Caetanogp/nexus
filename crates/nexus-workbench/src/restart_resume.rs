@@ -278,7 +278,7 @@ impl Workbench {
             return Ok(false);
         };
         let record = self.record(thread_id)?;
-        self.start(record, Say::User { text, images }, seq, StartTurn::Person, 0, None)
+        self.start(record, Say::User { text, images }, seq, StartTurn::PERSON, 0, None)
             .await
     }
 }

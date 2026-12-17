@@ -161,6 +161,7 @@ async fn a_notice_deadline_releases_the_persons_parked_prompt_without_a_sweep() 
                 row.seq
             )),
             true,
+            crate::steered_notices::TurnCause::Ordinary,
         )
         .expect("accept the person's message")
     );
@@ -228,7 +229,8 @@ async fn a_wait_from_an_old_run_cannot_authorize_a_result_read() {
             receipt: "r_1".into(),
             covered: vec!["child".into()],
             open: false,
-            results: vec![result.clone()],
+            results: vec![result.result.clone()],
+            setup_authority: None,
             used: 0,
             notify: Arc::new(Notify::new()),
         },
@@ -252,7 +254,7 @@ async fn a_wait_from_an_old_run_cannot_authorize_a_result_read() {
         .append(
             "t",
             WbEvent::User {
-                text: batch_text(&[result]),
+                text: batch_text(&[result.result]),
                 images: vec![],
                 from: Some(Sender::Session {
                     thread_id: "child".into(),

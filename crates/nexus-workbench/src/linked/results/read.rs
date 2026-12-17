@@ -8,6 +8,7 @@ use super::{
     fit_prefix, fits_result_message, frame_attribute, read_in_with_active, refuse,
 };
 use crate::TurnPhase;
+use crate::app_actions::setup_rights::Evidence;
 use crate::event::{StoredEvent, WbEvent};
 use crate::linked::Halt;
 use crate::orchestra::{ResultPageAccess, tools::READ_SESSION_RESULT};
@@ -206,8 +207,26 @@ impl Workbench {
         turn_end_seq: i64,
         offset: usize,
     ) -> Result<SessionResultPage, OrchError> {
-        let text = self.verified_session_result(parent_id, child_id, turn_end_seq)?;
-        page(&text, offset)
+        self.read_session_result_in_run(parent_id, child_id, turn_end_seq, offset, None)
+    }
+
+    pub(crate) fn read_session_result_in_run(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        turn_end_seq: i64,
+        offset: usize,
+        run: Option<&str>,
+    ) -> Result<SessionResultPage, OrchError> {
+        let (text, evidence) = self.verified_result(parent_id, child_id, turn_end_seq)?;
+        let page = page(&text, offset)?;
+        if let Some(run) = run
+            && !page.text.is_empty()
+        {
+            let authority = self.setup_provenance().authority(&evidence);
+            self.restrict_setup_input(parent_id, Some(run), authority.as_ref());
+        }
+        Ok(page)
     }
 
     /// Checks the original child turn and the parent's receipt before returning the stored answer.
@@ -217,6 +236,16 @@ impl Workbench {
         child_id: &str,
         turn_end_seq: i64,
     ) -> Result<String, OrchError> {
+        self.verified_result(parent_id, child_id, turn_end_seq)
+            .map(|(text, _)| text)
+    }
+
+    fn verified_result(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        turn_end_seq: i64,
+    ) -> Result<(String, Evidence), OrchError> {
         let reader = self.reader().read_snapshot()?;
         let Some(parent) = reader.thread(parent_id)?.filter(|parent| self.in_scope(&parent.scope)) else {
             return refuse(
@@ -245,7 +274,7 @@ impl Workbench {
                 .reader()
                 .linked_report_text(child_id, id, parent_id)?
                 .ok_or_else(unavailable)?;
-            return Ok(text);
+            return Ok((text, Evidence::Report(id)));
         }
         if turn_end_seq == 0 {
             return Err(unavailable());
@@ -324,7 +353,14 @@ impl Workbench {
                 "That session is not in the organization Nexus is signed in to.",
             );
         }
-        Ok(text)
+        Ok((
+            text,
+            Evidence::Turn {
+                session: child_id.into(),
+                seq: end.seq,
+                turn: end.turn_id,
+            },
+        ))
     }
 
     /// A frame proves delivery, but first results and subscriptions can include a person's turn.

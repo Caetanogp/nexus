@@ -101,9 +101,16 @@ impl Store for FileStore {
     }
 }
 
+#[path = "subsession_tests.rs"]
+mod subsessions;
+
 struct FakeHost(Arc<FileStore>);
 
 impl Host for FakeHost {
+    fn session_choice_identity(&self) -> Option<String> {
+        Some(self.0.authority().to_owned())
+    }
+
     fn mcp_setup(&self) -> Option<Arc<dyn Store>> {
         Some(self.0.clone())
     }
@@ -198,7 +205,14 @@ impl Client {
             .text()
             .await
             .expect("response body");
-        serde_json::from_str(&response).expect("RPC response")
+        serde_json::from_str(&response).unwrap_or_else(|_| {
+            response
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|frame| frame.get("result").is_some())
+                .unwrap_or_else(|| panic!("RPC response: {response}"))
+        })
     }
 
     async fn tool(&self, name: &str, args: Value) -> Value {
@@ -242,6 +256,13 @@ fn request(project: &str, mode: PermissionMode) -> NewThread {
 }
 
 fn fixture() -> (tempfile::TempDir, Workbench, Api, Arc<FileStore>, String) {
+    fixture_with(|_| crate::store::Store::in_memory().expect("store"), |_, config| config)
+}
+
+fn fixture_with(
+    sessions: impl FnOnce(&std::path::Path) -> crate::store::Store,
+    config: impl FnOnce(&std::path::Path, Config) -> Config,
+) -> (tempfile::TempDir, Workbench, Api, Arc<FileStore>, String) {
     let root = tempfile::tempdir().expect("temporary project");
     let path = root.path().join("settings.json");
     std::fs::write(&path, "[]").expect("initial settings");
@@ -254,13 +275,16 @@ fn fixture() -> (tempfile::TempDir, Workbench, Api, Arc<FileStore>, String) {
     });
     let host = Arc::new(FakeHost(store.clone()));
     let wb = Workbench::new(
-        crate::store::Store::in_memory().expect("store"),
+        sessions(root.path()),
         host.clone(),
-        Config {
-            scope: SCOPE.into(),
-            subsessions: true,
-            ..Config::default()
-        },
+        config(
+            root.path(),
+            Config {
+                scope: SCOPE.into(),
+                subsessions: true,
+                ..Config::default()
+            },
+        ),
     )
     .expect("workbench");
     let api = Api::new(wb.clone(), host);

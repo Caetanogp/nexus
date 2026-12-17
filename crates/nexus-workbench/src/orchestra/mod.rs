@@ -29,7 +29,7 @@ use crate::harness::{AppTools, harness};
 use crate::process::Spawn;
 use crate::store::ThreadRecord;
 use crate::{Live, Workbench};
-pub use grant::{Grant, Toolsets};
+pub use grant::{AppActions, Grant, Toolsets};
 
 /// The server's name in the agents' configs, and in their tool names (`mcp__nexus_app__start_session`). Settings
 /// refuses a server of its own under it.
@@ -194,7 +194,7 @@ pub(crate) fn definitions(
     if toolsets.terminal {
         listed.extend(crate::terminal::definitions(steers_mid_turn));
     }
-    if toolsets.app {
+    if toolsets.app_actions() {
         listed.extend(actions::definitions());
     }
     if toolsets.bots {
@@ -243,7 +243,7 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
                 );
             }
             // Pre-allowed: the policy gate in `do_app_action` decides what runs, as Codex's "approve" leaves it to.
-            if grant.toolsets.app {
+            if grant.toolsets.app_actions() {
                 allowed.extend(actions::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
             }
             if grant.toolsets.bots {
@@ -490,14 +490,20 @@ impl Workbench {
             crew: self.crew_enabled(summary),
             report: summary.parent_thread_id.is_some(),
             terminal: self.config().terminal,
-            // The session the person talks to acts on the app, while its orchestration is on; a subsession reports
-            // to it instead.
-            app: summary.orchestration && summary.parent_thread_id.is_none() && grants_app_actions(&tools),
+            app: if !summary.orchestration || !grants_app_actions(&tools) {
+                AppActions::None
+            } else if summary.parent_thread_id.is_none() {
+                AppActions::Full
+            } else if self.inner.host.mcp_setup().is_some() {
+                AppActions::Setup
+            } else {
+                AppActions::None
+            },
             // Only an agent that asks the person per call gets them: create_bot and set_bots_policy always ask first.
             bots: grants_app_actions(&tools) && self.bots_on().await,
             ..Toolsets::default()
         });
-        if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app && !toolsets.bots {
+        if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app_actions() && !toolsets.bots {
             return;
         }
         let notice = |text: String| {
@@ -837,7 +843,7 @@ mod tests {
     fn both_agents_run_the_app_tools_without_a_prompt_when_granted() {
         for app in [false, true] {
             let mut grant = grant();
-            grant.toolsets.app = app;
+            grant.toolsets.app = if app { AppActions::Full } else { AppActions::None };
             let mut claude = spawn(&["-p"], &[]);
             inject(&mut claude, SessionAgent::Claude, &grant, 1);
             let allowed = claude
@@ -873,13 +879,13 @@ mod tests {
             crew: true,
             report: true,
             terminal: true,
-            app: true,
+            app: AppActions::Full,
             ..Toolsets::default()
         };
         let kept = AppToolAccess::NoTerminal.restrict(all);
-        assert!(kept.app && kept.crew && !kept.terminal);
+        assert!(kept.app_actions() && kept.crew && !kept.terminal);
         let sandboxed = AppToolAccess::ReportOnly.restrict(all);
-        assert!(!sandboxed.app && sandboxed.report);
+        assert!(!sandboxed.app_actions() && sandboxed.report);
     }
 
     #[test]

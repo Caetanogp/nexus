@@ -990,7 +990,7 @@ impl Protocol for Translator {
             self.renames += 1;
             return vec![Out::Reply(user_message(&format!("/rename {name}"), &[]))];
         }
-        if let Say::LinkedSteer { seq, text } = say {
+        if let Say::LinkedSteer { seq, text, .. } = say {
             return vec![
                 Out::Reply(user_message(&text, &[])),
                 Out::LinkedSteer { seq, taken: true },

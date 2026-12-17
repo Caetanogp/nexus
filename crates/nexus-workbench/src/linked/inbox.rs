@@ -23,6 +23,7 @@ mod steer_claim;
 use serde::Serialize;
 
 use super::{Halt, OrchCode, OrchError, refuse};
+use crate::app_actions::setup_rights::{self, Authority, Evidence};
 use crate::event::{InboxRelation, InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::{InboxNote, InboxRow, NewInbox, ThreadRecord};
 use crate::{SendContext, Workbench, now_ms};
@@ -133,6 +134,7 @@ pub(crate) struct Taken<'a> {
     pub counted: bool,
     pub key: Option<&'a str>,
     pub next_turn_only: bool,
+    pub setup_authority: Option<&'a Authority>,
 }
 
 impl Taken<'_> {
@@ -141,6 +143,7 @@ impl Taken<'_> {
         counted: false,
         key: None,
         next_turn_only: false,
+        setup_authority: None,
     };
 }
 
@@ -185,6 +188,7 @@ impl Workbench {
                 counted: true,
                 key,
                 next_turn_only: false,
+                setup_authority: None,
             },
         );
         let id = match accepted {
@@ -255,6 +259,7 @@ impl Workbench {
             counted,
             key,
             next_turn_only,
+            setup_authority,
         }: Taken<'_>,
     ) -> Result<InboxId, OrchError> {
         let at = now_ms();
@@ -270,39 +275,47 @@ impl Workbench {
             .flatten()
             .map(|sender| sender.summary.agent)
             .filter(|agent| *agent != SessionAgent::Acp);
-        let taken = self.append_atomic(|store| {
-            if relation != InboxRelation::Notice {
-                let (mine, all) = store.inbox_pending_counts(sender_id, target_id)?;
-                if mine >= MAX_PER_SENDER || all >= MAX_PER_TARGET {
-                    return Ok((None, Vec::new()));
+        let taken = self.append_atomic_with(
+            |store| {
+                if relation != InboxRelation::Notice {
+                    let (mine, all) = store.inbox_pending_counts(sender_id, target_id)?;
+                    if mine >= MAX_PER_SENDER || all >= MAX_PER_TARGET {
+                        return Ok((None, Vec::new()));
+                    }
                 }
-            }
-            let id = store.inbox_insert(&NewInbox {
-                thread_id: target_id,
-                sender_id,
-                sender_title,
-                relation,
-                body: text,
-                idem_key: key,
-                created_at: at,
-                expires_at: at + TTL_MS,
-                counted,
-                next_turn_only,
-            })?;
-            let sent = store.append(
-                target_id,
-                at,
-                &WbEvent::InboxSent {
-                    inbox_id: id,
-                    from,
+                let id = store.inbox_insert(&NewInbox {
+                    thread_id: target_id,
+                    sender_id,
+                    sender_title,
                     relation,
-                    text: text.into(),
+                    body: text,
+                    idem_key: key,
+                    created_at: at,
+                    expires_at: at + TTL_MS,
+                    counted,
+                    next_turn_only,
+                })?;
+                let sent = store.append(
+                    target_id,
                     at,
-                    agent,
-                },
-            )?;
-            Ok((Some(InboxId(id)), vec![sent]))
-        })?;
+                    &WbEvent::InboxSent {
+                        inbox_id: id,
+                        from,
+                        relation,
+                        text: text.into(),
+                        at,
+                        agent,
+                    },
+                )?;
+                Ok((Some(InboxId(id)), vec![sent]))
+            },
+            |id| {
+                if let (Some(id), Some(authority)) = (id, setup_authority) {
+                    self.setup_provenance()
+                        .remember(Evidence::Inbox(id.0), authority.clone());
+                }
+            },
+        )?;
         taken.ok_or_else(|| {
             OrchError::new(
                 OrchCode::InboxFull,
@@ -384,6 +397,7 @@ impl Workbench {
             };
             let context = SendContext {
                 inbox_ids: ids.clone(),
+                setup_authority: self.inbox_setup_authority(&batch),
                 ..Default::default()
             };
             match self
@@ -391,6 +405,7 @@ impl Workbench {
                 .await
             {
                 Ok(_) => {
+                    // Keep setup provenance for a prompt that has to return to the inbox after a failed launch.
                     // One turn carried the batch: the turns its other messages counted go back.
                     for row in batch.iter().skip(1) {
                         self.inbox_refund(row);
@@ -430,6 +445,11 @@ impl Workbench {
     }
 
     /// The frame for `batch`, with each sender's agent as its session says now.
+    pub(crate) fn inbox_setup_authority(&self, batch: &[InboxRow]) -> Option<Authority> {
+        let provenance = self.setup_provenance();
+        setup_rights::shared(batch.iter().map(|row| provenance.authority(&Evidence::Inbox(row.id))))
+    }
+
     fn frame_of(&self, batch: &[InboxRow]) -> String {
         let agents: Vec<Option<&'static str>> = batch
             .iter()

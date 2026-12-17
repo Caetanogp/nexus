@@ -9,21 +9,34 @@ use crate::store::InboxRow;
 
 impl Workbench {
     /// Rewrites waiting message `row`. False when it no longer waits.
-    pub(crate) fn inbox_rewrite(&self, row: &InboxRow, text: &str) -> crate::Result<bool> {
-        self.append_atomic(|store| {
-            if !store.inbox_set_body(row.id, text)? {
-                return Ok((false, Vec::new()));
-            }
-            let edited = store.append(
-                &row.thread_id,
-                now_ms(),
-                &WbEvent::InboxEdited {
-                    inbox_id: row.id,
-                    text: text.into(),
-                },
-            )?;
-            Ok((true, vec![edited]))
-        })
+    pub(crate) fn inbox_rewrite(
+        &self,
+        row: &InboxRow,
+        text: &str,
+        setup_authority: Option<&super::Authority>,
+    ) -> crate::Result<bool> {
+        self.append_atomic_with(
+            |store| {
+                if !store.inbox_set_body(row.id, text)? {
+                    return Ok((false, Vec::new()));
+                }
+                let edited = store.append(
+                    &row.thread_id,
+                    now_ms(),
+                    &WbEvent::InboxEdited {
+                        inbox_id: row.id,
+                        text: text.into(),
+                    },
+                )?;
+                Ok((true, vec![edited]))
+            },
+            |changed| {
+                if *changed {
+                    self.setup_provenance()
+                        .restrict(&super::Evidence::Inbox(row.id), setup_authority);
+                }
+            },
+        )
     }
 
     /// Takes back waiting message `row` for its sender, and gives back its automatic turn. False when it no longer
@@ -102,21 +115,28 @@ impl Workbench {
     /// Moves waiting message `row` to `state` for `reason`, logged in its recipient's log. False when it no longer
     /// waits.
     fn inbox_end(&self, row: &InboxRow, state: InboxStatus, reason: &str) -> crate::Result<bool> {
-        self.append_atomic(|store| {
-            if !store.inbox_set_state(row.id, InboxStatus::Pending, state, Some(reason), None)? {
-                return Ok((false, Vec::new()));
-            }
-            let logged = store.append(
-                &row.thread_id,
-                now_ms(),
-                &WbEvent::InboxState {
-                    inbox_id: row.id,
-                    state,
-                    reason: Some(reason.into()),
-                    delivered_seq: None,
-                },
-            )?;
-            Ok((true, vec![logged]))
-        })
+        self.append_atomic_with(
+            |store| {
+                if !store.inbox_set_state(row.id, InboxStatus::Pending, state, Some(reason), None)? {
+                    return Ok((false, Vec::new()));
+                }
+                let logged = store.append(
+                    &row.thread_id,
+                    now_ms(),
+                    &WbEvent::InboxState {
+                        inbox_id: row.id,
+                        state,
+                        reason: Some(reason.into()),
+                        delivered_seq: None,
+                    },
+                )?;
+                Ok((true, vec![logged]))
+            },
+            |changed| {
+                if *changed {
+                    self.setup_provenance().remove(&super::Evidence::Inbox(row.id));
+                }
+            },
+        )
     }
 }

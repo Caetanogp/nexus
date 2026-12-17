@@ -359,7 +359,13 @@ impl Store {
 
     /// Queues `text` for `parent`. With `whole`, `text` is a long report's start, and its whole text is kept beside
     /// it in the same write.
-    pub(crate) fn add_linked_report(&self, child: &str, parent: &str, text: &str, whole: Option<&str>) -> Result<bool> {
+    pub(crate) fn add_linked_report(
+        &self,
+        child: &str,
+        parent: &str,
+        text: &str,
+        whole: Option<&str>,
+    ) -> Result<Option<i64>> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         let rows = tx
             .execute(
@@ -369,18 +375,17 @@ impl Store {
                 params![child, parent, text],
             )
             .map_err(sql)?;
-        if rows != 0
-            && let Some(whole) = whole
-        {
+        let id = (rows != 0).then(|| tx.last_insert_rowid());
+        if let (Some(id), Some(whole)) = (id, whole) {
             tx.execute(
                 "insert into linked_report_texts (thread_id, id, parent_thread_id, text, tests)
-                 values (?1, last_insert_rowid(), ?2, ?3, ?4)",
-                params![child, parent, whole, crate::branch_changes::tests_line(whole)],
+                 values (?1, ?2, ?3, ?4, ?5)",
+                params![child, id, parent, whole, crate::branch_changes::tests_line(whole)],
             )
             .map_err(sql)?;
         }
         tx.commit().map_err(sql)?;
-        Ok(rows != 0)
+        Ok(id)
     }
 
     pub(crate) fn confirm_linked_report(&self, child: &str, id: i64) -> Result<()> {

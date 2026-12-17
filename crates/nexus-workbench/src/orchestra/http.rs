@@ -389,14 +389,14 @@ async fn answer(checked: Checked) -> Response<Body> {
                     .live(&caller)
                     .is_some_and(|live| live.state().opencode_mcp_reads == Some(false));
             let instructions = [
-                crate::app_actions::mcp::available(&workbench, &caller, &grant)
+                (grant.toolsets.app_actions() && crate::app_actions::mcp::available(&workbench, &caller, &grant))
                     .then(crate::app_actions::mcp::instructions),
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
                 read_hint.then_some(crate::harness::opencode::CHILD_READS_NOTICE),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
                 // Last: Codex shows only the first ~250 characters, and the tools' own descriptions say enough.
-                grant.toolsets.app.then_some(super::actions::INSTRUCTIONS),
+                (grant.toolsets.app == super::AppActions::Full).then_some(super::actions::INSTRUCTIONS),
             ]
             .into_iter()
             .flatten()
@@ -453,7 +453,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 }
                 return json_response(&rpc_result(&id, result));
             }
-            if grant.toolsets.app
+            if grant.toolsets.app_actions()
                 && let Some(result) = super::actions::call(
                     &workbench,
                     &caller,
@@ -482,7 +482,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return json_response(&rpc_result(&id, tools::result(Err(error))));
             }
             let call = if grant.toolsets.crew || (grant.toolsets.report && name == tools::REPORT) {
-                tools::call(&workbench, &caller, name, arguments).await
+                tools::call(&workbench, &caller, name, arguments, Some(&grant)).await
             } else {
                 None
             };
@@ -500,14 +500,20 @@ async fn answer(checked: Checked) -> Response<Body> {
                 Some(Call::Wait(_)) if !still_granted(&workbench, &caller, &grant) => {
                     refuse(StatusCode::UNAUTHORIZED, "Unauthorized.")
                 }
-                Some(Call::Start(child, placement, account)) => {
+                Some(Call::Start(child, placement, account, origin)) => {
                     let progress = params.get("_meta").and_then(|meta| meta.get("progressToken")).cloned();
-                    let identity = grant.agent_id.clone();
-                    let person = grant.choice_identity.clone();
+                    let caller_grant = grant.clone();
                     let answer = Box::pin(async move {
                         tools::result(
                             workbench
-                                .request_placed_start(&caller, child, placement, account.as_deref(), &identity, person)
+                                .request_placed_start(
+                                    &caller,
+                                    *child,
+                                    placement,
+                                    account.as_deref(),
+                                    &caller_grant,
+                                    origin.as_ref(),
+                                )
                                 .await,
                         )
                     });
@@ -533,7 +539,14 @@ fn wait_stream(
     progress: Option<Value>,
 ) -> Response<Body> {
     let every = workbench.config().orchestra_timing.keep_alive;
-    let answer = Box::pin(async move { tools::wait_result(workbench.wait_with_cloud(&caller, wait).await) });
+    let run = grant.agent_id.clone();
+    let answer = Box::pin(async move {
+        let answer = workbench.wait_with_cloud(&caller, wait).await;
+        if let Ok(answer) = &answer {
+            workbench.restrict_wait_setup(&caller, &run, &answer.results);
+        }
+        tools::wait_result(answer)
+    });
     tool_stream(answer, grant, every, id, progress)
 }
 

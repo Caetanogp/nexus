@@ -66,7 +66,7 @@ static ACTION_PREFIXES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
         report: true,
         browser: true,
         terminal: true,
-        app: true,
+        app: orchestra::AppActions::Full,
         bots: true,
     };
     for tool in orchestra::definitions(all, true, crate::linked::SubsessionAgents::all()) {

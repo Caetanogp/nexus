@@ -393,9 +393,8 @@ pub struct StartChild {
 
 /// Who starts a subsession: the parent's agent (`start_session`) or the person, from the app
 /// ([`Workbench::start_person_child`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Starter {
-    Agent,
+enum Starter<'a> {
+    Agent(Option<&'a crate::app_actions::setup_rights::Origin>),
     Person,
 }
 
@@ -687,7 +686,7 @@ impl Workbench {
     /// requested permission mode within every ancestor's permissions. Effort belongs to the child.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
-        self.start_child_with_project(parent_id, child, None, None)
+        self.start_child_with_project(parent_id, child, None, None, None)
             .await
             .map(|started| started.summary)
     }
@@ -699,6 +698,7 @@ impl Workbench {
         child: StartChild,
         approved_project: Option<&str>,
         account: Option<&str>,
+        origin: Option<&crate::app_actions::setup_rights::Origin>,
     ) -> Result<StartedChild, OrchError> {
         self.start_linked(
             parent_id,
@@ -707,7 +707,7 @@ impl Workbench {
                 approved_project,
                 account,
             },
-            Starter::Agent,
+            Starter::Agent(origin),
         )
         .await
     }
@@ -784,7 +784,7 @@ impl Workbench {
         parent_id: &str,
         child: StartChild,
         admission: ChildAdmission<'_>,
-        starter: Starter,
+        starter: Starter<'_>,
     ) -> Result<StartedChild, OrchError> {
         if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
             return refuse(OrchCode::BadInput, reason);
@@ -838,15 +838,16 @@ impl Workbench {
             });
         }
         let prompt = child.prompt.clone();
-        let (record, checkout, from) = match starter {
-            Starter::Agent => {
+        let (record, checkout, from, setup_authority) = match starter {
+            Starter::Agent(origin) => {
                 let group_id = self.turn_under_way(parent_id);
                 let (record, checkout) = self.admit_child(&parent, child, id, group_id, &limits, admission)?;
                 let from = Sender::Session {
                     thread_id: parent.summary.id.clone(),
                     title: parent.summary.title.clone(),
                 };
-                (record, checkout, Some(from))
+                let authority = origin.and_then(|origin| origin.current_authority(self, parent_id));
+                (record, checkout, Some(from), authority)
             }
             // Not the turn's fan-out, even with a turn under way: the person started it, not the agent.
             Starter::Person => {
@@ -857,13 +858,13 @@ impl Workbench {
                 };
                 let (record, checkout) =
                     self.admit_in(&mut self.trees(), &parent, child, id, &limits, link, admission)?;
-                (record, checkout, None)
+                (record, checkout, None, None)
             }
         };
         let summary = record.summary.clone();
         let branch = checkout.branch().map(str::to_string);
         let account = start_account::reported(&record, admission.account().is_some());
-        self.launch_child(record, checkout, prompt, from, vec![]);
+        self.launch_child(record, checkout, prompt, from, setup_authority);
         Ok(StartedChild {
             summary,
             branch,
@@ -879,7 +880,7 @@ impl Workbench {
         checkout: ChildCheckout,
         prompt: String,
         from: Option<Sender>,
-        images: Vec<crate::event::Image>,
+        setup_authority: Option<crate::app_actions::setup_rights::Authority>,
     ) {
         let native_id = record.native_id.clone();
         if self.in_scope(&record.scope) {
@@ -889,7 +890,10 @@ impl Workbench {
         }
         let this = self.clone();
         let id = record.summary.id;
-        tokio::spawn(async move { this.set_up_child(id, native_id, checkout, prompt, from, images).await });
+        tokio::spawn(async move {
+            this.set_up_child(id, native_id, checkout, prompt, from, setup_authority)
+                .await
+        });
     }
 
     /// The id of the turn under way in session `thread_id`'s live run: the group of the children its agent starts in
@@ -1251,7 +1255,7 @@ impl Workbench {
         checkout: ChildCheckout,
         prompt: String,
         from: Option<Sender>,
-        images: Vec<crate::event::Image>,
+        setup_authority: Option<crate::app_actions::setup_rights::Authority>,
     ) {
         let ChildCheckout {
             project,
@@ -1300,7 +1304,7 @@ impl Workbench {
         .await;
         let sent = match made {
             Ok(true) => {
-                self.first_prompt(&id, &native_id, &prompt, from.clone(), images.clone())
+                self.first_prompt(&id, &native_id, &prompt, from.clone(), setup_authority)
                     .await
             }
             Ok(false) => {
@@ -1310,7 +1314,7 @@ impl Workbench {
             Err(error) => Err(error),
         };
         if let Err(reason) = sent {
-            if let Err(error) = self.fail_start(&id, &native_id, &prompt, from, images, reason) {
+            if let Err(error) = self.fail_start(&id, &native_id, &prompt, from, vec![], reason) {
                 eprintln!("nexus-workbench: {id}: {error}");
             }
             // Its failed turn is a result: a wait on it ends.
@@ -1328,7 +1332,7 @@ impl Workbench {
         native_id: &str,
         prompt: &str,
         from: Option<Sender>,
-        images: Vec<crate::event::Image>,
+        setup_authority: Option<crate::app_actions::setup_rights::Authority>,
     ) -> crate::Result<()> {
         // Its place in line ahead of any message the person sent it meanwhile; the script has ended once it is ours.
         let _in_line = self.wait_for_setup(id).await;
@@ -1346,8 +1350,18 @@ impl Workbench {
             return Ok(());
         }
         // Never the person's turn, even when it is their words: a halt or the crew's spend cap holds it ([`crew`]).
-        self.send_with(id, prompt, images, from, false, crate::SendContext::default())
-            .await
+        self.send_with(
+            id,
+            prompt,
+            vec![],
+            from,
+            false,
+            crate::SendContext {
+                setup_authority,
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     /// A child that will not run its first prompt ends as stopped, if nothing ended it yet, and its parent hears of it.

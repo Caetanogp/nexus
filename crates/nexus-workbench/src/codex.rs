@@ -1524,7 +1524,7 @@ impl Protocol for Driver {
                     }],
                 }
             }
-            Say::LinkedSteer { seq, text } => {
+            Say::LinkedSteer { seq, text, .. } => {
                 let steer = Steer::Linked {
                     input: input(&text, &[]),
                     seq,

@@ -179,7 +179,7 @@ async fn assert_launches_refused(wb: &Workbench, api: &api::Api, id: &str, reaso
                 images: vec![],
             },
             1,
-            StartTurn::Person,
+            StartTurn::PERSON,
             0,
             None,
         )

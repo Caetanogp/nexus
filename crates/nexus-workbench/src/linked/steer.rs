@@ -135,6 +135,10 @@ impl Workbench {
         timing: MessageTiming,
     ) -> crate::Result<Option<oneshot::Receiver<bool>>> {
         let SteerCarrier { seq, inbox } = carrier;
+        let setup_authority = inbox.and_then(|id| {
+            self.setup_provenance()
+                .authority(&crate::app_actions::setup_rights::Evidence::Inbox(id.0))
+        });
         let (answer, received) = oneshot::channel();
         {
             let mut state = live.state();
@@ -152,7 +156,11 @@ impl Workbench {
             thread_id,
             live,
             true,
-            Some(Say::LinkedSteer { seq, text }),
+            Some(Say::LinkedSteer {
+                seq,
+                text,
+                setup_authority,
+            }),
             Some(seq),
             false,
             |state| admits_timing(state, timing),
@@ -287,6 +295,8 @@ impl Workbench {
                 this.show_result_resume_pause(&root);
             }
             if taken {
+                this.setup_provenance()
+                    .remove(&crate::app_actions::setup_rights::Evidence::Inbox(id.0));
                 return Ok(SentMessage {
                     message_id: Some(id.0),
                     status: MessageStatus::Steered,

@@ -461,11 +461,24 @@ pub(crate) enum Call {
     /// A `tools/call` result.
     Now(Value),
     Wait(Wait),
-    Start(StartChild, Placement, Option<String>),
+    Start(
+        Box<StartChild>,
+        Placement,
+        Option<String>,
+        Option<crate::app_actions::setup_rights::Origin>,
+    ),
 }
 
 /// Calls `name` for the session `caller` with `args`. None: no such tool.
-pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, arguments: Option<&Value>) -> Option<Call> {
+pub(crate) async fn call(
+    workbench: &Workbench,
+    caller: &str,
+    name: &str,
+    arguments: Option<&Value>,
+    grant: Option<&super::Grant>,
+) -> Option<Call> {
+    let origin =
+        || grant.and_then(|grant| crate::app_actions::setup_rights::origin(workbench, caller, &grant.agent_id));
     if name == CHECK_USAGE {
         return Some(Call::Now(result(check_usage(workbench, caller, arguments).await)));
     }
@@ -475,11 +488,13 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
         )))));
     }
     if name == READ_SESSION_RESULT {
-        return Some(Call::Now(read_session_result::call(workbench, caller, arguments).await));
+        return Some(Call::Now(
+            read_session_result::call(workbench, caller, arguments, grant.map(|grant| grant.agent_id.as_str())).await,
+        ));
     }
     let empty = Map::new();
     let args = arguments.and_then(Value::as_object).unwrap_or(&empty);
-    if let Some(answer) = inbox_tools::call(workbench, caller, name, args).await {
+    if let Some(answer) = inbox_tools::call(workbench, caller, name, args, &origin).await {
         return Some(Call::Now(answer));
     }
     let answer = match name {
@@ -489,14 +504,14 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
                     let account = args.get("account").map(|_| string(args, "account")).transpose()?;
                     Ok((child, placement_args(args)?, account))
                 }) {
-                    Ok((child, placement, account)) => Call::Start(child, placement, account),
+                    Ok((child, placement, account)) => Call::Start(Box::new(child), placement, account, origin()),
                     Err(error) => Call::Now(result(Err(error))),
                 },
             );
         }
         REPORT => string(args, "text").and_then(|text| {
             workbench
-                .report_to_parent(caller, &text)
+                .report_to_parent_with_setup(caller, &text, origin().as_ref())
                 .map(|()| json!({"status": "queued"}))
         }),
         WAIT => {
@@ -513,10 +528,12 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
         EDIT_MESSAGE => message_ref(args).and_then(|(target, message_id)| {
             let edit = edit_args(args)?;
             let cancelled = edit == MessageEdit::Cancel;
-            workbench.edit_message(caller, &target, message_id, edit).map(|()| {
-                json!({"session_id": target, "message_id": message_id,
+            workbench
+                .edit_message_with_setup(caller, &target, message_id, edit, origin().as_ref())
+                .map(|()| {
+                    json!({"session_id": target, "message_id": message_id,
                            "status": if cancelled { "cancelled" } else { "queued" }})
-            })
+                })
         }),
         MESSAGE_STATUS => message_ref(args).and_then(|(target, message_id)| {
             workbench

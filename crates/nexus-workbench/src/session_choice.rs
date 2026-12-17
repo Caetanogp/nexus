@@ -398,6 +398,7 @@ impl Workbench {
         project: &str,
         transport: ChildTransport,
         account: Option<&str>,
+        origin: Option<&crate::app_actions::setup_rights::Origin>,
     ) -> std::result::Result<Value, OrchError> {
         if transport == ChildTransport::Gateway {
             if account.is_some() {
@@ -418,7 +419,7 @@ impl Workbench {
         }
         // Its branch is named before its worktree is made: the reply gives it although the worktree comes after.
         let started = self
-            .start_child_with_project(parent, child, Some(project), account)
+            .start_child_with_project(parent, child, Some(project), account, origin)
             .await?;
         let runs_as = self.runs_as(&started.summary);
         let branch = started.branch.or_else(|| started.summary.worktree.map(|w| w.branch));
@@ -473,9 +474,11 @@ impl Workbench {
         mut child: StartChild,
         placement: crate::linked::cloud::Placement,
         account: Option<&str>,
-        grant: &str,
-        identity: Option<String>,
+        caller_grant: &crate::orchestra::Grant,
+        origin: Option<&crate::app_actions::setup_rights::Origin>,
     ) -> std::result::Result<Value, OrchError> {
+        let grant = &caller_grant.agent_id;
+        let identity = caller_grant.choice_identity.clone();
         let requested = self.place_child(parent, &placement).map_err(|error| {
             if account.is_some() && error.gateway_code.as_deref() == Some("device_unavailable") {
                 start_account::route_refusal("Placement on another computer")
@@ -656,7 +659,8 @@ impl Workbench {
             Some(location) if review.is_none() => place::transport_of(location, placed),
             _ => placed,
         };
-        self.start_placed(parent, child, &project.id, transport, account).await
+        self.start_placed(parent, child, &project.id, transport, account, origin)
+            .await
     }
 }
 

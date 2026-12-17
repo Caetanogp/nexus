@@ -455,7 +455,7 @@ fn tool_text(answer: &Value) -> Value {
 }
 
 async fn tool(s: &Setup, name: &str, args: Value) -> Value {
-    match crate::orchestra::tools::call(&s.workbench, "t_parent", name, Some(&args)).await {
+    match crate::orchestra::tools::call(&s.workbench, "t_parent", name, Some(&args), None).await {
         Some(crate::orchestra::tools::Call::Now(answer)) => answer,
         _ => panic!("{name} did not answer now"),
     }

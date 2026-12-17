@@ -104,7 +104,7 @@ impl Workbench {
                     this.end_ended_child(&id);
                     return Ok(());
                 }
-                this.first_prompt(&id, &native_id, &prompt, Some(from.clone()), vec![])
+                this.first_prompt(&id, &native_id, &prompt, Some(from.clone()), None)
                     .await
             }
             .await;

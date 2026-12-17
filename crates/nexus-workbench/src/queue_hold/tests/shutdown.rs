@@ -68,7 +68,7 @@ async fn shutdown_waits_for_an_inbox_carrier_without_a_registered_run() {
                 workbench.record("t").expect("session"),
                 user_input("linked message"),
                 seq,
-                StartTurn::Linked,
+                StartTurn::LINKED,
                 0,
                 None,
             )
@@ -95,7 +95,7 @@ fn fail_resumed_inbox_before_init(workbench: &Workbench, live: &Live, seq: i64) 
             true,
             Some(say),
             seq,
-            StartTurn::Inbox,
+            StartTurn::INBOX,
         );
     }
     workbench.send_lined_up("t", live).expect("send opening prompt");
@@ -218,7 +218,7 @@ async fn launch_failure_counts_only_person_steers_as_unread() {
                 workbench.record("t").expect("session"),
                 user_input("linked message"),
                 1,
-                StartTurn::Linked,
+                StartTurn::LINKED,
                 0,
                 None,
             )
@@ -290,7 +290,7 @@ async fn cancelling_an_update_cannot_reopen_admission_after_quit() {
                 workbench.record("t").expect("session"),
                 user_input("late linked message"),
                 1,
-                StartTurn::Linked,
+                StartTurn::LINKED,
                 0,
                 None,
             )
@@ -403,7 +403,7 @@ async fn quit_during_result_launch_keeps_result_resume_armed() {
 
     assert!(
         !workbench
-            .start(parent, user_input("child result"), 1, StartTurn::IdleResult, 0, None)
+            .start(parent, user_input("child result"), 1, StartTurn::IDLE_RESULT, 0, None)
             .await
             .expect("cancel result launch")
     );
@@ -481,7 +481,7 @@ async fn a_cancelled_update_cannot_launch_an_expired_inbox_carrier() {
                 workbench.record("t").expect("session"),
                 user_input("expired carrier"),
                 seq,
-                StartTurn::Inbox,
+                StartTurn::INBOX,
                 0,
                 None,
             )

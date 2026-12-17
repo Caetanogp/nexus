@@ -141,7 +141,7 @@ fn the_app_actions_are_allowed_outside_plan() {
         &[SERVER],
         crate::mcp_servers::AppServers {
             session_tools: Some(Toolsets {
-                app: true,
+                app: crate::orchestra::AppActions::Full,
                 ..Default::default()
             }),
             ..Default::default()
@@ -362,6 +362,7 @@ fn opencode_uses_the_steering_extension_only_when_advertised() {
     let steer = || Say::LinkedSteer {
         seq: 11,
         text: "Redirect".into(),
+        setup_authority: None,
     };
     let refused = [Out::LinkedSteer { seq: 11, taken: false }];
     for advertised in [Value::Null, json!(false), json!(true)] {

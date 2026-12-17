@@ -272,6 +272,7 @@ pub enum Say {
     LinkedSteer {
         seq: i64,
         text: String,
+        setup_authority: Option<crate::app_actions::setup_rights::Authority>,
     },
     Interrupt {
         request: String,
