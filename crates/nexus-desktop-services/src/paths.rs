@@ -366,6 +366,32 @@ pub fn save_sidebar_width(width: f32) {
     });
 }
 
+/// The Board split is independent of the Code workbench. None restores the adaptive width.
+pub fn board_pane_width() -> Option<f32> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("boardPaneWidth")
+        .and_then(|value| value.as_f64())
+        .map(|width| width as f32)
+        .filter(|width| width.is_finite() && *width > 0.)
+}
+
+pub fn save_board_pane_width(width: Option<f32>) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        if let Some(width) = width.filter(|width| width.is_finite() && *width > 0.) {
+            stored.insert("boardPaneWidth".into(), Value::from(width.round() as i64));
+        } else {
+            stored.remove("boardPaneWidth");
+        }
+    });
+}
+
 /// Only remember the dismissed prompt. Link status always comes from the board.
 pub fn slack_intro_dismissed(key: &str) -> bool {
     stored_setting("dismissedSlackIntros").is_some_and(|value| value.get(key) == Some(&Value::Bool(true)))

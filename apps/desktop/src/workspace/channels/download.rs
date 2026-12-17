@@ -25,7 +25,8 @@ impl Channels {
         let id = attachment.id.clone();
         let job = runtime().spawn(async move { board.download(&id).await });
         let name = save_name(&attachment.name).to_owned();
-        self.editor.problem = None;
+        let pane = self.active_pane();
+        self.pane_mut(pane).editor.problem = None;
         let task = cx.spawn(async move |this, cx| {
             let result = job.await;
             if this
@@ -38,9 +39,11 @@ impl Channels {
                         Ok(Ok(file)) if file.bytes.len() as u64 == attachment.size => {
                             super::super::artifact_media::download(name, Some(file.bytes.into()), None, cx);
                         }
-                        Ok(Ok(_)) => this.editor.problem = Some("The attachment size changed. Try again.".into()),
-                        Ok(Err(error)) => this.editor.problem = Some(error.to_string()),
-                        Err(_) => this.editor.problem = Some("The download stopped. Try again.".into()),
+                        Ok(Ok(_)) => {
+                            this.pane_mut(pane).editor.problem = Some("The attachment size changed. Try again.".into())
+                        }
+                        Ok(Err(error)) => this.pane_mut(pane).editor.problem = Some(error.to_string()),
+                        Err(_) => this.pane_mut(pane).editor.problem = Some("The download stopped. Try again.".into()),
                     }
                     cx.notify();
                 })

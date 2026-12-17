@@ -4,47 +4,6 @@ use crate::palette::Palette;
 use gpui_kit::component::{h_flex, v_flex};
 
 impl Channels {
-    pub(in crate::workspace::channels) fn slack_banner(&self, p: Palette, cx: &Context<Self>) -> Option<Div> {
-        let label = if let Some(problem) = self.link.problem {
-            problem
-        } else if let Some(busy) = self.link.busy {
-            busy.label()
-        } else {
-            let status = self.link.status.as_ref()?;
-            if status.linked {
-                "Slack connected"
-            } else if status.unlinking {
-                "Slack disconnection pending"
-            } else {
-                "Posts use the app with your name. Slack DMs stay in Slack."
-            }
-        };
-        let button = if self.link.status.as_ref().is_some_and(|s| !s.linked && !s.unlinking) {
-            "Connect Slack"
-        } else {
-            "Slack settings"
-        };
-        Some(
-            h_flex()
-                .px(px(12.))
-                .py(px(5.))
-                .gap(px(8.))
-                .flex_none()
-                .text_size(px(12.))
-                .text_color(p.secondary)
-                .bg(p.hover)
-                .child(div().truncate().child(label))
-                .when(self.link.busy.is_none() && self.writing.is_none(), |bar| {
-                    bar.child(
-                        action("slack-settings", button, p).on_click(cx.listener(|this, _, _, cx| {
-                            this.link.expanded = true;
-                            cx.notify();
-                        })),
-                    )
-                }),
-        )
-    }
-
     pub(in crate::workspace::channels) fn slack_settings(&self, p: Palette, cx: &Context<Self>) -> Div {
         let status = self.link.status.as_ref();
         let mut form = v_flex()

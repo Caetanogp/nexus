@@ -404,6 +404,12 @@ impl Workspace {
                             );
                             this.org_scope.team_presence.own = own;
                             this.org_scope.team_presence.members = members;
+                            // Populate Board's sidebar group in place, without navigating or taking keyboard focus.
+                            if !this.org_scope.team_presence.loaded
+                                && super::channels::ChannelsOpen::available(this, cx)
+                            {
+                                super::channels::ChannelsOpen::prepare(this, window, cx);
+                            }
                             this.org_scope.team_presence.loaded = true;
                             this.org_scope.team_presence.read_failed = false;
                             if preference_read_current(

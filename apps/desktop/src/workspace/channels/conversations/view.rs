@@ -8,25 +8,6 @@ use gpui_kit::{
 };
 
 impl Channels {
-    pub(in crate::workspace::channels) fn conversation_actions(&self, p: Palette, cx: &Context<Self>) -> Div {
-        h_flex()
-            .items_center()
-            .justify_between()
-            .flex_none()
-            .child(
-                action("find-message", "Search", p)
-                    .debug_selector(|| "board-search".into())
-                    .on_click(cx.listener(|this, _, w, cx| this.change_panel(Some(Mode::Search), w, cx))),
-            )
-            .when(self.directory.rooms.is_some(), |row| {
-                row.child(
-                    action("new-dm", "New DM", p)
-                        .debug_selector(|| "board-new-dm".into())
-                        .on_click(cx.listener(|this, _, w, cx| this.change_panel(Some(Mode::People), w, cx))),
-                )
-            })
-    }
-
     pub(in crate::workspace::channels) fn conversation_panel(&self, p: Palette, cx: &Context<Self>) -> Div {
         let panel = &self.conversations;
         let people = panel.mode == Some(Mode::People);
@@ -40,27 +21,11 @@ impl Channels {
         };
         v_flex()
             .flex_1()
-            .min_w_0()
             .h_full()
+            .min_w_0()
+            .min_h_0()
             .p_4()
             .gap_3()
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(title(
-                        if people {
-                            "New direct message"
-                        } else {
-                            "Search messages"
-                        },
-                        p,
-                    ))
-                    .child(
-                        action("back-to-board", "Back to channels", p)
-                            .on_click(cx.listener(|this, _, w, cx| this.change_panel(None, w, cx))),
-                    ),
-            )
             .child(
                 h_flex()
                     .gap_2()
@@ -184,7 +149,7 @@ impl Channels {
                     .cursor_pointer()
                     .hover(move |s| s.bg(p.hover))
                     .child(title(self.path_label(&message.channel), p))
-                    .child(div().truncate().child(message.text.clone()))
+                    .child(div().truncate().child(self.readable(&message.text)))
                     .on_click(cx.listener(move |this, _, w, cx| this.navigate(to.clone(), w, cx))),
             );
         }
@@ -204,15 +169,6 @@ impl Channels {
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 );
             }
-        } else if self.link.status.as_ref().is_some_and(|s| !s.linked && !s.unlinking) {
-            rows = rows.child(
-                action("search-connect", "Connect Slack to search earlier messages", p).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.link.expanded = true;
-                        cx.notify();
-                    },
-                )),
-            );
         }
         v_flex().flex_1().min_h_0().child(rows)
     }

@@ -44,6 +44,7 @@ fn a_new_sidebar_starts_with_the_folds_the_last_one_left(cx: &mut TestAppContext
             sidebar.fold_project("q", true, cx);
             sidebar.fold_project("q", false, cx);
             sidebar.fold_section("s", true, cx);
+            sidebar.toggle_board_group(cx);
             sidebar.folded_plain_projects.insert("plain".into());
             sidebar.project_show_all.insert("r".into());
             sidebar.section_show_all.insert("t".into());
@@ -62,6 +63,7 @@ fn a_new_sidebar_starts_with_the_folds_the_last_one_left(cx: &mut TestAppContext
         assert!(sidebar.folded_projects.contains("p"));
         assert!(!sidebar.folded_projects.contains("q"), "unfolded again before the quit");
         assert!(sidebar.folded_sections.contains("s"));
+        assert!(sidebar.board_folded, "Board occupies a single row on the next launch");
         assert!(sidebar.folded_plain_projects.contains("plain"));
         assert!(sidebar.project_show_all.contains("r"));
         assert!(sidebar.section_show_all.contains("t"));
@@ -117,6 +119,7 @@ fn with_nothing_kept_the_sidebar_starts_open_and_unfolded(cx: &mut TestAppContex
         assert!(workspace.sidebar.open);
         let sidebar = workspace.sidebar.state(cx);
         assert!(sidebar.folded_projects.is_empty() && sidebar.folded_sections.is_empty());
+        assert!(!sidebar.board_folded);
         assert!(!sidebar.archived_open);
     });
 }

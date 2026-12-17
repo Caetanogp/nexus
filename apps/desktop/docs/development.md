@@ -34,7 +34,7 @@ On a machine with no display, such as a Nexus cloud machine, run it on Xvfb (`--
 The skill's "Screenshot a view on a machine with no display" section gives the steps.
 If you could not, say so in the PR body.
 
-## Test Channels
+## Test Nexus Board
 
 Use a development account and a Board that you trust with that account's Gateway token.
 Replace both example addresses and the tenant ID with values from the same environment.
@@ -46,16 +46,20 @@ cargo run --locked --profile fast -p nexus-desktop-gpui
 ```
 
 Sign in and select the organization with that tenant ID.
-Open **Channels** in the sidebar.
+Open **Board** in the sidebar.
 If the row is missing, check both addresses and the active organization.
 A managed Gateway setting can override the environment.
 Use HTTPS except for a local server on the loopback interface.
-Leave `NEXUS_BOARD_URL` unset to hide Channels.
+Leave `NEXUS_BOARD_URL` unset to hide Board.
 
 Use a test workspace with sync off for writes.
 On an empty board, start **#general** with a public message.
 Check live updates from a second client, then reply, react, and save a small attachment.
 Refresh while drafting a reply and check that the same thread and draft return.
+Reply to an older post and verify that it keeps its place in the channel.
+Fold **Board** with its chevron and check that the other sidebar sections stay accessible.
+Drag the left edge of the thread, shrink the window until the thread fills the pane, then
+widen it again. The split should return to your chosen width. Double-click the divider to reset it.
 Switch organizations and check that the first board closes.
 
 Choose **New DM** on a server with private conversations.
@@ -66,6 +70,12 @@ Select a workspace result to open its thread.
 Slack history links open in the browser.
 Slack settings appear only on a configured server.
 Review both the Slack permissions and cloud session access before connecting.
+
+If the Channels service enables `BOARD_THREAD_SESSIONS` for the workspace, typing `@ne`
+offers `@nexus`. Choosing it inserts a mention. Sending the message requests a session
+and can spend workspace credits. Use the local Gateway fixture below for automated tests.
+The separate **Nexus** button opens the private pane. **Put in message box** adds an
+unsent draft for review.
 
 ### Check the Desktop against a local Board
 
@@ -94,3 +104,13 @@ cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
 The test opens a private conversation with the teammate.
 It verifies that the third person cannot list or search it.
 It then opens a matching reply and refreshes the private thread.
+
+The Channels service's desktop fixture provides a local Gateway for thread sessions.
+The next test clicks a partial mention, sends a request and a follow-up, and verifies
+that only one session and one receipt exist. Use a new fixture for each run or run
+all three live tests serially with the empty-workspace test first.
+
+```sh
+cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
+  --ignored --test-threads=1 workspace::channels::live_tests::
+```

@@ -26,12 +26,14 @@ fn click(cx: &mut VisualTestContext, name: &'static str) {
 
 fn type_text(cx: &mut VisualTestContext, view: &Entity<Channels>, text: &str) {
     view.update_in(cx, |view, window, cx| {
-        view.input.update(cx, |input, cx| input.focus(window, cx));
+        view.focus_current(window, cx);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_input(text);
     cx.run_until_parked();
-    view.read_with(cx, |view, cx| assert_eq!(view.input.read(cx).value().to_string(), text));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.pane(view.active_pane()).input.read(cx).value().to_string(), text)
+    });
 }
 
 fn board_window(cx: &mut TestAppContext) -> (Entity<Channels>, &mut VisualTestContext, String) {
@@ -46,8 +48,11 @@ fn board_window(cx: &mut TestAppContext) -> (Entity<Channels>, &mut VisualTestCo
         gateway: AccountGateway::fixture(Arc::new(crate::gateway::Gateway::start().0)),
         board: Board::new(&url, "local-fixture").expect("local board"),
         name: "Test".into(),
+        own_name: "Alex".into(),
+        agent: false,
         intro_key: "test board".into(),
         people: [("usr_peer".into(), "Teammate".into())].into(),
+        handles: [("usr_peer".into(), "teammate".into())].into(),
         actor: "nexus:user:usr_desktop".into(),
     };
     super::init_test_window(cx);
@@ -78,7 +83,7 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|_| Some(vec![upload]));
     wait_for(cx, "file upload", |cx| {
-        view.read_with(cx, |v, _| v.editor.draft.files.len() == 1)
+        view.read_with(cx, |v, _| v.channel_box.editor.draft.files.len() == 1)
     });
     click(cx, "board-send");
     wait_for(cx, "the post", |cx| view.read_with(cx, |v, _| v.roots.len() == 1));
@@ -97,6 +102,7 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
         std::fs::read(&saved).is_ok_and(|data| data == bytes)
     });
 
+    type_text(cx, &view, "Channel draft");
     click(cx, "board-open-thread");
     wait_for(cx, "open thread", |cx| view.read_with(cx, |v, _| v.thread.len() == 1));
     type_text(cx, &view, "My reply");
@@ -104,8 +110,11 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
     wait_for(cx, "restored thread", |cx| {
         view.read_with(cx, |v, _| !v.loading && v.thread.len() == 1)
     });
-    view.read_with(cx, |v, cx| assert_eq!(v.input.read(cx).value().to_string(), "My reply"));
-    click(cx, "board-send");
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.reply_box.input.read(cx).value().to_string(), "My reply");
+        assert_eq!(v.channel_box.input.read(cx).value().to_string(), "Channel draft");
+    });
+    click(cx, "board-send-reply");
     wait_for(cx, "first reply", |cx| view.read_with(cx, |v, _| v.thread.len() == 2));
     runtime()
         .block_on(peer.post(&NewMessage::reply(&root, "Second client")))
@@ -114,7 +123,28 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
     view.read_with(cx, |v, cx| {
         assert_eq!(v.thread[1].text, "My reply");
         assert_eq!(v.thread[2].text, "Second client");
-        assert!(v.input.read(cx).value().is_empty());
+        assert!(v.reply_box.input.read(cx).value().is_empty());
+        assert_eq!(v.channel_box.input.read(cx).value().to_string(), "Channel draft");
+    });
+    type_text(cx, &view, "Unsent second reply");
+    click(cx, "board-send");
+    wait_for(cx, "public post with the reply pane open", |cx| {
+        view.read_with(cx, |v, _| v.roots.iter().any(|r| r.message.text == "Channel draft"))
+    });
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.thread.len(), 3);
+        assert_eq!(v.reply_box.input.read(cx).value().to_string(), "Unsent second reply");
+        assert!(v.channel_box.input.read(cx).value().is_empty());
+    });
+    runtime()
+        .block_on(peer.post(&NewMessage::reply(&root, "A later reply")))
+        .expect("later reply");
+    wait_for(cx, "new activity on the first thread", |cx| {
+        view.read_with(cx, |v, _| v.thread.len() == 4)
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.roots[0].message.id, root);
+        assert_eq!(v.roots[1].message.text, "Channel draft");
     });
 }
 
@@ -162,7 +192,7 @@ fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_input("itinerary");
     cx.run_until_parked();
-    click(cx, "board-submit-panel");
+    cx.simulate_keystrokes("enter");
     wait_for(cx, "private match", |cx| {
         view.read_with(cx, |v, _| {
             v.conversations.results.as_ref().is_some_and(|r| r.messages.len() == 1)
@@ -180,5 +210,63 @@ fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
         assert_eq!(v.destination.path.as_deref(), Some(path.as_str()));
         assert_eq!(v.destination.root.as_deref(), Some(root.as_str()));
         assert_eq!(v.thread[1].text, "violet itinerary");
+        assert!(!v.requests_session("@nexus keep this private"));
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs local Board with an isolated Gateway supporting thread sessions"]
+fn tagging_nexus_starts_a_thread_and_routes_followups_to_the_same_session(cx: &mut TestAppContext) {
+    let (view, cx, _) = board_window(cx);
+    wait_for(cx, "session capability", |cx| {
+        view.read_with(cx, |v, _| v.sessions.target.enabled)
+    });
+    view.update_in(cx, |v, w, cx| {
+        v.select(
+            super::Destination {
+                path: Some("agent-test".into()),
+                root: None,
+            },
+            w,
+            cx,
+        );
+    });
+    type_text(cx, &view, "Olá, @ne");
+    click(cx, "board-pick-nexus");
+    cx.simulate_input("please investigate");
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert_eq!(
+            v.channel_box.input.read(cx).value().to_string(),
+            "Olá, @nexus please investigate"
+        );
+        assert!(v.channel_box.editor.picker.is_none());
+    });
+    click(cx, "board-send");
+    wait_for(cx, "session and receipt", |cx| {
+        view.read_with(cx, |v, _| v.thread.len() == 2 && !v.sessions.links.is_empty())
+    });
+    let (root, id) = view.read_with(cx, |v, _| {
+        let root = v.destination.root.clone().expect("the new thread opens");
+        let session = v.sessions.links.get(&root).expect("session");
+        assert_eq!(v.thread[0].id, root);
+        assert_eq!(v.thread[1].by.profile.as_deref(), Some("nexus"));
+        assert_eq!(session.card.as_ref(), Some(&v.thread[1].id));
+        assert!(v.sessions.feedback.is_empty());
+        (root, session.id.clone().expect("owner"))
+    });
+    type_text(cx, &view, "@Nexus add a regression test");
+    click(cx, "board-send-reply");
+    wait_for(cx, "continued session", |cx| {
+        view.read_with(cx, |v, _| {
+            v.thread.len() == 3 && v.sessions.pending.is_empty() && v.writing.is_none()
+        })
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.destination.root.as_ref(), Some(&root));
+        assert_eq!(v.sessions.links[&root].id.as_ref(), Some(&id));
+        assert_eq!(v.sessions.acknowledged.get(&root), Some(&v.thread[2].id));
+        assert!(v.sessions.feedback.is_empty());
+        assert!(!v.nexus.open && v.nexus.chats.is_empty());
     });
 }

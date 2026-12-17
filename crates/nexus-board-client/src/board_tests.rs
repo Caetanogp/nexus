@@ -97,6 +97,30 @@ async fn reads_a_thread_by_an_encoded_id() {
 }
 
 #[tokio::test]
+async fn requests_session_work_only_with_the_acknowledged_board_post() {
+    let link = json!({"root":"34","id":"session","card":"83","status":"started"});
+    let (server, board) = board(vec![
+        Answer::json(200, json!({"enabled":true, "agent":"codex","repo":"owner/repo"})),
+        Answer::json(200, link.clone()),
+        Answer::json(200, json!({"session":link})),
+        Answer::json(200, json!({"session":null})),
+    ])
+    .await;
+    assert!(board.thread_target().await.unwrap().enabled);
+    let run = board.request_turn("75").await.unwrap();
+    assert_eq!(run.root, "34");
+    assert_eq!(board.thread_session("34").await.unwrap(), Some(run));
+    assert_eq!(board.thread_session("99").await.unwrap(), None);
+    let calls = server.requests();
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[1].method, "POST");
+    assert_eq!(calls[1].target, "/api/board/thread-sessions");
+    assert_eq!(calls[1].json(), json!({"message":"75"}));
+    assert_eq!(calls[2].target, "/api/board/thread-sessions?root=34");
+    assert!(calls.iter().all(|r| r.header("authorization") == Some("Bearer t0k")));
+}
+
+#[tokio::test]
 async fn posts_and_replies() {
     let posted = || Answer::json(201, json!({ "message": message("813", "hi"), "mentions": [] }));
     let (server, board) = board(vec![posted(), posted()]).await;

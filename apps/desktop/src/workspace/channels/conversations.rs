@@ -21,6 +21,7 @@ pub(super) struct Panel {
     _typing: Subscription,
     selected: Vec<String>,
     pub results: Option<SearchResults>,
+    submitted: Option<String>,
     running: Option<Task<()>>,
     error: Option<String>,
 }
@@ -37,9 +38,14 @@ impl Panel {
             InputEvent::PressEnter { shift: false, .. } => this.submit_panel(window, cx),
             InputEvent::Change => {
                 let panel = &mut this.conversations;
-                if panel.mode == Some(Mode::Search) {
+                // GPUI can deliver Change after PressEnter even though a single-line
+                // field discarded the newline. Only a changed query cancels the task.
+                if panel.mode == Some(Mode::Search)
+                    && panel.submitted.as_deref() != Some(panel.input.read(cx).value().trim())
+                {
                     panel.running = None;
                     panel.results = None;
+                    panel.submitted = None;
                     panel.error = None;
                 }
                 cx.notify();
@@ -52,6 +58,7 @@ impl Panel {
             _typing: typing,
             selected: vec![],
             results: None,
+            submitted: None,
             running: None,
             error: None,
         }
@@ -66,22 +73,63 @@ impl ChannelsOpen {
             key.modifiers.control
         };
         let open = self.entity.read(cx);
-        if open.link.expanded || open.session.is_none() {
+        if open.session.is_none() {
             return false;
         }
-        let mode = if find && !key.modifiers.alt && !key.modifiers.shift && key.key == "f" {
-            Some(Mode::Search)
-        } else if key.key == "escape" && open.conversations.mode.is_some() {
-            None
-        } else {
-            return false;
-        };
-        self.entity.update(cx, |view, cx| view.change_panel(mode, window, cx));
-        true
+        if key.key == "escape" {
+            self.entity.update(cx, |view, cx| view.escape(window, cx));
+            return true;
+        }
+        if find
+            && !key.modifiers.alt
+            && !key.modifiers.shift
+            && (key.key == "f" || (key.key == "j" && self.has_private_pane(cx)))
+            && !open.link.expanded
+        {
+            self.entity.update(cx, |view, cx| {
+                if key.key == "j" {
+                    view.toggle_nexus(window, cx);
+                } else {
+                    view.change_panel(Some(Mode::Search), window, cx);
+                }
+            });
+            return true;
+        }
+        false
     }
 }
 
 impl Channels {
+    pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reacting.take().is_some()
+            || self.channel_box.editor.picker.take().is_some()
+            || self.reply_box.editor.picker.take().is_some()
+            || self.deleting.take().is_some()
+        {
+            self.focus_current(window, cx);
+        } else if self.nexus.open {
+            self.toggle_nexus(window, cx);
+        } else if self.link.expanded {
+            self.link.expanded = false;
+        } else if self.conversations.mode.is_some() {
+            self.change_panel(None, window, cx);
+        } else if self.writing.is_some() {
+            return;
+        } else if self.reply_box.editor.edit.is_some() || self.channel_box.editor.edit.is_some() {
+            let pane = if self.reply_box.editor.edit.is_some() {
+                super::Pane::Thread
+            } else {
+                super::Pane::Channel
+            };
+            self.restore_draft(pane, window, cx);
+        } else if self.destination.root.is_some() {
+            self.close_thread(window, cx);
+        } else {
+            self.leave(super::Leave::Home, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn path_label(&self, path: &str) -> String {
         let Some(room) = self.directory.room(path) else {
             return format!("# {}", self.directory.name(path));
@@ -94,7 +142,7 @@ impl Channels {
             .members
             .iter()
             .filter(|id| Some(id.as_str()) != current)
-            .map(|id| session.people.get(id).unwrap_or(id).as_str())
+            .map(|id| session.people.get(id).map(String::as_str).unwrap_or("Workspace member"))
             .collect::<Vec<_>>();
         format!("@ {}", names.join(", "))
     }
@@ -108,6 +156,14 @@ impl Channels {
             return;
         }
         panel.mode = mode;
+        if mode.is_some() {
+            self.link.expanded = false;
+            self.nexus.open = false;
+        }
+        self.channel_box.editor.picker = None;
+        self.reply_box.editor.picker = None;
+        self.reacting = None;
+        panel.submitted = None;
         panel.running = None;
         panel.results = None;
         panel.selected.clear();
@@ -119,7 +175,7 @@ impl Channels {
             }
         });
         if mode.is_none() && self.destination.path.is_some() {
-            self.input.update(cx, |input, cx| input.focus(window, cx));
+            self.focus_current(window, cx);
         }
         cx.notify();
     }
@@ -145,6 +201,7 @@ impl Channels {
         }
         panel.error = None;
         panel.results = None;
+        panel.submitted = (mode == Mode::Search).then(|| query.clone());
         let job = runtime().spawn(async move {
             match mode {
                 Mode::Search => board.search(&query).await.map(Answer::Hits),

@@ -108,6 +108,13 @@ async fn watch(board: Board, load: Load, tx: &Sender<Update>) -> Result<()> {
     let mut feed = Box::pin(board.events(Some(&path), Some(page.cursor.clone())));
     let mut roots = page.threads;
     loop {
+        // Board's thread page is ordered by its latest activity. In a channel
+        // the original post stays put when someone replies, edits or reacts.
+        // Numeric IDs break ties when two posts have the same timestamp.
+        roots.sort_by(|left, right| {
+            let (a, b) = (&left.message, &right.message);
+            (&a.created_at, a.id.len(), &a.id).cmp(&(&b.created_at, b.id.len(), &b.id))
+        });
         let thread = if let Some(id) = root.as_ref() {
             let t = board.thread(id, None, Some(100)).await?;
             std::iter::once(t.message).chain(t.replies).collect()

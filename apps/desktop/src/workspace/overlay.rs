@@ -11,7 +11,6 @@
 //! panel that hold them).
 
 use super::Workspace;
-use super::channels::ChannelsOpen;
 use super::chat_menu::ChatMenu;
 use super::chat_rows::RowMenu;
 use super::code_title::TopPanel;
@@ -82,7 +81,6 @@ pub(super) enum Overlay {
     Feedback(FeedbackOpen),
     /// New bot: its own view, which owns the form (`pages/bot_new.rs`, opened in `org_scope.rs`).
     NewBot(NewBotOpen),
-    Channels(ChannelsOpen),
     /// The Assistant's ⋯ in the title bar: New conversation and its views (A24·c, `assistant_title.rs`).
     AssistantMenu,
     /// The Assistant's conversations, under the title over the thread (`assistant_conversations.rs`).
@@ -258,7 +256,6 @@ slots! {
         ImageViewer(ImageViewer): image_viewer, image_viewer_mut, close_image_viewer;
         CodeTop(TopPanel): code_top, code_top_mut, close_code_top;
         Palette(PaletteOpen): palette, palette_mut, close_palette;
-        Channels(ChannelsOpen): channels, channels_mut, close_channels;
         Feedback(FeedbackOpen): feedback, feedback_mut, close_feedback;
         NewBot(NewBotOpen): new_bot, new_bot_mut, close_new_bot;
         SubsessionMenu(String): subsession_menu, subsession_menu_mut, close_subsession_menu;

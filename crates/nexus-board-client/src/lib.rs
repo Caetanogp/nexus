@@ -20,12 +20,14 @@ mod events;
 mod slack;
 mod slack_link;
 mod sse;
+mod thread_sessions;
 mod types;
 
 pub use conversations::{DirectMessage, SearchResults, SlackMatch, SlackResults};
 pub use error::{ApiError, Error};
 pub use slack::{SlackChannel, SlackChannels};
 pub use slack_link::{SlackAttempt, SlackLink};
+pub use thread_sessions::{ThreadSession, ThreadTarget};
 pub use types::{
     Actor, Attachment, Author, Channel, ChannelPage, Event, File, Message, NewMessage, Place, Thread, ThreadPage,
     ThreadSummary,

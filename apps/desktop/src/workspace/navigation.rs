@@ -172,6 +172,8 @@ impl Workspace {
     /// between two pages or two Settings sections keeps what the caller just built. The kept Assistant page learns
     /// whether the person looks at it (`assistant.rs`).
     pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
+        // Menus and popovers retain Board. Only actual navigation leaves the conversation.
+        self.org_scope.board_active = false;
         self.view = next;
         // A voice call ends with its view: New session's, or its session's (`session_voice.rs`).
         let open = super::session_voice::place_of(&self.view);

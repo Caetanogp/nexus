@@ -53,9 +53,6 @@ impl Channels {
         let Some(session) = self.session.as_ref().filter(|s| s.gateway.current()) else {
             return;
         };
-        if action == Action::Inspect {
-            self.link.expanded = !crate::paths::slack_intro_dismissed(&session.intro_key);
-        }
         let gateway = session.gateway.clone();
         let board = session.board.clone();
         self.link.problem = None;
@@ -122,13 +119,10 @@ impl Channels {
                         Ok(Ok(state)) => {
                             let finished = (action == Action::Connect && state.linked)
                                 || (action == Action::Disconnect && !state.linked && !state.unlinking);
-                            let intro = action == Action::Inspect
-                                && !state.linked
-                                && view
-                                    .session
-                                    .as_ref()
-                                    .is_some_and(|s| !crate::paths::slack_intro_dismissed(&s.intro_key));
-                            view.link.expanded = intro || state.unlinking || (problem.is_some() && !finished);
+                            // Background inspection must never replace the current board or steal focus.
+                            if action != Action::Inspect {
+                                view.link.expanded = state.unlinking || (problem.is_some() && !finished);
+                            }
                             view.link.problem = problem.filter(|_| !finished);
                             view.link.status = Some(state);
                             if matches!(action, Action::Connect | Action::Disconnect | Action::Retry)
@@ -164,6 +158,7 @@ impl Channels {
     fn reload_after_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Drop the old private timeline before loading permissions and channels again.
         self.feed = None;
+        self.select(Destination::default(), window, cx);
         self.directory = Default::default();
         if let Some(board) = self.board() {
             self.metadata(board, cx);

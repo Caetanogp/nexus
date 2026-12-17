@@ -4,54 +4,98 @@ mod conversations;
 mod download;
 mod feed;
 mod link;
+mod mentions;
+mod nexus;
+mod position;
+mod sessions;
 mod view;
 
 #[cfg(test)]
 mod live_tests;
 
-use super::{
-    Workspace,
-    gateway_access::AccountGateway,
-    overlay::{Overlay, OverlaySlot},
-};
+use super::{Workspace, gateway_access::AccountGateway};
 use crate::services::runtime::runtime;
+use composer::{Composer, Pane};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{prelude::*, *};
 use nexus_board_client::{Board, Message, ThreadSummary};
 use std::collections::HashMap;
 
+#[derive(Clone)]
 pub(super) struct ChannelsOpen {
     entity: Entity<Channels>,
-    _events: Subscription,
+    title: Entity<view::Region>,
+    nav: Entity<view::Region>,
+    _events: std::rc::Rc<Subscription>,
 }
 
-struct Close;
-impl EventEmitter<Close> for Channels {}
+#[derive(Clone)]
+enum Leave {
+    Show,
+    Home,
+    FromMessage(String),
+    OpenSession(String),
+}
+impl EventEmitter<Leave> for Channels {}
 
 struct Session {
     gateway: AccountGateway,
     board: Board,
     name: String,
+    own_name: String,
+    agent: bool,
     actor: String,
     intro_key: String,
     people: std::collections::BTreeMap<String, String>,
+    handles: std::collections::BTreeMap<String, String>,
 }
 
 impl ChannelsOpen {
     fn new(session: Option<Session>, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        let entity = cx.new(|cx| Channels::new(session, window, cx));
-        let events = cx.subscribe(&entity, |this, _, _: &Close, cx| {
-            this.overlay.close_channels();
+        let host = cx.weak_entity();
+        let entity = cx.new(|cx| {
+            let mut board = Channels::new(session, window, cx);
+            board.host = Some(host);
+            board
+        });
+        let title = cx.new(|cx| view::Region::new(&entity, true, cx));
+        let nav = cx.new(|cx| view::Region::new(&entity, false, cx));
+        let events = cx.subscribe_in(&entity, window, |this, source, destination: &Leave, window, cx| {
+            if matches!(destination, Leave::Show) {
+                if this.org_scope.board.as_ref().is_some_and(|open| open.entity == *source)
+                    && this.org_scope.active_board().is_none()
+                {
+                    Self::open(this, window, cx);
+                }
+                return;
+            }
+            if this.org_scope.active_board().is_none_or(|open| open.entity != *source) {
+                return;
+            }
+            this.org_scope.board_active = false;
+            match destination {
+                Leave::Home | Leave::Show => {}
+                Leave::OpenSession(id) => this.open_code(id, window, cx),
+                Leave::FromMessage(quote) => {
+                    this.start_new_session(window, cx);
+                    // The user can review the quoted context and choose the project and agent before sending.
+                    this.composer.text.update(cx, |input, cx| {
+                        let before = input.value().len();
+                        input.set_selected_range(before..before, cx);
+                        let gap = if before == 0 { "" } else { "\n\n" };
+                        input.insert(format!("{gap}{quote}\n\n"), window, cx);
+                        input.focus(window, cx);
+                    });
+                }
+            }
             cx.notify();
         });
         Self {
             entity,
-            _events: events,
+            nav,
+            title,
+            _events: std::rc::Rc::new(events),
         }
-    }
-    #[cfg(test)]
-    pub(super) fn sample(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        Self::new(None, window, cx)
     }
 }
 
@@ -88,37 +132,103 @@ impl ChannelsOpen {
         Self::target(workspace, cx).is_some()
     }
 
-    pub(super) fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pub(super) fn prepare(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        if workspace.org_scope.board.is_some() {
+            return;
+        }
         let session = (|| {
             let (gateway, url) = Self::target(workspace, cx)?;
             let account = workspace.org_scope.account(cx)?;
             let actor = format!("nexus:user:{}", account.user_id.as_ref()?);
             let client = gateway.live_client()?;
             let board = Board::new(&url, client.options().api_key.clone()?).ok()?;
+            let members = workspace.team_live(cx).members;
             Some(Session {
                 gateway,
                 board,
                 name: account.org_name.clone(),
+                own_name: account.name.clone(),
+                agent: workspace.assistant_available(),
                 intro_key: format!("{url} {actor}"),
-                people: workspace
-                    .team_live(cx)
-                    .members
+                handles: members
+                    .iter()
+                    .filter_map(|person| {
+                        let username = person.email.as_deref()?.split('@').next()?.trim();
+                        (!username.is_empty()).then(|| (person.user_id.clone(), username.to_owned()))
+                    })
+                    .chain(account.user_id.iter().filter_map(|id| {
+                        let handle = account.email.split('@').next()?.trim();
+                        (!handle.is_empty()).then(|| (id.clone(), handle.to_owned()))
+                    }))
+                    .collect(),
+                people: members
                     .into_iter()
                     .filter(|person| Some(&person.user_id) != account.user_id.as_ref())
                     .map(|person| {
-                        let label = person.name.or(person.email).unwrap_or_else(|| person.user_id.clone());
+                        let label = person
+                            .name
+                            .filter(|s| !s.trim().is_empty())
+                            .or(person.email.filter(|s| !s.trim().is_empty()))
+                            .unwrap_or_else(|| "Workspace member".to_owned());
                         (person.user_id, label)
                     })
                     .collect(),
                 actor,
             })
         })();
-        let open = ChannelsOpen::new(session, window, cx);
-        workspace.open_overlay(Overlay::Channels(open));
+        if session.is_some() {
+            workspace.org_scope.board = Some(ChannelsOpen::new(session, window, cx));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        Self::prepare(workspace, window, cx);
+        let Some(open) = workspace.org_scope.board.clone() else {
+            return;
+        };
+        if open.entity.read(cx).board().is_none() {
+            return;
+        }
+        workspace.close_overlay();
+        workspace.org_scope.board_active = true;
+        open.entity.update(cx, |this, cx| {
+            if this.nexus.open {
+                this.nexus.input.update(cx, |input, cx| input.focus(window, cx));
+            } else if this.conversations.mode.is_none() && !this.link.expanded {
+                this.focus_current(window, cx);
+            }
+            cx.notify();
+        });
         cx.notify();
     }
     pub(super) fn element(&self) -> AnyElement {
-        deferred(self.entity.clone()).with_priority(3).into_any_element()
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.entity.clone())
+            .into_any_element()
+    }
+    pub(super) fn heading(&self) -> AnyElement {
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.title.clone())
+            .into_any_element()
+    }
+    pub(super) fn navigation(&self) -> AnyElement {
+        self.nav.clone().into_any_element()
+    }
+
+    pub(super) fn toggle_nexus(&self, window: &mut Window, cx: &mut Context<Workspace>) {
+        self.entity.update(cx, |this, cx| this.toggle_nexus(window, cx));
+    }
+
+    pub(super) fn has_private_pane(&self, cx: &App) -> bool {
+        let board = self.entity.read(cx);
+        board.agent_available() && board.conversations.mode.is_none() && !board.link.expanded
     }
 }
 
@@ -134,56 +244,63 @@ struct Channels {
     conversations: conversations::Panel,
     directory: feed::Directory,
     destination: Destination,
+    host: Option<WeakEntity<Workspace>>,
+    nexus: nexus::Assistant,
+    split: view::Split,
+    sessions: sessions::Sessions,
+    folded: std::collections::HashSet<&'static str>,
     roots: Vec<ThreadSummary>,
     thread: Vec<Message>,
     timeline: ListState,
     replies: ListState,
-    input: Entity<TextareaState>,
-    _typing: Subscription,
+    channel_box: Composer,
+    reply_box: Composer,
+    deleting: Option<String>,
     drafts: HashMap<Destination, composer::Draft>,
-    editor: composer::Editor,
+    bookmarks: HashMap<Destination, position::Bookmark>,
     loading: bool,
     problem: Option<String>,
     _metadata: Option<Task<()>>,
     feed: Option<Task<()>>,
     writing: Option<Task<()>>,
     download: Option<download::Download>,
+    reacting: Option<String>,
+    first_new: Option<String>,
 }
 
 impl Channels {
     fn new(session: Option<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .rows(3)
-                .submit_on_enter(true)
-                .placeholder("Write a message")
-        });
-        let typing = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
-                this.send(window, cx)
-            }
-        });
         let mut this = Self {
             link: link::Settings::default(),
             conversations: conversations::Panel::new(window, cx),
             session,
             directory: Default::default(),
             destination: Default::default(),
+            host: None,
+            nexus: nexus::Assistant::new(window, cx),
+            split: view::Split::new(cx),
+            sessions: sessions::Sessions::default(),
+            folded: Default::default(),
             roots: vec![],
             thread: vec![],
-            timeline: ListState::new(0, ListAlignment::Bottom, px(500.)),
-            replies: ListState::new(0, ListAlignment::Bottom, px(500.)),
-            input,
-            _typing: typing,
+            timeline: ListState::new(0, ListAlignment::Top, px(500.)),
+            replies: ListState::new(0, ListAlignment::Top, px(500.)),
+            channel_box: Composer::new(Pane::Channel, window, cx),
+            reply_box: Composer::new(Pane::Thread, window, cx),
+            deleting: None,
             drafts: Default::default(),
-            editor: Default::default(),
+            bookmarks: Default::default(),
             loading: false,
             problem: None,
             _metadata: None,
             feed: None,
             writing: None,
             download: None,
+            reacting: None,
+            first_new: None,
         };
+        this.timeline.set_follow_mode(FollowMode::Tail);
+        this.replies.set_follow_mode(FollowMode::Tail);
         if let Some(board) = this.board() {
             this.metadata(board, cx);
             this.link_action(link::Action::Inspect, window, cx);
@@ -209,11 +326,37 @@ impl Channels {
         }));
     }
 
+    fn visible(&self, cx: &App) -> bool {
+        self.host.as_ref().is_none_or(|host| {
+            host.upgrade()
+                .is_some_and(|owner| owner.read(cx).org_scope.active_board().is_some())
+        })
+    }
+
     fn board(&self) -> Option<Board> {
         self.session
             .as_ref()
             .filter(|s| s.gateway.current())
             .map(|s| s.board.clone())
+    }
+
+    fn leave(&mut self, destination: Leave, cx: &mut Context<Self>) {
+        if self.writing.is_some() {
+            return;
+        }
+        // Leaving Board keeps its drafts with the account. Signing out drops the entire board.
+        cx.emit(destination);
+    }
+
+    fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(
+            Destination {
+                path: self.destination.path.clone(),
+                root: None,
+            },
+            window,
+            cx,
+        );
     }
 
     fn navigate(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
@@ -222,19 +365,49 @@ impl Channels {
             return;
         }
         self.select(destination, window, cx);
+        self.focus_current(window, cx);
         self.refresh(window, cx);
     }
 
+    fn remember_position(&mut self, pane: Pane) {
+        let target = self.target(pane);
+        let mark = match pane {
+            Pane::Channel => position::remember(&self.timeline, &self.roots),
+            Pane::Thread => position::remember(&self.replies, &self.thread),
+        };
+        if let Some(mark) = mark {
+            self.bookmarks.insert(target, mark);
+        } else if !self.loading {
+            self.bookmarks.remove(&target);
+        }
+    }
+
     fn select(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_draft(cx);
-        if self.destination.path != destination.path {
+        let channel_changed = self.destination.path != destination.path;
+        if self.destination.root.is_some() {
+            self.remember_position(Pane::Thread);
+            self.save_draft(Pane::Thread, cx);
+        }
+        self.nexus.select(&self.destination, &destination, window, cx);
+        self.deleting = None;
+        self.reacting = None;
+        if channel_changed {
+            self.remember_position(Pane::Channel);
+            self.save_draft(Pane::Channel, cx);
             self.roots.clear();
+            self.first_new = None;
             self.timeline.reset(0);
+            self.timeline.set_follow_mode(FollowMode::Tail);
         }
         self.thread.clear();
         self.replies.reset(0);
+        self.replies.set_follow_mode(FollowMode::Tail);
         self.destination = destination;
-        self.restore_draft(window, cx);
+        if channel_changed {
+            self.restore_draft(Pane::Channel, window, cx);
+        }
+        self.restore_draft(Pane::Thread, window, cx);
+        self.lookup_session(cx);
     }
 
     fn reload_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -242,8 +415,10 @@ impl Channels {
             return;
         }
         self.change_panel(None, window, cx);
+        // Keep both the old feed and the focused editor in place until the authorized
+        // directory tells us which conversation is available.
         let preferred = self.destination.clone();
-        self.select(Destination::default(), window, cx);
+        self.load_thread_target(cx);
         self.load(feed::Load::Directory(preferred), window, cx);
     }
 
@@ -256,7 +431,12 @@ impl Channels {
     ) {
         self.directory.channels = list.channels;
         self.directory.rooms = list.rooms;
-        self.select(selected, window, cx);
+        if self.destination != selected {
+            self.select(selected, window, cx);
+            if self.destination.path.is_some() && self.visible(cx) && self.conversations.mode.is_none() {
+                self.focus_current(window, cx);
+            }
+        }
         self.loading = self.destination.path.is_some();
     }
 
@@ -286,12 +466,30 @@ impl Channels {
                                 this.loading = false;
                                 this.problem = None;
                                 if this.roots != roots {
-                                    this.timeline.reset(roots.len());
+                                    if this.first_new.is_none() && !this.roots.is_empty() {
+                                        this.first_new = first_incoming(
+                                            &this.roots,
+                                            &roots,
+                                            this.session.as_ref().map(|s| s.actor.as_str()),
+                                        );
+                                    }
+                                    position::reconcile(
+                                        &this.timeline,
+                                        &this.roots,
+                                        &roots,
+                                        this.bookmarks.get(&this.target(Pane::Channel)),
+                                    );
                                     this.roots = roots;
                                 }
                                 if this.thread != replies {
-                                    this.replies.reset(replies.len());
+                                    position::reconcile(
+                                        &this.replies,
+                                        &this.thread,
+                                        &replies,
+                                        this.bookmarks.get(&this.target(Pane::Thread)),
+                                    );
                                     this.thread = replies;
+                                    this.check_session_receipt(cx);
                                 }
                             }
                             feed::Update::Failed(e) => {
@@ -320,6 +518,16 @@ impl Channels {
         }));
         cx.notify();
     }
+}
+
+fn first_incoming(old: &[ThreadSummary], rows: &[ThreadSummary], me: Option<&str>) -> Option<String> {
+    let last = &old.last()?.message.id;
+    let position = rows.iter().position(|r| r.message.id == *last)?;
+    rows[position + 1..]
+        .iter()
+        .map(|r| &r.message)
+        .find(|m| Some(m.by.actor.as_str()) != me && !old.iter().any(|r| r.message.id == m.id))
+        .map(|m| m.id.clone())
 }
 
 #[cfg(test)]
@@ -352,9 +560,15 @@ mod tests {
                 ..channel.clone()
             };
             board.navigate(channel.clone(), window, cx);
-            board.input.update(cx, |input, cx| input.set_value("post", window, cx));
+            board
+                .channel_box
+                .input
+                .update(cx, |input, cx| input.set_value("post", window, cx));
             board.navigate(thread.clone(), window, cx);
-            board.input.update(cx, |input, cx| input.set_value("reply", window, cx));
+            board
+                .reply_box
+                .input
+                .update(cx, |input, cx| input.set_value("reply", window, cx));
             board.reload_directory(window, cx);
             let channels = vec![nexus_board_client::Channel {
                 path: "general".into(),
@@ -370,9 +584,10 @@ mod tests {
                 window,
                 cx,
             );
-            assert_eq!(board.input.read(cx).value().to_string(), "reply");
+            assert_eq!(board.reply_box.input.read(cx).value().to_string(), "reply");
+            assert_eq!(board.channel_box.input.read(cx).value().to_string(), "post");
             board.navigate(channel, window, cx);
-            assert_eq!(board.input.read(cx).value().to_string(), "post");
+            assert_eq!(board.channel_box.input.read(cx).value().to_string(), "post");
             assert_eq!(board.drafts.len(), 1);
         });
     }
