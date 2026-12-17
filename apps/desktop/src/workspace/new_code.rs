@@ -517,7 +517,6 @@ impl Workspace {
         if session.map_or(self.code_form.provider.is_some(), |session| session.saved_provider) {
             return None;
         }
-        let pick = super::cloud_account_chip::picked(self);
         let (agent, via, connection, login, limited) = match session {
             Some(session) => {
                 let selected = session
@@ -540,7 +539,7 @@ impl Workspace {
                 self.code_form.agent,
                 self.code_form.effective_via(),
                 None,
-                super::cloud_account_chip::login(pick.as_deref()),
+                Login::NewSession,
                 false,
             ),
         };
@@ -1324,8 +1323,7 @@ impl Workspace {
             measure,
             frosted,
         };
-        let account = super::cloud_account_chip::render(self, plain, frosted, palette, cx);
-        render_where_line(self, look, palette, cx).children(account)
+        render_where_line(self, look, palette, cx)
     }
 
     /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
@@ -3055,7 +3053,6 @@ impl NewSessionHost for Workspace {
             LaunchMenu::Project => self.render_project_menu(plain, palette, cx),
             LaunchMenu::Machine => self.render_machine_menu(palette, cx),
             LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
-            LaunchMenu::Account => super::cloud_account_chip::menu(self, palette, cx),
             _ => div().into_any_element(),
         }
     }
