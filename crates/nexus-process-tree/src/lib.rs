@@ -33,7 +33,7 @@ mod windows;
 
 pub use environ::{env_value, has_env, with_env};
 #[cfg(target_os = "linux")]
-pub use linux::{not_dumpable, term_on_parent_death};
+pub use linux::{close_inherited_on_exec, not_dumpable, term_on_parent_death};
 pub use parent::parent;
 pub use start_time::start_time;
 #[cfg(windows)]

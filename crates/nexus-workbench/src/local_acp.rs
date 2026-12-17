@@ -127,6 +127,15 @@ impl LaunchRequest {
 }
 
 mod history;
+mod runtime;
+#[cfg(target_os = "linux")]
+pub(crate) use runtime::DispatchedApproval;
+pub(crate) use runtime::Processes;
+pub use runtime::{LocalEvent, LocalProcess, StartLocal};
+#[cfg(target_os = "linux")]
+mod spawn;
+#[cfg(target_os = "linux")]
+use history::AccessError;
 pub(crate) use history::Recovery;
 pub use history::{History, Run};
 

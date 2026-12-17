@@ -13,10 +13,19 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
+import time
 
 
 def send(**message):
     print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+
+
+def final_frame(**message):
+    sys.stdout.write(json.dumps(dict(jsonrpc="2.0", **message)))
+    sys.stdout.flush()
+    os.close(sys.stdout.fileno())
+    trace(stdout_closed=os.getpid())
 
 
 def trace(**record):
@@ -36,8 +45,17 @@ def text(session, value):
 
 def prompt(session, request, script, turn):
     text(session, "First ")
+    if script == "final-text":
+        final_frame(method="session/update", params=dict(
+            sessionId=session, update=dict(sessionUpdate="agent_message_chunk",
+                                           content=dict(type="text", text="last"))))
+        return None
     if script == "exit":
         sys.exit(17)
+    if script == "oversized":
+        sys.stdout.write("x" * (1024 * 1024 + 1))
+        sys.stdout.flush()
+        return None
     if script in ("ignore-cancel", "descendant"):
         return None
     if script in ("partial", "complete"):
@@ -58,8 +76,80 @@ def prompt(session, request, script, turn):
     if script == "ambiguous":
         options.append(dict(optionId="alternate", name="Alternate", kind="allow_once"))
     ask = f"ask-{turn}"
-    send(id=ask, method="session/request_permission",
-         params=dict(sessionId=session, toolCall=tool, options=options))
+    permission = dict(id=ask, method="session/request_permission",
+                      params=dict(sessionId=session, toolCall=tool, options=options))
+    if script == "final-approval":
+        final_frame(**permission)
+        return None
+    send(**permission)
+    if script == "buffered-withdrawal":
+        while not Path("release-output").exists():
+            time.sleep(0.01)
+
+        def frame(event, **fields):
+            return json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(
+                sessionId=session, update=dict(sessionUpdate=event, **fields)))).encode() + b"\n"
+
+        batch = frame("agent_message_chunk", content=dict(type="text", text=" before withdrawal"))
+        batch += frame("usage_update", used=12, size=1024) * 16
+        batch += frame("tool_call_update", toolCallId=tool["toolCallId"], status="completed")
+        assert len(batch) <= 4096
+        written = os.write(sys.stdout.fileno(), batch)
+        assert written == len(batch)
+    if script == "parallel-approval":
+        other = dict(tool, toolCallId=f"other-{turn}")
+        update(session, "tool_call", **other)
+        send(id=f"other-ask-{turn}", method="session/request_permission",
+             params=dict(sessionId=session, toolCall=other, options=options))
+    if script in ("close-output", "late-approval", "exit-drain", "broken-input",
+                  "broken-decision", "result-before-broken-cancel", "tool-before-broken-cancel"):
+        while not Path("release-output").exists():
+            time.sleep(0.01)
+        if script in ("result-before-broken-cancel", "tool-before-broken-cancel"):
+            os.close(sys.stdin.fileno())
+            if script == "tool-before-broken-cancel":
+                text(session, " before tool result")
+                update(session, "tool_call_update", toolCallId=tool["toolCallId"], status="completed")
+            text(session, " completed")
+            send(id=request, result=dict(stopReason="end_turn"))
+            while not Path("release-exit").exists():
+                time.sleep(0.01)
+            sys.exit(0)
+        if script == "broken-decision":
+            os.close(sys.stdin.fileno())
+            trace(decision_input_closed=True)
+            while not Path("release-exit").exists():
+                time.sleep(0.01)
+            text(session, " after failed decision")
+            sys.exit(25)
+        if script == "broken-input":
+            os.close(sys.stdin.fileno())
+            send(id=f"refused-{turn}", method="terminal/create", params={})
+            text(session, " after input closed")
+            while not Path("release-exit").exists():
+                time.sleep(0.01)
+            sys.exit(24)
+        if script == "exit-drain":
+            # An ambiguous request normally elicits a cancellation reply.
+            send(id=f"final-ask-{turn}", method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=tool, options=[]))
+            last_tool = dict(tool, toolCallId=f"final-tool-{turn}")
+            update(session, "tool_call", **last_tool)
+            send(id=f"valid-final-ask-{turn}", method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=last_tool, options=options))
+            send(method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=last_tool, options=options))
+            text(session, " after exit")
+            sys.exit(23)
+        if script == "close-output":
+            os.close(sys.stdout.fileno())
+            trace(stdout_closed=os.getpid())
+        else:
+            text(session, " late")
+            other = dict(tool, toolCallId=f"late-{turn}")
+            update(session, "tool_call", **other)
+            send(id=f"late-ask-{turn}", method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=other, options=options))
     return ask, request, tool["toolCallId"], script, options
 
 
@@ -90,7 +180,10 @@ def start_child(stack):
     stack.callback(child.kill)
     if child.stdout.readline() != b"ready\n":
         raise RuntimeError("descendant did not start")
-    trace(descendant=child.pid)
+    if sys.platform == "linux":
+        trace(descendant=child.pid, namespace=os.readlink("/proc/self/ns/pid"))
+    else:
+        trace(descendant=child.pid)
 
 
 if __name__ == "__main__":
@@ -106,8 +199,10 @@ if __name__ == "__main__":
 def run(load):
     if sys.argv[1:] != (["--stdio"] if load else []):
         sys.exit(2)
-    keys = ("ACP_SAMPLE", "NEXUS_SESSION_ID", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-    trace(env={key: key in os.environ for key in keys})
+    keys = ("ACP_SAMPLE", "NEXUS_SESSION_ID", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+            "NEXUS_API_KEY", "NEXUS_APP_TOKEN", "NEXUS_MCP_ADDRESS",
+            "SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS", "UNRELATED_ACP_PARENT")
+    trace(pid=os.getpid(), env={key: key in os.environ for key in keys})
     if private := os.getenv("ACP_PRIVATE_FILE"):
         try:
             Path(private).read_bytes()
@@ -127,6 +222,17 @@ def run(load):
         serve(load, stack)
 
 
+def flood(session):
+    update = dict(sessionId=session, update=dict(sessionUpdate="usage_update", used=12, size=1024))
+    line = json.dumps(dict(jsonrpc="2.0", method="session/update", params=update)).encode() + b"\n"
+    # Each batch fits Linux PIPE_BUF, so concurrent protocol writes cannot interleave.
+    batch = line * 16
+    os.write(sys.stdout.fileno(), batch)
+    trace(flood_started=True)
+    while True:
+        os.write(sys.stdout.fileno(), batch)
+
+
 def serve(load, stack):
     session = "sample"
     turn = 0
@@ -139,11 +245,27 @@ def serve(load, stack):
         request = message.get("id")
         params = message.get("params", {})
         trace(method=method or "reply")
+        if os.getenv("ACP_SAMPLE") == "allowed":
+            if method == "initialize":
+                assert params["clientCapabilities"] == {
+                    "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
+                }
+            if method in ("session/new", "session/load"):
+                assert params["mcpServers"] == []
+                assert "_meta" not in params
         if method == "initialize":
+            if os.getenv("ACP_REFUSE_OPEN"):
+                print("synthetic private stderr", file=sys.stderr, flush=True)
+                sys.exit(19)
+            if gate := os.getenv("ACP_OPEN_GATE"):
+                while not os.path.exists(gate):
+                    time.sleep(0.01)
             send(id=request, result=dict(protocolVersion=1, agentCapabilities=dict(loadSession=load)))
         elif method == "session/new":
             session = "sample"
             send(id=request, result=dict(sessionId=session))
+            if os.getenv("ACP_FLOOD_OUTPUT"):
+                threading.Thread(target=flood, args=(session,), daemon=True).start()
         elif method == "session/load" and load:
             session = params["sessionId"]
             update(session, "user_message_chunk", content=dict(type="text", text="Earlier"))

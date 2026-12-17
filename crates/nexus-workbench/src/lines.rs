@@ -15,6 +15,7 @@ pub struct Lines<R> {
     label: String,
     /// In a line over `max`: its bytes are dropped up to its newline.
     skipping: bool,
+    reject_oversized: bool,
 }
 
 pub(crate) enum LineEnding {
@@ -29,6 +30,15 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
             max,
             label: label.into(),
             skipping: false,
+            reject_oversized: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn strict(reader: R, max: usize, label: impl Into<String>) -> Self {
+        Self {
+            reject_oversized: true,
+            ..Self::new(reader, max, label)
         }
     }
 
@@ -57,6 +67,12 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
             };
             if !self.skipping {
                 if buffer.len() + used > self.max {
+                    if self.reject_oversized {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("{} sent a line longer than {} bytes.", self.label, self.max),
+                        ));
+                    }
                     eprintln!(
                         "nexus-workbench: {}: dropped an output line longer than {} bytes",
                         self.label, self.max
@@ -76,6 +92,13 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
                 return Ok(LineEnding::Newline);
             }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<R: tokio::io::AsyncRead> Lines<tokio::io::BufReader<R>> {
+    pub(crate) fn has_buffered_line(&self) -> bool {
+        self.reader.buffer().contains(&b'\n')
     }
 }
 

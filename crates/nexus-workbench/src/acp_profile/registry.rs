@@ -49,6 +49,8 @@ pub struct ApprovedProfile<'a> {
     pub(super) revision: Uuid,
     pub(super) profile: &'a super::Profile,
     pub(super) declaration: &'a Declaration,
+    #[cfg(target_os = "linux")]
+    storage: Option<&'a Storage>,
 }
 
 impl<'a> ApprovedProfile<'a> {
@@ -201,6 +203,8 @@ impl Profiles {
             revision: entry.revision,
             profile: entry.local.profile(),
             declaration: entry.approval.as_ref()?,
+            #[cfg(target_os = "linux")]
+            storage: self.storage.as_ref(),
         })
     }
     fn save_approval(

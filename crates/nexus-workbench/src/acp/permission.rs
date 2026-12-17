@@ -108,6 +108,16 @@ impl Driver {
         }
         vec![approval_reply(&asking, option)]
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn local_approval_reply(&self, request_id: &str, allow: bool) -> Option<String> {
+        let asking = self.asking.get(request_id).filter(|_| self.profile.is_generic())?;
+        let option = approval_option(asking, allow, None, true)?;
+        match approval_reply(asking, Some(option)) {
+            Out::Reply(line) => Some(line),
+            _ => None,
+        }
+    }
 }
 
 fn approval_option<'a>(asking: &'a Asking, allow: bool, picked: Option<&Value>, generic: bool) -> Option<&'a Value> {

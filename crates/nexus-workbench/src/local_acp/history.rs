@@ -3,7 +3,7 @@ use crate::acp_profile::{LocalScope, ProfileId, Profiles};
 use crate::event::{ThreadStatus, WbEvent};
 use crate::store::custom::{CustomEvent, CustomThread, HistoryScope, RunEnd};
 use crate::{Inner, Result, Store, Workbench};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
@@ -11,6 +11,7 @@ use uuid::Uuid;
 pub(crate) struct Recovery {
     lock: Option<crate::owner::StoreOwner>,
     scopes: HashSet<HistoryScope>,
+    retired: HashMap<HistoryScope, Vec<(String, Uuid)>>,
 }
 
 impl Recovery {
@@ -22,6 +23,17 @@ impl Recovery {
             // A newly owned ledger may contain claims abandoned by its previous process.
             store.recover_custom(scope)?;
             self.scopes.insert(scope.clone());
+        }
+        Ok(())
+    }
+
+    fn recover_for_move(&mut self, store: &Store, scope: &HistoryScope) -> Result<()> {
+        self.recover(store, scope)?;
+        if let Some(claims) = self.retired.get(scope) {
+            for (id, token) in claims {
+                store.end_custom_run(scope, id, *token, RunEnd::Abandoned)?;
+            }
+            self.retired.remove(scope);
         }
         Ok(())
     }
@@ -117,7 +129,7 @@ impl Workbench {
         recovery
             .lock()
             .map_err(|_| super::LOCAL_ONLY)?
-            .recover(&store, &scope)?;
+            .recover_for_move(&store, &scope)?;
         store.check_custom_scope_move(&scope, to)?;
         let destination = HistoryScope::new(to, owner.installation, owner.user)?;
         let has_history = store.has_custom_history(&destination)?;
@@ -131,6 +143,8 @@ impl Workbench {
 }
 
 pub(super) enum AccessError {
+    #[cfg(target_os = "linux")]
+    PeerInputClosed,
     Owner(String),
     Operation(String),
 }
@@ -139,6 +153,16 @@ impl AccessError {
     fn message(self) -> String {
         match self {
             Self::Owner(message) | Self::Operation(message) => message,
+            #[cfg(target_os = "linux")]
+            Self::PeerInputClosed => "The local ACP agent closed its input.".into(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn process_result(error: Self) -> Result<()> {
+        match error {
+            Self::Owner(_) => Ok(()),
+            error => Err(error.message()),
         }
     }
 }
@@ -152,6 +176,17 @@ impl From<String> for AccessError {
 impl From<&str> for AccessError {
     fn from(message: &str) -> Self {
         message.to_owned().into()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<std::io::Error> for AccessError {
+    fn from(error: std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::BrokenPipe {
+            Self::PeerInputClosed
+        } else {
+            error.to_string().into()
+        }
     }
 }
 
@@ -215,6 +250,56 @@ impl History<'_> {
             })
             .map_err(AccessError::Owner)?;
         result
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn with_dispatch_owner<T>(
+        &self,
+        run: &Run,
+        dispatch: impl FnOnce() -> T,
+    ) -> std::result::Result<T, AccessError> {
+        run.check_workbench(self.0)?;
+        self.with_trusted_owner(
+            Some((&run.scope, "The active account does not own this custom session.")),
+            |_, _| Ok(dispatch()),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn append_dispatched_approval(
+        &self,
+        run: &Run,
+        dispatched: &super::DispatchedApproval,
+        status: ThreadStatus,
+    ) -> Result<(i64, WbEvent)> {
+        run.check_workbench(self.0)?;
+        let event = dispatched.event();
+        // The complete reply is already in the pipe. Record it against that exact claim
+        // even if the owner withdrew.
+        let seq = self
+            .0
+            .store()
+            .append_custom(&run.scope, run.id(), run.token, crate::now_ms(), &event, status)?;
+        Ok((seq, event))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn publish_scoped(&self, run: &Run, publish: impl FnOnce()) {
+        if self.0.config().scope != run.scope.workbench() {
+            return;
+        }
+        let mut publish = Some(publish);
+        self.0
+            .inner
+            .host
+            .with_local_acp_publication(&mut |scope, owner| {
+                if HistoryScope::new(scope, owner.installation, owner.user).as_ref() == Ok(&run.scope)
+                    && let Some(publish) = publish.take()
+                {
+                    publish();
+                }
+            })
+            .ok();
     }
 
     /// Capture the scoped approval while the person selects a local profile.
@@ -343,6 +428,46 @@ impl History<'_> {
         Ok((start, Run::new(wb, id.into(), scope, token)))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn launch(
+        &self,
+        request: super::StartLocal<'_>,
+        profiles: &mut Profiles,
+        start_process: impl FnOnce(&Start<'_>, Run) -> Result<super::LocalProcess>,
+    ) -> Result<super::LocalProcess> {
+        let expected = match &request {
+            super::StartLocal::Fresh { selection, .. } => Some(selection.scope.clone()),
+            super::StartLocal::Resume { .. } => None,
+        };
+        self.with_owner_matching(
+            expected.as_ref().map(|scope| (scope, SELECTION_OWNER_CHANGED)),
+            |store, owner, scope| {
+                profiles.check_persisted_scope(scope.workbench(), owner)?;
+                let (start, run) = match request {
+                    super::StartLocal::Fresh {
+                        selection,
+                        project_id,
+                        title,
+                    } => {
+                        let start = selection.resolve(scope.clone(), owner, profiles, None)?;
+                        let token = Uuid::new_v4();
+                        let id = store.insert_custom(&start, project_id, title, token)?;
+                        (start, Run::new(self.0, id, scope, token))
+                    }
+                    super::StartLocal::Resume { id } => Self::resume_claim(self.0, store, owner, scope, id, profiles)?,
+                };
+                let (id, scope, token) = (run.id.clone(), run.scope.clone(), run.token);
+                match start_process(&start, run) {
+                    Ok(process) => Ok(process),
+                    Err(error) => {
+                        store.end_custom_run(&scope, &id, token, RunEnd::FailedStart)?;
+                        Err(error)
+                    }
+                }
+            },
+        )
+    }
+
     /// Release a pending claim after startup fails. Keep the native ID for a later retry.
     pub fn fail_start(&self, run: &Run) -> Result<()> {
         self.end_run(run, RunEnd::FailedStart)
@@ -351,6 +476,40 @@ impl History<'_> {
     /// Release the claim after the process exits, including when another account is active.
     pub fn finish(&self, run: &Run) -> Result<()> {
         self.end_run(run, RunEnd::ProcessExited)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn finish_with_events(
+        &self,
+        run: &Run,
+        bound: bool,
+        reaped: bool,
+        exit: crate::store::custom::CustomExitEvents<'_>,
+    ) -> Result<Vec<i64>> {
+        run.check_workbench(self.0)?;
+        let end = if bound {
+            RunEnd::ProcessExited
+        } else {
+            RunEnd::FailedStart
+        };
+        let result =
+            self.0
+                .store()
+                .finish_custom_with_events(&run.scope, run.id(), run.token, end, crate::now_ms(), exit);
+        // A failed transaction cannot reconstruct its missing events. Retire the exact claim
+        // only after the peer has exited, and keep the original storage error visible.
+        if result.is_err()
+            && reaped
+            && let Some(recovery) = &self.0.inner.custom_recovery
+            && let Ok(mut recovery) = recovery.lock()
+        {
+            recovery
+                .retired
+                .entry(run.scope.clone())
+                .or_default()
+                .push((run.id.clone(), run.token));
+        }
+        result
     }
 
     fn end_run(&self, run: &Run, end: RunEnd) -> Result<()> {

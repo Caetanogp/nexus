@@ -7,6 +7,12 @@ use rusqlite::types::ValueRef;
 use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+pub(crate) struct CustomExitEvents<'a> {
+    pub(crate) dispatched: Option<&'a crate::local_acp::DispatchedApproval>,
+    pub(crate) events: &'a [WbEvent],
+}
+
 pub(super) const SCHEMA: &str = "
 create table if not exists custom_threads (
   id text primary key not null,
@@ -91,6 +97,11 @@ impl HistoryScope {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn workbench(&self) -> &str {
+        &self.workbench
+    }
+
     fn params<'a>(&'a self, id: &'a str) -> impl rusqlite::Params + 'a {
         (
             self.workbench.as_str(),
@@ -167,6 +178,7 @@ pub struct CustomEvent {
 pub(crate) enum RunEnd {
     FailedStart,
     ProcessExited,
+    Abandoned,
 }
 
 impl Store {
@@ -435,14 +447,17 @@ impl Store {
         token: Uuid,
         end: RunEnd,
         at: i64,
-        events: &[WbEvent],
+        exit: CustomExitEvents<'_>,
     ) -> Result<Vec<i64>> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(sql)?;
         // Match the original claim before touching its events. The transaction releases the
         // claim and saves the interruption together, even when the Desktop account changed.
         end_custom_run(&tx, scope, id, token, end)?;
-        let mut sequences = Vec::with_capacity(events.len());
-        for event in events {
+        let mut sequences = Vec::with_capacity(exit.events.len() + usize::from(exit.dispatched.is_some()));
+        if let Some(dispatched) = exit.dispatched {
+            sequences.push(insert_custom_event(&tx, id, at, &dispatched.event())?);
+        }
+        for event in exit.events {
             if !matches!(
                 event,
                 WbEvent::Text { .. }
@@ -467,11 +482,6 @@ impl Store {
     }
 
     pub(crate) fn end_custom_run(&self, scope: &HistoryScope, id: &str, token: Uuid, end: RunEnd) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        return self
-            .finish_custom_with_events(scope, id, token, end, 0, &[])
-            .map(|_| ());
-        #[cfg(not(target_os = "linux"))]
         end_custom_run(&self.db, scope, id, token, end)
     }
 
@@ -515,7 +525,7 @@ fn end_custom_run(db: &Connection, scope: &HistoryScope, id: &str, token: Uuid, 
             ],
         )
         .map_err(sql)?;
-    if changed != 1 {
+    if changed != 1 && !matches!(end, RunEnd::Abandoned) {
         return Err("This custom run cannot be released from its current state.".into());
     }
     Ok(())

@@ -29,6 +29,12 @@ pub fn spawn_tied(spec: &Spawn) -> std::io::Result<Child> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn spawn_protected(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
+    linux::fork_tied(spec, command)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "agent spawner unavailable"))?
+}
+
+#[cfg(target_os = "linux")]
 mod linux {
     use std::sync::mpsc::{Sender, channel};
     use std::sync::{Mutex, OnceLock};

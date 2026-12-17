@@ -383,18 +383,42 @@ fn independent_store_connections_compete_for_one_resume_claim() -> Result<()> {
         let events = [text("late cleanup")];
         assert!(
             store
-                .finish_custom_with_events(&row.scope, &row.id, Uuid::nil(), RunEnd::ProcessExited, 2, &events,)
+                .finish_custom_with_events(
+                    &row.scope,
+                    &row.id,
+                    Uuid::nil(),
+                    RunEnd::ProcessExited,
+                    2,
+                    CustomExitEvents {
+                        dispatched: None,
+                        events: &events
+                    },
+                )
                 .is_err()
         );
         unchanged(&store, &row)?;
         let invalid = [text("rolled back"), WbEvent::TurnStart { turn_id: "late".into() }];
         assert!(
             store
-                .finish_custom_with_events(&row.scope, &row.id, winner, RunEnd::ProcessExited, 2, &invalid,)
+                .finish_custom_with_events(
+                    &row.scope,
+                    &row.id,
+                    winner,
+                    RunEnd::ProcessExited,
+                    2,
+                    CustomExitEvents {
+                        dispatched: None,
+                        events: &invalid
+                    },
+                )
                 .is_err()
         );
-        unchanged(&store, &row)?;
-        store.append_custom(&row.scope, &row.id, winner, 2, &text("winning run"), ThreadStatus::Idle)?;
+        let reopened = Store::open(&path)?;
+        unchanged(&reopened, &row)?;
+        assert_eq!(
+            reopened.append_custom(&row.scope, &row.id, winner, 2, &text("winning run"), ThreadStatus::Idle)?,
+            2
+        );
     }
     store.end_custom_run(&row.scope, &row.id, winner, RunEnd::ProcessExited)
 }
@@ -454,7 +478,17 @@ fn shutdown_commits_ordered_events_and_releases_the_claim() -> Result<()> {
             cursor: None,
         },
     ];
-    let seq = store.finish_custom_with_events(&row.scope, &row.id, Uuid::nil(), RunEnd::ProcessExited, 2, &events)?;
+    let seq = store.finish_custom_with_events(
+        &row.scope,
+        &row.id,
+        Uuid::nil(),
+        RunEnd::ProcessExited,
+        2,
+        CustomExitEvents {
+            dispatched: None,
+            events: &events,
+        },
+    )?;
     assert_eq!(seq, [2, 3]);
     drop(store);
 

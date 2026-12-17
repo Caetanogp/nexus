@@ -348,6 +348,14 @@ pub trait Host: Send + Sync + 'static {
     fn with_local_acp_owner(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
         Err(local_acp::LOCAL_ONLY.into())
     }
+    /// Publish local ACP events while the trusted account is stable. The callback only sends events.
+    fn with_local_acp_publication(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
+        Err(local_acp::LOCAL_ONLY.into())
+    }
+    /// Select the required process protection for a validated local ACP declaration.
+    fn protect_local_acp(&self, _spawn: &Spawn) -> Result<Spawn> {
+        Err(local_acp::UNAVAILABLE.into())
+    }
     /// A credential fingerprint for recovery, captured at launch. Never return a credential or a mutable account name.
     fn update_recovery_identity(&self) -> Option<String> {
         None
@@ -1482,6 +1490,7 @@ struct Inner {
     agent_models: Option<Arc<agent_models::Cache>>,
     config: Mutex<Config>,
     custom_recovery: Option<Mutex<local_acp::Recovery>>,
+    custom_processes: local_acp::Processes,
     live: Mutex<HashMap<String, Arc<Live>>>,
     shutdown: std::sync::atomic::AtomicU8,
     inbox_admissions: watch::Sender<HashMap<(String, i64), usize>>,
@@ -2371,6 +2380,7 @@ impl Workbench {
                 agent_models,
                 config: Mutex::new(config),
                 custom_recovery: owner.then(Mutex::default),
+                custom_processes: Default::default(),
                 live: Mutex::new(HashMap::new()),
                 shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
                 inbox_admissions: watch::channel(HashMap::new()).0,

@@ -35,3 +35,18 @@ pub fn not_dumpable() -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Prevent inherited descriptors other than stdio from reaching the executable.
+/// This fails the launch if the kernel cannot set the close-on-exec range.
+pub fn close_inherited_on_exec(command: &mut std::process::Command) {
+    // SAFETY: the hook calls only the raw syscall and reads errno on failure.
+    // CLOEXEC leaves Rust's exec error pipe open until exec, like other private descriptors.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
