@@ -18,6 +18,7 @@ use nexus_cloud::desktop::sessions::{SessionStart, Target};
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::event::Via;
 
+use super::start_steps::{self, Steps, beside};
 use super::waiting::{Message, Waiting};
 use super::{
     Cloud, CloudStart, ENDED, Machines, StartClock, running, send, send_each, send_memory, send_waiting, words,
@@ -25,7 +26,8 @@ use super::{
 use crate::attachments::Draft;
 
 /// How a start waits for the session on its machine: it asks Gateway every `look`, for at most `most` once the relay
-/// reaches the machine.
+/// reaches the machine. The time while the host says that it gets the code or runs the setup does not count: a setup
+/// can take longer than `most`, and the host ends it by its own limit.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Patience {
     pub look: Duration,
@@ -72,6 +74,8 @@ struct RunState {
     /// The start's files as its first message, made once per session: Try again does not send them again, and a
     /// session Gateway started after the last one ended gets them.
     files: Option<Waiting>,
+    /// What the start does and has done, for its row.
+    steps: Steps,
 }
 
 impl ProjectRun {
@@ -108,6 +112,10 @@ impl ProjectRun {
 
     fn with<T>(&self, read: impl FnOnce(&mut RunState) -> T) -> T {
         read(&mut self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    pub(super) fn with_steps<T>(&self, read: impl FnOnce(&mut Steps) -> T) -> T {
+        self.with(|state| read(&mut state.steps))
     }
 
     /// Gateway's session, once it answered: its machine's `sessionId`.
@@ -227,6 +235,7 @@ pub async fn start(
         return Err(ENDED.into());
     }
     let mut clock = StartClock::new();
+    run.with_steps(|steps| steps.begin(&crate::paths::cloud_start_times(), Instant::now()));
     let started = match clock.step_gateway("create", cloud.start_session(&ask(start, run)).await, |error| {
         error.code()
     }) {
@@ -248,10 +257,16 @@ pub async fn start(
     machines.sync(&settings());
     // Try again after a failed step: the machine resumes from it, and that step's error no longer counts.
     let failed = cloud.progress(&machine).filter(|step| step.error.is_some());
-    if failed.is_some() {
+    let resumed = failed.is_some();
+    if resumed {
         cloud.retry(&machine)?;
     }
-    clock.step("running", running(machines, &machine, failed, &start.waiting).await)?;
+    let comes_up = beside(
+        running(machines, &machine, failed, &start.waiting),
+        start_steps::watch_machine(machines, &machine, run),
+    );
+    clock.step("running", comes_up.await)?;
+    run.with_steps(|steps| steps.nexus_ready(Instant::now()));
     // Gateway may have started the agent already: its `recall` reads the copy once it lands.
     send_memory(cloud, &machine, start).await;
     // Codex on the ChatGPT plan signs in on its new machine first, with the code the start card shows: the first
@@ -265,9 +280,11 @@ pub async fn start(
     let prompt = first_prompt(&start.new.text, &start.new.attachments);
     let creation = started.session.app_creation_id.as_deref();
     if let (Some(creation), None) = (creation, &started.session.thread_id)
-        && let Err(error) =
-            super::first_message::start_thread(machines, &machine, start, &run.target, &prompt, (&session, creation))
-                .await
+        && let Err(error) = beside(
+            super::first_message::start_thread(machines, &machine, start, &run.target, &prompt, (&session, creation)),
+            start_steps::watch_host(machines, &machine, run),
+        )
+        .await
     {
         // Gateway starts the thread with the prompt alone once its wait ends; the attachments go after it.
         eprintln!("nexus-desktop-gpui: the cloud session's first message goes without its attachments: {error}");
@@ -279,7 +296,11 @@ pub async fn start(
         }
         None => clock.step(
             "session",
-            thread_of(start, run, Patience::START, || cloud.gateway_session(&session)).await,
+            beside(
+                thread_of(start, run, Patience::START, || cloud.gateway_session(&session)),
+                start_steps::watch_host(machines, &machine, run),
+            )
+            .await,
         )?,
     };
     run.with(|state| state.thread = Some(thread.clone()));
@@ -297,6 +318,13 @@ pub async fn start(
     };
     clock.step("message", sent.await)?;
     clock.report();
+    // One that went on from a failed step says nothing about a whole start.
+    if !resumed {
+        crate::paths::save_cloud_start_times(&start_steps::with_time(
+            crate::paths::cloud_start_times(),
+            clock.total(),
+        ));
+    }
     Ok(thread)
 }
 
@@ -350,7 +378,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<nexus_cloud::desktop::sessions::CloudSession, Error>>,
 {
-    let since = Instant::now();
+    let mut since = Instant::now();
     loop {
         if start.waiting.ended() {
             return Err(ENDED.into());
@@ -364,6 +392,9 @@ where
                 run.next_session(&start.waiting);
                 return Err(ended_line(session.error));
             }
+        }
+        if run.with_steps(|steps| steps.host_works(Instant::now())) {
+            since = Instant::now();
         }
         if since.elapsed() >= patience.most {
             return Err(NOT_STARTED.into());

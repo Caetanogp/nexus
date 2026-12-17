@@ -243,3 +243,46 @@ fn a_hidden_start_keeps_its_reply_and_queued_messages(cx: &mut TestAppContext) {
         assert_eq!(workspace.draft.files.len(), 3);
     });
 }
+
+#[gpui_kit::test]
+fn a_start_names_its_step_folds_the_finished_ones_and_keeps_to_the_column(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, _) = pending(cx);
+    let start = workspace.read_with(cx, |workspace, _| workspace.starting_cloud().unwrap().clone());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("cloud-start-done").is_none(),
+        "a host that reports no steps"
+    );
+    assert_eq!(
+        super::sends_when_ready(Some(&start)),
+        "Sends when the machine is ready",
+        "no typical time before three starts"
+    );
+
+    start.run.at_step(
+        &[230, 250, 900],
+        &serde_json::json!({ "start": { "version": 1, "now": 90_000, "steps": [
+            { "id": "code", "label": "getting_code", "startedAt": 0, "finishedAt": 86_000 },
+            { "id": "setup", "label": "running_setup", "startedAt": 86_000, "finishedAt": null }
+        ] } }),
+    );
+    assert_eq!(
+        super::sends_when_ready(Some(&start)),
+        "Sends when the machine is ready · usually about 4 min"
+    );
+    for width in [560., 1400.] {
+        cx.simulate_resize(size(px(width), px(760.)));
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let step = cx.debug_bounds("cloud-start-step").unwrap();
+        let done = cx.debug_bounds("cloud-start-done").unwrap();
+        let next = cx.debug_bounds("cloud-start-next").unwrap();
+        assert!(done.top() >= step.bottom(), "under the running step");
+        assert!(
+            next.top() > done.top(),
+            "the waiting step comes after the finished ones"
+        );
+        assert!(done.right() <= px(width) && step.right() <= done.right());
+    }
+}

@@ -5,6 +5,12 @@ _version: 2
 "How Nexus looks, and what it sends when something breaks.":
   es: "Cómo se ve Nexus y qué envía cuando algo falla."
   pt-BR: "Como o Nexus aparece e o que ele envia quando algo dá errado."
+"usually about {minutes} min":
+  es: "normalmente unos {minutes} min"
+  pt-BR: "geralmente cerca de {minutes} min"
+"Starting {agent}":
+  es: "Iniciando {agent}"
+  pt-BR: "Iniciando {agent}"
 "Theme":
   es: "Tema"
   pt-BR: "Tema"

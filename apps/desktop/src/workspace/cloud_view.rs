@@ -14,6 +14,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_workbench::cloud_start::StepKind;
+use nexus_workbench::event::SessionAgent;
 
 use super::cloud_default::InProject;
 use super::cloud_ending::{self, Ending};
@@ -29,6 +31,7 @@ use crate::cloud::waiting::{Message, Push, Waiting};
 use crate::cloud::words::{self, Check, End, StartLine};
 use crate::cloud::{CloudAccount, CloudRepo, CloudStart};
 use crate::code_run::{CodeEvent, NewSession};
+use crate::i18n::tr;
 use crate::machines::{CloudView, HistoryRead, NOT_HERE};
 use crate::pages::ui;
 use crate::pages::{CloudRevision, PageId};
@@ -239,6 +242,63 @@ impl CloudUi {
             codex_pages: Default::default(),
             _search: subscription,
         }
+    }
+}
+
+/// Under the running step, one line each: the finished steps with their times, then the host's next step, which waits.
+/// `agent` is the session's, for the agent's step.
+fn done_steps(steps: &crate::cloud::StartShown, agent: Option<SessionAgent>, palette: Palette) -> Option<Div> {
+    if steps.done.is_empty() && steps.next.is_none() {
+        return None;
+    }
+    let line = |dot: Div, label: String| {
+        h_flex()
+            .w_full()
+            .min_w(px(0.))
+            .gap(px(8.))
+            .child(dot.flex_none().size(px(5.)).rounded_full())
+            .child(div().min_w(px(0.)).truncate().child(label))
+    };
+    let done = steps.done.iter().map(|(step, took)| {
+        line(div().bg(palette.faint), tr(step).to_string())
+            .text_color(palette.muted)
+            .child(div().flex_none().text_color(palette.faint).child(elapsed_clock(*took)))
+    });
+    let next = steps.next.map(|kind| {
+        let words = tr(crate::cloud::waiting_words(kind)).to_string();
+        let words = match (kind, agent) {
+            (StepKind::Agent, Some(agent)) => {
+                tr("Starting {agent}").replace("{agent}", nexus_workbench::driver::label(agent))
+            }
+            _ => words,
+        };
+        line(div().border_1().border_color(palette.faint), words)
+            .debug_selector(|| "cloud-start-next".into())
+            .text_color(palette.faint)
+    });
+    Some(
+        v_flex()
+            .debug_selector(|| "cloud-start-done".into())
+            .w_full()
+            // Under the step's name: past the row's inset, its dot and the gap after it.
+            .pl(px(19.))
+            .pr(px(4.))
+            .gap(px(2.))
+            .text_size(px(12.))
+            .children(done)
+            .children(next),
+    )
+}
+
+/// What the first message says while its machine comes up, with how long a start usually takes once that is known.
+pub(super) fn sends_when_ready(start: Option<&CloudStart>) -> String {
+    let sends = tr(words::SENDS_WHEN_READY);
+    match start.and_then(|start| start.run.usual_minutes()) {
+        Some(minutes) => format!(
+            "{sends} · {}",
+            tr("usually about {minutes} min").replace("{minutes}", &minutes.to_string())
+        ),
+        None => sends.to_string(),
     }
 }
 
@@ -1337,6 +1397,19 @@ impl Workspace {
             ),
             None => words::machine_line(machine.as_ref()?, now_ms())?,
         };
+        let steps = pending
+            .and_then(|pending| pending.cloud.as_ref())
+            .map(|start| start.run.steps())
+            .unwrap_or_default();
+        let line = words::with_step(line, steps.running.map(|(step, _)| tr(step)).as_deref());
+        // The running step's own time, else the whole start's.
+        let clock = steps
+            .running
+            .map(|(_, took)| took)
+            .or_else(|| view.working_since.map(|since| since.elapsed()));
+        let agent = pending
+            .and_then(|pending| pending.cloud.as_ref())
+            .map(|start| start.new.agent);
         let row = h_flex()
             .w_full()
             .gap(px(8.))
@@ -1385,14 +1458,23 @@ impl Workspace {
                         .with_easing(pulsating_between(0.3, 1.0)),
                     |dot, delta| dot.opacity(delta),
                 );
-                row.child(dot)
-                    .child(div().min_w(px(0.)).truncate().child(text))
-                    .children(
-                        view.working_since
-                            .map(|since| div().text_color(palette.faint).child(elapsed_clock(since.elapsed()))),
+                let row = row
+                    .child(dot)
+                    .child(
+                        div()
+                            .debug_selector(|| "cloud-start-step".into())
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(text),
                     )
+                    .children(clock.map(|took| div().flex_none().text_color(palette.faint).child(elapsed_clock(took))))
                     .child(div().flex_1())
-                    .children(end)
+                    .children(end);
+                v_flex()
+                    .w_full()
+                    .gap(px(2.))
+                    .child(row)
+                    .children(done_steps(&steps, agent, palette))
                     .into_any_element()
             }
             StartLine::Failed(error) => {

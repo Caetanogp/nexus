@@ -182,6 +182,15 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
     }))
 }
 
+/// `line` once the host reports its step `running`: the session starts on the machine then, whatever the machine's own
+/// line still says, and the line names that step.
+pub fn with_step(line: StartLine, running: Option<&str>) -> StartLine {
+    match (line, running) {
+        (StartLine::Busy(_), Some(step)) => StartLine::Busy(format!("{STARTING_SESSION} · {step}")),
+        (line, _) => line,
+    }
+}
+
 /// The line of a new cloud session while it starts: why its start failed (`failed`), else its machine's line; before
 /// Gateway answered with a machine, that one is on its way, and once it runs, Gateway starts the session there.
 pub fn start_line(machine: Option<&CloudView>, failed: Option<&str>, now: i64) -> StartLine {

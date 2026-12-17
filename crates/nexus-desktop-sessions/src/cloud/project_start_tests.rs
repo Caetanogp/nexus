@@ -326,6 +326,33 @@ async fn a_machine_that_never_starts_the_session_fails_at_the_deadline() {
     );
 }
 
+#[tokio::test]
+async fn a_start_does_not_give_up_while_the_host_runs_the_setup() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let setup = |finished: Option<i64>| {
+        serde_json::json!({ "start": { "version": 1, "now": 9, "steps": [
+            { "id": "setup", "label": "running_setup", "startedAt": 1, "finishedAt": finished }
+        ] } })
+    };
+    run.with_steps(|steps| steps.read(&setup(None), Instant::now()));
+    let began = Instant::now();
+    let read = || {
+        // The setup ends at twice the usual patience, and the host then starts nothing.
+        if began.elapsed() >= QUICK.most * 2 {
+            run.with_steps(|steps| steps.read(&setup(Some(8)), Instant::now()));
+        }
+        async { Ok(session(State::Starting, None, None)) }
+    };
+    assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(NOT_STARTED.to_string()));
+    // The setup ran for twice the patience: the start waited for it. A slow runner's looks make the end vary, so
+    // only the setup's end bounds it.
+    assert!(
+        began.elapsed() >= QUICK.most * 2,
+        "it did not give up while the setup ran"
+    );
+}
+
 #[test]
 fn a_start_is_known_by_its_gateway_session_until_its_thread_arrives() {
     let start = start(Via::Nexus);

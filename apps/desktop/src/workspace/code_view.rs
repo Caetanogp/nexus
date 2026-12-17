@@ -2396,7 +2396,12 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(palette.faint)
                             .debug_selector(|| "pending-sends-when-ready".into())
-                            .child(sends_when),
+                            // Waiting for the machine also says how long a start usually takes.
+                            .child(if sends_when == crate::cloud::words::SENDS_WHEN_READY {
+                                super::cloud_view::sends_when_ready(pending.cloud.as_ref())
+                            } else {
+                                sends_when.to_string()
+                            }),
                     )
                 });
             tail.push(if self.launch_owns_arrival(cx) {

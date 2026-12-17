@@ -328,6 +328,21 @@ pub fn save_setup_line(state: nexus_desktop_core::setup_line::State) {
     });
 }
 
+/// How long the person's last cloud starts took, in seconds, oldest first (`cloud/start_steps.rs`).
+pub fn cloud_start_times() -> Vec<u64> {
+    app_settings_file()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|settings| serde_json::from_value(settings.get("cloudStartTimes")?.clone()).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_cloud_start_times(times: &[u64]) {
+    update_app_settings(|stored| {
+        stored.insert("cloudStartTimes".into(), times.into());
+    });
+}
+
 /// The choices remembered for new Code sessions in `org` (`newSession.<org>`), as the Nexus app keeps them per
 /// organization (`session-defaults.ts`): the models and their efforts are an organization's policy.
 pub fn new_session_defaults(org: &str) -> Value {

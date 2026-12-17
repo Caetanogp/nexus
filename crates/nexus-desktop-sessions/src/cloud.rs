@@ -18,8 +18,10 @@ pub mod waiting;
 pub mod words;
 
 mod start_signal;
+mod start_steps;
 
 pub use start_signal::StartClock;
+pub use start_steps::{Shown as StartShown, waiting_words};
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};

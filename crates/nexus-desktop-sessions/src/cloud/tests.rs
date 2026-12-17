@@ -1087,6 +1087,11 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         words::start_line(Some(&running), None, now()),
         busy("Starting the session")
     );
+    // Once the host reports its running step, the line names it, even before this app saw the machine run.
+    assert_eq!(
+        words::with_step(words::start_line(None, None, now()), Some("Running the setup")),
+        busy("Starting the session · Running the setup")
+    );
     // A failed step says why; so does a start that failed after it.
     let broken = CloudProgress {
         step: CloudStep::Install,
