@@ -9830,24 +9830,37 @@ mod tests {
         let texts = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
         let mut unread: VecDeque<(i64, String)> = [(3, "fix it".into()), (5, "yes".into()), (7, "yes".into())].into();
         // Each echo confirms one message, oldest first, even when two say the same.
-        assert_eq!(input_receipts::read_back(&mut unread, &texts(&["fix it"])), [3]);
-        assert_eq!(input_receipts::read_back(&mut unread, &texts(&["yes"])), [5]);
-        assert_eq!(input_receipts::read_back(&mut unread, &texts(&["yes"])), [7]);
+        assert_eq!(
+            input_receipts::split_text_receipt(&mut unread, texts(&["fix it"])).0,
+            [3]
+        );
+        assert_eq!(input_receipts::split_text_receipt(&mut unread, texts(&["yes"])).0, [5]);
+        assert_eq!(input_receipts::split_text_receipt(&mut unread, texts(&["yes"])).0, [7]);
         assert!(unread.is_empty());
         // An echo of nothing we sent confirms nothing.
         let mut unread: VecDeque<(i64, String)> = [(2, "a".into())].into();
-        assert!(input_receipts::read_back(&mut unread, &texts(&["something else"])).is_empty());
+        assert!(
+            input_receipts::split_text_receipt(&mut unread, texts(&["something else"]))
+                .0
+                .is_empty()
+        );
         assert_eq!(unread.len(), 1);
         // Codex joins a message into the one before: one echo, both read.
         let mut unread: VecDeque<(i64, String)> = [(2, "one".into()), (4, "two".into()), (6, "three".into())].into();
-        assert_eq!(input_receipts::read_back(&mut unread, &texts(&["one", "two"])), [2, 4]);
+        assert_eq!(
+            input_receipts::split_text_receipt(&mut unread, texts(&["one", "two"])).0,
+            [2, 4]
+        );
         // One the agent skipped without an echo leaves unconfirmed.
         let mut unread: VecDeque<(i64, String)> = [(2, "/compact".into()), (4, "go on".into())].into();
-        assert_eq!(input_receipts::read_back(&mut unread, &texts(&["go on"])), [4]);
+        assert_eq!(
+            input_receipts::split_text_receipt(&mut unread, texts(&["go on"])).0,
+            [4]
+        );
         assert!(unread.is_empty());
         // A message of only images matches an echo with no text.
         let mut unread: VecDeque<(i64, String)> = [(2, String::new()), (4, "and this".into())].into();
-        assert_eq!(input_receipts::read_back(&mut unread, &[]), [2]);
+        assert_eq!(input_receipts::split_text_receipt(&mut unread, vec![]).0, [2]);
     }
 
     #[test]

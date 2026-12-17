@@ -26,9 +26,8 @@ impl Workbench {
                 ..
             } = &mut *state;
             let turn = if *paused { None } else { turns.front_mut() };
-            let exact = matches!(&receipt, Receipt::Origins(_));
             let (reads, notices) = match receipt {
-                Receipt::Texts(texts) => (read_back(unread, &texts), texts),
+                Receipt::Texts(texts) => split_text_receipt(unread, texts),
                 Receipt::Origins(origins) => {
                     let mut reads = Vec::new();
                     let mut notices = Vec::new();
@@ -55,13 +54,7 @@ impl Workbench {
                     (seq, linked_steers.contains_key(&seq))
                 })
                 .collect::<Vec<_>>();
-            // A text-only match can identify a person's input or a notice, but cannot consume both.
-            let notice_receipts = if exact || read.is_empty() {
-                notices.as_slice()
-            } else {
-                &[]
-            };
-            unreserved_steers.taken(notice_receipts, &read);
+            unreserved_steers.taken(&notices, &read);
             if let Some(turn) = turn {
                 turn.watch_turn |= watch_turn;
                 if !read.is_empty() {
@@ -95,21 +88,30 @@ impl Workbench {
     }
 }
 
-/// The messages an echo of `texts` stands for, taken off `unread` (`LiveState::unread`): the oldest whose text it
-/// holds, and the ones right after it that it holds too (Codex's joined message). The agent reads in order, so older
-/// ones it skipped never get an echo (a slash command Claude Code runs itself): they leave unconfirmed. A message of
-/// only images matches an echo with no text.
-pub(super) fn read_back(unread: &mut VecDeque<(i64, String)>, texts: &[String]) -> Vec<i64> {
+/// Match the oldest unread message in a text-only echo and consecutive matches in a joined echo.
+/// Text attributed to a person cannot also confirm a notice. Other echo parts can confirm notices.
+pub(super) fn split_text_receipt(
+    unread: &mut VecDeque<(i64, String)>,
+    mut texts: Vec<String>,
+) -> (Vec<i64>, Vec<String>) {
     let holds = |text: &str| match text.trim() {
         "" => texts.iter().all(|t| t.trim().is_empty()),
         text => texts.iter().any(|t| t.trim() == text),
     };
     let Some(first) = unread.iter().position(|(_, text)| holds(text)) else {
-        return vec![];
+        return (vec![], texts);
     };
     let mut end = first + 1;
     while texts.len() > 1 && end < unread.len() && holds(&unread[end].1) {
         end += 1;
     }
-    unread.drain(..end).skip(first).map(|(seq, _)| seq).collect()
+    let reads: Vec<_> = unread
+        .drain(..end)
+        .skip(first)
+        .map(|(seq, text)| {
+            texts.retain(|echo| echo.trim() != text.trim());
+            seq
+        })
+        .collect();
+    (reads, texts)
 }
