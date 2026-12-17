@@ -25,7 +25,7 @@ use super::new_project::default_project_folder;
 use super::new_project_clone::{Seen, run_clones};
 use super::new_project_view::{dialog_reveal, dialog_shell, label, line, title_row};
 use super::project_clone_here_folder::{entries_on_disk, free_folder, repo_dirs};
-use super::project_clone_here_setup::{SetupStep, setup_failed, setup_row};
+use super::project_clone_here_setup::{SetupStep, setup_failed, setup_row, spinner};
 use super::project_dialog::view::project_button;
 use crate::models::local_clone::{CloneState, Cloner, LocalClones};
 use crate::palette::Palette;
@@ -280,13 +280,19 @@ impl Render for CloneHereDialog {
                 let state = self.clones.as_ref().and_then(|clones| clones.state(key));
                 let (icon, color, word) = mark(state, palette);
                 let waiting = matches!(state, None | Some(CloneState::Waiting));
+                // The clone that runs turns, like the setup step's; a still glyph reads as stuck.
+                let icon = if matches!(state, Some(CloneState::Running { .. })) {
+                    spinner(("clone-here-repo-spinner", at), palette).into_any_element()
+                } else {
+                    glyph(icon, color).size(px(14.)).into_any_element()
+                };
                 h_flex()
                     .id(("clone-here-repo", at))
                     .h(px(36.))
                     .px(px(12.))
                     .gap(px(8.))
                     .when(at > 0, |row| row.border_t_1().border_color(palette.border))
-                    .child(glyph(icon, color).size(px(14.)))
+                    .child(icon)
                     .child(
                         div()
                             .flex_1()

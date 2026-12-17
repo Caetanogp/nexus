@@ -46,7 +46,10 @@ pub(super) fn setup_row(step: &SetupStep, palette: Palette) -> Stateful<Div> {
             glyph(Lucide::Circle, palette.faint).size(px(14.)).into_any_element(),
             "waiting",
         ),
-        SetupStep::Running => (spinner(palette).into_any_element(), "running"),
+        SetupStep::Running => (
+            spinner("clone-here-setup-spinner", palette).into_any_element(),
+            "running",
+        ),
         SetupStep::Skipped => (
             glyph(Lucide::Minus, palette.faint).size(px(14.)).into_any_element(),
             "skipped",
@@ -83,13 +86,13 @@ pub(super) fn setup_row(step: &SetupStep, palette: Palette) -> Stateful<Div> {
         .child(div().text_size(px(12.)).text_color(palette.faint).child(word))
 }
 
-/// A turning mark, as other waits in the window show it.
-fn spinner(palette: Palette) -> impl IntoElement {
+/// A turning mark, as other waits in the window show it: the setup step's, and each repository's while it clones.
+pub(super) fn spinner(id: impl Into<ElementId>, palette: Palette) -> impl IntoElement {
     gpui_kit::component::Icon::new(Lucide::LoaderCircle)
         .size(px(14.))
         .text_color(palette.muted)
         .with_animation(
-            "clone-here-setup-spinner",
+            id,
             Animation::new(std::time::Duration::from_millis(1000))
                 .repeat()
                 .with_max_fps(crate::motion::LOOP_FPS),
