@@ -154,3 +154,6 @@ fn local_acp_sandbox_closes_synthetic_desktop_and_cli_credentials() {
         .expect("run the fake peer under bubblewrap");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod production_tests;

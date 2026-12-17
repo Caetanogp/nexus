@@ -499,6 +499,83 @@ async fn runtime_drains_a_stuck_turn_and_its_descendant() {
     );
 }
 
+#[tokio::test]
+async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
+    let mut fixture = Fixture::new();
+    fixture.values.insert(
+        "ACP_OPEN_GATE".into(),
+        fixture
+            .dir
+            .path()
+            .join("open")
+            .to_str()
+            .expect("UTF-8 startup gate path")
+            .into(),
+    );
+    fixture.approve(true);
+    let wb = fixture.workbench();
+    let first = fixture.fresh(&wb);
+    timeout(Duration::from_secs(5), async {
+        while !fixture.trace().iter().any(|row| row["method"] == "initialize") {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("observe initialize before switching accounts");
+    *fixture.host.0.lock().expect("withdraw account during startup") = None;
+    wb.drain_local_acp().await;
+    first.wait().await.expect("finish the interrupted startup");
+    *fixture.host.0.lock().expect("switch to a different owner") = Some(LocalScope {
+        user: Uuid::new_v4(),
+        ..fixture.owner
+    });
+    assert!(
+        wb.custom_acp_history()
+            .threads()
+            .expect("read the second owner's history")
+            .is_empty()
+    );
+    *fixture.host.0.lock().expect("restore the original owner") = Some(fixture.owner);
+    std::fs::write(&fixture.values["ACP_OPEN_GATE"], "").expect("release the fixture's initialize response");
+    let id = first.id();
+    assert_eq!(
+        wb.custom_acp_history().threads().expect("read startup outcome")[0].status,
+        CustomThreadStatus::Known(ThreadStatus::Interrupted)
+    );
+    assert!(
+        wb.start_local_acp(StartLocal::Resume { id }, &mut fixture.registry(), fixture.dir.path())
+            .is_err()
+    );
+    let mut next = fixture.fresh(&wb);
+    ready(&mut next).await;
+    assert_ne!(next.id(), id);
+    next.prompt("parallel-approval".into())
+        .expect("queue a turn before withdrawing the owner");
+    let requests = [ask(&mut next).await, ask(&mut next).await];
+    *fixture.host.0.lock().expect("withdraw owner with an approval pending") = None;
+    assert!(wb.custom_acp_history().events(next.id()).is_err());
+    wb.drain_local_acp().await;
+    next.wait().await.expect("drain the pending approvals");
+    *fixture.host.0.lock().expect("switch to a distinct account") = Some(LocalScope {
+        user: Uuid::new_v4(),
+        ..fixture.owner
+    });
+    assert!(wb.custom_acp_history().events(next.id()).is_err());
+    drop(wb);
+    *fixture.host.0.lock().expect("restore owner after draining the process") = Some(fixture.owner);
+    let wb = fixture.workbench();
+    assert_interrupted(&wb, next.id(), &["First second"], &requests, None);
+    let mut next_claim = wb
+        .start_local_acp(
+            StartLocal::Resume { id: next.id() },
+            &mut fixture.registry(),
+            fixture.dir.path(),
+        )
+        .expect("claim the original native ID after draining");
+    ready(&mut next_claim).await;
+    next_claim.stop().await.expect("end the new claim");
+}
+
 fn assert_interrupted(wb: &Workbench, id: &str, expected_texts: &[&str], requests: &[String], error: Option<&str>) {
     let history = wb.custom_acp_history();
     let events = history.events(id).expect("read closed turn");
@@ -545,6 +622,322 @@ fn assert_interrupted(wb: &Workbench, id: &str, expected_texts: &[&str], request
         .find(|thread| thread.id == id)
         .expect("original owner sees the thread");
     assert_eq!(thread.status, CustomThreadStatus::Known(ThreadStatus::Interrupted));
+}
+
+#[tokio::test]
+async fn runtime_reopens_partial_text_after_stop_exit_or_oversized_input() {
+    for script in ["ignore-cancel", "exit", "oversized"] {
+        let fixture = Fixture::new();
+        fixture.approve(false);
+        let wb = fixture.workbench();
+        let mut process = fixture.fresh(&wb);
+        ready(&mut process).await;
+        process.prompt(script.into()).expect("queue partial-output script");
+        event(
+            &mut process,
+            |event| matches!(event, LocalEvent::Delta { text, .. } if text == "First "),
+        )
+        .await;
+        let result = if script == "ignore-cancel" {
+            process.stop().await
+        } else {
+            timeout(Duration::from_secs(5), process.wait())
+                .await
+                .expect("terminate without waiting for more stdout")
+        };
+        let error = match script {
+            "ignore-cancel" => {
+                result.expect("stop the peer");
+                None
+            }
+            "exit" => Some(result.expect_err("an early exit interrupts the turn")),
+            _ => {
+                let error = result.expect_err("oversized input interrupts the turn");
+                assert!(error.contains("longer than 1048576 bytes"));
+                Some(error)
+            }
+        };
+        drop(wb);
+        assert_interrupted(&fixture.workbench(), process.id(), &["First "], &[], error.as_deref());
+    }
+}
+
+#[tokio::test]
+async fn runtime_prompt_admission_reports_saturation_without_losing_queued_turns() {
+    let fixture = Fixture::new();
+    fixture.approve(false);
+    let wb = fixture.workbench();
+    let mut process = fixture.fresh(&wb);
+    ready(&mut process).await;
+    process.prompt("first".into()).expect("admit first prompt");
+    let first = ask(&mut process).await;
+    let expected: Vec<_> = std::iter::once("first".to_string())
+        .chain((0..32).map(|i| format!("queued {i}")))
+        .collect();
+    for text in &expected[1..] {
+        process.prompt(text.clone()).expect("admit pending prompt");
+    }
+    assert_eq!(
+        process.prompt("overflow".into()).expect_err("queue is full"),
+        "The local ACP input queue is full."
+    );
+    process
+        .decide(first, false)
+        .expect("decide while all prompt slots are full");
+    turn(&mut process, TurnStatus::Completed).await;
+    for _ in &expected[1..] {
+        let request = ask(&mut process).await;
+        process.decide(request, false).expect("finish the queued turn");
+        turn(&mut process, TurnStatus::Completed).await;
+    }
+    process.stop().await.expect("stop after all accepted turns");
+    let actual: Vec<_> = wb
+        .custom_acp_history()
+        .events(process.id())
+        .expect("read user turns")
+        .into_iter()
+        .filter_map(|event| match event.body {
+            CustomEventBody::Event(event) => match *event {
+                WbEvent::User { text, .. } => Some(text),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
+async fn runtime_reports_startup_exit_without_child_stderr() {
+    let mut fixture = Fixture::new();
+    fixture.values.insert("ACP_REFUSE_OPEN".into(), "1".into());
+    fixture.approve(false);
+    let wb = fixture.workbench();
+    let process = fixture.fresh(&wb);
+    let error = timeout(Duration::from_secs(5), process.wait())
+        .await
+        .expect("failed startup exits promptly")
+        .expect_err("startup exited before the session opened");
+    assert!(error.contains("before opening a session"));
+    assert!(!error.contains("synthetic private stderr"));
+    let events = wb
+        .custom_acp_history()
+        .events(process.id())
+        .expect("read the startup failure");
+    assert!(
+        events
+            .iter()
+            .any(|row| matches!(&row.body, CustomEventBody::Event(event)
+        if matches!(event.as_ref(), WbEvent::Error { text, detail: None } if text == &error)))
+    );
+}
+
+#[tokio::test]
+async fn runtime_reopens_expired_approvals_after_signout_or_shutdown() {
+    for signout in [true, false] {
+        let fixture = Fixture::new();
+        fixture.approve(false);
+        let wb = fixture.workbench();
+        let mut process = fixture.fresh(&wb);
+        ready(&mut process).await;
+        process
+            .prompt("parallel-approval".into())
+            .expect("queue a turn with two approvals");
+        let requests = [ask(&mut process).await, ask(&mut process).await];
+        if signout {
+            *fixture.host.0.lock().expect("sign out") = None;
+            assert!(wb.custom_acp_history().threads().is_err());
+            wb.drain_local_acp().await;
+            process.wait().await.expect("drain after sign-out");
+            assert!(process.events().try_recv().is_err(), "no live rows after sign-out");
+            assert!(wb.custom_acp_history().events(process.id()).is_err());
+            *fixture.host.0.lock().expect("sign back in") = Some(fixture.owner);
+        } else {
+            process.stop().await.expect("shut down with two approvals pending");
+            turn(&mut process, TurnStatus::Interrupted).await;
+        }
+        drop(wb);
+        assert_interrupted(&fixture.workbench(), process.id(), &["First second"], &requests, None);
+    }
+}
+
+#[tokio::test]
+async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
+    let fixture = Fixture::new();
+    fixture.approve(false);
+    let wb = fixture.workbench();
+    let mut process = fixture.fresh(&wb);
+    ready(&mut process).await;
+    process.prompt("close-output".into()).expect("queue the stdout closure");
+    let request = ask(&mut process).await;
+
+    std::fs::write(fixture.dir.path().join("release-output"), "").expect("allow the peer to close stdout");
+    let pid = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(pid) = fixture.trace().iter().find_map(|row| row["stdout_closed"].as_u64()) {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("peer closes stdout while alive");
+    let peer = PathBuf::from(format!("/proc/{pid}"));
+    timeout(Duration::from_secs(1), process.control.decisions.closed())
+        .await
+        .expect("close decision admission on EOF");
+    assert!(peer.exists(), "admission closed before process termination");
+    assert!(process.decide(request.clone(), true).is_err());
+    assert!(process.prompt("must not run".into()).is_err());
+
+    let error = timeout(Duration::from_secs(5), process.wait())
+        .await
+        .expect("bounded cleanup after EOF")
+        .expect_err("stdout closed while the agent remained alive");
+    assert!(error.contains("closed its output"), "{error}");
+    assert!(!peer.exists());
+    let trace = fixture.trace();
+    assert!(
+        !trace
+            .iter()
+            .any(|row| row["method"] == "reply" || row["decision"] == "allow")
+    );
+    drop(wb);
+    let reopened = fixture.workbench();
+    assert_interrupted(&reopened, process.id(), &["First second"], &[request], Some(&error));
+    let saved = reopened
+        .custom_acp_history()
+        .events(process.id())
+        .expect("read the expired approval");
+    assert!(
+        !saved.iter().any(|row| matches!(&row.body, CustomEventBody::Event(event)
+        if matches!(event.as_ref(), WbEvent::ApprovalResolved { decision: Decision::Allow, .. })))
+    );
+}
+
+#[tokio::test]
+async fn runtime_stops_when_late_output_meets_a_withdrawn_owner() {
+    let fixture = Fixture::new();
+    fixture.approve(false);
+    let wb = fixture.workbench();
+    let mut process = fixture.fresh(&wb);
+    ready(&mut process).await;
+    process
+        .prompt("late-approval".into())
+        .expect("queue late-output fixture");
+    let request = ask(&mut process).await;
+
+    *fixture.host.0.lock().expect("withdraw the fixture owner") = None;
+    // Model a withdrawal before the explicit drain can reach this process.
+    std::fs::write(fixture.dir.path().join("release-output"), "").expect("release late output");
+    timeout(Duration::from_secs(5), process.wait())
+        .await
+        .expect("bounded cleanup")
+        .expect("owner withdrawal stops the turn without a launch error");
+    wb.drain_local_acp().await;
+    *fixture.host.0.lock().expect("restore the fixture owner") = Some(fixture.owner);
+    drop(wb);
+
+    let reopened = fixture.workbench();
+    assert_interrupted(&reopened, process.id(), &["First second", " late"], &[request], None);
+    let saved = reopened
+        .custom_acp_history()
+        .events(process.id())
+        .expect("reopen the original history");
+    assert_eq!(
+        saved
+            .iter()
+            .filter(|row| matches!(&row.body, CustomEventBody::Event(event)
+        if matches!(event.as_ref(), WbEvent::Approval { .. })))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn runtime_keeps_genuine_store_failures_visible() {
+    let fixture = Fixture::new();
+    fixture.approve(false);
+    let wb = fixture.workbench();
+    let mut process = fixture.fresh(&wb);
+    ready(&mut process).await;
+    rusqlite::Connection::open(fixture.store_path())
+        .expect("open the fixture database")
+        .execute_batch(
+            "create trigger fail_tool before insert on custom_events when json_extract(new.body, '$.kind')='tool'
+         begin select raise(abort,'fixture storage failure'); end;",
+        )
+        .expect("inject failure during normal history writes");
+    process
+        .prompt("complete".into())
+        .expect("queue a turn that records a tool");
+    let error = timeout(Duration::from_secs(5), process.wait())
+        .await
+        .expect("stop after the database error")
+        .expect_err("storage failures are visible");
+    assert!(error.contains("fixture storage failure"), "{error}");
+    drop(wb);
+    let reopened = fixture.workbench();
+    assert_interrupted(&reopened, process.id(), &["First second"], &[], Some(&error));
+}
+
+#[tokio::test]
+async fn runtime_keeps_final_unterminated_text_without_accepting_final_approvals() {
+    for (prompt, expected) in [("final-text", "First last"), ("final-approval", "First second")] {
+        let fixture = Fixture::new();
+        fixture.approve(false);
+        let wb = fixture.workbench();
+        let mut process = fixture.fresh(&wb);
+        ready(&mut process).await;
+        process.prompt(prompt.into()).expect("queue the final frame script");
+
+        let error = timeout(Duration::from_secs(5), process.wait())
+            .await
+            .expect("bounded cleanup after EOF")
+            .expect_err("stdout closed while the agent remained alive");
+        assert!(error.contains("closed its output"), "{error}");
+        assert!(fixture.trace().iter().any(|row| row["stdout_closed"].is_u64()));
+        assert!(!fixture.trace().iter().any(|row| row["method"] == "reply"));
+        drop(wb);
+
+        let reopened = fixture.workbench();
+        assert_interrupted(&reopened, process.id(), &[expected], &[], Some(&error));
+        assert!(
+            !reopened
+                .custom_acp_history()
+                .events(process.id())
+                .expect("read saved history")
+                .iter()
+                .any(|row| matches!(&row.body, CustomEventBody::Event(event)
+            if matches!(event.as_ref(), WbEvent::Approval { .. })))
+        );
+    }
+}
+
+#[tokio::test]
+async fn runtime_processes_prompts_and_decisions_while_peer_floods_output() {
+    let mut fixture = Fixture::new();
+    fixture.values.insert("ACP_FLOOD_OUTPUT".into(), "1".into());
+    fixture.approve(false);
+    let wb = fixture.workbench();
+    let mut process = fixture.fresh(&wb);
+    ready(&mut process).await;
+    timeout(Duration::from_secs(5), async {
+        while !fixture.trace().iter().any(|row| row["flood_started"] == true) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("peer starts continuous output");
+
+    process
+        .prompt("missing".into())
+        .expect("admit a prompt during the flood");
+    let request = ask(&mut process).await;
+    process.decide(request, true).expect("admit a vote during the flood");
+    turn(&mut process, TurnStatus::Completed).await;
+    process.stop().await.expect("stop the continuously emitting peer");
+    assert!(fixture.trace().iter().any(|row| row["decision"] == "allow"));
 }
 
 fn saved_approval_outcomes(wb: &Workbench, id: &str, request: &str) -> Vec<Decision> {
