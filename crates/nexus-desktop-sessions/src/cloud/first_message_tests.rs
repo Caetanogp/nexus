@@ -1,7 +1,69 @@
 use nexus_workbench::event::{Image, StoredEvent, WbEvent};
 use serde_json::json;
 
-use super::{Setup, arrived_in, carried_in, setup_project};
+use std::cell::Cell;
+use std::time::Duration;
+
+use super::{Setup, Try, arrived_in, carried_in, retried, setup_project, setup_try};
+
+const LONG: Duration = Duration::from_secs(5);
+
+/// Runs [`retried`] with `answer`, which gets the try's number from 1: what it answered, and how many tries it made.
+fn run(most: Duration, ended: bool, answer: impl Fn(usize) -> Result<u8, Try>) -> (Result<u8, String>, usize) {
+    let tries = Cell::new(0usize);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let answered = runtime.block_on(retried(
+        most,
+        || ended,
+        || {
+            tries.set(tries.get() + 1);
+            let next = answer(tries.get());
+            async move { next }
+        },
+    ));
+    (answered, tries.get())
+}
+
+#[test]
+fn a_dropped_call_goes_again_until_it_answers() {
+    let answer = |n| match n {
+        1 | 2 => Err(Try::Again("Not connected to this machine yet.".into())),
+        _ => Ok(7),
+    };
+    assert_eq!(run(LONG, false, answer), (Ok(7), 3));
+}
+
+#[test]
+fn a_failed_setup_stops_at_once() {
+    let answer = |_| Err(Try::Stop("no access".into()));
+    assert_eq!(run(LONG, false, answer), (Err("no access".into()), 1));
+}
+
+#[test]
+fn tries_end_with_the_last_error_once_the_wait_ends() {
+    let answer = |_| Err(Try::Again("The machine's answer was lost.".into()));
+    let (answered, tries) = run(Duration::from_millis(30), false, answer);
+    assert_eq!(answered, Err("The machine's answer was lost.".into()));
+    assert!(tries > 1, "it tried again before the wait ended: {tries}");
+}
+
+#[test]
+fn an_ended_start_makes_no_call() {
+    assert_eq!(run(LONG, true, |_| Ok(1)), (Err(super::super::ENDED.into()), 0));
+}
+
+#[test]
+fn only_a_failed_setup_stops_the_wait() {
+    assert_eq!(setup_try(Setup::Ready("p_1".into())), Ok("p_1".into()));
+    assert_eq!(
+        setup_try(Setup::Failed("no access".into())),
+        Err(Try::Stop("no access".into()))
+    );
+    assert!(matches!(setup_try(Setup::Waits), Err(Try::Again(_))));
+}
 
 fn user(text: &str, images: usize) -> StoredEvent {
     StoredEvent {
