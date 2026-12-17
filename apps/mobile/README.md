@@ -204,21 +204,23 @@ TestFlight ("TestFlight" below).
   - A message to a Gateway session goes through Gateway (`POST /v1/sessions/{id}/messages`). A desktop session's
     message, an answer and Stop go to the machine's host over its stream (`GET /v1/cloud/machines/{id}/connect`), as
     the desktop sends them (`src/cloud-steer.ts`, `kit/src/cloud-relay.ts`). A sleeping machine wakes first.
-- **Push**: the phone registers as the sign-in's push device after the person allows notifications. It will ask
-  once, on a cloud session, when Gateway sends push to phones (`PHONE_PUSH`). Sign-out revokes the device
-  (`src/use-push.ts`, `src/push-device.ts`).
-  - A tap on a push opens the session it names. "A session needs you" opens it with its requests in a sheet. A push that
-    names only its inbox item opens that item's session (`src/push.ts`).
+- **Push**: the phone registers as the sign-in's push device after the person allows notifications. Sign-out revokes
+  the device (`src/use-push.ts`, `src/push-device.ts`).
+  - Gateway says if it can push to each platform (`GET /v1/notifications/phone-push`). It can when it holds APNs
+    credentials for iOS or FCM credentials for Android. An older Gateway answers 404 or 503, which means no.
+  - The app asks for notifications only when Gateway can push to this phone's platform (App Review 5.6). It asks
+    once, on a cloud session or a computer's session, or when the person turns on a Phone push switch.
+  - Settings › Notifications shows Phone push, with two switches: "Push when a session needs you" and "Push when a
+    session finishes" (`PUT /v1/notifications/phone-push`). The section is hidden when Gateway cannot push to this
+    platform. When the system blocks notifications, a row opens the system's Settings (`src/use-phone-push.ts`).
+  - A tap on a push opens the session it names. A computer's session (`computerId`, `sessionId`) opens on its
+    session screen, with its requests above the composer. A cloud session's "A session needs you" opens it with its
+    requests in a sheet. A push that names only its inbox item opens that item's session (`src/push.ts`).
   - Push needs a native build: `expo-notifications` is a native module. iOS needs the App ID's Push Notifications
     capability and an APNs key on Gateway. Android needs the Firebase project's `google-services.json`, named by
     `NEXUS_MOBILE_GOOGLE_SERVICES_FILE` at build time (`app.config.ts`), and its FCM credentials on Gateway. Without
-    the file, the build works and the phone registers no token.
-  - Gateway sends `sessions.needs_you` to the inbox only by default. Turn on Push for Your sessions in Settings ›
-    Notifications to get it on the phone.
-  - Not yet: Gateway's push sender is Web Push only (`notify_push.rs` refuses a device that is not `web`), so no
-    phone gets a push today. Until a phone sender exists, the app never asks for notifications (`PHONE_PUSH` in
-    `src/use-push.ts` is off), and Notification settings says Push goes to browsers. When the
-    APNs sender lands, its iOS payload uses titles with no call to pay, built in Gateway's APNs delivery.
+    the file, the build works and the phone registers no token. A release build writes the file from the
+    `NEXUS_MOBILE_GOOGLE_SERVICES_JSON` secret, when it is set (`.github/workflows/mobile-release.yml`).
 - **Agent activity**: Agents shows each run's reported person, usually an email, in both the list and detail.
   Owners and admins can see their organization's runs. Members see their own runs.
   Direct links fetch the authorized run by ID, including runs outside the recent list.

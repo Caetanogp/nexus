@@ -105,11 +105,11 @@ export type Target =
   | { web: string };
 
 /**
- * Where Push goes. Gateway sends push to browsers only (Web Push); it has no sender for phones yet, so the phone says so
- * and asks for no notification permission, on a cloud session or when Push is turned on (`PHONE_PUSH`, `use-push.ts`;
- * App Review 5.6: no permission without a use).
+ * Where Push goes. A group's Push switch reaches the browsers the person allowed it in (Web Push). This phone gets a
+ * push only for a session that needs you or finishes, by its own two switches (`use-phone-push.ts`), when Gateway can
+ * push to its platform.
  */
-export const PUSH_WHERE = "Push goes to the browsers you allowed it in. This phone doesn't get push yet: everything still reaches the Inbox.";
+export const PUSH_WHERE = "Push goes to the browsers you allowed it in. This phone gets push by the Phone push switches in Notifications. Everything still reaches the Inbox.";
 
 /**
  * An item's words as the phone shows them: Gateway's `subjectText`, except for a kind whose words name what the phone

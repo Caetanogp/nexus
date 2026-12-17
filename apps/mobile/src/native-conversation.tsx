@@ -37,6 +37,7 @@ import { hiddenBy } from "@/hidden-authors";
 import { HiddenNotice } from "@/hidden-notice";
 import { sessionReportTarget, threadHideTarget, threadKeys, type SessionAuthor } from "@/team-sessions";
 import { useHiddenAuthors } from "@/use-hidden-authors";
+import { usePushAsk } from "@/use-push";
 import { EdgeFade } from "@/top-bar";
 
 /** How close to the end still counts as at the end: new events then scroll into view. */
@@ -53,6 +54,8 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
+  // A computer's session keeps going while the phone is locked: the place to ask, once, for push.
+  usePushAsk();
   const [details, setDetails] = useState<SessionSettingsPage | null>(null);
   const savedView = useStored<TranscriptView>("choice", `transcript-view:${threadId}`);
   const [transcriptView, setTranscriptView] = useState<TranscriptView>(() => TRANSCRIPT_VIEWS.find(({ id }) => id === savedView.load())?.id ?? "normal");

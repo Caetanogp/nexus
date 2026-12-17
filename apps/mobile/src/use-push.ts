@@ -4,7 +4,7 @@ import { router, useGlobalSearchParams, usePathname } from "expo-router";
 import { useEffect, useRef } from "react";
 import { AppState, Platform } from "react-native";
 import { useAuth, useStored } from "./auth";
-import { itemLanding, onScreen, pushData, pushLanding, type Screen } from "./push";
+import { itemLanding, onScreen, pushData, pushesHere, pushLanding, type Screen } from "./push";
 import { registerPushDevice } from "./push-device";
 import { checkDeviceNotices } from "./use-device-notices";
 
@@ -36,7 +36,8 @@ async function registerThisPhone(artifacts: Artifacts): Promise<void> {
 
 /**
  * Push for the signed-in app: this phone registers as the sign-in's push device, and a tap on a push lands on
- * the exact thing waiting: a cloud session with its requests open, else the inbox item's screen, else the Inbox. A
+ * the exact thing waiting: a computer's session, a cloud session with its requests open, else the inbox item's
+ * screen, else the Inbox. A
  * push the app opened from (`getLastNotificationResponseAsync`) lands once, and a push for the screen in front opens
  * nothing.
  */
@@ -115,22 +116,21 @@ export async function askForPush(artifacts: Artifacts): Promise<boolean> {
 }
 
 /**
- * Whether Gateway sends push to phones. Not yet: its sender is Web Push only, and it refuses an iOS or Android device.
- * Until it sends, the app asks for no notifications: a permission with no use fails App Review (5.1.1). Turn this on
- * with the phone sender, and change `PUSH_WHERE` (`inbox.ts`) with it.
- */
-const PHONE_PUSH: boolean = false;
-
-/**
- * Asks once for notifications, where they make sense: on a cloud session, which keeps going while the phone is
- * locked. Allowed, this phone registers at once. Nothing while Gateway sends no push to phones (`PHONE_PUSH`).
+ * Asks once for notifications, where they make sense: on a session, which keeps going while the phone is locked.
+ * Allowed, this phone registers at once. Nothing while Gateway cannot push to this platform (`pushesHere`): a
+ * permission with no use fails App Review (5.6).
  */
 export function usePushAsk() {
   const { artifacts } = useAuth();
   const asked = useStored<boolean>("choice", "push-asked");
   useEffect(() => {
-    if (!PHONE_PUSH || !artifacts || asked.load()) return;
-    asked.save(true);
-    void askForPush(artifacts);
+    if (!artifacts || asked.load()) return;
+    let current = true;
+    void artifacts.phonePushSettings().then((settings) => {
+      if (!current || asked.load() || !pushesHere(settings, Platform.OS)) return;
+      asked.save(true);
+      void askForPush(artifacts);
+    }, () => undefined);
+    return () => { current = false; };
   }, [artifacts, asked]);
 }

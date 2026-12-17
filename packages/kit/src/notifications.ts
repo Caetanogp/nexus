@@ -264,7 +264,38 @@ export function parseNotificationPushKey(value: unknown): string {
   return value.publicKey;
 }
 
-export type NotificationDevicePlatform = "web" | "desktop" | "ios" | "android";
+/**
+ * Push to phones (`GET` and `PUT /v1/notifications/phone-push`). `available`: Gateway holds APNs (iOS) or FCM (Android)
+ * credentials, so it can send to that platform. The switches are `null` when Gateway did not say: an older Gateway.
+ */
+export interface PhonePushSettings {
+  available: { ios: boolean; android: boolean };
+  needsYou: boolean | null;
+  finished: boolean | null;
+}
+
+/** One change for `PUT /v1/notifications/phone-push`. A switch left out keeps its value. */
+export interface PhonePushChange {
+  needsYou?: boolean;
+  finished?: boolean;
+}
+
+/** What an older Gateway, without phone push, means: no platform can get it. */
+export const NO_PHONE_PUSH: PhonePushSettings = { available: { ios: false, android: false }, needsYou: null, finished: null };
+
+/** Never throws: an answer it cannot read is no phone push, so the phone never asks for a permission it cannot use. */
+export function parsePhonePushSettings(value: unknown): PhonePushSettings {
+  if (!isObject(value)) return NO_PHONE_PUSH;
+  const available: Record<string, unknown> = isObject(value.available) ? value.available : {};
+  const flag = (entry: unknown) => (typeof entry === "boolean" ? entry : null);
+  return {
+    available: { ios: available.ios === true, android: available.android === true },
+    needsYou: flag(value.needsYou),
+    finished: flag(value.finished),
+  };
+}
+
+export type NotificationDevicePlatform ="web" | "desktop" | "ios" | "android";
 export type NotificationDeviceRevokeReason = "signed_out" | "lost" | "left" | "rejected" | "replaced";
 
 /** One of the caller's devices that take push. It never holds the token. */

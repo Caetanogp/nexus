@@ -27,7 +27,9 @@
 #              secrets so this public repository's logs never show them); BRAND_ASSETS_KEY (a read-only deploy key of
 #              the private nexus-xyz/nexus-brand, which holds Nexus's icons); RELEASE_SLACK_TOKEN (optional: the
 #              token of a Slack app that can only post, for the release's notice); RELEASE_SLACK_PEOPLE (optional: a
-#              JSON object of GitHub login to Slack user id, so the notice mentions the person who asked).
+#              JSON object of GitHub login to Slack user id, so the notice mentions the person who asked);
+#              NEXUS_MOBILE_GOOGLE_SERVICES_JSON (optional: the Firebase project's google-services.json, for push on
+#              Android).
 #   variables  GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT (the Play uploader, through Workload Identity
 #              Federation: no key file), GOOGLE_PLAY_UPLOAD_CERT_SHA256, MOBILE_VERSION_CODE_BASE (added to the run
 #              number for Android's versionCode, which must stay above every code Play has seen),
@@ -285,6 +287,19 @@ jobs:
           node scripts/internal-version.mjs --version "$BASE_VERSION" --code "$code"
           echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
           echo "Android $BASE_VERSION, versionCode $code." >> "$GITHUB_STEP_SUMMARY"
+      # Push on Android needs the Firebase project's google-services.json (app.config.ts). It names the store package,
+      # so only a release uses it. Without the secret, the build works and the phone registers no push token.
+      - name: Write the Firebase file
+        if: env.MODE == 'release'
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.NEXUS_MOBILE_GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "NEXUS_MOBILE_GOOGLE_SERVICES_JSON is not set: this build gets no push on Android." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > "$RUNNER_TEMP/google-services.json"
+          echo "NEXUS_MOBILE_GOOGLE_SERVICES_FILE=$RUNNER_TEMP/google-services.json" >> "$GITHUB_ENV"
       # android/ is generated and never committed. --no-install keeps the lockfile npm ci used.
       - name: Generate android/
         working-directory: apps/mobile
@@ -361,7 +376,7 @@ jobs:
       - name: Remove the signing credentials
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/expected-signer"
+          rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/expected-signer" "$RUNNER_TEMP/google-services.json"
           props="$MOBILE/android/gradle.properties"
           if [ -f "$props" ]; then
             sed -i '/^android\.injected\.signing\./d' "$props"

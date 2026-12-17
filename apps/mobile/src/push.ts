@@ -1,10 +1,18 @@
 /**
  * Pushes on the phone: what a push carries, and where a tap on it lands. A push holds ids and fixed text only
- * (Gateway's `NotificationPayload`: `kind`, `eventId`, `title`, `path`); a cloud session's names its machine and thread.
- * No React Native, so vitest runs it.
+ * (Gateway's `NotificationPayload`: `kind`, `eventId`, `title`, `path`); a cloud session's names its machine and thread,
+ * and a computer's session names its computer and session. No React Native, so vitest runs it.
  */
-import type { NotificationItem } from "@nexus/kit";
+import type { NotificationItem, PhonePushSettings } from "@nexus/kit";
 import { itemTarget, type Target } from "./inbox";
+
+/**
+ * Whether Gateway can push to this phone: it holds credentials for its platform (`os`: `Platform.OS`). Until then the
+ * app asks for no notification permission (App Review 5.6) and shows no phone push settings.
+ */
+export function pushesHere(settings: PhonePushSettings, os: string): boolean {
+  return os === "ios" ? settings.available.ios : os === "android" ? settings.available.android : false;
+}
 
 export interface PushData {
   kind?: string;
@@ -13,9 +21,13 @@ export interface PushData {
   path?: string;
   machineId?: string;
   threadId?: string;
+  /** The person's computer that runs the session. */
+  computerId?: string;
+  /** The session's id on that computer. */
+  sessionId?: string;
 }
 
-const KEYS = ["kind", "eventId", "path", "machineId", "threadId"] as const;
+const KEYS = ["kind", "eventId", "path", "machineId", "threadId", "computerId", "sessionId"] as const;
 
 /**
  * The push's data, from wherever the platform put it: Android's data message, or iOS's payload, whose custom keys sit
@@ -40,7 +52,7 @@ const SESSION_PATH = /\/(?:sessions|cloud\/machines)\/(cm_[\w-]+)\/(?:[\w-]+\/)*
  * Where a tap on a push goes. `screen`: a screen the push names itself. `item`: the inbox item must be read first, to
  * find its session (`itemLanding`). `inbox`: the push names nothing the phone opens, so the Inbox shows it.
  */
-export type Screen = Exclude<Target, { web: string }>;
+export type Screen = Exclude<Target, { web: string }> | { pathname: "/session/[id]"; params: { id: string; source: "synced" } };
 export type PushLanding = { kind: "screen"; target: Screen } | { kind: "item"; eventId: string; pushKind?: string } | { kind: "inbox" } | { kind: "devices" };
 
 /** A push about the person's devices: a new device, or an admin's reset. It opens the device notice (`use-device-notices.ts`). */
@@ -50,6 +62,10 @@ export function pushLanding(data: PushData): PushLanding {
   if (data.kind && DEVICE_PUSHES.has(data.kind)) return { kind: "devices" };
   const ask = data.kind === "sessions.needs_you";
   const askParam: Record<string, string> = ask ? { ask: "1" } : {};
+  // A computer's session opens where the phone reads it. Its requests show above its composer, so it needs no `ask`.
+  if (data.computerId && data.sessionId) {
+    return { kind: "screen", target: { pathname: "/session/[id]", params: { id: data.sessionId, source: "synced" } } };
+  }
   if (data.machineId && data.threadId) {
     return { kind: "screen", target: { pathname: "/cloud-sessions/[id]", params: { id: data.machineId, thread: data.threadId, ...askParam } } };
   }

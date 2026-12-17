@@ -1,7 +1,7 @@
 import type { NotificationItem } from "@nexus/kit";
 import { describe, expect, it, vi } from "vitest";
 import { itemTarget, kindLook } from "./inbox";
-import { itemLanding, onScreen, pushData, pushLanding } from "./push";
+import { itemLanding, onScreen, pushData, pushesHere, pushLanding, type Screen } from "./push";
 import { registerPushDevice, revokePushDevice } from "./push-device";
 
 const item = (fields: Partial<NotificationItem>): NotificationItem => ({
@@ -18,6 +18,16 @@ describe("a push's data", () => {
   });
 });
 
+describe("whether Gateway pushes to this phone", () => {
+  it("follows this platform's credentials only", () => {
+    const iosOnly = { available: { ios: true, android: false }, needsYou: true, finished: false };
+    expect(pushesHere(iosOnly, "ios")).toBe(true);
+    expect(pushesHere(iosOnly, "android")).toBe(false);
+    expect(pushesHere({ ...iosOnly, available: { ios: false, android: true } }, "android")).toBe(true);
+    expect(pushesHere({ ...iosOnly, available: { ios: true, android: true } }, "web")).toBe(false);
+  });
+});
+
 describe("where a tap on a push lands", () => {
   it("opens the session a push names, with its requests open when it needs you", () => {
     expect(pushLanding({ kind: "sessions.needs_you", machineId: "cm_1", threadId: "t_1" })).toEqual({
@@ -28,6 +38,17 @@ describe("where a tap on a push lands", () => {
     });
     expect(pushLanding({ path: "/v1/cloud/machines/cm_2/history/t_2/events" })).toMatchObject({ target: { params: { id: "cm_2", thread: "t_2" } } });
     expect(pushLanding({ kind: "usage.budget_near", eventId: "ntf_2" })).toEqual({ kind: "item", eventId: "ntf_2", pushKind: "usage.budget_near" });
+  });
+
+  it("opens a computer's session where the phone reads it, for a push that needs you or says it finished", () => {
+    const data = pushData({ aps: { alert: "x" }, kind: "sessions.needs_you", computerId: "c0ffee00-0000-4000-8000-000000000001", sessionId: "5e55e55e-0000-4000-8000-000000000002", seq: "9" });
+    const target: Screen = { pathname: "/session/[id]", params: { id: "5e55e55e-0000-4000-8000-000000000002", source: "synced" } };
+    expect(pushLanding(data)).toEqual({ kind: "screen", target });
+    expect(pushLanding({ ...data, kind: "sessions.finished", eventId: "ntf_1" })).toEqual({ kind: "screen", target });
+    // A computer with no session names nothing the phone opens.
+    expect(pushLanding({ kind: "sessions.finished", computerId: "c0ffee00-0000-4000-8000-000000000001" })).toEqual({ kind: "inbox" });
+    expect(onScreen(target, "/session/5e55e55e-0000-4000-8000-000000000002", { id: "5e55e55e-0000-4000-8000-000000000002", source: "synced" })).toBe(true);
+    expect(onScreen(target, "/session/0ther", { id: "0ther", source: "synced" })).toBe(false);
   });
 
   it("reads the inbox item when the push names only it, and opens the Inbox when it names nothing", () => {

@@ -28,7 +28,7 @@ import type {
   WithdrawSkillPromotionRequest,
   WriteSkillVersionRequest,
 } from "./skills";
-import { parseAskOwners, parseCollectedNotifications, parseMonthReportSetting, parseNotificationDevice,parseNotificationDevices, parseNotificationItem, parseNotificationKinds, parseNotificationPage, parseNotificationPushKey, parseNotificationSettings, type BillingBlock, type NotificationDevicePlatform, type NotificationSettingChange, type NotificationsQuery } from "./notifications";
+import { NO_PHONE_PUSH, parseAskOwners, parseCollectedNotifications, parseMonthReportSetting, parseNotificationDevice,parseNotificationDevices, parseNotificationItem, parseNotificationKinds, parseNotificationPage, parseNotificationPushKey, parseNotificationSettings, parsePhonePushSettings, type BillingBlock, type NotificationDevicePlatform, type NotificationSettingChange, type NotificationsQuery, type PhonePushChange } from "./notifications";
 import type { SessionSnapshot, ShareAgentSessionRequest } from "./session-share";
 
 /**
@@ -679,6 +679,18 @@ export function createArtifactsClient(options: { baseUrl: string; apiKey?: strin
     monthReportSetting: async () => parseMonthReportSetting(await json<unknown>("GET", "/v1/notifications/settings/month-report")),
     setMonthReportSetting: async (on: boolean) =>
       parseMonthReportSetting(await json<unknown>("PUT", "/v1/notifications/settings/month-report", { on })),
+    // Push to phones: whether Gateway can send to iOS and Android, and the person's two switches. An older Gateway
+    // answers 404 or 503: no phone push.
+    phonePushSettings: async () => {
+      try {
+        return parsePhonePushSettings(await json<unknown>("GET", "/v1/notifications/phone-push"));
+      } catch (e) {
+        if (e instanceof CoreError && (e.status === 404 || e.status === 503)) return NO_PHONE_PUSH;
+        throw e;
+      }
+    },
+    setPhonePushSettings: async (change: PhonePushChange) =>
+      parsePhonePushSettings(await json<unknown>("PUT", "/v1/notifications/phone-push", change)),
     // A member asks the owners about a billing block: once per person, block and UTC day.
     askOwners: async (block: BillingBlock) => parseAskOwners(await json<unknown>("POST", "/v1/notifications/ask-owner", { block })),
     // Devices for push: the token goes in once and never comes back.
