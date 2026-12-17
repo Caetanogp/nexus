@@ -68,6 +68,23 @@ describe("problems", () => {
   });
 });
 
+/**
+ * Whether this process may make a folder link. Windows refuses one with EPERM unless Developer Mode is on or the
+ * process is elevated: the tests that link folders are skipped there, and run everywhere else.
+ */
+const canLink = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "prebuilt-symbols-probe-"));
+  try {
+    symlinkSync(dir, join(dir, "link"), "dir");
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EPERM") return false;
+    throw error;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 describe("findArchives", () => {
   let root: string;
   afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -92,7 +109,8 @@ describe("findArchives", () => {
     expect(findArchives(join(root, "node_modules")).sort()).toEqual(expected.sort());
   });
 
-  it("follows a package linked into node_modules, as a workspace or a file: dependency is", () => {
+  // Skipped only where the system refuses to make a symlink (Windows without Developer Mode): see `canLink`.
+  it.skipIf(!canLink)("follows a package linked into node_modules, as a workspace or a file: dependency is", () => {
     root = mkdtempSync(join(tmpdir(), "prebuilt-symbols-test-"));
     const outside = join(root, "packages", "expo-font", "prebuilds", "output", "release", "xcframeworks");
     mkdirSync(outside, { recursive: true });
@@ -104,7 +122,7 @@ describe("findArchives", () => {
     expect(found).toEqual([join(root, "node_modules", "expo-font", "prebuilds", "output", "release", "xcframeworks", "ExpoFont.tar.gz")]);
   });
 
-  it("stops at a link back to a folder above it, and counts the package once", () => {
+  it.skipIf(!canLink)("stops at a link back to a folder above it, and counts the package once", () => {
     root = mkdtempSync(join(tmpdir(), "prebuilt-symbols-test-"));
     const font = join(root, "packages", "expo-font");
     mkdirSync(join(font, "prebuilds", "output", "release", "xcframeworks"), { recursive: true });

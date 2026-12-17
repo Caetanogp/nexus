@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { findSettings, hubFor, partTitle, SETTINGS, settingsFor } from "./settings-map";
 
@@ -120,7 +121,8 @@ describe("findSettings", () => {
 describe("every page the map links to", () => {
   it("is a screen of the app", () => {
     const main = new URL("./app/(app)/(main)/", import.meta.url);
-    const screens = new Set(readdirSync(main, { recursive: true }).map((file) => `/${String(file).replace(/\.tsx$/, "").replace(/\/index$/, "")}`));
+    // readdirSync joins the folders of a path with the platform's separator: `\` on Windows. A route uses `/`.
+    const screens = new Set(readdirSync(main, { recursive: true }).map((file) => `/${String(file).split(sep).join("/").replace(/\.tsx$/, "").replace(/\/index$/, "")}`));
     const hrefs = SETTINGS.flatMap((p) => p.rows.flatMap((r) => (r.pages ? r.pages : [r])))
       .flatMap((page) => [page, ...(page.inside ?? [])])
       .map((page) => page.href);
