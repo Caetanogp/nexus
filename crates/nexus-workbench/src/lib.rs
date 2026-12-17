@@ -1509,6 +1509,8 @@ struct Inner {
     inbox_admissions: watch::Sender<HashMap<(String, i64), usize>>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
+    /// Sessions the start resumes by itself ([`Workbench::resume_cut_turns`]) whose resume notice is not logged yet.
+    resuming: Mutex<std::collections::HashSet<String>>,
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
     reply_streaming: std::sync::atomic::AtomicU8,
     update_activities: std::sync::atomic::AtomicUsize,
@@ -2399,6 +2401,7 @@ impl Workbench {
                 shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
                 inbox_admissions: watch::channel(HashMap::new()).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
+                resuming: Mutex::default(),
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),

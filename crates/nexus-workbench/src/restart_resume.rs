@@ -151,6 +151,9 @@ impl Workbench {
             if !should_resume(&events, crate::linked::Halt::of(&record).is_some(), now) {
                 continue;
             }
+            // Marked now, before the notice: the app's own continuation (`resume_after_update`) can run before the
+            // task below logs it, and must not send a second Continue.
+            self.set_resuming(&id, true);
             let this = self.clone();
             runtime.spawn(async move {
                 // The person's Stop can land after `should_resume` read the halt and before the agent registers: a
@@ -158,14 +161,17 @@ impl Workbench {
                 // notice and the send, and after the send. A skipped resume leaves no notice.
                 let halted = |this: &Workbench| this.halt(&id).ok().flatten().is_some();
                 if halted(&this) {
+                    this.set_resuming(&id, false);
                     return;
                 }
-                if let Err(error) = this.append(
+                let noticed = this.append(
                     &id,
                     WbEvent::Notice {
                         text: RESUME_NOTICE.into(),
                     },
-                ) {
+                );
+                this.set_resuming(&id, false);
+                if let Err(error) = noticed {
                     eprintln!("nexus-workbench: {id}: {error}");
                     return;
                 }
@@ -187,6 +193,28 @@ impl Workbench {
                 }
             });
         }
+    }
+
+    fn set_resuming(&self, id: &str, resuming: bool) {
+        let mut set = self
+            .inner
+            .resuming
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if resuming {
+            set.insert(id.to_owned());
+        } else {
+            set.remove(id);
+        }
+    }
+
+    /// Whether the start is resuming this session's cut turn by itself and has not logged its notice yet.
+    pub(crate) fn resume_pending(&self, id: &str) -> bool {
+        self.inner
+            .resuming
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(id)
     }
 
     /// Whether the top-level session whose agent just crashed mid-turn resumes by itself ([`should_resume_crash`]).

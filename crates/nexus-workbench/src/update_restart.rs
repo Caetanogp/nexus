@@ -125,7 +125,7 @@ impl Workbench {
         if record.summary.archived {
             return Err("This session is archived. Open it to continue.".into());
         }
-        if self.is_live(&session.id) {
+        if self.is_live(&session.id) || self.resume_pending(&session.id) {
             return Ok(());
         }
         let ends = self.reader().last_turn_ends(&session.id)?;
