@@ -2447,14 +2447,9 @@ impl Workspace {
         }
         // Cloud startup has its own status line.
         if !cloud {
-            // While the lead waits on its sub-agents, the crew's line takes the working line's place (`CrewWaiting`).
-            let working = self
-                .render_working(view, palette)
-                .map(|working| self.launch_part(super::launch_motion::Part::Working, working));
-            let approval = code::pending_approval(&view.blocks).is_some();
             tail.extend(
-                self.render_crew_waiting(working.is_some(), approval, palette, cx)
-                    .or(working),
+                self.render_working(view, palette)
+                    .map(|working| self.launch_part(super::launch_motion::Part::Working, working)),
             );
             // Other sessions' messages still waiting: the tail's last part, 8 px under the working line.
             let after = !tail.is_empty();
@@ -2633,15 +2628,10 @@ impl Workspace {
             None => super::cloud_asleep::row(self, view, palette, cx),
             Some(_) => None,
         };
-        let notices: Vec<_> = [
-            start,
-            asleep,
-            self.render_background_workbench(palette, cx),
-            self.render_browser_permission(&view.id, palette, cx),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let notices: Vec<_> = [start, asleep, self.render_browser_permission(&view.id, palette, cx)]
+            .into_iter()
+            .flatten()
+            .collect();
         if notices.is_empty() {
             view.dock.tray_layout.clear_notices();
         }

@@ -408,46 +408,6 @@ impl Workspace {
                 .into_any_element(),
         )
     }
-    fn view_workbench_once(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        self.manual_workbench();
-        if let Some(id) = self.navigation_id() {
-            self.navigation(&id).unread.clear();
-        }
-        self.show_workbench_target(target, false, window, cx);
-    }
-
-    /// A hidden workbench reports activity in the conversation, without repeating its mode controls.
-    pub(in crate::workspace) fn render_background_workbench(
-        &self,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.side.open {
-            return None;
-        }
-        let id = self.navigation_id()?;
-        let state = self.side.navigation.get(&id)?;
-        let target = state.unread.last()?.clone();
-        let label = self.workbench_target_label(&target, cx);
-        Some(
-            h_flex()
-                .gap(px(8.))
-                .text_size(px(12.))
-                .text_color(palette.muted)
-                .child(div().flex_1().min_w(px(0.)).truncate().child(format!(
-                    "Workbench activity · {} {} · {}",
-                    state.unread.len(),
-                    if state.unread.len() == 1 { "update" } else { "updates" },
-                    label
-                )))
-                .child(
-                    crate::side::chip("workbench-view-latest", "View latest", false, palette).on_click(
-                        cx.listener(move |this, _, window, cx| this.view_workbench_once(target.clone(), window, cx)),
-                    ),
-                )
-                .into_any_element(),
-        )
-    }
 
     /// The Workbench follows the agent by default, and the head shows nothing for it. A click inside the Workbench
     /// pauses it; then the head shows a small "Resume following" pill, with the count of updates missed, and a click on
