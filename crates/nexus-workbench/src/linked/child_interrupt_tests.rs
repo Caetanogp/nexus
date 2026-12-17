@@ -437,13 +437,3 @@ fn a_late_steer_receipt_cannot_restore_a_known_turn_order() {
     steers.ended_turn();
     assert!(steers.crossed_result);
 }
-
-#[test]
-fn a_person_receipt_cannot_acknowledge_a_notice_with_the_same_text() {
-    let mut steers = crate::UnreservedSteers::default();
-    steers.sent(None, "same");
-    steers.sent(Some(3), "same");
-    steers.taken(&["same".into()], &[(3, false)]);
-    steers.ended_turn();
-    assert!(steers.crossed_result);
-}

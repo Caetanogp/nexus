@@ -90,6 +90,7 @@ pub mod harness;
 pub mod hooks;
 pub mod idle_hold;
 pub mod inline_media;
+mod input_receipts;
 pub mod interrupt;
 pub mod limit_stop;
 pub mod lines;
@@ -965,16 +966,13 @@ impl UnreservedSteers {
         }
     }
 
-    fn taken(&mut self, texts: &[String], read: &[(i64, bool)]) {
+    fn taken(&mut self, notice_texts: &[String], read: &[(i64, bool)]) {
         for (seq, _) in read {
             self.person.remove(seq);
         }
-        // The protocol reports text only. A person's receipt cannot also confirm a notice.
-        if read.is_empty() {
-            for text in texts {
-                if let Some(index) = self.notices.iter().position(|notice| notice.trim() == text.trim()) {
-                    self.notices.remove(index);
-                }
+        for text in notice_texts {
+            if let Some(index) = self.notices.iter().position(|notice| notice.trim() == text.trim()) {
+                self.notices.remove(index);
             }
         }
     }
@@ -1168,7 +1166,7 @@ struct LiveState {
     /// stays until it is out (`line_up`, `Workbench::send_lined_up`).
     unsent: VecDeque<LinedInput>,
     unreserved_steers: UnreservedSteers,
-    /// The person's messages the agent was given and has not said it read (`Out::Taken`, `read_back`), oldest first: each `User`
+    /// The person's messages the agent was given and has not said it read (`Out::Taken`), oldest first: each `User`
     /// event's number and its text.
     unread: VecDeque<(i64, String)>,
     /// Follow-ups sent into the active turn without a read receipt yet.
@@ -1221,25 +1219,6 @@ struct LiveState {
     transcript: Option<claude_transcripts::Place>,
     /// The wake-up this run's agent set for itself ([`wake`]): it lives in this process, and ends with it.
     wake: Option<wake::Pending>,
-}
-
-/// The messages an echo of `texts` stands for, taken off `unread` (`LiveState::unread`): the oldest whose text it
-/// holds, and the ones right after it that it holds too (Codex's joined message). The agent reads in order, so older
-/// ones it skipped never get an echo (a slash command Claude Code runs itself): they leave unconfirmed. A message of
-/// only images matches an echo with no text.
-fn read_back(unread: &mut VecDeque<(i64, String)>, texts: &[String]) -> Vec<i64> {
-    let holds = |text: &str| match text.trim() {
-        "" => texts.iter().all(|t| t.trim().is_empty()),
-        text => texts.iter().any(|t| t.trim() == text),
-    };
-    let Some(first) = unread.iter().position(|(_, text)| holds(text)) else {
-        return vec![];
-    };
-    let mut end = first + 1;
-    while texts.len() > 1 && end < unread.len() && holds(&unread[end].1) {
-        end += 1;
-    }
-    unread.drain(..end).skip(first).map(|(seq, _)| seq).collect()
 }
 
 impl LiveState {
@@ -7912,60 +7891,7 @@ impl Workbench {
                     grant.toolsets.crew = false;
                 }
             }
-            Out::Taken { texts } => {
-                let (read, person_steered) = {
-                    let mut state = live.state();
-                    let LiveState {
-                        turns,
-                        steered_notices,
-                        unread,
-                        paused,
-                        linked_steers,
-                        steering,
-                        unreserved_steers,
-                        ..
-                    } = &mut *state;
-                    let turn = if *paused { None } else { turns.front_mut() };
-                    let watch_turn = steered_notices.taken(&texts, turn.as_deref());
-                    let mut person_steered = false;
-                    let read = read_back(unread, &texts)
-                        .into_iter()
-                        .map(|seq| {
-                            person_steered |= steering.remove(&seq) == Some(SteerSource::Person);
-                            (seq, linked_steers.contains_key(&seq))
-                        })
-                        .collect::<Vec<_>>();
-                    unreserved_steers.taken(&texts, &read);
-                    if let Some(turn) = turn {
-                        turn.watch_turn |= watch_turn;
-                        if !read.is_empty() {
-                            turn.watch_turn = false;
-                            turn.spontaneous = false;
-                        }
-                    }
-                    (read, person_steered)
-                };
-                for (seq, linked) in read {
-                    // A receipt can arrive before the steer request's reply.
-                    if linked {
-                        self.answer_linked_steer(thread_id, live, seq, true)?;
-                    }
-                    self.append_from(thread_id, live, WbEvent::Read { seq })?;
-                    self.read_logged(thread_id, seq);
-                }
-                // A message sent into a turn that ended first (the person stopped it, or it had no step left): the
-                // agent answers it in a turn of its own. That turn answers the person, so it begins as theirs, and a
-                // stop's halt does not end it (`linked::halts`). A spend trip still does (`own_turn_begun`).
-                if person_steered && live.state().turns.is_empty() {
-                    if self.person_turn_begins(thread_id) {
-                        self.arm_live_result_resume(thread_id, live);
-                    }
-                    self.begin_automatic_turn(thread_id, live, steered_notices::TurnCause::Ordinary)?;
-                    if let Some(turn) = live.state().turns.front_mut() {
-                        turn.person = true;
-                    }
-                }
-            }
+            Out::Taken { texts } => self.confirm_text_input(thread_id, live, texts)?,
             #[cfg(feature = "grok")]
             Out::PlanReply(_) => {}
             Out::RateLimit {
@@ -9802,31 +9728,6 @@ mod tests {
             at: 0,
             event,
         }
-    }
-
-    #[test]
-    fn an_echo_confirms_the_message_it_holds() {
-        let texts = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-        let mut unread: VecDeque<(i64, String)> = [(3, "fix it".into()), (5, "yes".into()), (7, "yes".into())].into();
-        // Each echo confirms one message, oldest first, even when two say the same.
-        assert_eq!(read_back(&mut unread, &texts(&["fix it"])), [3]);
-        assert_eq!(read_back(&mut unread, &texts(&["yes"])), [5]);
-        assert_eq!(read_back(&mut unread, &texts(&["yes"])), [7]);
-        assert!(unread.is_empty());
-        // An echo of nothing we sent confirms nothing.
-        let mut unread: VecDeque<(i64, String)> = [(2, "a".into())].into();
-        assert!(read_back(&mut unread, &texts(&["something else"])).is_empty());
-        assert_eq!(unread.len(), 1);
-        // Codex joins a message into the one before: one echo, both read.
-        let mut unread: VecDeque<(i64, String)> = [(2, "one".into()), (4, "two".into()), (6, "three".into())].into();
-        assert_eq!(read_back(&mut unread, &texts(&["one", "two"])), [2, 4]);
-        // One the agent skipped without an echo leaves unconfirmed.
-        let mut unread: VecDeque<(i64, String)> = [(2, "/compact".into()), (4, "go on".into())].into();
-        assert_eq!(read_back(&mut unread, &texts(&["go on"])), [4]);
-        assert!(unread.is_empty());
-        // A message of only images matches an echo with no text.
-        let mut unread: VecDeque<(i64, String)> = [(2, String::new()), (4, "and this".into())].into();
-        assert_eq!(read_back(&mut unread, &[]), [2]);
     }
 
     #[test]
