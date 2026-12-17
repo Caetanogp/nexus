@@ -1772,7 +1772,7 @@ impl Workspace {
         }
     }
 
-    fn refresh_side(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_side(&mut self, cx: &mut Context<Self>) {
         if let Some(changes) = &self.side.changes {
             changes.update(cx, |changes, cx| changes.refresh(cx));
         }
@@ -1988,11 +1988,12 @@ impl Workspace {
     /// The folder's terminals, made when there are none yet, for a new shell; a server session's on its server, None
     /// when its host opens no shells.
     fn ensure_shell_set(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalSet>> {
-        if self.side.server.is_some() {
-            return self.ensure_server_terminal(window, cx);
-        }
+        // First, for a server's session too: a shell behind its Commands would open unseen.
         if self.side.has_commands() {
             return None;
+        }
+        if self.side.server.is_some() {
+            return self.ensure_server_terminal(window, cx);
         }
         Some(self.ensure_local_terminal(window, cx))
     }
@@ -2295,6 +2296,9 @@ impl Workspace {
 
     /// A new terminal in the folder's set, shown and focused.
     pub(super) fn new_side_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_waits_for_wake(cx) {
+            return;
+        }
         if self.ide_active() {
             if self.side.bottom_beta {
                 self.open_bottom_panel(true, window, cx);
@@ -2333,6 +2337,41 @@ impl Workspace {
         cx.notify();
     }
 
+    /// While the open session's machine sleeps, a terminal needs a wake first: the Terminal tab opens on its note, or
+    /// the panel that would hold the terminal says so. True when that happened.
+    pub(super) fn terminal_waits_for_wake(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.open_session_asleep() {
+            return false;
+        }
+        if self.ide_active() {
+            let asleep = super::cloud_asleep::NO_SHELL;
+            self.show_notice(crate::i18n::tr(asleep), None, nexus_desktop_core::notice::NOTICE, cx);
+        } else {
+            self.manual_workbench();
+            self.side.open = true;
+            self.side.side_chat_visible = false;
+            self.side.connection = None;
+            self.side.select_tool(Tool::Terminal);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Whether `tool` has nothing to show until the open session's machine answers (`cloud_asleep.rs`).
+    pub(super) fn side_needs_machine(&self, tool: Tool, cx: &App) -> bool {
+        match tool {
+            // Commands in a window of their own keep their note here.
+            Tool::Terminal => self.side.shared_terminal().is_some() || !self.side.has_commands(),
+            Tool::Changes => self.side.changes.as_ref().is_some_and(|view| view.read(cx).failed()),
+            Tool::Files => self.side.files.as_ref().is_some_and(|view| view.read(cx).failed()),
+            Tool::Browser => self.side.browser().is_some_and(|browser| {
+                let (_, page) = browser.read(cx).tabs();
+                page.is_some_and(|page| crate::side::browser::server_preview::server_port(&page.url).is_some())
+            }),
+            Tool::Artifacts | Tool::Agents => false,
+        }
+    }
+
     /// The server the side pane's shells run on, or None on this computer.
     pub(super) fn side_server(&self) -> Option<&str> {
         self.side.server.as_deref()
@@ -2348,6 +2387,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.terminal_waits_for_wake(cx) {
+            return;
+        }
         self.sync_side(window, cx);
         if let Some(view) = self.ensure_shared_terminal(window, cx) {
             let command = command.to_string();
@@ -3000,6 +3042,8 @@ impl Workspace {
                 .into_any_element()
         } else if empty {
             self.render_workbench_empty(palette, cx)
+        } else if let Some(asleep) = super::cloud_asleep::tab(self, self.side.tool, palette, cx) {
+            asleep
         } else {
             match self.side.tool {
                 Tool::Changes => self.side.changes.clone().map(|view| view.into_any_element()),

@@ -1434,6 +1434,15 @@ impl Cloud {
         self.inner.ssh_target(owner, id, &live).await
     }
 
+    /// [`Cloud::awake_as`] for what a screen reads by itself as it shows: a sleeping machine answers [`ASLEEP`] and
+    /// stays so. One on its way is waited for.
+    async fn read_as(&self, owner: Owner, id: &str) -> Result<Target, String> {
+        if self.inner.asleep(id) {
+            return Err(ASLEEP.into());
+        }
+        self.awake_as(owner, id).await
+    }
+
     /// The machine awake and its relay connected, waking it first when it sleeps.
     async fn connected_as(&self, owner: Owner, id: &str) -> Result<Arc<Live>, String> {
         let inner = &self.inner;
@@ -1664,10 +1673,10 @@ impl Cloud {
         Ok(())
     }
 
-    /// The ports something listens on, on the machine.
+    /// The ports something listens on, on the machine. A sleeping one stays asleep ([`ASLEEP`]).
     pub async fn ports(&self, id: &str) -> Result<Vec<CloudPort>, String> {
         let owner = self.inner.owner()?;
-        let target = self.awake_as(owner, id).await?;
+        let target = self.read_as(owner, id).await?;
         let output = target.run(PORTS, &[], None, Duration::from_secs(30)).await?;
         self.inner.still(owner)?;
         let host_port = output
@@ -1682,13 +1691,14 @@ impl Cloud {
     }
 
     /// Forwards `port` on the machine to a free port here (`ssh -N -L`), kept while the machine is awake, and returns
-    /// its address for the preview tab.
+    /// its address for the preview tab. A Browser tab asks for it as it shows, so a sleeping machine stays asleep
+    /// ([`ASLEEP`]): nothing listens on its ports.
     pub async fn preview(&self, id: &str, port: u16) -> Result<String, String> {
         if port == 0 {
             return Err("Port 0 cannot be previewed.".into());
         }
         let owner = self.inner.owner()?;
-        let target = self.awake_as(owner, id).await?;
+        let target = self.read_as(owner, id).await?;
         let live = self.inner.live_get(id).ok_or_else(|| CHANGED.to_string())?;
         if let Some(local) = live.forwards.live(port) {
             return Ok(format!("http://127.0.0.1:{local}"));

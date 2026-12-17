@@ -2548,10 +2548,16 @@ impl Workspace {
 
     /// Under the session: its cloud machine's line while it comes up, then the dock.
     fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
+        let start = super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
+            .or_else(|| self.render_start_line(view, palette, cx));
+        let asleep = match start {
+            None => super::cloud_asleep::row(self, view, palette, cx),
+            Some(_) => None,
+        };
         let notices: Vec<_> = [
-            // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
-            super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
-                .or_else(|| self.render_start_line(view, palette, cx)),
+            start,
+            asleep,
             self.render_background_workbench(palette, cx),
             self.render_browser_permission(&view.id, palette, cx),
         ]

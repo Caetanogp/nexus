@@ -31,7 +31,14 @@ pub const NO_WAKE: [&str; 13] = [
 /// a sleeping machine either: people often open a session only to read it, so "anything else" above means a call in
 /// neither list ([`wakes`]). Unlike [`NO_WAKE`], they still count as the person using an awake machine (all but the
 /// log's catch-up, `wb_thread_events`).
-pub const READS: [&str; 17] = [
+pub const READS: [&str; 22] = [
+    // A transcript's trust notice and the project menu read these by themselves.
+    "wb_project_claude_trust",
+    "wb_project_memory_sharing",
+    "wb_project_setup",
+    // The title's "Controlled from" tag.
+    "wb_control_recent",
+    "wb_file_search",
     "wb_thread_page",
     nexus_workbench::session_results::snapshot::CALL,
     "wb_thread_events",
@@ -51,19 +58,23 @@ pub const READS: [&str; 17] = [
     "wb_project_scripts",
 ];
 
-/// Whether `call` wakes a sleeping cloud machine: anything but a [`NO_WAKE`] or [`READS`] read, or a shell's own
-/// upkeep ([`nexus_workbench::shell_pty::QUIET`]: a sleeping machine's shells are gone anyway).
+/// Whether `call` wakes a sleeping cloud machine: anything but a [`NO_WAKE`] or [`READS`] read, or a call of the
+/// person's shells ([`nexus_workbench::shell_pty::CALLS`]). A terminal tab opens a shell as it shows, and showing a tab
+/// must not start a machine; a sleeping machine's own shells are gone anyway.
 pub fn wakes(call: &str) -> bool {
-    !NO_WAKE.contains(&call) && !READS.contains(&call) && !nexus_workbench::shell_pty::QUIET.contains(&call)
+    !NO_WAKE.contains(&call) && !READS.contains(&call) && !nexus_workbench::shell_pty::CALLS.contains(&call)
 }
 
 /// The shared terminal's reads (`host_terminal`'s `op`): a Commands pane polls them while it is on screen.
 pub const TERMINAL_READS: [&str; 3] = ["list", "read", "submissions"];
 
-/// Whether a `host_terminal` action `op` wakes a sleeping cloud machine: the person's actions (Run, Decline, input,
-/// stop) do, and the pane's polls ([`TERMINAL_READS`]) do not.
+/// New terminal in a Commands pane (`host_terminal`'s `op`).
+const TERMINAL_SHELL: &str = "stage_shell";
+
+/// Whether a `host_terminal` action `op` wakes a sleeping cloud machine: the person's actions on a command (Run,
+/// Decline, input, stop) do. The pane's polls ([`TERMINAL_READS`]) and New terminal do not.
 pub fn terminal_wakes(op: &str) -> bool {
-    !TERMINAL_READS.contains(&op)
+    !TERMINAL_READS.contains(&op) && op != TERMINAL_SHELL
 }
 
 /// Whether `call` is a read the app makes by itself, not the person using the machine: the [`NO_WAKE`] calls, the
@@ -112,6 +123,8 @@ mod tests {
             "wb_changes",
             "wb_files",
             "wb_project_scripts",
+            "wb_project_claude_trust",
+            "wb_control_recent",
         ] {
             assert!(READS.contains(&call), "{call}");
             assert!(!wakes(call), "{call}");
@@ -125,6 +138,7 @@ mod tests {
         // Saving commands, and opening or updating the pull request (commit, push), are acting.
         assert!(wakes("wb_project_scripts_set"));
         assert!(wakes("wb_pull_request"));
+        assert!(wakes("wb_project_claude_trust_set"));
     }
 
     #[test]
@@ -148,19 +162,20 @@ mod tests {
         }
     }
 
-    /// A Commands pane on screen polls its list and output: that wakes no machine. Acting on a command does.
+    /// A Commands pane on screen polls its list and output, and its New terminal only opens a shell: that wakes no
+    /// machine. Acting on a command does.
     #[test]
-    fn a_commands_panes_polls_do_not_wake_and_its_actions_do() {
-        for op in TERMINAL_READS {
+    fn a_commands_panes_polls_and_new_terminal_do_not_wake_and_its_actions_do() {
+        for op in TERMINAL_READS.into_iter().chain(["stage_shell"]) {
             assert!(!terminal_wakes(op), "{op}");
         }
-        for op in ["run", "decline", "input", "stop", "interrupt"] {
+        for op in ["request_user", "run", "decline", "input", "stop", "interrupt"] {
             assert!(terminal_wakes(op), "{op}");
         }
     }
 
-    /// A shell on screen polls its output: that keeps no machine awake and wakes none. Typing, or opening one, is
-    /// the person using the machine.
+    /// A shell on screen polls its output: that keeps no machine awake. Typing, or opening one, is the person using
+    /// an awake machine. None of it starts a sleeping one: a terminal tab opens its shell as it shows.
     #[test]
     fn a_shells_reads_are_background_and_its_input_is_not() {
         use nexus_workbench::shell_pty::{CLOSE, INPUT, OPEN, READ, RESIZE};
@@ -170,7 +185,7 @@ mod tests {
         }
         for call in [INPUT, OPEN] {
             assert!(!background(call), "{call}");
-            assert!(wakes(call), "{call}");
+            assert!(!wakes(call), "{call}");
         }
     }
 }
