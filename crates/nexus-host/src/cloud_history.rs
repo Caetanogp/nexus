@@ -3,16 +3,26 @@
 //!
 //! - It starts from Gateway's list of the machine's threads and their last numbers, at boot and after a wake, and
 //!   after any answer that says the two disagree. It then sends each thread's events after that number, in order.
-//! - An append is idempotent, so a batch sent twice (a lost answer, a restart) stores nothing twice.
+//! - Threads take turns, one batch each, so a long backlog does not hold the others back. A failure about one thread
+//!   makes only that thread wait ([`lanes`]). A failure that says Gateway is out of reach makes the whole task wait.
+//! - An append is idempotent, so a batch sent twice (a lost answer, a restart) stores nothing twice. A retry sends
+//!   each event with the redaction of its first try ([`pins`]), so the same number always sends the same bytes.
 //! - An event over Gateway's per-event cap goes with its images drawn smaller (`shrink`), so screenshots reach the
 //!   apps. Only when that is not enough does it go as its size alone.
 //! - It never blocks a session: it reads the store on its own connection, and a failed call only waits and retries,
 //!   from 2 seconds up to 5 minutes.
-//! - A thread that is deleted or archived on the machine has its history deleted on Gateway.
+//! - Gateway keeps an archived thread's history, so the apps still read it. The task finishes the history of an
+//!   archived thread that Gateway keeps, and starts none for one it does not: those events may hold secrets that this
+//!   host no longer knows.
+//! - Only a thread deleted on the machine has its history deleted on Gateway. A thread of an agent that this host does
+//!   not know is still in the log: its history stays, and the task sends none of its events. A stored event that differs from the
+//!   machine's (`event_conflict`) never deletes the history: the task reads Gateway's numbers again and goes on.
 //! - When the organization turns `cloudHistory` off, Gateway stores nothing: the task asks again every 10 minutes.
 //!
 //! The contract is the "Session history" routes of `/v1/cloud/machines/{id}`, with the machine's own token.
 
+mod lanes;
+mod pins;
 mod shrink;
 
 use std::borrow::Cow;
@@ -25,6 +35,7 @@ use futures::future::BoxFuture;
 use nexus_client::Error;
 use nexus_workbench::store::{EventText, LoggedThread, Reader};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::Result;
 use crate::agent_files::AgentFiles;
@@ -244,12 +255,13 @@ fn wire(event: &EventText, redactor: &Redactor) -> (Value, usize) {
     (value, size)
 }
 
-/// The events of one call: in order, at least one, at most [`BATCH_BYTES`] of JSON.
-fn batch(events: &[EventText], redactor: &Redactor) -> Vec<Value> {
+/// The events of one call: in order, at least one, at most [`BATCH_BYTES`] of JSON. Each event is redacted with
+/// `redactor(seq)`.
+fn batch<'a>(events: &[EventText], redactor: impl Fn(i64) -> &'a Redactor) -> Vec<Value> {
     let mut out = Vec::new();
     let mut total = 0;
     for event in events {
-        let (value, size) = wire(event, redactor);
+        let (value, size) = wire(event, redactor(event.seq));
         if !out.is_empty() && total + size > BATCH_BYTES {
             break;
         }
@@ -262,7 +274,7 @@ fn batch(events: &[EventText], redactor: &Redactor) -> Vec<Value> {
 /// What a round ended with, and how long the task waits before the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Gateway has the whole log.
+    /// Gateway has every thread's log, except threads that wait after their own failure.
     Done,
     /// The organization's `cloudHistory` is off.
     Off,
@@ -285,8 +297,34 @@ pub struct Pusher<L, R> {
     secrets: HistorySecrets,
     agent_files: Option<Arc<AgentFiles>>,
     marks: Option<HashMap<String, i64>>,
-    /// Threads Gateway refused for good, already logged: the log says it once, not every round.
-    skipped: HashSet<String>,
+    /// Each thread's wait after a call about it failed.
+    lanes: lanes::Lanes,
+    /// The redaction of each event sent and not yet acknowledged.
+    pins: pins::Pins,
+    /// An answer said Gateway's numbers differ from the marks: read them again when the round ends.
+    stale: bool,
+}
+
+/// What one batch of one thread ended with.
+enum Step {
+    /// Gateway has the batch, and the thread has more.
+    More,
+    /// Gateway has the thread's whole log.
+    Done,
+    /// Gateway's number for the thread differs from its mark: the thread waits for the marks to be read again.
+    Stale,
+    /// A call about this thread alone failed: the thread waits on its own.
+    Thread(Error),
+    /// The task cannot go on with any thread: the round ends.
+    Stop(Outcome),
+}
+
+/// Whom a failed call is about.
+enum Scope {
+    /// Gateway refused or could not take any call from this machine.
+    Machine(Outcome),
+    /// Gateway refused the call for the thread it named.
+    Thread,
 }
 
 impl<L: Log, R: Remote> Pusher<L, R> {
@@ -302,7 +340,9 @@ impl<L: Log, R: Remote> Pusher<L, R> {
             secrets,
             agent_files: None,
             marks: None,
-            skipped: HashSet::new(),
+            lanes: lanes::Lanes::default(),
+            pins: pins::Pins::default(),
+            stale: false,
         }
     }
 
@@ -320,89 +360,155 @@ impl<L: Log, R: Remote> Pusher<L, R> {
         let Ok(threads) = self.log.threads() else {
             return Outcome::Local;
         };
-        let kept: HashSet<&str> = threads
+        if let Some(outcome) = self.delete_gone(&threads).await {
+            return self.end(outcome);
+        }
+        let now = Instant::now();
+        let mut due: Vec<&LoggedThread> = threads
             .iter()
-            .filter(|thread| !thread.archived)
-            .map(|thread| thread.id.as_str())
+            .filter(|thread| self.wants(thread) && self.lanes.due(&thread.id, now))
             .collect();
+        // One batch for each thread in turn, until none has more.
+        while !due.is_empty() {
+            let mut more = Vec::new();
+            for thread in due {
+                match self.step(thread).await {
+                    Step::More => more.push(thread),
+                    Step::Done | Step::Stale => {}
+                    Step::Thread(error) => self.wait_alone(&thread.id, &error),
+                    Step::Stop(outcome) => return self.end(outcome),
+                }
+            }
+            due = more;
+        }
+        self.end(Outcome::Done)
+    }
+
+    /// The round's outcome. When an answer said the marks are wrong, the next round reads them again first.
+    fn end(&mut self, outcome: Outcome) -> Outcome {
+        if !std::mem::take(&mut self.stale) {
+            return outcome;
+        }
+        self.marks = None;
+        match outcome {
+            Outcome::Done => Outcome::Resync,
+            other => other,
+        }
+    }
+
+    /// Deletes the history of each thread that the machine's log no longer holds. An archived thread, and one whose
+    /// agent this build does not know, is still in the log, so its history stays. Some when the round must end.
+    async fn delete_gone(&mut self, threads: &[LoggedThread]) -> Option<Outcome> {
+        let logged: HashSet<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
+        let now = Instant::now();
         let gone: Vec<String> = self
             .marks
             .iter()
             .flat_map(|marks| marks.keys())
-            .filter(|id| !kept.contains(id.as_str()))
+            .filter(|id| !logged.contains(id.as_str()) && self.lanes.due(id, now))
             .cloned()
             .collect();
         for id in gone {
-            if let Err(error) = self.remote.delete(&id).await {
-                return failed(&error);
-            }
-            self.forget(&id);
-        }
-        for thread in threads.iter().filter(|thread| !thread.archived) {
-            let outcome = self.send(thread).await;
-            if outcome != Outcome::Done {
-                return outcome;
-            }
-        }
-        Outcome::Done
-    }
-
-    /// Sends one thread's events after Gateway's last number.
-    async fn send(&mut self, thread: &LoggedThread) -> Outcome {
-        loop {
-            let mark = self.mark(&thread.id);
-            if mark >= thread.last_seq {
-                return Outcome::Done;
-            }
-            let Ok(events) = self.log.events_after(&thread.id, mark, BATCH_EVENTS) else {
-                return Outcome::Local;
-            };
-            if events.is_empty() {
-                return Outcome::Done;
-            }
-            // Drawing screenshots smaller takes a moment of CPU: off the runtime's threads.
-            let secrets = self.secrets.clone();
-            let files = self.agent_files.clone();
-            let Ok(sent) = tokio::task::spawn_blocking(move || {
-                // A provision or edit can replace the files before the next agent launch reads them.
-                if let Some(files) = files {
-                    files.learn_history_secrets();
-                }
-                batch(&events, &secrets.snapshot())
-            })
-            .await
-            else {
-                return Outcome::Local;
-            };
-            match self.remote.append(&thread.id, sent).await {
-                Ok(Some(last)) => self.set_mark(&thread.id, last),
-                Ok(None) => {
-                    self.marks = None;
-                    return Outcome::Off;
-                }
-                Err(error) => match code(&error) {
-                    Some("seq_gap") => {
-                        self.marks = None;
-                        return Outcome::Resync;
-                    }
-                    // Gateway holds other events under these numbers: the machine's log wins, from 1 again.
-                    Some("event_conflict") => {
-                        if let Err(error) = self.remote.delete(&thread.id).await {
-                            return failed(&error);
-                        }
-                        self.marks = None;
-                        return Outcome::Resync;
-                    }
-                    // One thread Gateway will always refuse must not stop the others: skip it for this round.
-                    _ if refuses_thread(&error) => {
-                        if self.skipped.insert(thread.id.clone()) {
-                            eprintln!("nexus-host: cloud history skips thread {}: {error}", thread.id);
-                        }
-                        return Outcome::Done;
-                    }
-                    _ => return failed(&error),
+            match self.remote.delete(&id).await {
+                Ok(()) => self.forget(&id),
+                Err(error) => match scope(&error) {
+                    Scope::Machine(outcome) => return Some(outcome),
+                    Scope::Thread => self.wait_alone(&id, &error),
                 },
             }
+        }
+        None
+    }
+
+    /// Whether the thread has events that Gateway lacks and that the task sends. An archived thread only finishes a
+    /// history that Gateway keeps. This build does not read the events of a thread whose agent it does not know.
+    fn wants(&self, thread: &LoggedThread) -> bool {
+        if !thread.known {
+            return false;
+        }
+        match self.marks.as_ref().and_then(|marks| marks.get(&thread.id)) {
+            Some(mark) => *mark < thread.last_seq,
+            None => !thread.archived,
+        }
+    }
+
+    /// Sends one batch of the thread's events after Gateway's last number.
+    async fn step(&mut self, thread: &LoggedThread) -> Step {
+        let mark = self.mark(&thread.id);
+        if mark >= thread.last_seq {
+            return Step::Done;
+        }
+        self.pins.acknowledged(&thread.id, mark);
+        let Ok(events) = self.log.events_after(&thread.id, mark, BATCH_EVENTS) else {
+            return Step::Stop(Outcome::Local);
+        };
+        if events.is_empty() {
+            return Step::Done;
+        }
+        // Drawing screenshots smaller takes a moment of CPU: off the runtime's threads.
+        let secrets = self.secrets.clone();
+        let files = self.agent_files.clone();
+        let pinned = self.pins.of(&thread.id);
+        let Ok((sent, through, current)) = tokio::task::spawn_blocking(move || {
+            // A provision or edit can replace the files before the next agent launch reads them.
+            if let Some(files) = files {
+                files.learn_history_secrets();
+            }
+            let current = secrets.snapshot();
+            let sent = batch(&events, |seq| pins::choose(&pinned, &current, seq));
+            let through = events[sent.len() - 1].seq;
+            (sent, through, current)
+        })
+        .await
+        else {
+            return Step::Stop(Outcome::Local);
+        };
+        // Before the call: its answer may be lost after Gateway stored the batch.
+        self.pins.sent(&thread.id, through, current);
+        match self.remote.append(&thread.id, sent).await {
+            // Gateway's number did not move past the mark: the two disagree.
+            Ok(Some(last)) if last <= mark => {
+                self.stale = true;
+                Step::Stale
+            }
+            Ok(Some(last)) => {
+                self.set_mark(&thread.id, last);
+                self.pins.acknowledged(&thread.id, last);
+                self.lanes.succeeded(&thread.id);
+                if last >= thread.last_seq {
+                    Step::Done
+                } else {
+                    Step::More
+                }
+            }
+            Ok(None) => {
+                self.marks = None;
+                Step::Stop(Outcome::Off)
+            }
+            Err(error) => match code(&error) {
+                // Gateway has fewer events than the mark says (the owner deleted them in an app, say).
+                Some("seq_gap") => {
+                    self.stale = true;
+                    Step::Stale
+                }
+                // Gateway keeps another copy of an event: it never changes a stored event, and the machine never
+                // deletes history to replace it. Gateway's number is past the mark: read it, and wait in case not.
+                Some("event_conflict") => {
+                    self.stale = true;
+                    Step::Thread(error)
+                }
+                _ => match scope(&error) {
+                    Scope::Machine(outcome) => Step::Stop(outcome),
+                    Scope::Thread => Step::Thread(error),
+                },
+            },
+        }
+    }
+
+    /// The thread waits on its own; the log says so once, until a call for it succeeds.
+    fn wait_alone(&mut self, id: &str, error: &Error) {
+        if self.lanes.failed(id, Instant::now()) {
+            eprintln!("nexus-host: cloud history waits to send thread {id}: {error}");
         }
     }
 
@@ -423,6 +529,8 @@ impl<L: Log, R: Remote> Pusher<L, R> {
         if let Some(marks) = self.marks.as_mut() {
             marks.remove(id);
         }
+        self.lanes.succeeded(id);
+        self.pins.forget(id);
     }
 }
 
@@ -433,23 +541,27 @@ fn code(error: &Error) -> Option<&str> {
     }
 }
 
-/// A permanent 4xx about this thread alone: not auth, not full, not a rate limit or timeout.
-fn refuses_thread(error: &Error) -> bool {
-    match error {
-        Error::Core(error) => {
-            error.code.as_deref() != Some("cloud_history_full")
-                && (400..500).contains(&error.status)
-                && !matches!(error.status, 401 | 403 | 404 | 408 | 413 | 429)
-        }
-        Error::Transport(_) => false,
+/// Whom a failed call is about. Gateway out of reach, busy or refusing the machine stops every thread alike. Any other
+/// answer is about the thread the call named, such as a batch Gateway cannot take or an error while it stored one.
+fn scope(error: &Error) -> Scope {
+    let Error::Core(error) = error else {
+        return Scope::Machine(Outcome::Failed);
+    };
+    if error.code.as_deref() == Some("cloud_history_full") {
+        return Scope::Machine(Outcome::Full);
+    }
+    match error.status {
+        401 | 403 | 404 => Scope::Machine(Outcome::Refused),
+        408 | 429 | 502 | 503 | 504 => Scope::Machine(Outcome::Failed),
+        _ => Scope::Thread,
     }
 }
 
+/// A failed call about the whole machine (the list of marks).
 fn failed(error: &Error) -> Outcome {
-    match error {
-        Error::Core(error) if error.code.as_deref() == Some("cloud_history_full") => Outcome::Full,
-        Error::Core(error) if matches!(error.status, 401 | 403 | 404) => Outcome::Refused,
-        _ => Outcome::Failed,
+    match scope(error) {
+        Scope::Machine(outcome) => outcome,
+        Scope::Thread => Outcome::Failed,
     }
 }
 
@@ -515,505 +627,4 @@ async fn run<L: Log, R: Remote>(log: L, remote: R, files: Arc<AgentFiles>, secre
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use nexus_client::CoreError;
-    use std::sync::Mutex;
-
-    /// A log in memory: each thread's event bodies, numbered from 1, and the archived ones.
-    #[derive(Default)]
-    struct Memory {
-        threads: Mutex<Vec<(String, Vec<String>, bool)>>,
-    }
-
-    impl Memory {
-        fn with(threads: &[(&str, usize, bool)]) -> Memory {
-            Memory {
-                threads: Mutex::new(
-                    threads
-                        .iter()
-                        .map(|(id, count, archived)| {
-                            let bodies = (1..=*count)
-                                .map(|seq| format!(r#"{{"kind":"user","n":{seq}}}"#))
-                                .collect();
-                            (id.to_string(), bodies, *archived)
-                        })
-                        .collect(),
-                ),
-            }
-        }
-    }
-
-    impl Log for Memory {
-        fn threads(&self) -> Result<Vec<LoggedThread>> {
-            Ok(self
-                .threads
-                .lock()
-                .map_err(|_| "poisoned")?
-                .iter()
-                .filter(|(_, bodies, _)| !bodies.is_empty())
-                .map(|(id, bodies, archived)| LoggedThread {
-                    id: id.clone(),
-                    last_seq: bodies.len() as i64,
-                    archived: *archived,
-                })
-                .collect())
-        }
-
-        fn events_after(&self, thread_id: &str, after: i64, limit: usize) -> Result<Vec<EventText>> {
-            let threads = self.threads.lock().map_err(|_| "poisoned")?;
-            let bodies = threads
-                .iter()
-                .find(|(id, _, _)| id == thread_id)
-                .map(|(_, bodies, _)| bodies.clone())
-                .unwrap_or_default();
-            Ok(bodies
-                .into_iter()
-                .enumerate()
-                .map(|(index, body)| EventText {
-                    seq: index as i64 + 1,
-                    at: 1_000 + index as i64,
-                    body,
-                })
-                .skip(after as usize)
-                .take(limit)
-                .collect())
-        }
-    }
-
-    /// Gateway in memory, with the routes' rules: contiguous, idempotent, and off when told.
-    #[derive(Default)]
-    struct Fake {
-        stored: Mutex<HashMap<String, Vec<Value>>>,
-        off: Mutex<bool>,
-        down: Mutex<bool>,
-        calls: Mutex<Vec<String>>,
-        bad: Mutex<Option<String>>,
-    }
-
-    fn refused(status: u16, code: &str) -> Error {
-        Error::Core(Box::new(CoreError {
-            status,
-            message: code.into(),
-            code: Some(code.into()),
-            interval: None,
-            details: None,
-        }))
-    }
-
-    impl Remote for Fake {
-        fn marks(&self) -> BoxFuture<'_, std::result::Result<Option<HashMap<String, i64>>, Error>> {
-            Box::pin(async move {
-                self.calls.lock().expect("calls").push("list".into());
-                if *self.down.lock().expect("down") {
-                    return Err(Error::Transport(nexus_client::Transport::Timeout));
-                }
-                if *self.off.lock().expect("off") {
-                    return Ok(None);
-                }
-                let stored = self.stored.lock().expect("stored");
-                Ok(Some(
-                    stored
-                        .iter()
-                        .map(|(id, events)| (id.clone(), events.len() as i64))
-                        .collect(),
-                ))
-            })
-        }
-
-        fn append<'a>(
-            &'a self,
-            thread_id: &'a str,
-            events: Vec<Value>,
-        ) -> BoxFuture<'a, std::result::Result<Option<i64>, Error>> {
-            Box::pin(async move {
-                self.calls
-                    .lock()
-                    .expect("calls")
-                    .push(format!("append {thread_id} {}", events.len()));
-                if *self.down.lock().expect("down") {
-                    return Err(Error::Transport(nexus_client::Transport::Timeout));
-                }
-                if *self.off.lock().expect("off") {
-                    return Ok(None);
-                }
-                if self.bad.lock().expect("bad").as_deref() == Some(thread_id) {
-                    return Err(refused(400, "invalid_request"));
-                }
-                let mut stored = self.stored.lock().expect("stored");
-                let have = stored.entry(thread_id.to_string()).or_default();
-                for event in events {
-                    let seq = event["seq"].as_i64().expect("seq");
-                    let at = usize::try_from(seq - 1).expect("from 1");
-                    match have.get(at) {
-                        Some(kept) if *kept == event => {}
-                        Some(_) => return Err(refused(409, "event_conflict")),
-                        None if at == have.len() => have.push(event),
-                        None => return Err(refused(409, "seq_gap")),
-                    }
-                }
-                Ok(Some(have.len() as i64))
-            })
-        }
-
-        fn delete<'a>(&'a self, thread_id: &'a str) -> BoxFuture<'a, std::result::Result<(), Error>> {
-            Box::pin(async move {
-                self.calls.lock().expect("calls").push(format!("delete {thread_id}"));
-                self.stored.lock().expect("stored").remove(thread_id);
-                Ok(())
-            })
-        }
-    }
-
-    fn stored(pusher: &Pusher<Memory, Fake>, id: &str) -> usize {
-        pusher.remote.stored.lock().expect("stored").get(id).map_or(0, Vec::len)
-    }
-
-    #[tokio::test]
-    async fn upload_redacts_current_and_previous_values_only_in_the_sent_copy() {
-        const PREVIOUS: &str = "fake-previous-github-token";
-        const CURRENT: &str = "fake-current-github-token";
-        let secrets = HistorySecrets::default();
-        let folder = tempfile::tempdir().expect("host folder");
-        let env = folder.path().join(nexus_credentials::AGENT_ENV_FILE);
-        let files = AgentFiles::new(folder.path().to_path_buf()).with_history_secrets(Some(secrets.clone()));
-        crate::files::save_private(&env, &format!("GH_TOKEN={PREVIOUS}\n")).expect("previous credentials");
-        let _ = files.agent_env();
-        let (url, seen) = crate::test_http::gateway(1, |_, _| json!({ "enabled": true, "lastSeq": 1 })).await;
-        let log = Memory::with(&[("a", 1, false)]);
-        let body = json!({
-            "kind": "tool",
-            "input": { "items": [{ "token": PREVIOUS }, CURRENT] },
-        });
-        log.threads.lock().expect("threads")[0].1[0] = body.to_string();
-        let gateway = Gateway {
-            client: crate::gateway::TokenClient::new(&url, Some("fake-machine-key".into())),
-            machine_id: "machine".into(),
-        };
-        let mut pusher = Pusher::with_secrets(log, gateway, secrets);
-        pusher.agent_files = Some(Arc::new(files));
-        pusher.marks = Some(HashMap::new());
-        crate::files::save_private(&env, &format!("GH_TOKEN={CURRENT}\n")).expect("current credentials");
-
-        assert_eq!(pusher.round().await, Outcome::Done);
-
-        let [(route, bytes)] = seen
-            .await
-            .expect("Gateway received request")
-            .try_into()
-            .expect("one request");
-        assert_eq!(route, "POST /v1/cloud/machines/machine/history/a/events");
-        let sent = String::from_utf8(bytes).expect("JSON text");
-        assert!(!sent.contains(PREVIOUS) && !sent.contains(CURRENT));
-        let request: Value = serde_json::from_str(&sent).expect("request JSON");
-        let uploaded = &request["events"][0];
-        let sent_body: Value = serde_json::from_str(uploaded["body"].as_str().expect("body")).expect("event");
-        assert_eq!(
-            sent_body["input"]["items"],
-            json!([{ "token": "[redacted]" }, "[redacted]"])
-        );
-        assert_eq!(
-            pusher.log.events_after("a", 0, 1).expect("events")[0].body,
-            body.to_string()
-        );
-    }
-
-    #[tokio::test]
-    async fn backfills_from_gateways_last_number_in_batches() {
-        let fake = Fake::default();
-        // Gateway already has the first 10 of `a`, from before the machine slept.
-        let earlier = Memory::with(&[("a", 10, false)]);
-        let mut first = Pusher::new(earlier, fake);
-        assert_eq!(first.round().await, Outcome::Done);
-        let fake = first.remote;
-        fake.calls.lock().expect("calls").clear();
-
-        let mut pusher = Pusher::new(
-            Memory::with(&[("a", 50, false), ("b", 3, false), ("off", 2, true)]),
-            fake,
-        );
-        assert_eq!(pusher.round().await, Outcome::Done);
-        assert_eq!(
-            (stored(&pusher, "a"), stored(&pusher, "b"), stored(&pusher, "off")),
-            (50, 3, 0)
-        );
-        let calls = pusher.remote.calls.lock().expect("calls").clone();
-        assert_eq!(calls[0], "list");
-        // From 11, 32 at a time; nothing for the archived thread.
-        assert!(calls.contains(&"append a 32".to_string()) && calls.contains(&"append a 8".to_string()));
-        assert!(!calls.iter().any(|call| call.contains("off")));
-
-        // Nothing new: no call at all.
-        pusher.remote.calls.lock().expect("calls").clear();
-        assert_eq!(pusher.round().await, Outcome::Done);
-        assert!(pusher.remote.calls.lock().expect("calls").is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_refused_thread_does_not_block_the_next_one() {
-        let fake = Fake::default();
-        *fake.bad.lock().expect("bad") = Some("a".into());
-        let mut pusher = Pusher::new(Memory::with(&[("a", 3, false), ("b", 2, false)]), fake);
-        assert_eq!(pusher.round().await, Outcome::Done);
-        assert_eq!(stored(&pusher, "a"), 0);
-        assert_eq!(stored(&pusher, "b"), 2);
-        assert!(pusher.skipped.contains("a"));
-        // Next round retries it, and still sends the rest.
-        assert_eq!(pusher.round().await, Outcome::Done);
-        assert_eq!(pusher.skipped.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_failure_waits_and_the_retry_sends_nothing_twice() {
-        let fake = Fake::default();
-        *fake.down.lock().expect("down") = true;
-        let mut pusher = Pusher::new(Memory::with(&[("a", 4, false)]), fake);
-        assert_eq!(pusher.round().await, Outcome::Failed);
-        let mut backoff = FIRST_BACKOFF;
-        assert_eq!(wait(Outcome::Failed, &mut backoff), Duration::from_secs(2));
-        assert_eq!(wait(Outcome::Failed, &mut backoff), Duration::from_secs(4));
-        for _ in 0..20 {
-            wait(Outcome::Failed, &mut backoff);
-        }
-        assert_eq!(backoff, MOST_BACKOFF);
-        assert_eq!(wait(Outcome::Done, &mut backoff), TICK);
-        assert_eq!(backoff, FIRST_BACKOFF);
-
-        *pusher.remote.down.lock().expect("down") = false;
-        assert_eq!(pusher.round().await, Outcome::Done);
-        // Marks lost (a restart): the batch goes again and Gateway stores it once.
-        pusher.marks = Some(HashMap::new());
-        assert_eq!(pusher.round().await, Outcome::Done);
-        assert_eq!(stored(&pusher, "a"), 4);
-    }
-
-    #[tokio::test]
-    async fn disagreements_read_the_marks_again() {
-        let fake = Fake::default();
-        let mut pusher = Pusher::new(Memory::with(&[("a", 3, false)]), fake);
-        assert_eq!(pusher.round().await, Outcome::Done);
-        // The owner deleted the thread's history in an app: Gateway now has none, the pusher thinks 3.
-        pusher.remote.stored.lock().expect("stored").clear();
-        pusher.log.threads.lock().expect("threads")[0].1.push("{}".into());
-        assert_eq!(pusher.round().await, Outcome::Resync);
-        assert_eq!(pusher.round().await, Outcome::Done);
-        assert_eq!(stored(&pusher, "a"), 4);
-
-        // Gateway holds other events under the same numbers: they go, and the machine's log is sent again.
-        pusher
-            .remote
-            .stored
-            .lock()
-            .expect("stored")
-            .insert("a".into(), vec![json!({ "seq": 1, "body": "other" })]);
-        pusher.marks = Some(HashMap::new());
-        assert_eq!(pusher.round().await, Outcome::Resync);
-        assert_eq!(pusher.round().await, Outcome::Done);
-        assert_eq!(stored(&pusher, "a"), 4);
-        assert_eq!(
-            pusher.remote.stored.lock().expect("stored")["a"][0]["body"],
-            r#"{"kind":"user","n":1}"#
-        );
-    }
-
-    #[tokio::test]
-    async fn deleted_and_archived_threads_go_and_off_sends_nothing() {
-        let fake = Fake::default();
-        let mut pusher = Pusher::new(Memory::with(&[("a", 2, false), ("b", 2, false)]), fake);
-        assert_eq!(pusher.round().await, Outcome::Done);
-        {
-            let mut threads = pusher.log.threads.lock().expect("threads");
-            threads[0].2 = true;
-            threads.remove(1);
-        }
-        assert_eq!(pusher.round().await, Outcome::Done);
-        assert!(pusher.remote.stored.lock().expect("stored").is_empty());
-        assert!(
-            pusher
-                .remote
-                .calls
-                .lock()
-                .expect("calls")
-                .contains(&"delete b".to_string())
-        );
-
-        *pusher.remote.off.lock().expect("off") = true;
-        pusher.log.threads.lock().expect("threads")[0].2 = false;
-        assert_eq!(pusher.round().await, Outcome::Off);
-        assert_eq!(pusher.round().await, Outcome::Off);
-        assert!(pusher.remote.stored.lock().expect("stored").is_empty());
-        let mut backoff = FIRST_BACKOFF;
-        assert_eq!(wait(Outcome::Off, &mut backoff), RECHECK);
-    }
-
-    #[test]
-    fn large_bodies_go_as_their_size_and_batches_stay_under_the_limit() {
-        let redactor = Redactor::default();
-        let event = |seq: i64, bytes: usize| EventText {
-            seq,
-            at: 1,
-            body: format!(r#"{{"t":"{}"}}"#, "a".repeat(bytes)),
-        };
-        let (big, _) = wire(&event(1, 300 * 1024), &redactor);
-        assert_eq!(big["body"], Value::Null);
-        assert_eq!(big["omittedBytes"], 300 * 1024 + 8);
-        // A control character escapes to six bytes: a body under Gateway's cap can still be too large for one call.
-        let escaped = EventText {
-            seq: 2,
-            at: 1,
-            body: "\u{1}".repeat(MAX_EVENT_BYTES),
-        };
-        assert_eq!(wire(&escaped, &redactor).0["omittedBytes"], MAX_EVENT_BYTES);
-        let events: Vec<EventText> = (1..=10).map(|seq| event(seq, 200 * 1024)).collect();
-        let sent = batch(&events, &redactor);
-        assert_eq!(sent.len(), 3);
-        assert!(sent.iter().map(|value| value.to_string().len()).sum::<usize>() <= BATCH_BYTES);
-        assert_eq!(batch(&events[..1], &redactor).len(), 1);
-    }
-
-    /// A cloud wake rewrites the credentials file with a fresh token, and the upload task lives on: each call reads
-    /// the file, so the next one carries the fresh token, and that token joins the redaction set.
-    #[tokio::test]
-    async fn a_history_call_follows_the_token_the_credentials_file_holds() {
-        const OLD: &str = "nx_old_machine_token";
-        const FRESH: &str = "nx_fresh_machine_token";
-        let folder = tempfile::tempdir().expect("host folder");
-        let path = folder.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
-        let secrets = HistorySecrets::default();
-        let (url, heads) = crate::test_http::gateway_heads(2, |_, _| json!({ "enabled": true, "threads": [] })).await;
-        let saved = |token: &str| Credentials {
-            gateway: "https://gateway.invalid".into(),
-            token: token.into(),
-            org: Some("acme".into()),
-            label: "box".into(),
-        };
-        saved(OLD).save(&path).expect("credentials");
-        let gateway = Gateway {
-            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
-                .following(path.clone())
-                .remembering(secrets.clone()),
-            machine_id: "machine".into(),
-        };
-        gateway.marks().await.expect("marks with the first token");
-        saved(FRESH).save(&path).expect("credentials");
-        gateway.marks().await.expect("marks with the fresh token");
-
-        let auths: Vec<String> = heads
-            .await
-            .expect("Gateway received the requests")
-            .into_iter()
-            .map(|(head, _)| crate::test_http::authorization(&head))
-            .collect();
-        assert_eq!(auths, [format!("Bearer {OLD}"), format!("Bearer {FRESH}")]);
-        assert!(secrets.hides(FRESH), "the fresh token is redacted");
-    }
-
-    /// A round reads the credentials file before it builds the batch: a wake's fresh token joins the redaction set
-    /// first, so the batch that carries it is redacted with it.
-    #[tokio::test]
-    async fn a_round_reads_the_credentials_file_before_it_builds_a_batch() {
-        const OLD: &str = "nx_old_machine_token";
-        const FRESH: &str = "nx_fresh_machine_token";
-        let folder = tempfile::tempdir().expect("host folder");
-        let path = folder.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
-        let secrets = HistorySecrets::default();
-        let saved = |token: &str| Credentials {
-            gateway: "https://gateway.invalid".into(),
-            token: token.into(),
-            org: Some("acme".into()),
-            label: "box".into(),
-        };
-        saved(OLD).save(&path).expect("credentials");
-        let log = Memory::with(&[("a", 1, false)]);
-        log.threads.lock().expect("threads")[0].1[0] = json!({ "token": FRESH }).to_string();
-        let (url, heads) = crate::test_http::gateway_heads(1, |_, _| json!({ "enabled": true, "lastSeq": 1 })).await;
-        let gateway = Gateway {
-            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
-                .following(path.clone())
-                .remembering(secrets.clone()),
-            machine_id: "machine".into(),
-        };
-        let mut pusher = Pusher::with_secrets(log, gateway, secrets);
-        pusher.marks = Some(HashMap::new());
-        saved(FRESH).save(&path).expect("credentials");
-
-        assert_eq!(pusher.round().await, Outcome::Done);
-
-        let [(head, body)] = heads
-            .await
-            .expect("Gateway received the request")
-            .try_into()
-            .expect("one request");
-        assert_eq!(crate::test_http::authorization(&head), format!("Bearer {FRESH}"));
-        let sent = String::from_utf8(body).expect("JSON text");
-        assert!(
-            !sent.contains(FRESH),
-            "the batch is redacted with the fresh token: {sent}"
-        );
-    }
-
-    /// A refusal waits the long recheck only while the token stays the same: a wake writes a fresh one, and the next
-    /// call carries it at once.
-    #[tokio::test]
-    async fn a_refusal_waits_only_until_a_fresh_token_is_written() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        const OLD: &str = "nx_old_machine_token";
-        const FRESH: &str = "nx_fresh_machine_token";
-        let folder = tempfile::tempdir().expect("host folder");
-        let path = folder.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
-        let saved = crate::files::Credentials {
-            gateway: "https://gateway.invalid".into(),
-            token: OLD.into(),
-            org: Some("acme".into()),
-            label: "box".into(),
-        };
-        saved.save(&path).expect("credentials");
-        let calls = Arc::new(AtomicUsize::new(0));
-        let answered = calls.clone();
-        let rewrite = path.clone();
-        let (url, heads) = crate::test_http::gateway_replies_heads(2, move |_, _| {
-            if answered.fetch_add(1, Ordering::SeqCst) == 0 {
-                let fresh = crate::files::Credentials {
-                    token: FRESH.into(),
-                    ..saved.clone()
-                };
-                fresh.save(&rewrite).expect("fresh credentials");
-                (
-                    403,
-                    json!({ "error": { "message": "refused", "code": "unauthorized" } }),
-                )
-            } else {
-                (200, json!({ "enabled": true, "threads": [] }))
-            }
-        })
-        .await;
-        let gateway = Gateway {
-            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
-                .following(path)
-                .remembering(HistorySecrets::default()),
-            machine_id: "machine".into(),
-        };
-        let files = Arc::new(AgentFiles::new(folder.path().to_path_buf()));
-        let task = tokio::spawn(run(Memory::with(&[]), gateway, files, HistorySecrets::default()));
-        let seen = tokio::time::timeout(Duration::from_secs(2), heads)
-            .await
-            .expect("a second call within 2 s, not the 10 minute recheck")
-            .expect("Gateway received the requests");
-        task.abort();
-        let auths: Vec<String> = seen
-            .into_iter()
-            .map(|(head, _)| crate::test_http::authorization(&head))
-            .collect();
-        assert_eq!(auths, [format!("Bearer {OLD}"), format!("Bearer {FRESH}")]);
-    }
-
-    #[test]
-    fn reads_gateways_answers() {
-        let list = json!({ "enabled": true, "threads": [{ "threadId": "t_a", "lastSeq": 7 }] });
-        assert_eq!(marks_of(&list), Some(HashMap::from([("t_a".to_string(), 7)])));
-        assert_eq!(marks_of(&json!({ "enabled": false, "threads": [] })), None);
-        assert_eq!(appended_of(&json!({ "enabled": true, "lastSeq": 9 })), Some(9));
-        assert_eq!(appended_of(&json!({ "enabled": false, "lastSeq": null })), None);
-    }
-}
+mod tests;

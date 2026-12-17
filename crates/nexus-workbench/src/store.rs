@@ -772,8 +772,9 @@ impl Reader {
         })
     }
 
-    /// Every session with events: its last event's number, and whether it is archived. A cloud machine's history
-    /// upload compares it with Gateway's.
+    /// Every session in the store, also one this build does not know: its last event's number, whether it is
+    /// archived, and whether it is known. A cloud machine's history upload compares it with Gateway's, and deletes
+    /// Gateway's history only for a session that is not in this list.
     pub fn logged_threads(&self) -> Result<Vec<LoggedThread>> {
         self.with(logged_threads)
     }
@@ -2297,12 +2298,16 @@ pub(crate) fn read_events(
     Ok(events)
 }
 
-/// A session with events ([`Reader::logged_threads`]).
+/// A session in the store ([`Reader::logged_threads`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoggedThread {
     pub id: String,
+    /// Its last event's number; 0 when it has none.
     pub last_seq: i64,
     pub archived: bool,
+    /// Whether this build knows its agent and route. An unknown session is still in the store, but this build does
+    /// not read its events.
+    pub known: bool,
 }
 
 /// A stored event with its body's text ([`Reader::event_texts_after`]).
@@ -2315,25 +2320,22 @@ pub struct EventText {
 
 fn logged_threads(db: &Connection) -> Result<Vec<LoggedThread>> {
     let mut statement = db
-        .prepare("select id, archived, (select max(seq) from events where events.thread_id = threads.id) from known_threads threads")
+        .prepare(
+            "select id, archived, coalesce((select max(seq) from events where events.thread_id = threads.id), 0),
+             known_identity(agent, via) from main.threads threads",
+        )
         .map_err(sql)?;
     let rows = statement
         .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, bool>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-            ))
+            Ok(LoggedThread {
+                id: row.get(0)?,
+                archived: row.get(1)?,
+                last_seq: row.get(2)?,
+                known: row.get(3)?,
+            })
         })
         .map_err(sql)?;
-    let mut threads = Vec::new();
-    for row in rows {
-        let (id, archived, last_seq) = row.map_err(sql)?;
-        if let Some(last_seq) = last_seq {
-            threads.push(LoggedThread { id, last_seq, archived });
-        }
-    }
-    Ok(threads)
+    rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
 }
 
 fn event_texts_after(db: &Connection, thread_id: &str, after: i64, limit: usize) -> Result<Vec<EventText>> {
@@ -2757,14 +2759,29 @@ mod tests {
         let mut archived = record("b", "org1");
         archived.summary.archived = true;
         store.save_thread(&archived)?;
+        // A session of an agent this build does not know is still in the store: it is listed, as unknown.
+        store.insert_thread(&record("future", "org1"))?;
+        store.append("future", 7, &user("later"))?;
+        store
+            .db
+            .execute("update threads set agent = 'future' where id = 'future'", [])
+            .map_err(sql)?;
         let reader = store.reader();
         let mut threads = reader.logged_threads()?;
         threads.sort_by(|left, right| left.id.cmp(&right.id));
-        let found: Vec<(&str, i64, bool)> = threads
+        let found: Vec<(&str, i64, bool, bool)> = threads
             .iter()
-            .map(|thread| (thread.id.as_str(), thread.last_seq, thread.archived))
+            .map(|thread| (thread.id.as_str(), thread.last_seq, thread.archived, thread.known))
             .collect();
-        assert_eq!(found, [("a", 3, false), ("b", 1, true)]);
+        assert_eq!(
+            found,
+            [
+                ("a", 3, false, true),
+                ("b", 1, true, true),
+                ("empty", 0, false, true),
+                ("future", 1, false, false)
+            ]
+        );
         let texts = reader.event_texts_after("a", 1, 1)?;
         assert_eq!(texts.len(), 1);
         assert_eq!((texts[0].seq, texts[0].at), (2, 7));
