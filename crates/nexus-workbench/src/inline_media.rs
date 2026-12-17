@@ -68,7 +68,11 @@ pub fn file_reference(raw: &str) -> Option<FileReference> {
         path = file_url_path(&path[5..])?;
     } else if let Some(rest) = path.strip_prefix("sandbox:/") {
         path = format!("/{rest}");
-    } else if has_scheme(&path) && !is_drive(&path) && !has_line_after_extension(&path) {
+    } else if has_scheme(&path) && !is_drive(&path) && (path.contains("://") || !has_line_after_extension(&path)) {
+        // `main.rs:12` reads like a scheme, but `http://127.0.0.1:8765` is a web address, never a file with a line.
+        return None;
+    }
+    if is_ip_host(&path) {
         return None;
     }
     let (rest, line) = split_line(&path);
@@ -229,6 +233,19 @@ fn has_scheme(path: &str) -> bool {
         }
     }
     false
+}
+
+/// `^\d{1,3}(\.\d{1,3}){3}(:\d+)?(/|$)`: an IPv4 address, with an optional port, such as `127.0.0.1:8765`. It names a
+/// machine, not a file: a folder is not named like one.
+fn is_ip_host(path: &str) -> bool {
+    let host = path.split('/').next().unwrap_or_default();
+    let (address, port) = host.split_once(':').unwrap_or((host, ""));
+    let octets: Vec<&str> = address.split('.').collect();
+    octets.len() == 4
+        && octets
+            .iter()
+            .all(|octet| (1..=3).contains(&octet.len()) && octet.bytes().all(|b| b.is_ascii_digit()))
+        && port.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `^[a-z]:[\\/]`: a Windows drive.
