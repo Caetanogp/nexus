@@ -143,6 +143,7 @@ async fn create_on(workbench: &Workbench, project: &str, text: &str) -> String {
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .map(|t| t.id)
@@ -165,6 +166,7 @@ async fn create(s: &Setup, text: &str, model: Option<&str>) -> String {
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .map(|t| t.id)
@@ -371,6 +373,7 @@ async fn auto_and_full_access_show_codexs_ask_to_the_person() {
                     worktree: None,
                     parent: None,
                     orchestration: false,
+                    fast: false,
                 })
                 .await
                 .map(|t| t.id)
@@ -2154,6 +2157,7 @@ async fn repeated_creation_requests_share_one_session_and_first_prompt() {
         worktree: None,
         parent: None,
         orchestration: false,
+        fast: false,
     };
     let (first, second) = tokio::join!(
         s.workbench.create_thread_once(new(), &request_id),
@@ -2462,6 +2466,7 @@ async fn a_codex_session_on_the_plan_starts_on_the_active_account_and_keeps_it()
         parent: None,
         orchestration: false,
         name: None,
+        fast: false,
     };
     let last_account_dir = || {
         s.host

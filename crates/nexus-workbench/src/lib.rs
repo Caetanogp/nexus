@@ -745,6 +745,8 @@ pub struct NewThread {
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     pub effort: Option<Effort>,
+    /// Start in fast mode, where [`driver::fast_allowed`] lets its agent and payer; elsewhere it starts without.
+    pub fast: bool,
     pub via: Via,
     pub provider: Option<nexus_providers::InstanceId>,
     pub text: String,
@@ -3877,7 +3879,7 @@ impl Workbench {
                 model: new.model.filter(|m| !m.is_empty()),
                 permission_mode: new.permission_mode,
                 effort: new.effort,
-                fast: false,
+                fast: new.fast && driver::fast_allowed(new.agent, new.via),
                 via: new.via,
                 provider: new.provider,
                 account: None,
