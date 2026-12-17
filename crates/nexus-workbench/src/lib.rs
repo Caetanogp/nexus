@@ -8074,7 +8074,19 @@ impl Workbench {
         let retry_unread = usize::from(
             resent_seq.is_some_and(|seq| turns.iter().any(|turn| turn.person_input && turn.seq == Some(seq))),
         );
-        let unanswered = unread.filter(|&seq| Some(seq) != resent_seq).count();
+        let mut unread: Vec<i64> = unread.filter(|&seq| Some(seq) != resent_seq).collect();
+        unread.sort_unstable();
+        let unanswered = unread.len();
+        // A run that started, then crashed in a turn the person did not stop: the turn resumes by itself, and the
+        // messages it never read follow ([`restart_resume::should_resume_crash`]). Only a crash of the resumed turn,
+        // soon after, shows the error.
+        let crash_resume = crashed
+            && initialized
+            && spawned
+            && !explained
+            && resend.is_none()
+            && (mid_turn || unanswered > 0)
+            && self.crash_resume_due(thread_id);
         let tail = (!stderr.is_empty()).then(|| {
             stderr
                 .lines()
@@ -8111,8 +8123,9 @@ impl Workbench {
                     live,
                     WbEvent::TurnEnd {
                         turn_id: turn.id.clone(),
-                        // A resume that goes on from Nexus's copy did not fail: its message is sent again below.
-                        status: if crashed && resend.is_none() {
+                        // A resume that goes on from Nexus's copy did not fail: its message is sent again below. Nor
+                        // did a crashed turn that resumes by itself.
+                        status: if crashed && resend.is_none() && !crash_resume {
                             TurnStatus::Error
                         } else {
                             TurnStatus::Interrupted
@@ -8131,9 +8144,17 @@ impl Workbench {
             {
                 self.restore_inbox_prompt(thread_id, seq)?;
             }
-            self.unread(thread_id, unanswered, "The agent stopped before it read")?;
+            if !crash_resume {
+                self.unread(thread_id, unanswered, "The agent stopped before it read")?;
+            }
             // A resume that goes on from Nexus's copy says so instead (`restart_unresumed`).
-            if crashed && !explained && resend.is_none() {
+            if crash_resume {
+                if let Some(tail) = &tail {
+                    eprintln!("nexus-workbench: {thread_id}: the agent crashed (exit {exit_code}):\n{tail}");
+                }
+                let text = restart_resume::crash_notice(driver::label(live.agent), exit_code);
+                self.append_from(thread_id, live, WbEvent::Notice { text })?;
+            } else if crashed && !explained && resend.is_none() {
                 let agent = driver::label(live.agent);
                 let text = if initialized {
                     format!("{agent} stopped unexpectedly (exit {exit_code}). Your next message resumes the session.")
@@ -8168,6 +8189,7 @@ impl Workbench {
             }
             let status = match (crashed, mid_turn) {
                 _ if resend.is_some() => ThreadStatus::Idle,
+                _ if crash_resume => ThreadStatus::Interrupted,
                 (true, _) if !initialized => ThreadStatus::Error,
                 (_, true) => ThreadStatus::Interrupted,
                 // It died between turns: the error shown above, not an idle session.
@@ -8195,6 +8217,7 @@ impl Workbench {
             }
             Ok(())
         })();
+        let crash_resume = crash_resume && result.is_ok();
         if let Err(error) = result {
             eprintln!("nexus-workbench: {thread_id}: {error}");
             if !reseeded {
@@ -8280,6 +8303,9 @@ impl Workbench {
             && let Some(admission) = &mut inbox_retry
         {
             admission.keep();
+        }
+        if crash_resume {
+            self.resume_crashed_turn(thread_id, unread);
         }
     }
 

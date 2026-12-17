@@ -185,3 +185,53 @@ fn does_not_loop_when_the_resumed_turn_dies_again() {
         .work(10);
     assert!(thrice.cut(0, CLOSED_NOTICE).decide(false));
 }
+
+#[test]
+fn a_crash_resumes_within_the_same_limits() {
+    let crash = |log: &Log| should_resume_crash(&log.0, false, NOW);
+    let crashed = |log: Log, minutes_ago| {
+        log.at(minutes_ago, end(TurnStatus::Interrupted))
+            .at(minutes_ago, notice_of(&crash_notice("Claude Code", 3)))
+            .at(minutes_ago, user(CONTINUE))
+    };
+    // The first crash after the person's message resumes, unless the person halted the session.
+    let first = Log::default().person(30).work(5);
+    assert!(crash(&first));
+    assert!(!should_resume_crash(&first.0, true, NOW));
+    // The resumed turn crashed again a minute later: the crash shows.
+    assert!(!crash(&crashed(Log::default().person(30).work(5), 1).work(0)));
+    // It worked a while first: one more resume.
+    assert!(crash(&crashed(Log::default().person(30).work(25), 20).work(1)));
+    // A crash's resume and a restart's resume count together, three at most between two of the person's messages.
+    let three = crashed(
+        crashed(Log::default().person(90).work(80), 70)
+            .work(60)
+            .cut(50, QUIT_NOTICE)
+            .resumed(50),
+        30,
+    );
+    assert!(!crash(&three.work(5)));
+    // The person's message starts the count again.
+    let three = crashed(
+        crashed(Log::default().person(90).work(80), 70)
+            .work(60)
+            .cut(50, QUIT_NOTICE)
+            .resumed(50),
+        30,
+    );
+    assert!(crash(&three.person(10).work(5)));
+}
+
+#[test]
+fn a_crash_resume_counts_as_a_resume_for_a_restart() {
+    // A crash resumed the turn a minute ago, then the machine died: no resume on top.
+    let log = Log::default()
+        .person(30)
+        .work(5)
+        .at(1, end(TurnStatus::Interrupted))
+        .at(1, notice_of(&crash_notice("Codex", 1)))
+        .at(1, user(CONTINUE))
+        .work(1)
+        .cut(0, CLOSED_NOTICE);
+    assert!(!log.decide(false));
+}

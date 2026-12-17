@@ -623,8 +623,10 @@ async fn a_refused_automatic_steer_runs_next_once_and_the_session_stays_usable()
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The process crashes while it refuses the person's steer: the turn resumes by itself and the message follows it,
+/// once, so nobody is asked to send it again. A message that crashes the resumed run too ends on the error.
 #[tokio::test]
-async fn a_refused_steer_counts_one_unread_message_when_the_process_crashes() {
+async fn a_refused_steer_follows_the_resumed_turn_when_the_process_crashes() {
     for (name, rejection, prompt) in [
         ("fallback", "1", "crash fallback"),
         ("active", "crash", "fallback message"),
@@ -639,36 +641,46 @@ async fn a_refused_steer_counts_one_unread_message_when_the_process_crashes() {
         })
         .await;
         s.workbench.send(&id, prompt).await.expect("send fallback");
+        let seq_of = |events: &[StoredEvent]| {
+            events.iter().find_map(|event| match &event.event {
+                WbEvent::User { text, .. } if text == prompt => Some(event.seq),
+                _ => None,
+            })
+        };
         let events = wait_for(&s.workbench, &id, |events| {
+            let sent = seq_of(events);
             events.iter().any(|event| match &event.event {
-                WbEvent::Notice { text } => text.starts_with("The agent stopped before it read"),
+                WbEvent::Read { seq } => Some(*seq) == sent,
+                WbEvent::Error { .. } => true,
                 _ => false,
             })
         })
         .await;
-        let notices: Vec<_> = events
-            .iter()
-            .filter_map(|event| match &event.event {
-                WbEvent::Notice { text } if text.starts_with("The agent stopped before it read") => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            notices,
-            ["The agent stopped before it read your last message. Send it again to continue."]
-        );
-        let sent = events
-            .iter()
-            .find_map(|event| match &event.event {
-                WbEvent::User { text, .. } if text == prompt => Some(event.seq),
-                _ => None,
-            })
-            .expect("follow-up message");
         assert!(
-            !events
+            events
                 .iter()
-                .any(|event| matches!(event.event, WbEvent::Read { seq } if seq == sent))
+                .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.ends_with("Resuming your turn."))),
+            "{name}"
         );
+        assert!(
+            !events.iter().any(|e| matches!(&e.event,
+                WbEvent::Notice { text } if text.starts_with("The agent stopped before it read"))),
+            "{name}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == prompt))
+                .count(),
+            1
+        );
+        let sent = seq_of(&events).expect("follow-up message");
+        if prompt.contains("crash") {
+            // It crashed the resumed run too, soon after: the error shows, with no resume on top.
+            assert!(events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
+        } else {
+            assert!(events.iter().any(|e| e.event == WbEvent::Read { seq: sent }));
+        }
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);
     }
@@ -1660,22 +1672,15 @@ async fn resumes_the_codex_thread_after_a_crash() {
         .send(&id, "crash now")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| {
-        e.iter()
-            .any(|e| matches!(&e.event, WbEvent::Error { text, .. } if text.starts_with("Codex stopped")))
-    })
-    .await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Error]);
-    for _ in 0..200 {
-        if !s.workbench.is_live(&id) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-
-    // The next message starts Codex again on the same thread (`thread/resume`), which remembers the first turn.
-    s.workbench.resume(&id).await.unwrap_or_else(|e| panic!("{e}"));
+    // Codex starts again by itself on the same thread (`thread/resume`), which remembers the first turn.
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Completed, TurnStatus::Interrupted, TurnStatus::Completed]
+    );
+    assert!(events.iter().any(|e| matches!(&e.event,
+        WbEvent::Notice { text } if text.starts_with("Codex stopped unexpectedly") && text.ends_with("Resuming your turn."))));
+    assert!(!events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
     assert_eq!(
         texts(&events).last().map(String::as_str),
         Some("Message 2 of this thread.")
@@ -1711,13 +1716,16 @@ async fn a_thread_another_codex_holds_says_so_once() {
         .send(&id, "crash now")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let crashed = wait_for(&s.workbench, &id, |e| errors(e).len() == 1).await.len();
+    // The crash resumes by itself; the person then stops the session, so the next message launches Codex again.
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     for _ in 0..200 {
         if !s.workbench.is_live(&id) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    let crashed = s.workbench.events(&id, 0).unwrap_or_default().len();
 
     std::fs::write(s.host.memory.join("writer-held"), "").unwrap_or_else(|e| panic!("{e}"));
     s.workbench.send(&id, "again").await.unwrap_or_else(|e| panic!("{e}"));

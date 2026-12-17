@@ -1920,7 +1920,7 @@ async fn interrupts_a_turn_and_expires_its_approval() {
 }
 
 #[tokio::test]
-async fn reports_a_crash_and_resumes_after_it() {
+async fn a_crash_mid_turn_resumes_by_itself() {
     let s = setup("crash");
     let id = s
         .workbench
@@ -1933,11 +1933,95 @@ async fn reports_a_crash_and_resumes_after_it() {
         .send(&id, "crash now")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
+    // The crashed turn ends interrupted, and Continue resumes it in a new process on the same conversation.
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Completed, TurnStatus::Interrupted, TurnStatus::Completed]
+    );
+    assert!(!events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
+    assert_eq!(
+        notices(&events),
+        ["Claude Code stopped unexpectedly (exit 3). Resuming your turn."]
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+    );
+    let ended = s.host.ended.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    assert_eq!(ended.first().map(|(_, end)| end.exit_code), Some(3));
+    let launches = s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    assert!(launches[1].args.contains(&"--resume".to_string()));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// From now on the Continue that resumes a crashed turn crashes the agent too: the second crash shows.
+fn crash_on_continue(s: &Setup) {
+    s.host
+        .extra
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert("FAKE_CLAUDE_CRASH_ON_CONTINUE".into(), "1".into());
+}
+
+/// The person's message queued behind a turn that crashed follows the resumed turn: nobody asks them to send it again.
+#[tokio::test]
+async fn a_message_queued_behind_a_crash_follows_the_resumed_turn() {
+    let s = setup("crash-queued");
+    let (id, seqs) = start_with_queue(&s, "relay", &["crash now", "then recall"]).await;
+    finish_relay_turn(&s);
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 4).await;
+    assert_eq!(
+        turn_ends(&events),
+        [
+            TurnStatus::Completed,
+            TurnStatus::Interrupted,
+            TurnStatus::Completed,
+            TurnStatus::Completed
+        ]
+    );
+    assert!(
+        texts(&events)
+            .last()
+            .is_some_and(|text| text.ends_with("Heard: then recall"))
+    );
+    assert!(events.iter().any(|e| e.event == WbEvent::Read { seq: seqs[1] }));
+    assert!(notices(&events).iter().all(|text| !text.contains("Send it again")));
+    // The message is not logged twice.
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == "then recall"))
+            .count(),
+        1
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A resumed turn that crashes again soon shows the crash: no loop.
+#[tokio::test]
+async fn a_second_crash_soon_after_a_resume_shows_the_error() {
+    let s = setup("crash-twice");
+    let (id, _) = start_with_queue(&s, "relay", &["crash now", "crash again"]).await;
+    finish_relay_turn(&s);
     let events = wait_for(&s.workbench, &id, |e| {
         e.iter().any(|e| matches!(e.event, WbEvent::Error { .. }))
     })
     .await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Error]);
+    assert_eq!(
+        turn_ends(&events),
+        [
+            TurnStatus::Completed,
+            TurnStatus::Interrupted,
+            TurnStatus::Completed,
+            TurnStatus::Error
+        ]
+    );
+    assert!(events.iter().any(|e| matches!(&e.event, WbEvent::Error { text, .. }
+        if text == "Claude Code stopped unexpectedly (exit 3). Your next message resumes the session.")));
     for _ in 0..200 {
         if !s.workbench.is_live(&id) {
             break;
@@ -1945,19 +2029,7 @@ async fn reports_a_crash_and_resumes_after_it() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Interrupted);
-    let ended = s.host.ended.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    assert_eq!(ended.first().map(|(_, end)| end.exit_code), Some(3));
-
-    // The next message starts the agent again on the same conversation.
-    s.workbench.resume(&id).await.unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
-    assert_eq!(
-        texts(&events).last().map(String::as_str),
-        Some("Message 2 of this session.")
-    );
-    let launches = s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    assert!(launches[1].args.contains(&"--resume".to_string()));
-    assert_eq!(thread(&s.workbench, &id).nexus_sessions, ["ns_1", "ns_2"]);
+    assert_eq!(s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len(), 2);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -3005,7 +3077,7 @@ async fn a_change_made_while_the_agent_stops_is_saved_at_once() {
 }
 
 #[tokio::test]
-async fn says_when_a_queued_message_was_never_read() {
+async fn a_queued_message_the_agent_died_before_follows_the_resumed_turn() {
     let s = setup("queued");
     let id = s
         .workbench
@@ -3017,19 +3089,22 @@ async fn says_when_a_queued_message_was_never_read() {
         e.iter().any(|e| matches!(e.event, WbEvent::Text { .. }))
     })
     .await;
-    // Sent behind the running turn; the agent dies before it gets to it.
+    // Sent behind the running turn; the agent dies before it gets to it. The turn resumes by itself and the message
+    // follows it: nobody asks the person to send it again.
     s.workbench.queue(&id, "hello").await.unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| {
-        e.iter().any(|e| matches!(e.event, WbEvent::Error { .. }))
-    })
-    .await;
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains("before it read your last message")))
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Interrupted, TurnStatus::Completed, TurnStatus::Completed]
     );
-    until_stopped(&s.workbench, &id).await;
-    assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Interrupted);
+    let hello = user_seq(&events, "hello");
+    assert!(events.iter().any(|e| e.event == WbEvent::Read { seq: hello }));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains("before it read")))
+    );
+    assert!(!events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -6122,7 +6197,9 @@ async fn a_message_sent_while_a_crashed_agent_cleans_up_starts_after_it() {
         .unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
 
-    // The agent crashes, and its clean-up is held up right after it ended the turn.
+    // The agent crashes, and so does the turn that resumes it, so the crash shows. Its clean-up is held up right
+    // after it ended the turn.
+    crash_on_continue(&s);
     *s.host.stall_failed_turn.lock().unwrap_or_else(|p| p.into_inner()) = Some(Duration::from_millis(500));
     s.workbench
         .send(&id, "crash now")
@@ -6132,7 +6209,7 @@ async fn a_message_sent_while_a_crashed_agent_cleans_up_starts_after_it() {
 
     // A message sent now waits for the clean-up, then starts the next agent.
     s.workbench.send(&id, "again").await.unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 4).await;
     // Long enough for a clean-up still under way to write what it has left.
     tokio::time::sleep(Duration::from_millis(700)).await;
     let events = s.workbench.events(&id, 0).unwrap_or(events);
@@ -6151,7 +6228,12 @@ async fn a_message_sent_while_a_crashed_agent_cleans_up_starts_after_it() {
     );
     assert_eq!(
         turn_ends(&events),
-        [TurnStatus::Completed, TurnStatus::Error, TurnStatus::Completed]
+        [
+            TurnStatus::Completed,
+            TurnStatus::Interrupted,
+            TurnStatus::Error,
+            TurnStatus::Completed
+        ]
     );
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     assert!(s.workbench.is_live(&id));
@@ -6824,7 +6906,7 @@ fn init_repo(s: &Setup) -> PathBuf {
 }
 
 /// The turn an agent dies in keeps where its conversation stood, so the rewind a revert
-/// asked for is done by that turn, and the next message neither rewinds again nor carries the revert note.
+/// asked for is done by that turn, and the Continue that resumes it neither rewinds again nor carries the revert note.
 #[tokio::test]
 async fn a_turn_the_agent_died_in_after_a_revert_keeps_its_cursor() {
     let s = setup("revert-died");
@@ -6838,23 +6920,26 @@ async fn a_turn_the_agent_died_in_after_a_revert_keeps_its_cursor() {
         .send(&id, "slow dies")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
-    let died = events.iter().rev().find_map(|e| match &e.event {
-        WbEvent::TurnEnd { status, cursor, .. } => Some((*status, cursor.clone())),
-        _ => None,
-    });
+    // At least: the resumed turn can end before the next look.
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() >= 3).await;
+    let died = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            WbEvent::TurnEnd { status, cursor, .. } => Some((*status, cursor.clone())),
+            _ => None,
+        })
+        .nth(2);
     assert!(
-        matches!(&died, Some((TurnStatus::Error, Some(cursor))) if cursor.ends_with("-a2")),
+        matches!(&died, Some((TurnStatus::Interrupted, Some(cursor))) if cursor.ends_with("-a2")),
         "{died:?}"
     );
-    until_stopped(&s.workbench, &id).await;
-    s.workbench.send(&id, "next").await.unwrap_or_else(|e| panic!("{e}"));
+    // The turn resumes by itself.
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 4).await;
     let args = last_args(&s);
     assert_eq!(arg_after(&args, "--resume-session-at"), None, "{args:?}");
     let session = arg_after(&args, "--resume").unwrap_or_default();
     let prompts = std::fs::read_to_string(s.host.memory.join(format!("{session}.prompts"))).unwrap_or_default();
-    assert_eq!(prompts.lines().last(), Some("next"), "{prompts}");
+    assert_eq!(prompts.lines().last(), Some(nexus_workbench::CONTINUE), "{prompts}");
     // The conversation went on from the turn that died: Claude Code still has it.
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     assert_eq!(
@@ -7595,6 +7680,8 @@ async fn a_wait_after_a_send_reads_the_new_turn_and_a_crashed_turn_ends() {
     );
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
 
+    // The crash resumes by itself; the resumed turn crashes too, soon after, which ends the session on the error.
+    crash_on_continue(&s);
     s.workbench
         .send(&id, "crash now")
         .await

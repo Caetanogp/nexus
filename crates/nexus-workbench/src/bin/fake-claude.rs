@@ -650,7 +650,11 @@ fn main() {
                 // The words this fake acts on; the replay echoes the message as sent.
                 let sent = text;
                 let text = mcp::without_frame_extras(&sent);
-                if text.contains("crash") {
+                // `FAKE_CLAUDE_CRASH_ON_CONTINUE`: the Continue that resumes a crashed turn crashes too.
+                if text.contains("crash")
+                    || (text == nexus_workbench::CONTINUE
+                        && std::env::var_os("FAKE_CLAUDE_CRASH_ON_CONTINUE").is_some())
+                {
                     std::process::exit(3);
                 }
                 if replays
