@@ -235,6 +235,7 @@ use nexus_desktop_composer::sent_files;
 mod agent_window_tests;
 mod session_picker;
 use nexus_desktop_composer::artifact_chip_menu;
+pub(crate) mod acp_review;
 mod artifact_list;
 mod artifact_media;
 mod artifact_slots;
@@ -1061,13 +1062,18 @@ impl Workspace {
         let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
         let remote_control_prompt = remote_control_prompt::RemoteControlPrompt::mount(&mut subscriptions, window, cx);
         let this = cx.entity().downgrade();
+        let window_id = window.window_handle().window_id();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle().window_id() != window_id {
+                return;
+            }
             nexus_desktop_core::signals::input(&usage::window_key(window));
+            if crate::windows::acp_review::intercept(event, window, cx) {
+                return;
+            }
             let _ = this.update(cx, |this, cx| {
                 // A binding can consume the press before the workspace receives key-down.
-                if this.window_handle.window_id() == window.window_handle().window_id() {
-                    this.code_state.card_input.press(&event.keystroke);
-                }
+                this.code_state.card_input.press(&event.keystroke);
                 this.on_keystroke(&event.keystroke, window, cx);
             });
         }));
@@ -1722,7 +1728,7 @@ impl Workspace {
                 }
                 self.org_scope.entity.update(cx, |scope, cx| scope.enter(account, cx));
                 if let (Some(runner), Some(scope)) = (&self.runner, &self.code_scope) {
-                    self.set_mcp_setup_target(runner, scope, cx);
+                    self.set_session_setup_target(runner, scope, cx);
                 }
 
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
@@ -2262,10 +2268,13 @@ impl Workspace {
         }
         let (gateway, events) = self.gateway.choose_gateway(&url, restore);
         // The other windows move to it too (`windows.rs`).
-        crate::windows::gateway_switched(cx, window.window_handle().window_id(), gateway.clone(), restore);
-        if let Some(runner) = &self.runner {
-            runner.set_gateway(&url, gateway.session_client());
-        }
+        crate::windows::gateway_switched(
+            cx,
+            window.window_handle().window_id(),
+            gateway.clone(),
+            restore,
+            self.runner.as_deref(),
+        );
         self.follow_gateway(gateway, events, window, cx, restore);
         Ok(())
     }
@@ -3389,6 +3398,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_side_tool_6))
             .on_action(cx.listener(Self::on_side_tool_7))
             .map(|root| self.session_key_actions(root, cx))
+            .capture_key_down(crate::windows::acp_review::capture_key)
             .capture_key_up(cx.listener(|this, event, _, _| this.code_state.card_input.release(event)))
             .on_key_down(cx.listener(Self::on_command_key))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
@@ -3512,6 +3522,7 @@ impl Render for Workspace {
                 self.render_image_viewer(palette, window, cx)
                     .map(|viewer| deferred(viewer).with_priority(3)),
             )
+            .children(crate::windows::acp_review::dialog(window, cx))
             .context_menu(message_text::selection_menu)
             .into_any_element()
     }

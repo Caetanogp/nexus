@@ -30,6 +30,7 @@ use crate::owner::Refused;
 use crate::tray::Command;
 use crate::workspace::{RetainedPrimary, Workspace};
 
+pub(crate) mod acp_review;
 pub(crate) mod agent;
 pub(crate) mod retention;
 #[cfg(test)]
@@ -273,6 +274,7 @@ fn install_quit_handler(machines: Arc<crate::machines::Machines>, cx: &mut App) 
         let shell = cx.global_mut::<Shell>();
         shell.quitting = true;
         shell.primary.saved = None;
+        acp_review::withdraw(cx);
         crate::workspace::browser_detach::quit(cx);
         crate::workspace::files_detach::quit(cx);
         crate::workspace::commands_detach::quit(cx);
@@ -1003,6 +1005,7 @@ fn closed(cx: &mut App, id: WindowId) {
         crate::workspace::commands_detach::source_closed(id, cx);
         // No strong Workspace reference is retained; only the move-only private resources survive.
         drop(open);
+        acp_review::window_closed(id, cx);
     }
     maybe_quit(cx);
 }
@@ -1022,10 +1025,11 @@ pub fn runner(
         return CodeRunner::start(gateway, scope, client, local_providers_opt_in)
             .map(|(runner, _)| Runner::Ready(Rc::new(runner)));
     }
-    if let Some(runner) = &cx.global::<Shell>().runner {
-        runner.set_gateway(gateway, client);
+    if let Some(runner) = cx.global::<Shell>().runner.clone() {
+        acp_review::scope_changed(scope, cx);
+        // These windows share the app's Gateway client. Reusing the runner leaves its sign-in in place.
         runner.set_scope(scope);
-        return Ok(Runner::Ready(runner.clone()));
+        return Ok(Runner::Ready(runner));
     }
     // The store's open can wait for the write lock of another process. So the open never runs on this thread.
     runner_start::begin(gateway, scope, client, local_providers_opt_in, cx);
@@ -1149,6 +1153,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
         while let Some(event) = events.next().await {
             match retention::identity_event(event) {
                 IdentityEvent::SignedIn => {
+                    cx.update(acp_review::revoke_stale);
                     access.accept_sign_in();
                     let Some(account) = access.account() else { continue };
                     signed_in = true;
@@ -1176,6 +1181,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                     account.load_account();
                 }
                 IdentityEvent::SignedOut => {
+                    cx.update(acp_review::revoke_stale);
                     let was_signed_in = std::mem::take(&mut signed_in);
                     if gateway.marker().is_none() {
                         crate::workspace::gateway_access::clear_workspace_services();
@@ -1235,7 +1241,18 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
 
 /// Settings' Gateway switch in window `from`, now on `gateway`: new windows take sides of it, and every other open
 /// window moves to it and signs in there again.
-pub fn gateway_switched(cx: &mut App, from: WindowId, gateway: Arc<dyn Backend>, restore: bool) {
+pub fn gateway_switched(
+    cx: &mut App,
+    from: WindowId,
+    gateway: Arc<dyn Backend>,
+    restore: bool,
+    window_runner: Option<&CodeRunner>,
+) {
+    acp_review::revoke(cx);
+    let runner = cx.try_global::<Shell>().and_then(|shell| shell.runner.clone());
+    if let Some(runner) = runner.as_deref().or(window_runner) {
+        runner.set_gateway(gateway.url(), gateway.session_client());
+    }
     crate::workspace::browser_detach::identity_changed(None, cx);
     crate::workspace::files_detach::identity_changed(None, cx);
     crate::workspace::commands_detach::identity_changed(None, cx);

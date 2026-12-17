@@ -6,7 +6,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 
 pub(crate) use crate::gateway::account::AccountGateway;
 use crate::{
-    backend::{AccountCredential, Backend},
+    backend::{AccountCredential, Backend, ExecutionAuthority},
     gateway::Event,
 };
 
@@ -82,6 +82,14 @@ impl GatewayAccess {
     pub(super) fn runner_sign_in(&self) -> crate::backend::SessionClient {
         self.backend.session_client()
     }
+}
+
+/// An accepted account read can come from any window side. Match its read to the
+/// app's canonical backend before making a handle that all main windows can share.
+pub(crate) fn account_for_read(backend: &Arc<dyn Backend>, authority: &ExecutionAuthority) -> Option<AccountGateway> {
+    let read = AccountGateway::for_credential(backend.clone(), AccountCredential::SignedIn(authority.clone()))?;
+    let current = AccountGateway::for_credential(backend.clone(), backend.account_credential()?)?;
+    (read.same_sign_in(&current) && read.current()).then_some(read)
 }
 
 /// The account's calls that reach app code: Code sessions' routes, the services that follow the sign-in, and window

@@ -86,8 +86,9 @@ impl Workspace {
         self.load_diff_comments(cx);
         match &self.runner {
             Some(runner) => {
+                crate::windows::acp_review::scope_changed(scope.as_str(), cx);
                 runner.set_scope(scope.as_str());
-                self.set_mcp_setup_target(runner, scope.as_str(), cx);
+                self.set_session_setup_target(runner, scope.as_str(), cx);
             }
 
             None => self.try_run_code(window, cx),
@@ -151,7 +152,7 @@ impl Workspace {
             self.read_agents_here(cx);
             return;
         };
-        self.set_mcp_setup_target(&runner, &scope, cx);
+        self.set_session_setup_target(&runner, &scope, cx);
         self.runner = Some(runner);
         self._take_over = None;
         // This computer's sessions can be asked who controlled them now (`controlled_from.rs`), and a tool request
@@ -165,15 +166,37 @@ impl Workspace {
         read_only::took_over(window, cx);
     }
 
-    pub(super) fn set_mcp_setup_target(&self, runner: &CodeRunner, scope: &str, cx: &App) {
+    pub(super) fn set_session_setup_target(&self, runner: &Rc<CodeRunner>, scope: &str, cx: &mut App) {
         let target = self
             .account_gateway()
             .zip(self.org_scope.account(cx))
-            .and_then(|(gateway, account)| {
-                let matches_scope = scope == format!("{}|{}", gateway.url(), account.org);
-                (matches_scope && !account.org_name.is_empty()).then(|| (gateway, account.org_name.clone()))
-            });
-        runner.set_mcp_setup_target(scope, target);
+            .filter(|(gateway, account)| scope == format!("{}|{}", gateway.url(), account.org));
+        let Some((window_account, account)) = target else {
+            runner.set_mcp_setup_target(scope, None);
+            return;
+        };
+        let accepted = self.gateway_account_authority.as_ref().and_then(|execution| {
+            let gateway = crate::windows::acp_review::accepted_account(window_account.url(), execution, cx)?;
+            Some((execution.clone(), gateway))
+        });
+        let mcp_account = accepted.as_ref().map_or(&window_account, |(_, gateway)| gateway);
+        let mcp_target = (!account.org_name.is_empty()).then(|| (mcp_account.clone(), account.org_name.clone()));
+        runner.set_mcp_setup_target(scope, mcp_target);
+        if !self.panel
+            && let Some((execution, gateway)) = accepted
+            && let Some(identity) = self.current_identity(account)
+        {
+            let account = account.clone();
+            crate::windows::acp_review::account(runner, &account, gateway, identity, execution, cx);
+        }
+    }
+
+    pub(crate) fn can_review_acp(&self, owner: &crate::windows::retention::Identity, cx: &App) -> bool {
+        self.org_scope
+            .account(cx)
+            .and_then(|account| self.current_identity(account))
+            .as_ref()
+            == Some(owner)
     }
 
     /// Another window started the runner (`windows.rs`): this one runs the sessions too, no longer read-only.
