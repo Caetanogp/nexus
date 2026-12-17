@@ -106,11 +106,11 @@ async fn requests_session_work_only_with_the_acknowledged_board_post() {
         Answer::json(200, json!({"session":null})),
     ])
     .await;
-    assert!(board.thread_target().await.unwrap().enabled);
-    let run = board.request_turn("75").await.unwrap();
+    assert!(board.thread_target().await.expect("workspace capability").enabled);
+    let run = board.request_turn("75").await.expect("acknowledged turn");
     assert_eq!(run.root, "34");
-    assert_eq!(board.thread_session("34").await.unwrap(), Some(run));
-    assert_eq!(board.thread_session("99").await.unwrap(), None);
+    assert_eq!(board.thread_session("34").await.expect("linked thread"), Some(run));
+    assert_eq!(board.thread_session("99").await.expect("unlinked thread"), None);
     let calls = server.requests();
     assert_eq!(calls[0].method, "GET");
     assert_eq!(calls[1].method, "POST");

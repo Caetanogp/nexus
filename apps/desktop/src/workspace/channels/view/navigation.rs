@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 
 // Channel rows are denser than the primary places in the same sidebar.
 const NAV_HEIGHT: f32 = 28.;
@@ -8,7 +9,6 @@ enum Row {
     Section(&'static str),
     Group(usize, usize),
     Conversation(usize, Option<usize>),
-    Thread(usize),
 }
 
 impl Channels {
@@ -46,104 +46,96 @@ impl Channels {
                 rows.extend(private);
             }
         }
-        if self.roots.iter().any(|r| r.replies > 0) {
-            rows.push(Row::Section("Threads"));
-            if self.folded.contains("Threads") {
-                return rows;
-            }
-            rows.extend(
-                self.roots
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .filter(|(_, r)| r.replies > 0)
-                    .map(|(i, _)| Row::Thread(i)),
-            );
-        }
         rows
     }
 
     fn path_row(&self, row: Row, p: Palette, cx: &Context<Self>) -> Option<AnyElement> {
-        let (to, name, icon) = match row {
+        let (path, name, icon, group) = match row {
             Row::Section(section_name) => {
                 let folded = self.folded.contains(section_name);
-                let header =
-                    h_flex()
-                        .h(px(NAV_HEIGHT))
-                        .pr(px(3.))
-                        .child(
-                            crate::ui::buttons::focusable(h_flex().id(section_name), p)
-                                .h(px(28.))
-                                .flex_1()
-                                .min_w_0()
-                                .px(px(8.))
-                                .gap(px(8.))
-                                .cursor_pointer()
-                                .rounded(px(tokens::radius::CONTROL))
-                                .aria_label(format!("{} {section_name}", if folded { "Show" } else { "Hide" }))
-                                .hover(move |s| s.bg(p.hover))
-                                .when(section_name == "Channels", |row| self.group_drop(row, None, p, cx))
-                                .child(
-                                    glyph(
-                                        if folded {
-                                            Lucide::ChevronRight
-                                        } else {
-                                            Lucide::ChevronDown
-                                        },
-                                        p.secondary,
-                                    )
-                                    .size(px(14.)),
+                let caption = if section_name == "Channels" {
+                    tr("Channels")
+                } else {
+                    tr("Direct messages")
+                };
+                let header = h_flex()
+                    .h(px(NAV_HEIGHT))
+                    .pr(px(3.))
+                    .child(
+                        crate::ui::buttons::focusable(h_flex().id(section_name), p)
+                            .h(px(28.))
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .rounded(px(tokens::radius::CONTROL))
+                            .aria_label(format!("{} {caption}", if folded { tr("Show") } else { tr("Hide") }))
+                            .hover(move |s| s.bg(p.hover))
+                            .when(section_name == "Channels", |row| self.group_drop(row, None, p, cx))
+                            .child(
+                                glyph(
+                                    if folded {
+                                        Lucide::ChevronRight
+                                    } else {
+                                        Lucide::ChevronDown
+                                    },
+                                    p.secondary,
                                 )
-                                .child(
-                                    nav_label(section_name)
-                                        .text_color(p.text_3())
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.folded.remove(section_name) {
-                                        this.folded.insert(section_name);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .when(section_name == "Channels" && self.link.status.is_some(), |r| {
-                            r.child(tool("connections", Lucide::Settings, "Manage connection", p).on_click(
-                                cx.listener(|this, _, _, cx| {
+                                .size(px(14.)),
+                            )
+                            .child(
+                                nav_label(caption)
+                                    .text_color(p.text_3())
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.folded.remove(section_name) {
+                                    this.folded.insert(section_name);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .when(section_name == "Channels" && self.link.status.is_some(), |r| {
+                        r.child(
+                            tool("connections", Lucide::Settings, tr("Manage connection"), p).on_click(cx.listener(
+                                |this, _, _, cx| {
                                     cx.emit(Leave::Show);
                                     this.nexus.open = false;
                                     this.link.expanded = true;
                                     cx.notify();
-                                }),
-                            ))
-                        })
-                        .when(section_name == "Channels", |r| {
-                            r.child(
-                                tool("new-channel-group", Lucide::FolderPlus, "New channel group", p)
-                                    .debug_selector(|| "board-new-group".into())
-                                    .on_click(cx.listener(|this, _, w, cx| this.edit_group(None, None, w, cx))),
-                            )
-                            .child(
-                                tool("refresh-board", Lucide::RefreshCw, "Refresh channels", p)
-                                    .debug_selector(|| "board-refresh".into())
-                                    .on_click(cx.listener(|this, _, w, cx| this.reload_directory(w, cx))),
-                            )
-                        })
-                        .when(section_name == "Direct messages", |r| {
-                            r.child(
-                                tool("new-dm", Lucide::Plus, "New direct message", p)
-                                    .debug_selector(|| "board-new-dm".into())
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        cx.emit(Leave::Show);
-                                        this.link.expanded = false;
-                                        this.change_panel(Some(Mode::People), w, cx)
-                                    })),
-                            )
-                        });
+                                },
+                            )),
+                        )
+                    })
+                    .when(section_name == "Channels", |r| {
+                        r.child(
+                            tool("new-channel-group", Lucide::FolderPlus, tr("New channel group"), p)
+                                .debug_selector(|| "board-new-group".into())
+                                .on_click(cx.listener(|this, _, w, cx| this.edit_group(None, None, w, cx))),
+                        )
+                        .child(
+                            tool("refresh-board", Lucide::RefreshCw, tr("Refresh channels"), p)
+                                .debug_selector(|| "board-refresh".into())
+                                .on_click(cx.listener(|this, _, w, cx| this.reload_directory(w, cx))),
+                        )
+                    })
+                    .when(section_name == "Direct messages", |r| {
+                        r.child(
+                            tool("new-dm", Lucide::Plus, tr("New direct message"), p)
+                                .debug_selector(|| "board-new-dm".into())
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.emit(Leave::Show);
+                                    this.link.expanded = false;
+                                    this.change_panel(Some(Mode::People), w, cx)
+                                })),
+                        )
+                    });
                 return Some(header.into_any_element());
             }
             Row::Group(i, count) => return self.channel_group(i, count, p, cx),
-            Row::Conversation(index, _) => {
+            Row::Conversation(index, group) => {
                 let path = &self.directory.channels.get(index)?.path;
                 let (name, icon) = if let Some(room) = self.directory.room(path) {
                     let session = self.session.as_ref()?;
@@ -167,57 +159,23 @@ impl Channels {
                         glyph(Lucide::Hash, p.icon).size(px(15.)).into_any_element(),
                     )
                 };
-                (
-                    Destination {
-                        path: Some(path.clone()),
-                        root: None,
-                    },
-                    name,
-                    icon,
-                )
-            }
-            Row::Thread(index) => {
-                let root = &self.roots.get(index)?.message;
-                let to = Destination {
-                    path: self.destination.path.clone(),
-                    root: Some(root.id.clone()),
-                };
-                let mark =
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(if self.destination == to { p.strong } else { p.steel() });
-                (to, self.readable(&preview(root)), mark.into_any_element())
+                (path.clone(), name, icon, group)
             }
         };
+        // A reply opens within its channel. Neither a new reply nor opening
+        // that conversation should add a row or clear the channel selection.
         let selected = self.visible(cx)
-            && match row {
-                Row::Thread(_) => self.destination == to,
-                _ => {
-                    self.destination.path == to.path
-                        && self.conversations.mode.is_none()
-                        && !self.link.expanded
-                        && self.destination.root.is_none()
-                }
-            };
-        let id = format!(
-            "board-nav-{}-{}",
-            to.path.as_deref().unwrap_or_default(),
-            to.root.as_deref().unwrap_or_default()
-        );
-        let hint = name.clone();
-        let channel = match row {
-            Row::Conversation(_, group) => to
-                .path
-                .as_ref()
-                .filter(|path| self.editable_channel(path))
-                .map(|path| (path.clone(), group)),
-            _ => None,
+            && self.destination.path.as_deref() == Some(path.as_str())
+            && self.conversations.mode.is_none()
+            && !self.link.expanded;
+        let to = Destination {
+            path: Some(path.clone()),
+            root: None,
         };
-        let nested = matches!(row, Row::Conversation(_, Some(_)));
-        let nav = nav_row(id, name.clone(), p)
+        let hint = name.clone();
+        let nav = nav_row(format!("board-nav-{path}"), name.clone(), p)
             .h(px(NAV_HEIGHT))
-            .pl(px(if nested { 32. } else { 16. }))
+            .pl(px(if group.is_some() { 32. } else { 16. }))
             .text_size(px(13.5))
             .when(selected, |r| {
                 r.bg(p.selected).text_color(p.strong).font_weight(FontWeight::MEDIUM)
@@ -232,7 +190,7 @@ impl Channels {
                 this.navigate(to.clone(), w, cx);
                 cx.notify();
             }));
-        Some(if let Some((path, group)) = channel {
+        Some(if self.editable_channel(&path) {
             self.channel_actions(nav, path, group, p, cx)
         } else {
             nav.into_any_element()
@@ -269,6 +227,37 @@ mod tests {
     use nexus_board_client::{Channel, DirectMessage};
 
     #[gpui_kit::test]
+    fn replies_never_add_sidebar_rows(cx: &mut TestAppContext) {
+        super::super::super::init_test_window(cx);
+        let (board, cx) = cx.add_window_view(|w, cx| Channels::new(None, w, cx));
+        board.update(cx, |board, _| {
+            board.directory.channels.push(Channel {
+                path: "help".into(),
+                messages: None,
+                threads: None,
+            });
+            board.destination.path = Some("help".into());
+            let before = board.nav_items();
+            board.roots.push(
+                serde_json::from_value(serde_json::json!({
+                    "message": {
+                        "id":"1", "channel":"help", "text":"Opening question",
+                        "by":{"actor":"user:a","principal":"user:a"},
+                        "createdAt":"2026-01-01T11:00:00Z", "version":1, "revision":1
+                    },
+                    "replies":4
+                }))
+                .expect("valid thread summary"),
+            );
+            assert_eq!(board.nav_items(), before);
+            board.destination.root = Some("1".into());
+            assert_eq!(board.nav_items(), before);
+            board.roots[0].replies += 1;
+            assert_eq!(board.nav_items(), before);
+        });
+    }
+
+    #[gpui_kit::test]
     fn grouping_preserves_the_open_thread_and_drafts_and_never_includes_dms(cx: &mut TestAppContext) {
         super::super::super::init_test_window(cx);
         let (board, cx) = cx.add_window_view(|w, cx| Channels::new(None, w, cx));
@@ -298,7 +287,7 @@ mod tests {
                 .groups
                 .editor
                 .as_ref()
-                .unwrap()
+                .expect("group editor")
                 .name
                 .update(cx, |input, cx| input.set_value("Engineering", w, cx));
             board.save_group(w, cx);

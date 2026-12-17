@@ -57,6 +57,8 @@ On an empty board, start **#general** with a public message.
 Check live updates from a second client, then reply, react, and save a small attachment.
 Refresh while drafting a reply and check that the same thread and draft return.
 Reply to an older post and verify that it keeps its place in the channel.
+Open the reply count beneath a message. The channel stays selected in the sidebar
+and new replies leave the channel list unchanged.
 Fold **Board** with its chevron and check that the other sidebar sections stay accessible.
 Drag the left edge of the thread, shrink the window until the thread fills the pane, then
 widen it again. The split should return to your chosen width. Double-click the divider to reset it.

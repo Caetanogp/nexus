@@ -79,22 +79,6 @@ pub(super) fn day(date: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
-pub(super) fn preview(m: &Message) -> String {
-    if m.deleted {
-        "Message deleted".to_owned()
-    } else {
-        m.text
-            .lines()
-            .map(str::trim)
-            .find(|s| !s.is_empty())
-            .or_else(|| m.attachments.first().map(|a| a.name.as_str()))
-            .unwrap_or("Attachment")
-            .chars()
-            .take(140)
-            .collect()
-    }
-}
-
 pub(super) fn is_bot(m: &Message) -> bool {
     m.by.profile.is_some()
         || m.author

@@ -430,7 +430,7 @@ mod tests {
                 text: example.into(),
                 ..Default::default()
             };
-            let post = draft.post(&to).unwrap();
+            let post = draft.post(&to).expect("draft containing a code example");
             assert_eq!(post.text, example);
             assert!(!super::super::sessions::tagged(&post.text));
         }

@@ -1,6 +1,7 @@
 //! Personal organization for the Board sidebar. Channel membership, names,
 //! history and permissions still come exclusively from the Board directory.
 use super::{Channels, Context, Entity, InputEvent, Session, Subscription, Window};
+use crate::i18n::tr;
 use gpui_kit::{FocusHandle, Pixels, Point, component::input::InputState, prelude::*};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -19,7 +20,7 @@ pub(super) struct Editor {
     pub name: Entity<InputState>,
     pub selected: BTreeSet<String>,
     pub position: Point<Pixels>,
-    pub error: Option<&'static str>,
+    pub error: Option<gpui_kit::SharedString>,
     return_focus: Option<FocusHandle>,
     _input: Subscription,
 }
@@ -73,16 +74,21 @@ impl Groups {
         self.items.iter().position(|g| g.paths.contains(path))
     }
 
-    fn apply(&mut self, at: Option<usize>, name: &str, mut selected: BTreeSet<String>) -> Result<(), &'static str> {
+    fn apply(
+        &mut self,
+        at: Option<usize>,
+        name: &str,
+        mut selected: BTreeSet<String>,
+    ) -> Result<(), gpui_kit::SharedString> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("Enter a group name.");
+            return Err(tr("Enter a group name."));
         }
         if name.chars().count() > 40 || name.chars().any(char::is_control) {
-            return Err("Use up to 40 characters.");
+            return Err(tr("Use up to 40 characters."));
         }
         if at.is_some_and(|i| i >= self.items.len()) {
-            return Err("This group is no longer available.");
+            return Err(tr("This group is no longer available."));
         }
         if self
             .items
@@ -90,7 +96,7 @@ impl Groups {
             .enumerate()
             .any(|(i, g)| Some(i) != at && g.name.to_lowercase() == name.to_lowercase())
         {
-            return Err("That group name is already in use.");
+            return Err(tr("That group name is already in use."));
         }
         selected.retain(|path| !path.starts_with("dm/"));
         for group in &mut self.items {
@@ -173,7 +179,7 @@ impl Channels {
         {
             selected.insert(path);
         }
-        let name = cx.new(|cx| InputState::new(w, cx).placeholder("Group name"));
+        let name = cx.new(|cx| InputState::new(w, cx).placeholder(tr("Group name")));
         name.update(cx, |input, cx| {
             input.set_value(current.clone(), w, cx);
             input.set_selected_range(0..current.len(), cx);
@@ -247,14 +253,14 @@ mod tests {
                 "  Engineering  ",
                 BTreeSet::from(["help".into(), "qa".into(), "dm/private".into()]),
             )
-            .unwrap();
+            .expect("create Engineering");
         assert!(groups.apply(None, "engineering", BTreeSet::new()).is_err());
         assert!(groups.apply(None, "  ", BTreeSet::new()).is_err());
         assert_eq!(groups.items[0].name, "Engineering");
         assert_eq!(groups.index("dm/private"), None);
         groups
             .apply(None, "Release", BTreeSet::from(["qa".into(), "releases".into()]))
-            .unwrap();
+            .expect("move QA into Release");
         assert_eq!(groups.items[0].paths.len(), 1);
         groups.assign("help", Some(1));
         groups.assign("qa", None);
@@ -262,7 +268,7 @@ mod tests {
         groups.move_group(1, 0);
         groups
             .apply(Some(0), "Shipping", BTreeSet::from(["releases".into(), "help".into()]))
-            .unwrap();
+            .expect("rename the first group");
         let mut restored = load();
         assert!(restored.items[0].folded);
         assert_eq!(restored.items[0].name, "Shipping");

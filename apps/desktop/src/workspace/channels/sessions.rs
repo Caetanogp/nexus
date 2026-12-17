@@ -256,7 +256,7 @@ mod tests {
     fn mark_only_the_live_tag_even_after_emoji_and_code() {
         let text = "> @nexus ignored\n\n❄️ `@nexus` @Nexus please help";
         let range = tag_range(text).expect("tag in prose");
-        assert_eq!(range.start, text.rfind('@').unwrap());
+        assert_eq!(range.start, text.rfind('@').expect("mention marker"));
         assert_eq!(&text[range], "@Nexus");
     }
 
@@ -274,8 +274,8 @@ mod tests {
         }
         for text in [
             "@nexusbot",
-            "me@nexus.inc",
-            "@nexus.xyz",
+            "me@nexus.example",
+            "@nexus.example",
             "@nexus-tools",
             "@nexus/agent",
             "`@nexus`",

@@ -1,6 +1,7 @@
 //! Channel organization lives entirely in the sidebar. The editor is a
 //! floating layer so opening it never reflows the conversation or its draft.
 use super::*;
+use crate::i18n::tr;
 use gpui_kit::component::{
     input::Input,
     menu::{ContextMenuExt, PopupMenuItem},
@@ -77,7 +78,7 @@ impl Channels {
                 let Some(board) = weak.upgrade() else { return menu };
                 let groups = &board.read(cx).groups;
                 if !groups.items.is_empty() {
-                    menu = menu.label("Move to group");
+                    menu = menu.label(tr("Move to group"));
                     for (i, group) in groups.items.iter().enumerate() {
                         let path = path.clone();
                         let owner = weak.clone();
@@ -92,7 +93,7 @@ impl Channels {
                     if groups.index(&path).is_some() {
                         let owner = weak.clone();
                         let path = path.clone();
-                        menu = menu.item(PopupMenuItem::new("Remove from group").on_click(move |_, _, cx| {
+                        menu = menu.item(PopupMenuItem::new(tr("Remove from group")).on_click(move |_, _, cx| {
                             let _ = owner.update(cx, |this, cx| this.assign_group(&path, None, cx));
                         }));
                     }
@@ -100,7 +101,7 @@ impl Channels {
                 }
                 let owner = weak.clone();
                 let path = path.clone();
-                menu.item(PopupMenuItem::new("New group…").on_click(move |_, w, cx| {
+                menu.item(PopupMenuItem::new(tr("New group…")).on_click(move |_, w, cx| {
                     let _ = owner.update(cx, |this, cx| this.edit_group(None, Some(path.clone()), w, cx));
                 }))
             })
@@ -114,7 +115,7 @@ impl Channels {
         let editor = tool(
             format!("edit-channel-group-{i}"),
             Lucide::Pencil,
-            "Edit channel group",
+            tr("Edit channel group"),
             p,
         )
         .debug_selector(move || format!("board-group-edit-{i}"))
@@ -136,7 +137,11 @@ impl Channels {
             .rounded(px(tokens::ROW_RADIUS))
             .cursor_pointer()
             .hover(move |s| s.bg(p.hover))
-            .aria_label(format!("{} {}", if folded { "Show" } else { "Hide" }, group.name))
+            .aria_label(format!(
+                "{} {}",
+                if folded { tr("Show") } else { tr("Hide") },
+                group.name
+            ))
             .child(
                 glyph(
                     if folded {
@@ -194,7 +199,10 @@ impl Channels {
                 .gap(px(7.))
                 .rounded(px(tokens::radius::CONTROL))
                 .cursor_pointer()
-                .aria_label(format!("{} #{title}", if selected { "Remove" } else { "Include" }))
+                .aria_label(format!(
+                    "{} #{title}",
+                    if selected { tr("Remove") } else { tr("Include") }
+                ))
                 .hover(move |s| s.bg(p.hover))
                 .child(
                     h_flex()
@@ -229,9 +237,9 @@ impl Channels {
         let edit = self.groups.editor.as_ref()?;
         let target = edit.target;
         let title_text = if target.is_some() {
-            "Edit channel group"
+            tr("Edit channel group")
         } else {
-            "New channel group"
+            tr("New channel group")
         };
         let choices: Vec<_> = self
             .directory
@@ -267,12 +275,14 @@ impl Channels {
                 (Some(i + 1), Lucide::ArrowDown, "Move group down"),
             ] {
                 if let Some(to) = dest.filter(|to| *to < self.groups.items.len()) {
-                    heading = heading.child(tool(hint, icon, hint, p).on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(editor) = &mut this.groups.editor {
-                            editor.order = Some(to);
-                        }
-                        cx.notify();
-                    })));
+                    heading = heading.child(tool(hint, icon, tr(hint), p).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(editor) = &mut this.groups.editor {
+                                editor.order = Some(to);
+                            }
+                            cx.notify();
+                        },
+                    )));
                 }
             }
         }
@@ -281,9 +291,9 @@ impl Channels {
             .w_full()
             .when_some(target, |a, i| {
                 a.child(
-                    action("group-remove", "Ungroup", p)
+                    action("group-remove", tr("Ungroup"), p)
                         .debug_selector(|| "board-group-remove".into())
-                        .tooltip(|w, cx| Tooltip::new("Remove the group and keep all its channels").build(w, cx))
+                        .tooltip(|w, cx| Tooltip::new(tr("Remove the group and keep all its channels")).build(w, cx))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.groups.remove(i);
                             this.close_group_editor(w, cx);
@@ -292,15 +302,22 @@ impl Channels {
             })
             .child(div().flex_1())
             .child(
-                action("group-cancel", "Cancel", p)
+                action("group-cancel", tr("Cancel"), p)
                     .on_click(cx.listener(|this, _, w, cx| this.close_group_editor(w, cx))),
             )
             .child(
-                button("group-save", if target.is_some() { "Save" } else { "Create group" })
-                    .debug_selector(|| "board-group-save".into())
-                    .bg(p.primary)
-                    .text_color(p.primary_foreground)
-                    .on_click(cx.listener(|this, _, w, cx| this.save_group(w, cx))),
+                button(
+                    "group-save",
+                    if target.is_some() {
+                        tr("Save")
+                    } else {
+                        tr("Create group")
+                    },
+                )
+                .debug_selector(|| "board-group-save".into())
+                .bg(p.primary)
+                .text_color(p.primary_foreground)
+                .on_click(cx.listener(|this, _, w, cx| this.save_group(w, cx))),
             );
         let content = v_flex()
             .id("board-group-editor")
@@ -324,7 +341,7 @@ impl Channels {
             }))
             .child(heading)
             .child(Input::new(&edit.name))
-            .when_some(edit.error, |r, error| {
+            .when_some(edit.error.clone(), |r, error| {
                 r.child(label(error, p).text_color(p.destructive))
             })
             .when(count > 0, |r| r.child(items))
