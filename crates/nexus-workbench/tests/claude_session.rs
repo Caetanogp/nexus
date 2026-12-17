@@ -1942,7 +1942,7 @@ async fn a_crash_mid_turn_resumes_by_itself() {
     assert!(!events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
     assert_eq!(
         notices(&events),
-        ["Claude Code stopped unexpectedly (exit 3). Resuming your turn."]
+        ["Claude Code stopped unexpectedly. Resuming your turn."]
     );
     assert!(
         events
@@ -2020,8 +2020,10 @@ async fn a_second_crash_soon_after_a_resume_shows_the_error() {
             TurnStatus::Error
         ]
     );
-    assert!(events.iter().any(|e| matches!(&e.event, WbEvent::Error { text, .. }
-        if text == "Claude Code stopped unexpectedly (exit 3). Your next message resumes the session.")));
+    // The exit code stays out of the sentence, in the details.
+    assert!(events.iter().any(|e| matches!(&e.event, WbEvent::Error { text, detail }
+        if text == "Claude Code stopped unexpectedly. Your next message resumes the session."
+            && detail.as_deref().is_some_and(|d| d.starts_with("Exit code 3.")))));
     for _ in 0..200 {
         if !s.workbench.is_live(&id) {
             break;
@@ -2510,7 +2512,7 @@ async fn a_fresh_start_after_a_failed_resume_is_not_retried() {
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     assert!(events.iter().any(|e| matches!(
         &e.event,
-        WbEvent::Error { text, .. } if text == "Claude Code could not start (exit 1)."
+        WbEvent::Error { text, .. } if text == "Claude Code could not start."
     )));
     assert_eq!(
         turn_ends(&events),
@@ -2703,8 +2705,9 @@ async fn saves_a_mode_change_only_once_claude_code_accepts_it() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(summary.permission_mode, PermissionMode::AcceptEdits);
     wait_for(&s.workbench, &id, |e| {
-        e.iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains("did not apply")))
+        e.iter().any(
+            |e| matches!(&e.event, WbEvent::Notice { text } if text.contains("did not take the new permission mode")),
+        )
     })
     .await;
     assert_eq!(thread(&s.workbench, &id).permission_mode, PermissionMode::AcceptEdits);
@@ -2913,7 +2916,7 @@ async fn a_refused_change_goes_back_to_the_value_in_force() {
     wait_for(&s.workbench, &id, |e| {
         e.iter().any(|e| {
             matches!(&e.event, WbEvent::Notice { text }
-                if text == "Claude Code did not apply the permission mode change: not allowed")
+                if text == "Claude Code did not take the new permission mode and keeps its current one.")
         })
     })
     .await;

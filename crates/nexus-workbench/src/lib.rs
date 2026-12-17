@@ -16,6 +16,7 @@ pub mod acp_profile;
 pub mod agent_cli_config;
 pub mod agent_launch;
 pub mod agent_models;
+mod agent_notices;
 pub mod agent_sandbox;
 pub mod agent_switch;
 pub mod agents;
@@ -7811,20 +7812,11 @@ impl Workbench {
                     // Refused: nothing to save, but the session is shown again (a newer `updated_at`) without the
                     // change it showed as pending, so it reads the value in force.
                     (Some(error), change) => {
-                        let what = match change {
-                            Some((_, Change::Mode(_))) => "the permission mode change",
-                            Some((_, Change::Model(_))) => "the model change",
-                            Some((_, Change::Effort(_))) => "the effort change",
-                            Some((_, Change::Fast(_))) => "the fast mode change",
-                            None => "that change",
-                        };
-                        self.append_from(
-                            thread_id,
-                            live,
-                            WbEvent::Notice {
-                                text: format!("{} did not apply {what}: {error}", driver::label(live.agent)),
-                            },
-                        )?;
+                        // The agent's own words are protocol text ("Invalid model", "busy"): the log keeps them.
+                        eprintln!("nexus-workbench: {thread_id}: the agent refused a setting change: {error}");
+                        let text =
+                            agent_notices::refused_change(driver::label(live.agent), change.as_ref().map(|(_, c)| c));
+                        self.append_from(thread_id, live, WbEvent::Notice { text })?;
                         self.change(thread_id, |_| {})?;
                     }
                     (None, Some((n, change))) => self.accepted(thread_id, live, n, change)?,
@@ -8215,19 +8207,27 @@ impl Workbench {
             }
             // A resume that goes on from Nexus's copy says so instead (`restart_unresumed`).
             if crash_resume {
-                if let Some(tail) = &tail {
-                    eprintln!("nexus-workbench: {thread_id}: the agent crashed (exit {exit_code}):\n{tail}");
-                }
-                let text = restart_resume::crash_notice(driver::label(live.agent), exit_code);
+                let tail = tail.as_deref().map(|tail| format!(":\n{tail}")).unwrap_or_default();
+                eprintln!("nexus-workbench: {thread_id}: the agent crashed (exit {exit_code}){tail}");
+                let text = restart_resume::crash_notice(driver::label(live.agent));
                 self.append_from(thread_id, live, WbEvent::Notice { text })?;
             } else if crashed && !explained && resend.is_none() {
                 let agent = driver::label(live.agent);
                 let text = if initialized {
-                    format!("{agent} stopped unexpectedly (exit {exit_code}). Your next message resumes the session.")
+                    format!("{agent} stopped unexpectedly. Your next message resumes the session.")
                 } else {
-                    format!("{agent} could not start (exit {exit_code}).")
+                    format!("{agent} could not start.")
                 };
-                self.append_from(thread_id, live, WbEvent::Error { text, detail: tail })?;
+                // The exit code stays out of the sentence; the details keep it for a bug report.
+                let detail = agent_notices::exit_detail(exit_code, signal.as_deref(), tail);
+                self.append_from(
+                    thread_id,
+                    live,
+                    WbEvent::Error {
+                        text,
+                        detail: Some(detail),
+                    },
+                )?;
             } else if stop == Some(StopReason::Quit) && mid_turn {
                 self.append_from(
                     thread_id,

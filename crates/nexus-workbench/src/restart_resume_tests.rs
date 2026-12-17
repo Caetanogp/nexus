@@ -191,7 +191,7 @@ fn a_crash_resumes_within_the_same_limits() {
     let crash = |log: &Log| should_resume_crash(&log.0, false, NOW);
     let crashed = |log: Log, minutes_ago| {
         log.at(minutes_ago, end(TurnStatus::Interrupted))
-            .at(minutes_ago, notice_of(&crash_notice("Claude Code", 3)))
+            .at(minutes_ago, notice_of(&crash_notice("Claude Code")))
             .at(minutes_ago, user(CONTINUE))
     };
     // The first crash after the person's message resumes, unless the person halted the session.
@@ -229,9 +229,19 @@ fn a_crash_resume_counts_as_a_resume_for_a_restart() {
         .person(30)
         .work(5)
         .at(1, end(TurnStatus::Interrupted))
-        .at(1, notice_of(&crash_notice("Codex", 1)))
+        .at(1, notice_of(&crash_notice("Codex")))
         .at(1, user(CONTINUE))
         .work(1)
         .cut(0, CLOSED_NOTICE);
     assert!(!log.decide(false));
+    // A log written before the exit code left the notice still counts its resume.
+    let older = Log::default()
+        .person(30)
+        .work(5)
+        .at(1, end(TurnStatus::Interrupted))
+        .at(1, notice_of("Codex stopped unexpectedly (exit 1). Resuming your turn."))
+        .at(1, user(CONTINUE))
+        .work(1)
+        .cut(0, CLOSED_NOTICE);
+    assert!(!older.decide(false));
 }

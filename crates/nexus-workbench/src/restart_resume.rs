@@ -27,16 +27,18 @@ const MACHINE_RESUME_NOTICE: &str = "The machine restarted; resuming your turn."
 /// How the notice of a crash that resumes by itself ends ([`crash_notice`]).
 const CRASH_RESUMING: &str = "Resuming your turn.";
 
-/// What the session says when its agent crashed mid-turn and the turn resumes by itself.
-pub(crate) fn crash_notice(agent: &str, exit_code: i32) -> String {
-    format!("{agent} stopped unexpectedly (exit {exit_code}). {CRASH_RESUMING}")
+/// What the session says when its agent crashed mid-turn and the turn resumes by itself. The exit code goes to the
+/// log, not to the person: it tells them nothing they can act on.
+pub(crate) fn crash_notice(agent: &str) -> String {
+    format!("{agent} stopped unexpectedly. {CRASH_RESUMING}")
 }
 
 /// A notice that says the session resumed by itself: after a restart, or after a crash.
 pub(crate) fn is_resume_notice(text: &str) -> bool {
     text == RESUME_NOTICE
         || text == MACHINE_RESUME_NOTICE
-        || (text.contains(" stopped unexpectedly (exit ") && text.ends_with(CRASH_RESUMING))
+        // Older logs carry the exit code: "stopped unexpectedly (exit 3). Resuming your turn."
+        || (text.contains(" stopped unexpectedly") && text.ends_with(CRASH_RESUMING))
 }
 
 /// A turn cut longer ago than this stays cut: a machine stopped mid-turn and woken days later does not go on alone.
