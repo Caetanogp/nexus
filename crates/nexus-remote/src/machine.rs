@@ -213,10 +213,17 @@ pub enum Status {
     Closed,
 }
 
+enum EventSource<'a> {
+    History(&'a Connection),
+    Wire(&'a Connection),
+}
+
 /// Where the relay's events go: the app tags them with the machine and emits them to the webview.
 pub trait Sink: Send + Sync + 'static {
     fn push(&self, push: &Pushed);
     fn status(&self, status: &Status);
+    /// A durable event has already reached the transcript through catch-up.
+    fn retire_draft(&self, thread: &str, target: nexus_workbench::draft_boundary::DraftTarget<'_>);
 }
 
 /// `wb_*` commands about this computer's own window and settings. A window sends them to this computer even for a
@@ -501,6 +508,15 @@ impl Remote {
         self.call_if_current(call, args, || true).await
     }
 
+    /// Ask for the current published drafts without advancing the transcript cursor.
+    pub async fn refresh_reply(&self, thread: &str) -> Result<()> {
+        let connection = self.connection().ok_or_else(|| crate::client::LOST.to_owned())?;
+        connection
+            .call("wb_thread_page", json!({ "threadId": thread, "limit": 1 }))
+            .await
+            .map(drop)
+    }
+
     /// Verify the caller's authority after capturing the connection the request would use.
     pub async fn call_if_current(&self, call: &str, args: Value, current: impl FnOnce() -> bool) -> Result<Value> {
         let connection = self.connection().ok_or_else(|| match self.status() {
@@ -528,9 +544,13 @@ impl Remote {
                 .flatten()
                 .filter_map(|e| e.get("seq").and_then(Value::as_i64))
                 .fold(after, i64::max);
-            if let Ok(mut seqs) = self.inner.seqs.lock() {
-                let held = seqs.entry(thread.to_string()).or_insert(last);
-                *held = (*held).max(last);
+            if !self.is_held()
+                && let Ok(active) = self.inner.current.lock()
+                && active.as_ref().is_some_and(|current| Arc::ptr_eq(current, &connection))
+                && let Ok(mut seqs) = self.inner.seqs.lock()
+            {
+                let held = seqs.entry(thread.to_string()).or_default();
+                Inner::advance_history(&connection, thread, held, last);
             }
         }
         answer
@@ -649,20 +669,51 @@ impl Inner {
             })
     }
 
-    /// Passes `push` on, unless it is a session's event the webview already has.
-    fn deliver(&self, push: Pushed) {
-        if push.event == "wb:event" {
-            let thread = push.payload.get("threadId").and_then(Value::as_str);
-            let seq = push.payload.get("seq").and_then(Value::as_i64);
-            if let (Some(thread), Some(seq)) = (thread, seq) {
-                let Ok(mut seqs) = self.seqs.lock() else {
-                    return;
-                };
-                let held = seqs.entry(thread.to_string()).or_insert(0);
-                if seq <= *held {
-                    return;
+    fn advance_history(connection: &Connection, thread: &str, held: &mut i64, seq: i64) {
+        // Callers hold the cursor lock so registering the skipped positions and advancing
+        // the cursor are atomic with respect to a live push.
+        connection
+            .draft_replay
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .read_through(thread, *held, seq);
+        *held = (*held).max(seq);
+    }
+
+    /// Pass a durable row once. A row skipped by a history read still owns its draft boundary at its live position.
+    fn deliver(&self, push: Pushed, source: Option<EventSource<'_>>) {
+        let thread = push.payload.get("threadId").and_then(Value::as_str);
+        let seq = push.payload.get("seq").and_then(Value::as_i64);
+        if push.event == "wb:event"
+            && let (Some(thread), Some(seq)) = (thread, seq)
+        {
+            let Ok(mut seqs) = self.seqs.lock() else {
+                return;
+            };
+            let held = seqs.entry(thread.to_string()).or_default();
+            let duplicate = seq <= *held;
+            let original = match source {
+                Some(EventSource::History(connection)) => {
+                    Self::advance_history(connection, thread, held, seq);
+                    false
                 }
-                *held = seq;
+                Some(EventSource::Wire(connection)) => connection
+                    .draft_replay
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .original_position(thread, seq),
+                None => false,
+            };
+            *held = (*held).max(seq);
+            drop(seqs);
+            if duplicate {
+                if original
+                    && let Ok(row) = serde_json::from_value::<nexus_workbench::event::StoredEvent>(push.payload.clone())
+                    && let Some(boundary) = nexus_workbench::draft_boundary::DraftBoundary::of(&row.event)
+                {
+                    self.sink.retire_draft(thread, boundary.target);
+                }
+                return;
             }
         }
         self.sink.push(&push);
@@ -756,10 +807,13 @@ impl Inner {
             match answer {
                 Ok(Value::Array(events)) => {
                     for event in events {
-                        self.deliver(Pushed {
-                            event: "wb:event".into(),
-                            payload: event,
-                        });
+                        self.deliver(
+                            Pushed {
+                                event: "wb:event".into(),
+                                payload: event,
+                            },
+                            Some(EventSource::History(connection)),
+                        );
                     }
                 }
                 Ok(_) => {}
@@ -850,7 +904,7 @@ async fn run(inner: Arc<Inner>) {
                         }
                         continue;
                     }
-                    inner.deliver(push);
+                    inner.deliver(push, Some(EventSource::Wire(&session.connection)));
                 }
                 if let Ok(mut current) = inner.current.lock()
                     && current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &session.connection))
@@ -932,6 +986,7 @@ mod tests {
     struct Collect(Mutex<Vec<Pushed>>);
 
     impl Sink for Collect {
+        fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
         fn push(&self, push: &Pushed) {
             if let Ok(mut pushed) = self.0.lock() {
                 pushed.push(push.clone());
@@ -1000,7 +1055,7 @@ mod tests {
                 payload: json!([]),
             },
         ] {
-            remote.inner.deliver(push);
+            remote.inner.deliver(push, None);
         }
         let got: Vec<(String, Value, Value)> = sink
             .0

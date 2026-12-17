@@ -1,6 +1,7 @@
 //! Source-authorized full partial text, read together with its durable completion boundary.
-use crate::event::{StoredEvent, TaskStatus, ThreadSummary, WbEvent};
-use crate::{Live, Result, Workbench};
+use crate::draft_boundary::{DraftBoundary, DraftKey, DraftTarget, Snapshot as SnapshotAction};
+use crate::event::{StoredEvent, ThreadSummary, WbEvent};
+use crate::{Result, Workbench};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -23,32 +24,115 @@ pub struct Snapshot {
     pub more: bool,
     pub messages: Vec<Message>,
 }
-/// Independent of LiveState: store -> live registry -> partial is the only nested lock order.
-/// In particular, reading a log must not erase logical text, unlike sent-suffix bookkeeping.
+/// When reading or appending events, take the store before the registry and the partial.
+/// Publication takes LiveState before the partial. A partial guard never takes another lock.
 pub(crate) struct Partial {
     pub(crate) incarnation: String,
     revision: u64,
+    first_row: Option<i64>,
     messages: Vec<Message>,
-    finalized: HashSet<(String, Option<String>)>,
-    stopped: bool,
-    overflow: bool,
+    active: HashSet<DraftKey>,
+    finalized: Finalized,
+    abandoned_lead: AbandonedLead,
+    omitted: HashSet<DraftKey>,
+    input: ReplyInput,
 }
+const MAX_DRAFTS: usize = 4096;
+
+enum Finalized {
+    Exact(HashSet<DraftKey>),
+    RequireStart(HashSet<DraftKey>),
+}
+
+enum AbandonedLead {
+    Exact(HashSet<String>),
+    Stopped,
+}
+
+enum ReplyInput {
+    Open,
+    LeadStopped,
+    RunStopped,
+}
+
 impl Default for Partial {
     fn default() -> Self {
         Self {
             incarnation: uuid::Uuid::new_v4().to_string(),
             revision: 0,
+            first_row: None,
             messages: vec![],
-            finalized: HashSet::new(),
-            stopped: false,
-            overflow: false,
+            active: HashSet::new(),
+            finalized: Finalized::Exact(HashSet::new()),
+            abandoned_lead: AbandonedLead::Exact(HashSet::new()),
+            omitted: HashSet::new(),
+            input: ReplyInput::Open,
         }
     }
 }
 impl Partial {
-    pub(crate) fn delta(&mut self, id: &str, parent: Option<&str>, text: &str) {
-        if self.overflow || self.stopped || self.finalized.contains(&(id.into(), parent.map(str::to_string))) {
-            return;
+    fn input_open(&self, id: &str, parent: Option<&str>) -> bool {
+        let open = match self.input {
+            ReplyInput::Open => true,
+            ReplyInput::LeadStopped => parent.is_some(),
+            ReplyInput::RunStopped => false,
+        };
+        open && (parent.is_some()
+            || match &self.abandoned_lead {
+                AbandonedLead::Exact(ids) => !ids.contains(id),
+                AbandonedLead::Stopped => self.active.contains(&(id.to_owned(), None)),
+            })
+    }
+
+    pub(crate) fn accepts(&self, id: &str, parent: Option<&str>) -> bool {
+        let key = (id.to_owned(), parent.map(str::to_owned));
+        self.input_open(id, parent)
+            && match &self.finalized {
+                Finalized::Exact(ids) => {
+                    !ids.contains(&key) && (self.active.len() < MAX_DRAFTS || self.active.contains(&key))
+                }
+                Finalized::RequireStart(_) => self.active.contains(&key),
+            }
+    }
+
+    pub(super) fn producer_first_row(&self) -> Option<i64> {
+        self.first_row
+    }
+
+    fn first_row_to_check(&self, id: &str, parent: Option<&str>) -> Option<i64> {
+        let key = (id.to_owned(), parent.map(str::to_owned));
+        match &self.finalized {
+            Finalized::RequireStart(ids)
+                if self.input_open(id, parent) && !self.active.contains(&key) && !ids.contains(&key) =>
+            {
+                self.first_row
+            }
+            Finalized::Exact(_) | Finalized::RequireStart(_) => None,
+        }
+    }
+
+    pub(crate) fn started(&mut self, id: String, parent: Option<String>) {
+        let open = self.input_open(&id, parent.as_deref());
+        let key = (id, parent);
+        let retired = match &self.finalized {
+            Finalized::Exact(ids) | Finalized::RequireStart(ids) => ids.contains(&key),
+        };
+        if open && !retired && self.active.len() < MAX_DRAFTS {
+            self.active.insert(key);
+        }
+    }
+
+    pub(crate) fn delta(&mut self, id: &str, parent: Option<&str>, text: &str) -> bool {
+        if !self.accepts(id, parent) {
+            return false;
+        }
+        let key = (id.to_owned(), parent.map(str::to_owned));
+        if !self.active.contains(&key) && self.active.len() == MAX_DRAFTS {
+            return false;
+        }
+        self.active.insert(key.clone());
+        if self.omitted.contains(&key) {
+            return true;
         }
         // An oversized partial waits for the durable Text rather than growing a second unbounded copy.
         let other: usize = self
@@ -65,14 +149,9 @@ impl Partial {
                     .any(|m| m.id == id && m.parent.as_deref() == parent))
         {
             self.messages.retain(|m| m.id != id || m.parent.as_deref() != parent);
-            self.finalized.insert((id.into(), parent.map(str::to_string)));
-            if self.finalized.len() > 4096 {
-                self.finalized.clear();
-                self.messages.clear();
-                self.overflow = true;
-            }
+            self.omitted.insert((id.into(), parent.map(str::to_owned)));
             self.revision += 1;
-            return;
+            return true;
         }
         if let Some(message) = self
             .messages
@@ -88,53 +167,133 @@ impl Partial {
             });
         }
         self.revision += 1;
+        true
     }
+    pub(crate) fn recorded(&mut self, row: &StoredEvent) {
+        self.first_row.get_or_insert(row.seq);
+        self.event(&row.event);
+    }
+
     pub(crate) fn event(&mut self, event: &WbEvent) {
-        if self.overflow {
-            return;
+        if let Some(boundary) = DraftBoundary::of(event) {
+            self.settle(&boundary);
+        } else {
+            self.advance_boundary();
         }
-        if matches!(event, WbEvent::TurnStart { .. }) {
-            self.stopped = false;
-        }
+    }
 
-        let mut removed = vec![];
-        self.messages.retain(|m| {
-            let remove = match event {
-                WbEvent::Text { id, parent, .. } => m.id == *id && m.parent == *parent,
-                WbEvent::TurnEnd { .. } => m.parent.is_none(),
-                WbEvent::Task {
-                    tool_use_id: Some(call),
-                    status,
-                    ..
-                } if *status != TaskStatus::Running => m.parent.as_deref() == Some(call),
-                WbEvent::Session { .. } | WbEvent::Error { .. } => true,
-                _ => false,
-            };
-            if remove {
-                removed.push((m.id.clone(), m.parent.clone()));
+    fn retire(&mut self, target: DraftTarget<'_>) {
+        self.messages
+            .retain(|message| !target.matches(&message.id, message.parent.as_deref()));
+        self.omitted
+            .retain(|(id, parent)| !target.matches(id, parent.as_deref()));
+        let finalized = &mut self.finalized;
+        self.active.retain(|(id, parent)| {
+            if !target.matches(id, parent.as_deref()) {
+                return true;
             }
-            !remove
+            if let Finalized::Exact(ids) = finalized {
+                ids.insert((id.clone(), parent.clone()));
+            }
+            false
         });
-        // Even an unseen final message refuses an out-of-order delta with the same identity.
-        if let WbEvent::Text { id, parent, .. } = event {
-            removed.push((id.clone(), parent.clone()));
+        if let Finalized::Exact(finalized) = finalized {
+            match target {
+                DraftTarget::Item { id, parent } => {
+                    finalized.insert((id.to_owned(), parent.map(str::to_owned)));
+                }
+                DraftTarget::LeadItems(ids) => finalized.extend(ids.iter().cloned().map(|id| (id, None))),
+                DraftTarget::Lead | DraftTarget::Child(_) | DraftTarget::All => {}
+            }
         }
-        self.finalized.extend(removed);
-        if self.finalized.len() > 4096 {
-            self.finalized.clear();
-            self.messages.clear();
-            self.overflow = true;
-        }
+    }
 
+    fn abandon_lead(&mut self, ids: &[String]) {
+        if let AbandonedLead::Exact(abandoned) = &mut self.abandoned_lead {
+            for id in ids {
+                if abandoned.len() == MAX_DRAFTS && !abandoned.contains(id) {
+                    self.abandoned_lead = AbandonedLead::Stopped;
+                    break;
+                }
+                abandoned.insert(id.clone());
+            }
+        }
+    }
+
+    pub(crate) fn settle(&mut self, boundary: &DraftBoundary<'_>) {
+        match boundary.snapshot {
+            SnapshotAction::Resume => {
+                if matches!(self.input, ReplyInput::LeadStopped) {
+                    self.input = ReplyInput::Open;
+                }
+            }
+            SnapshotAction::Abandon => {
+                if let DraftTarget::LeadItems(ids) = boundary.target {
+                    self.abandon_lead(ids);
+                }
+                self.retire(boundary.target);
+            }
+            SnapshotAction::PauseLead { until_turn_end } => {
+                if until_turn_end {
+                    self.input = ReplyInput::LeadStopped;
+                }
+                self.retire(boundary.target);
+            }
+            SnapshotAction::Retire => self.retire(boundary.target),
+            SnapshotAction::EndLead => {
+                self.retire(boundary.target);
+                self.abandoned_lead = AbandonedLead::Exact(HashSet::new());
+                if matches!(self.input, ReplyInput::LeadStopped) {
+                    self.input = ReplyInput::Open;
+                }
+            }
+        }
+        self.advance_boundary();
+    }
+
+    fn advance_boundary(&mut self) {
+        self.enforce_limit();
         self.revision += 1;
+    }
+
+    fn enforce_limit(&mut self) {
+        if let Finalized::Exact(ids) = &mut self.finalized
+            && ids.len() > MAX_DRAFTS
+        {
+            self.finalized = Finalized::RequireStart(std::mem::take(ids));
+        }
     }
     pub(crate) fn stop(&mut self) {
         self.messages.clear();
-        self.stopped = true;
+        self.input = ReplyInput::RunStopped;
         self.revision += 1;
     }
 }
 impl Workbench {
+    pub(crate) fn start_partial(
+        &self,
+        thread: &str,
+        live: &crate::Live,
+        id: String,
+        parent: Option<String>,
+    ) -> Result<()> {
+        let mut partial = live.partial.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(from) = partial.first_row_to_check(&id, parent.as_deref()) else {
+            partial.started(id, parent);
+            return Ok(());
+        };
+        drop(partial);
+        // Serialize the history check and the opening with durable completion.
+        let store = self.store();
+        if !store.has_final_reply(thread, from, &id, parent.as_deref())? {
+            live.partial
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .started(id, parent);
+        }
+        Ok(())
+    }
+
     /// A coherent durable/partial cut. No launch/account identity is serialized.
     pub fn thread_stream(&self, thread_id: &str, after_seq: i64) -> Result<Snapshot> {
         if after_seq < 0 {
@@ -196,7 +355,8 @@ impl Workbench {
         })
     }
     /// Called before throttling/suffix conversion, and only for the exact registered producer.
-    pub(crate) fn partial_delta(&self, thread: &str, live: &Live, id: &str, parent: Option<&str>, text: &str) {
+    #[cfg(test)]
+    pub(crate) fn partial_delta(&self, thread: &str, live: &crate::Live, id: &str, parent: Option<&str>, text: &str) {
         let _store = self.store();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         if lives

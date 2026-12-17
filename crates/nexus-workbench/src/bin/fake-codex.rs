@@ -73,12 +73,57 @@ fn record_steer(message: &Value, thread: &str, turn: &str) {
     out(json!({"id":id,"result":{"turnId":turn}}));
     out(
         json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,
-        "item":{"type":"userMessage","id":format!("steer-{id}"),"content":message["params"]["input"]}}}),
+        "item":{"type":"userMessage","id":format!("steer-{id}"),"clientId":message["params"]["clientUserMessageId"],"content":message["params"]["input"]}}}),
     );
+}
+
+fn carry_steer(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str, message: &Value) {
+    out(json!({"id":message["id"],"result":{"turnId":turn}}));
+    out(json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":turn,"status":"completed"}}}));
+    let next = "carried-turn";
+    out(json!({"method":"turn/started","params":{"threadId":thread,"turn":{"id":next}}}));
+    out(
+        json!({"method":"item/started","params":{"threadId":thread,"turnId":next,
+        "item":{"type":"agentMessage","id":"successor-draft","text":""}}}),
+    );
+    out(
+        json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":next,
+        "itemId":"successor-draft","delta":"The successor keeps writing."}}),
+    );
+    for client_id in [
+        json!("unrequested"),
+        message["params"]["clientUserMessageId"].clone(),
+        message["params"]["clientUserMessageId"].clone(),
+    ] {
+        out(
+            json!({"method":"item/completed","params":{"threadId":thread,"turnId":next,
+            "item":{"type":"userMessage","clientId":client_id,"id":"carried-input","content":message["params"]["input"]}}}),
+        );
+    }
+    out(
+        json!({"method":"item/completed","params":{"threadId":thread,"turnId":next,
+        "item":{"type":"agentMessage","id":"receipt-marker","text":"Carried input observed."}}}),
+    );
+    if let Ok(interrupt) = rx.recv_timeout(Duration::from_secs(5)) {
+        out(json!({"id":interrupt["id"],"result":{}}));
+    }
+    out(json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":next,"status":"interrupted"}}}));
 }
 
 fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str) -> bool {
     let mut waiting = Vec::new();
+    let untagged = std::env::var("FAKE_CODEX_UNTAGGED_STEER").ok();
+    let echo_first = untagged.as_deref() == Some("echo-first");
+    if untagged.is_some() {
+        out(
+            json!({"method":"item/started","params":{"threadId":thread,"turnId":turn,
+            "item":{"type":"agentMessage","id":"uninterrupted","text":""}}}),
+        );
+        out(
+            json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":turn,
+            "itemId":"uninterrupted","delta":"A draft remains open."}}),
+        );
+    }
     let mut step = 0;
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut boundary = Instant::now();
@@ -90,14 +135,22 @@ fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str) -> bool {
                     "item":{"type":"commandExecution","id":format!("probe-{step}"),"command":"echo step",
                     "status":"completed","aggregatedOutput":"step","exitCode":0}}}),
                 );
-                for (id, input) in waiting.drain(..) {
+                for (id, client_id, input) in waiting.drain(..) {
                     out(
                         json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,
-                        "item":{"type":"userMessage","id":format!("steer-{id}"),"content":input}}}),
+                        "item":{"type":"userMessage","id":format!("steer-{id}"),"clientId":client_id,"content":input}}}),
                     );
+                    if echo_first {
+                        out(json!({"id":id,"result":{"turnId":turn}}));
+                    }
+                    let echoed = if untagged.is_some() {
+                        "Steered input".to_owned()
+                    } else {
+                        format!("Steered input: {input}")
+                    };
                     out(
                         json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,
-                        "item":{"type":"agentMessage","id":format!("received-{id}"),"text":format!("Steered input: {input}")}}}),
+                        "item":{"type":"agentMessage","id":format!("received-{id}"),"text":echoed}}}),
                     );
                 }
             }
@@ -134,8 +187,19 @@ fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str) -> bool {
                     return false;
                 }
                 assert_eq!(message["params"]["expectedTurnId"], turn);
-                out(json!({"id":id,"result":{"turnId":turn}}));
-                waiting.push((id, message["params"]["input"].clone()));
+                if std::env::var_os("FAKE_CODEX_CARRY_STEER").is_some() {
+                    carry_steer(rx, thread, turn, &message);
+                    return true;
+                }
+                if !echo_first {
+                    out(json!({"id":id,"result":{"turnId":turn}}));
+                }
+                let client_id = if untagged.is_some() {
+                    Value::Null
+                } else {
+                    message["params"]["clientUserMessageId"].clone()
+                };
+                waiting.push((id, client_id, message["params"]["input"].clone()));
             }
             Ok(message) if method(&message) == "turn/interrupt" => {
                 out(json!({"id":message["id"],"result":{}}));
@@ -589,7 +653,7 @@ fn main() {
                         if let Ok(steer) = rx.recv_timeout(Duration::from_millis(500))
                             && method(&steer) == "turn/steer"
                         {
-                            out(json!({"id": steer.get("id"), "result": {"turnId": turn}}));
+                            record_steer(&steer, &thread, &turn);
                             let said = steer
                                 .pointer("/params/input/0/text")
                                 .and_then(Value::as_str)
@@ -802,6 +866,10 @@ fn main() {
                         }
                         out(
                             json!({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": "automatic"}}}),
+                        );
+                        out(
+                            json!({"method": "item/started", "params": {"threadId": thread, "turnId": "automatic",
+                                "item": {"type": "agentMessage", "id": "automatic", "text": ""}}}),
                         );
                         out(
                             json!({"method": "item/agentMessage/delta", "params": {"threadId": thread, "turnId": "automatic",

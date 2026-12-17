@@ -28,6 +28,10 @@ struct TestHost {
 }
 
 impl Host for TestHost {
+    fn session_choice_identity(&self) -> Option<String> {
+        Some("fixture-person".into())
+    }
+
     fn update_recovery_identity(&self) -> Option<String> {
         Some(self.recovery_identity.lock().expect("recovery identity lock").clone())
     }
@@ -461,6 +465,130 @@ async fn followups_reach_codex_at_a_tool_boundary_without_send_now() {
         "the follow-up must join the active turn"
     );
     eprintln!("follow-up read in {} ms", latency.as_millis());
+}
+
+#[tokio::test]
+async fn an_untagged_codex_steer_confirms_one_unique_followup() {
+    let s = setup("untagged-steer", &[("FAKE_CODEX_UNTAGGED_STEER", "1")]);
+    let id = create(&s, "queue-probe", None).await;
+    wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|row| matches!(row.event, WbEvent::Tool { .. }))
+    })
+    .await;
+    s.workbench.send(&id, "One unique follow-up").await.expect("message");
+    let events = wait_for(&s.workbench, &id, |events| {
+        texts(events).iter().any(|text| text.contains("Steered input"))
+    })
+    .await;
+    let seq = events
+        .iter()
+        .find_map(|row| match &row.event {
+            WbEvent::User { text, .. } if text == "One unique follow-up" => Some(row.seq),
+            _ => None,
+        })
+        .expect("queued input");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| matches!(row.event, WbEvent::Read { seq: read } if read == seq))
+            .count(),
+        1
+    );
+    assert!(turn_ends(&events).is_empty());
+    s.workbench.interrupt(&id).expect("stop probe");
+    s.workbench.shutdown().await;
+    let finished = s.workbench.events(&id, 0).expect("events after shutdown");
+    assert_eq!(
+        texts(&finished)
+            .iter()
+            .filter(|text| text.contains("Steered input"))
+            .count(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+async fn image_only_untagged_codex_steer(ack_order: &str) {
+    let s = setup(ack_order, &[("FAKE_CODEX_UNTAGGED_STEER", ack_order)]);
+    let id = create(&s, "queue-probe", None).await;
+    wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|row| matches!(row.event, WbEvent::Tool { .. }))
+    })
+    .await;
+    let images = vec![Image {
+        media_type: "image/png".into(),
+        data: "AAAA".into(),
+        name: None,
+    }];
+    s.workbench
+        .send_message(&id, "", images)
+        .await
+        .expect("image-only steer");
+    let events = wait_for(&s.workbench, &id, |events| {
+        texts(events).iter().any(|text| text == "Steered input")
+    })
+    .await;
+    let seq = events
+        .iter()
+        .rev()
+        .find_map(|row| matches!(&row.event, WbEvent::User { text, .. } if text.is_empty()).then_some(row.seq))
+        .expect("image-only input");
+    let reads = events
+        .iter()
+        .filter(|row| matches!(row.event, WbEvent::Read { seq: read } if read == seq))
+        .count();
+    let draft = s.workbench.thread_stream(&id, 0).expect("current drafts").messages;
+    s.workbench.interrupt(&id).expect("stop probe");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+    assert_eq!(reads, 1, "one receipt for the image-only steer");
+    assert!(draft.iter().any(|message| message.id == "uninterrupted"));
+}
+
+#[tokio::test]
+async fn an_untagged_image_only_steer_confirms_after_an_early_ack() {
+    image_only_untagged_codex_steer("ack-first").await;
+}
+
+#[tokio::test]
+async fn an_untagged_image_only_steer_confirms_when_the_echo_arrives_first() {
+    image_only_untagged_codex_steer("echo-first").await;
+}
+
+#[tokio::test]
+async fn a_tagged_steer_echoed_in_the_successor_turn_confirms_delivery_without_withdrawal() {
+    let s = setup("carried-steer", &[("FAKE_CODEX_CARRY_STEER", "1")]);
+    let id = create(&s, "queue-probe", None).await;
+    wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|row| matches!(row.event, WbEvent::Tool { .. }))
+    })
+    .await;
+    s.workbench.send(&id, "Carry this input").await.expect("steer");
+    let events = wait_for(&s.workbench, &id, |events| {
+        texts(events).iter().any(|text| text == "Carried input observed.")
+    })
+    .await;
+    let seq = events
+        .iter()
+        .find_map(|row| {
+            matches!(&row.event, WbEvent::User { text, .. } if text == "Carry this input").then_some(row.seq)
+        })
+        .expect("person input");
+    let order = events
+        .iter()
+        .filter_map(|row| match row.event {
+            WbEvent::TurnStart { .. } => Some("start"),
+            WbEvent::TurnEnd { .. } => Some("end"),
+            WbEvent::Read { seq: read } if read == seq => Some("read"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let draft = s.workbench.thread_stream(&id, 0).expect("successor drafts").messages;
+    s.workbench.interrupt(&id).expect("stop probe");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+    assert_eq!(order, ["start", "end", "start", "read"]);
+    assert!(draft.iter().any(|message| message.id == "successor-draft"));
 }
 
 #[tokio::test]

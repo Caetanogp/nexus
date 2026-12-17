@@ -3466,6 +3466,12 @@ impl Sink for CloudSink {
         }
     }
 
+    fn retire_draft(&self, thread: &str, target: nexus_workbench::draft_boundary::DraftTarget<'_>) {
+        if self.owned().is_some() {
+            self.app.retire_draft(thread, target);
+        }
+    }
+
     fn status(&self, status: &Status) {
         let Some(inner) = self.owned() else { return };
         self.app.status(status);

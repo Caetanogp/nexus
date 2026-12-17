@@ -1760,6 +1760,10 @@ impl Driver {
                 }
                 if self.text.is_none() {
                     let id = self.block("text");
+                    out.push(Out::DraftStarted {
+                        id: id.clone(),
+                        parent: None,
+                    });
                     self.text = Some((id, String::new()));
                 }
                 if let Some((id, so_far)) = &mut self.text {
@@ -1971,7 +1975,7 @@ impl Protocol for Driver {
         self.version.as_deref()
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         if let Say::LinkedSteer { seq, text } = say {
             return self.steer(SteerOrigin::Linked(seq), text);
         }

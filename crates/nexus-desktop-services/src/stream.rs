@@ -12,39 +12,90 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use nexus_workbench::event::{Delta, TaskStatus, WbEvent};
+use nexus_workbench::draft_boundary::{DraftBoundary, DraftTarget};
+use nexus_workbench::event::{Delta, DeltaUpdate, WbEvent};
 
 /// The text each session's messages have streamed so far, in the order they began.
 #[derive(Debug, Default)]
-pub struct Streams(HashMap<String, Vec<Draft>>);
+pub struct Streams(HashMap<String, SessionDrafts>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DraftSource {
+    InProcess,
+    BackgroundService,
+    Machine(String),
+}
+
+#[derive(Debug)]
+struct SessionDrafts {
+    source: DraftSource,
+    messages: Vec<Draft>,
+}
 
 #[derive(Debug)]
 struct Draft {
-    key: String,
+    id: String,
+    parent: Option<String>,
     text: String,
     /// Offsets count UTF-16 units. Keep the count so each suffix scans only its own text.
     utf16_len: u64,
 }
 
 impl Draft {
-    fn new(key: String, text: &str) -> Self {
+    fn from_delta(delta: &Delta) -> Self {
         Self {
-            key,
-            text: text.to_string(),
-            utf16_len: utf16_len(text),
+            id: delta.id.clone(),
+            parent: delta.parent.clone(),
+            utf16_len: utf16_len(&delta.text),
+            text: delta.text.clone(),
         }
+    }
+
+    fn matches(&self, target: DraftTarget<'_>) -> bool {
+        target.matches(&self.id, self.parent.as_deref())
     }
 }
 
 impl Streams {
     /// Takes a delta. True when what a session shows changed.
     pub fn delta(&mut self, delta: &Delta) -> bool {
-        let key = draft_key(&delta.id, delta.parent.as_deref());
-        let messages = self.0.entry(delta.thread_id.clone()).or_default();
-        let at = messages.iter().position(|draft| draft.key == key);
-        match (delta.offset, at) {
-            (None, Some(at)) => messages[at] = Draft::new(key, &delta.text),
-            (None, None) => messages.push(Draft::new(key, &delta.text)),
+        self.delta_from(&DraftSource::InProcess, delta)
+    }
+
+    pub fn delta_from(&mut self, source: &DraftSource, delta: &Delta) -> bool {
+        let offset = match delta.update() {
+            DeltaUpdate::Full => None,
+            DeltaUpdate::Suffix(offset) => Some(offset),
+            DeltaUpdate::Withdraw(boundary) => {
+                let Some(session) = self.0.get(&delta.thread_id) else {
+                    return false;
+                };
+                if &session.source != source {
+                    return false;
+                }
+                return self.drop_matching(&delta.thread_id, |draft| draft.matches(boundary.target));
+            }
+        };
+        let session = self.0.entry(delta.thread_id.clone()).or_insert_with(|| SessionDrafts {
+            source: source.clone(),
+            messages: Vec::new(),
+        });
+        if &session.source != source {
+            if offset.is_some_and(|offset| offset > 0) {
+                return false;
+            }
+            *session = SessionDrafts {
+                source: source.clone(),
+                messages: Vec::new(),
+            };
+        }
+        let messages = &mut session.messages;
+        let at = messages
+            .iter()
+            .position(|draft| draft.id == delta.id && draft.parent == delta.parent);
+        match (offset, at) {
+            (None, Some(at)) => messages[at] = Draft::from_delta(delta),
+            (None, None) => messages.push(Draft::from_delta(delta)),
             (Some(offset), Some(at)) if messages[at].utf16_len == offset => {
                 let draft = &mut messages[at];
                 draft.text.push_str(&delta.text);
@@ -54,7 +105,7 @@ impl Streams {
             (Some(_), Some(at)) => {
                 messages.remove(at);
             }
-            (Some(0), None) => messages.push(Draft::new(key, &delta.text)),
+            (Some(0), None) => messages.push(Draft::from_delta(delta)),
             (Some(_), None) => return false,
         }
         if messages.is_empty() {
@@ -67,45 +118,41 @@ impl Streams {
     /// A sub-agent's end drops its own drafts.
     /// True when what the session shows changed.
     pub fn event(&mut self, thread: &str, event: &WbEvent) -> bool {
-        let Some(messages) = self.0.get_mut(thread) else {
+        DraftBoundary::of(event)
+            .is_some_and(|boundary| self.drop_matching(thread, |draft| draft.matches(boundary.target)))
+    }
+
+    fn retire_from(&mut self, source: &DraftSource, thread: &str, target: DraftTarget<'_>) -> bool {
+        self.0.get(thread).is_some_and(|session| &session.source == source)
+            && self.drop_matching(thread, |draft| draft.matches(target))
+    }
+
+    fn drop_matching(&mut self, thread: &str, matches: impl Fn(&Draft) -> bool) -> bool {
+        let Some(session) = self.0.get_mut(thread) else {
             return false;
         };
-        let before = messages.len();
-        match event {
-            WbEvent::Text { id, parent, .. } => {
-                let key = draft_key(id, parent.as_deref());
-                messages.retain(|draft| draft.key != key)
-            }
-            // A sub-agent may keep writing across turns.
-            WbEvent::TurnStart { .. } | WbEvent::TurnEnd { .. } => messages.retain(|draft| draft.key.contains(SEP)),
-            // A sub-agent's end drops its own drafts.
-            WbEvent::Task {
-                status,
-                tool_use_id: Some(call),
-                ..
-            } if *status != TaskStatus::Running => {
-                let prefix = draft_key("", Some(call));
-                messages.retain(|draft| !draft.key.starts_with(&prefix))
-            }
-            WbEvent::Session { .. } | WbEvent::Error { .. } => messages.clear(),
-            _ => {}
-        }
-        let changed = messages.len() != before;
-        if messages.is_empty() {
+        let before = session.messages.len();
+        session.messages.retain(|draft| !matches(draft));
+        let changed = session.messages.len() != before;
+        if session.messages.is_empty() {
             self.0.remove(thread);
         }
         changed
     }
 
+    /// A broken connection can miss a withdrawal. Its next catch-up read asks for full current drafts.
+    pub fn disconnected(&mut self, source: &DraftSource) {
+        self.0.retain(|_, session| &session.source != source);
+    }
+
     /// Remove drafts whose final text appears in a transcript read.
     pub fn settle<'a>(&mut self, thread: &str, events: impl IntoIterator<Item = &'a WbEvent>) {
-        let Some(messages) = self.0.get_mut(thread) else {
+        let Some(SessionDrafts { messages, .. }) = self.0.get_mut(thread) else {
             return;
         };
         for event in events {
-            if let WbEvent::Text { id, parent, .. } = event {
-                let key = draft_key(id, parent.as_deref());
-                messages.retain(|draft| draft.key != key);
+            if let Some(target) = DraftBoundary::of(event).and_then(DraftBoundary::after_history_read) {
+                messages.retain(|draft| !draft.matches(target));
                 if messages.is_empty() {
                     self.0.remove(thread);
                     break;
@@ -116,36 +163,24 @@ impl Streams {
 
     /// What session `thread` is still writing, its messages one after the other; None when nothing streams.
     pub fn text(&self, thread: &str) -> Option<String> {
-        self.joined(thread, |key| !key.contains(SEP))
+        self.joined(thread, None)
     }
 
     /// What the sub-agent of call `parent` in session `thread` is still writing; None when nothing streams.
     pub fn agent_text(&self, thread: &str, parent: &str) -> Option<String> {
-        let prefix = draft_key("", Some(parent));
-        self.joined(thread, |key| key.starts_with(&prefix))
+        self.joined(thread, Some(parent))
     }
 
-    fn joined(&self, thread: &str, mine: impl Fn(&str) -> bool) -> Option<String> {
-        let messages = self.0.get(thread)?;
+    fn joined(&self, thread: &str, parent: Option<&str>) -> Option<String> {
+        let messages = &self.0.get(thread)?.messages;
         let text = messages
             .iter()
-            .filter(|draft| mine(&draft.key))
+            .filter(|draft| draft.parent.as_deref() == parent)
             .map(|draft| draft.text.as_str())
             .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
         (!text.is_empty()).then_some(text)
-    }
-}
-
-/// What parts a sub-agent's draft key: its call, then its message id (`subagent.ts`'s `SEP`).
-const SEP: char = '\u{0}';
-
-/// A draft's key: the main answer's is its message id; a sub-agent's is prefixed with its call (`draftKey`).
-fn draft_key(id: &str, parent: Option<&str>) -> String {
-    match parent {
-        Some(parent) => format!("{parent}{SEP}{id}"),
-        None => id.to_string(),
     }
 }
 
@@ -165,9 +200,28 @@ pub fn delta(delta: &Delta) -> bool {
     streams().lock().is_ok_and(|mut streams| streams.delta(delta))
 }
 
+pub fn delta_from(source: &DraftSource, delta: &Delta) -> bool {
+    streams()
+        .lock()
+        .is_ok_and(|mut streams| streams.delta_from(source, delta))
+}
+
+pub fn disconnected(source: &DraftSource) {
+    if let Ok(mut streams) = streams().lock() {
+        streams.disconnected(source);
+    }
+}
+
 /// Takes a stored event into [`streams`]. True when what a session shows changed.
 pub fn event(thread: &str, event: &WbEvent) -> bool {
     streams().lock().is_ok_and(|mut streams| streams.event(thread, event))
+}
+
+/// Apply a live boundary for an event that the transcript received during catch-up.
+pub fn retire_from(source: &DraftSource, thread: &str, target: DraftTarget<'_>) -> bool {
+    streams()
+        .lock()
+        .is_ok_and(|mut streams| streams.retire_from(source, thread, target))
 }
 
 /// Remove drafts in [`streams`] whose final text appears in a transcript read.
@@ -222,6 +276,94 @@ mod tests {
         );
         assert!(streams.event("t", &landed.expect("event")));
         assert_eq!(streams.text("t").as_deref(), Some("Next"));
+    }
+
+    #[test]
+    fn live_withdrawal_and_reconnect_show_the_same_surviving_drafts() {
+        let old = delta("old", "abandoned", None);
+        let new = delta("new", "replacement", None);
+        let withdraw = delta("old", "", None);
+        let mut child = delta("old", "child", None);
+        child.parent = Some("call".into());
+
+        for withdrawal_first in [true, false] {
+            let mut live = Streams::default();
+            let mut reconnected = Streams::default();
+            for view in [&mut live, &mut reconnected] {
+                view.delta_from(&DraftSource::Machine("server".into()), &old);
+                view.delta_from(&DraftSource::Machine("server".into()), &child);
+            }
+            // Only the continuously connected view receives the withdrawal.
+            let pushes = if withdrawal_first {
+                [&withdraw, &new]
+            } else {
+                [&new, &withdraw]
+            };
+            for push in pushes {
+                assert!(live.delta_from(&DraftSource::Machine("server".into()), push));
+            }
+
+            reconnected.disconnected(&DraftSource::Machine("server".into()));
+            let receipt = WbEvent::Read { seq: 10 };
+            reconnected.settle("t", [&receipt]);
+            for replay in [&new, &child] {
+                reconnected.delta_from(&DraftSource::Machine("server".into()), replay);
+            }
+
+            assert!(!live.delta_from(&DraftSource::Machine("server".into()), &withdraw));
+            for view in [&live, &reconnected] {
+                assert_eq!(view.text("t").as_deref(), Some("replacement"));
+                assert_eq!(view.agent_text("t", "call").as_deref(), Some("child"));
+            }
+        }
+    }
+
+    #[test]
+    fn reconnect_discards_only_drafts_from_that_connection() {
+        let mut streams = Streams::default();
+        streams.delta_from(
+            &DraftSource::Machine("server".into()),
+            &delta("old", "missed withdrawal", None),
+        );
+        let mut local = delta("local", "local draft", None);
+        local.thread_id = "local-session".into();
+        streams.delta(&local);
+
+        streams.disconnected(&DraftSource::Machine("server".into()));
+        assert_eq!(streams.text("t"), None);
+        assert_eq!(streams.text("local-session").as_deref(), Some("local draft"));
+        assert!(!streams.delta_from(
+            &DraftSource::Machine("server".into()),
+            &delta("old", "late tail", Some(17))
+        ));
+        assert!(streams.delta_from(
+            &DraftSource::Machine("server".into()),
+            &delta("new", "replayed full text", None)
+        ));
+        assert_eq!(streams.text("t").as_deref(), Some("replayed full text"));
+    }
+
+    #[test]
+    fn a_service_disconnect_preserves_in_process_drafts() {
+        let mut streams = Streams::default();
+        let mut service = delta("service-reply", "background draft", None);
+        service.thread_id = "service-session".into();
+        streams.delta_from(&DraftSource::BackgroundService, &service);
+        streams.delta(&delta("local-reply", "in-process draft", None));
+
+        streams.disconnected(&DraftSource::BackgroundService);
+        assert_eq!(streams.text("service-session"), None);
+        assert_eq!(streams.text("t").as_deref(), Some("in-process draft"));
+    }
+
+    #[test]
+    fn an_empty_suffix_keeps_the_draft_until_a_full_withdrawal() {
+        let mut streams = Streams::default();
+        streams.delta(&delta("item", "draft", None));
+        streams.delta(&delta("item", "", Some(5)));
+        assert_eq!(streams.text("t").as_deref(), Some("draft"));
+        streams.delta(&delta("item", "", None));
+        assert_eq!(streams.text("t"), None);
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub struct Host {
     /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
     pub schedules: Vec<Value>,
     events: Vec<Value>,
+    /// Live pushes queued when the connection reads the matching session for catch-up.
+    replay: Option<(String, Vec<Value>)>,
+    page_replay: Option<(String, Vec<Value>)>,
     /// The newest connection's push channel: pushes go here, as to the machine the app talks to now.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     /// The channels of the connections before it, kept open. A connection ends when its channel drops, and one fake
@@ -57,6 +60,8 @@ pub struct Fake {
     pub host: Arc<Mutex<Host>>,
     /// The next `wb_overview` reply waits for `release`: a read that lands after a newer answer.
     late_overview: AtomicBool,
+    late_events: AtomicBool,
+    events_held: tokio::sync::Notify,
     release: tokio::sync::Notify,
     /// How many `wb_overview` calls came.
     overviews: AtomicU32,
@@ -79,6 +84,8 @@ impl Fake {
             opened: AtomicU32::new(0),
             host: Arc::default(),
             late_overview: AtomicBool::new(false),
+            late_events: AtomicBool::new(false),
+            events_held: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
             overviews: AtomicU32::new(0),
             features: features.iter().map(|feature| feature.to_string()).collect(),
@@ -148,6 +155,7 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
     };
     match call {
         "host_status" => Ok(json!({ "sessions": [] })),
+        "wb_threads" => Ok(json!(host.threads)),
         "wb_overview" => Ok(json!({
             "projects": [{ "id": "p1", "name": "api", "path": "/srv/api", "branch": "main", "addedAt": 1 }],
             "threads": host.threads, "agents": [], "persistent": true, "agentSubscriptions": false,
@@ -166,6 +174,17 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         }
         // The page before `beforeSeq` (the latest without it), `limit` events long, as nexus-workbench's `page.rs`.
         "wb_thread_page" => {
+            if host
+                .page_replay
+                .as_ref()
+                .is_some_and(|(thread, _)| args["threadId"] == thread.as_str())
+                && let Some((_, queued)) = host.page_replay.take()
+                && let Some(client) = &host.client
+            {
+                for push in queued {
+                    let _ = client.send(push);
+                }
+            }
             let before = args["beforeSeq"].as_i64().unwrap_or(i64::MAX);
             let limit = args["limit"].as_u64().map_or(usize::MAX, |limit| limit as usize);
             let below: Vec<Value> = host
@@ -194,6 +213,17 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         }
         "wb_thread_events" => {
             let after = args["afterSeq"].as_i64().unwrap_or(0);
+            if host
+                .replay
+                .as_ref()
+                .is_some_and(|(thread, _)| args["threadId"] == thread.as_str())
+                && let Some((_, queued)) = host.replay.take()
+                && let Some(client) = &host.client
+            {
+                for push in queued {
+                    let _ = client.send(push);
+                }
+            }
             Ok(Value::Array(
                 host.events
                     .iter()
@@ -396,6 +426,11 @@ pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
                 }
                 if call == "wb_overview" && fake.late_overview.swap(false, Ordering::SeqCst) {
                     held = Some(reply);
+                    continue;
+                }
+                if call == "wb_thread_events" && fake.late_events.swap(false, Ordering::SeqCst) {
+                    held = Some(reply);
+                    fake.events_held.notify_one();
                     continue;
                 }
                 if ws.send(Message::text(reply.to_string())).await.is_err() {
@@ -909,6 +944,290 @@ async fn a_servers_answer_streams_until_its_text_lands() {
     );
     until("the final text", || crate::stream::text("t-stream").is_none()).await;
     machines.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_reconnect_drops_a_draft_whose_withdrawal_was_missed() {
+    let fake = Fake::new(PROTOCOL);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("stream-missed-withdrawal", "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+
+    let thread = "t-stream-reconnect";
+    fake.push_event(thread, json!({ "kind": "notice", "text": "Working" }));
+    fake.push_delta(thread, "old", "Visible before the drop", None);
+    fake.push_delta(thread, "survivor", "Remains", None);
+    until("the original drafts", || {
+        crate::stream::text(thread).as_deref() == Some("Visible before the drop\n\nRemains")
+    })
+    .await;
+
+    fake.up.store(false, Ordering::SeqCst);
+    let remote = machines.remote("stream-missed-withdrawal").expect("remote machine");
+    remote.drop_connection();
+    until("offline", || matches!(status(&machines), Status::Unreachable { .. })).await;
+    fake.push_delta(thread, "old", "", None);
+    assert_eq!(crate::stream::text(thread), None);
+
+    fake.push_event(
+        thread,
+        json!({"kind":"text","id":"queued-final","text":"Durable answer"}),
+    );
+    let mut host = fake.host.lock().expect("host fixture");
+    let final_row = host.events.last().expect("durable final").clone();
+    host.replay = Some((
+        thread.into(),
+        vec![
+            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"queued-final","text":"Stale full draft"}}),
+            json!({"event":"wb:event","payload":final_row}),
+            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"survivor","text":"Remains","offset":null}}),
+            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"survivor","text":" after reconnect","offset":7}}),
+        ],
+    ));
+    drop(host);
+    fake.up.store(true, Ordering::SeqCst);
+    machines.reconnect("stream-missed-withdrawal").expect("reconnect");
+    until("catch-up asks the host to replay the surviving draft", || {
+        crate::stream::text(thread).as_deref() == Some("Remains after reconnect")
+    })
+    .await;
+
+    machines.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replayed_turn_end_retires_queued_lead_text_but_keeps_child_text() {
+    let fake = Fake::new(PROTOCOL);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("stream-replay-boundaries", "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let thread = "t-stream-replayed-turn-end";
+    fake.push_event(thread, json!({"kind":"turnStart","turnId":"first"}));
+    fake.push_delta(thread, "lead", "Before disconnect", None);
+    until("lead text before disconnect", || crate::stream::text(thread).is_some()).await;
+
+    fake.up.store(false, Ordering::SeqCst);
+    machines
+        .remote("stream-replay-boundaries")
+        .expect("machine")
+        .drop_connection();
+    until("offline", || matches!(status(&machines), Status::Unreachable { .. })).await;
+    fake.push_event(
+        thread,
+        json!({"kind":"turnEnd","turnId":"first","status":"interrupted","durationMs":0}),
+    );
+
+    let end = fake
+        .host
+        .lock()
+        .expect("host")
+        .events
+        .last()
+        .expect("durable turn end")
+        .clone();
+    fake.push_event(thread, json!({
+        "kind":"task","taskId":"retired-task","toolUseId":"retired-call","status":"completed","description":"finished"
+    }));
+    let mut host = fake.host.lock().expect("host");
+    let task_end = host.events.last().expect("durable task end").clone();
+    host.replay = Some((
+        thread.into(),
+        vec![
+            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"lead","text":"Queued stale lead"}}),
+            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"child","parent":"task","text":"Child"}}),
+            json!({"event":"wb:event","payload":end}),
+            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"child","parent":"retired-call","text":"Queued old child"}}),
+            json!({"event":"wb:event","payload":task_end}),
+            json!({"event":"wb:delta","payload":{"threadId":thread,"id":"child","parent":"task","text":" continues","offset":5}}),
+        ],
+    ));
+    drop(host);
+
+    fake.up.store(true, Ordering::SeqCst);
+    machines.reconnect("stream-replay-boundaries").expect("reconnect");
+    until("child suffix after catch-up", || {
+        crate::stream::agent_texts(thread, ["task"]) == [("task".into(), "Child continues".into())]
+    })
+    .await;
+    assert_eq!(crate::stream::text(thread), None, "the queued lead must stay retired");
+    assert!(crate::stream::agent_texts(thread, ["retired-call"]).is_empty());
+
+    fake.push_event(thread, json!({"kind":"turnStart","turnId":"next"}));
+    fake.push_delta(thread, "lead", "New lead with the same ID", None);
+    fake.push("wb:event", end);
+    fake.push(
+        "wb:delta",
+        json!({
+            "threadId":thread,"id":"child","parent":"task","text":" too","offset":15
+        }),
+    );
+    until("child suffix proves the late duplicate passed", || {
+        crate::stream::agent_texts(thread, ["task"]) == [("task".into(), "Child continues too".into())]
+    })
+    .await;
+    assert_eq!(
+        crate::stream::text(thread).as_deref(),
+        Some("New lead with the same ID")
+    );
+    machines.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_cursor_advance_during_catch_up_still_retires_a_queued_draft() {
+    let fake = Fake::new(PROTOCOL);
+    let machines = machines(&fake);
+    let machine = "stream-page-order";
+    let thread = "new-page";
+    machines.sync(&settings(&[(machine, "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let remote = machines.remote(machine).expect("machine remote");
+    fake.push_event("known", json!({"kind":"notice","text":"Known before reconnect"}));
+    until("tracked cursor", || remote.holds("known")).await;
+    fake.up.store(false, Ordering::SeqCst);
+    remote.drop_connection();
+    until("offline", || matches!(status(&machines), Status::Unreachable { .. })).await;
+
+    fake.late_events.store(true, Ordering::SeqCst);
+    fake.up.store(true, Ordering::SeqCst);
+    machines.reconnect(machine).expect("reconnect");
+    tokio::time::timeout(Duration::from_secs(5), fake.events_held.notified())
+        .await
+        .expect("another session's catch-up is held");
+    assert!(!remote.holds(thread));
+    let end = json!({"threadId":thread,"seq":2,"at":2,"event":{
+        "kind":"turnEnd","turnId":"old","status":"interrupted","durationMs":0
+    }});
+    {
+        let mut host = fake.host.lock().expect("fake host");
+        host.events.push(end.clone());
+        host.page_replay = Some((
+            thread.into(),
+            vec![
+                json!({"event":"wb:delta","payload":{"threadId":thread,"id":"reply","text":"Queued stale lead"}}),
+                json!({"event":"wb:event","payload":end}),
+                json!({"event":"wb:delta","payload":{"threadId":thread,"id":"child","parent":"call","text":"Child"}}),
+            ],
+        ));
+    }
+    let page = tokio::time::timeout(
+        Duration::from_secs(5),
+        remote.call(
+            "wb_thread_page",
+            json!({
+                "threadId":thread,"limit":1
+            }),
+        ),
+    )
+    .await
+    .expect("page answers during catch-up")
+    .expect("thread page");
+    assert_eq!(page["events"][0]["seq"], 2);
+    assert!(remote.holds(thread));
+    fake.release.notify_one();
+    until("page-triggered pushes drain", || {
+        crate::stream::agent_texts(thread, ["call"]) == [("call".into(), "Child".into())]
+    })
+    .await;
+    assert_eq!(crate::stream::text(thread), None);
+
+    fake.push_event(thread, json!({"kind":"turnStart","turnId":"next"}));
+    fake.push_delta(thread, "reply", "Fresh lead", None);
+    fake.push("wb:event", end);
+    fake.push(
+        "wb:delta",
+        json!({
+            "threadId":thread,"id":"child","parent":"call","text":" continues","offset":5
+        }),
+    );
+    until("the later duplicate passed", || {
+        crate::stream::agent_texts(thread, ["call"]) == [("call".into(), "Child continues".into())]
+    })
+    .await;
+    assert_eq!(crate::stream::text(thread).as_deref(), Some("Fresh lead"));
+    machines.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn service_stream_replay_rereads_idle_background_children_without_a_transcript_cursor() {
+    use crate::stream::{DraftSource, Streams};
+    struct ServiceDraftSink(Mutex<Streams>);
+    impl Sink for ServiceDraftSink {
+        fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+        fn status(&self, status: &Status) {
+            if !matches!(status, Status::Connected { .. }) {
+                self.0
+                    .lock()
+                    .expect("drafts")
+                    .disconnected(&DraftSource::BackgroundService);
+            }
+        }
+        fn push(&self, push: &Pushed) {
+            if push.event == "wb:delta" {
+                let delta = serde_json::from_value(push.payload.clone()).expect("fake delta");
+                self.0
+                    .lock()
+                    .expect("drafts")
+                    .delta_from(&DraftSource::BackgroundService, &delta);
+            }
+        }
+    }
+
+    let service = "service-stream-reconnect";
+    let fake = Fake::new(PROTOCOL);
+    let mut background = thread(service, "idle");
+    background["inBackground"] = json!(true);
+    fake.host.lock().expect("fake host").threads.push(background);
+    let sink = Arc::new(ServiceDraftSink(Mutex::default()));
+    let remote = Remote::start_manual(
+        Arc::new(FakeLink(fake.clone())),
+        sink.clone(),
+        Backoff {
+            first: Duration::from_millis(20),
+            max: Duration::from_millis(50),
+            healthy: Duration::from_secs(60),
+        },
+    );
+    until("background connection", || {
+        matches!(remote.status(), Status::Connected { .. })
+    })
+    .await;
+    fake.push(
+        "wb:delta",
+        json!({"threadId":service,"id":"survivor","parent":"child","text":"Before"}),
+    );
+    until("original service draft", || {
+        sink.0.lock().expect("drafts").agent_text(service, "child").as_deref() == Some("Before")
+    })
+    .await;
+
+    fake.up.store(false, Ordering::SeqCst);
+    remote.drop_connection();
+    until("service disconnected", || {
+        sink.0.lock().expect("drafts").agent_text(service, "child").is_none()
+    })
+    .await;
+
+    fake.host.lock().expect("fake host").page_replay = Some((
+        service.into(),
+        vec![
+            json!({"event":"wb:delta","payload":{"threadId":service,"id":"survivor","parent":"child","text":"Before"}}),
+            json!({"event":"wb:delta","payload":{"threadId":service,"id":"survivor","parent":"child","text":" and after","offset":6}}),
+        ],
+    ));
+    fake.up.store(true, Ordering::SeqCst);
+    remote.reconnect();
+    until("service reconnected", || {
+        matches!(remote.status(), Status::Connected { .. })
+    })
+    .await;
+    crate::code_run::service_threads_with_replay(remote.clone())
+        .await
+        .expect("read service threads and request replay");
+    until("service replay and suffix", || {
+        sink.0.lock().expect("drafts").agent_text(service, "child").as_deref() == Some("Before and after")
+    })
+    .await;
+    remote.close();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -39,6 +39,7 @@ impl TestEnv {
 pub(super) struct NoSink;
 
 impl Sink for NoSink {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
     fn push(&self, _push: &Pushed) {}
     fn status(&self, _status: &Status) {}
 }
@@ -157,6 +158,49 @@ pub(super) async fn running() -> Rig {
         cloud,
         id,
     }
+}
+
+#[tokio::test]
+async fn a_cloud_sink_forwards_draft_retirement_only_for_its_current_owner() {
+    use nexus_workbench::draft_boundary::DraftTarget;
+
+    #[derive(Default)]
+    struct Drafts(Mutex<Vec<String>>);
+
+    impl Sink for Drafts {
+        fn push(&self, _: &Pushed) {}
+        fn status(&self, _: &Status) {}
+        fn retire_draft(&self, thread: &str, target: DraftTarget<'_>) {
+            assert!(target.matches("answer", None));
+            assert!(!target.matches("successor", None));
+            self.0.lock().expect("retirements").push(thread.into());
+        }
+    }
+
+    let rig = running().await;
+    let owner = rig.cloud.inner.owner().expect("fixture owner");
+    let app = Arc::new(Drafts::default());
+    let sink = CloudSink {
+        inner: Arc::downgrade(&rig.cloud.inner),
+        id: rig.id,
+        owner,
+        app: app.clone(),
+    };
+    let answer = DraftTarget::Item {
+        id: "answer",
+        parent: None,
+    };
+    sink.retire_draft("owned", answer);
+    rig.cloud.inner.revoke(owner, Unavailable::SignedOut);
+    let replacement = rig.cloud.inner.owner().expect("new owner generation");
+    assert_ne!(owner, replacement);
+    sink.retire_draft("stale", answer);
+    let current = CloudSink {
+        owner: replacement,
+        ..sink
+    };
+    current.retire_draft("replacement", answer);
+    assert_eq!(*app.0.lock().expect("retirements"), ["owned", "replacement"]);
 }
 
 /// The steps said for `id` that are not failures and not the end: what titles the session "Starting a machine".

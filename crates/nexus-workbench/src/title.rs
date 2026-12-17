@@ -206,7 +206,7 @@ impl Protocol for Titled {
         self.inner.can_run_unreserved_steer()
     }
 
-    fn say(&mut self, mut say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, mut say: Say, seq: Option<i64>) -> Vec<Out> {
         if self.ask
             && let Say::User { text, .. } = &mut say
         {
@@ -214,7 +214,7 @@ impl Protocol for Titled {
             // A slash command first: Claude Code reads the rest of the message as its arguments, so no title is asked.
             if crate::commands::native_name(text).is_some() {
                 self.filtering = false;
-                let out = self.inner.say(say);
+                let out = self.inner.say_with_seq(say, seq);
                 return self.filter(out);
             }
             let original = text.clone();
@@ -225,7 +225,7 @@ impl Protocol for Titled {
             ));
             self.first_prompt = Some((original, text.clone()));
         }
-        let out = self.inner.say(say);
+        let out = self.inner.say_with_seq(say, seq);
         self.filter(out)
     }
 

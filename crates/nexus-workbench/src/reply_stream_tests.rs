@@ -182,21 +182,22 @@ fn the_turn_end_flushes_what_is_held() {
     filter.delta(ReplyStreaming::Paragraph, &key(), "Main half", start);
     filter.delta(ReplyStreaming::Paragraph, &sub, "Sub half", start);
     // The main answer's turn ends: its text shows, the sub-agent's stays held.
-    assert_eq!(
-        filter.finish(|(_, parent)| parent.is_none()),
-        vec![(key(), "Main half".to_string())]
-    );
-    assert_eq!(filter.finish(|_| true), vec![(sub, "Sub half".to_string())]);
-    assert!(filter.finish(|_| true).is_empty());
+    assert_eq!(filter.finish(DraftTarget::Lead), vec![(key(), "Main half".to_string())]);
+    assert_eq!(filter.finish(DraftTarget::All), vec![(sub, "Sub half".to_string())]);
+    assert!(filter.finish(DraftTarget::All).is_empty());
 }
 
 #[test]
 fn a_final_text_forgets_its_message() {
     let mut filter = ReplyFilter::default();
     filter.delta(ReplyStreaming::Paragraph, &key(), "Half", Instant::now());
-    filter.forget(&key());
+    let (id, parent) = key();
+    filter.discard(DraftTarget::Item {
+        id: &id,
+        parent: parent.as_deref(),
+    });
     assert_eq!(filter.next_due(), None);
-    assert!(filter.finish(|_| true).is_empty());
+    assert!(filter.finish(DraftTarget::All).is_empty());
 }
 
 #[test]
@@ -233,7 +234,10 @@ fn whole_reply_mode() {
     assert_eq!(filter.next_due(), None);
     assert!(filter.due(now + IDLE_FLUSH * 10).is_empty());
     // A stop or an error shows what was written.
-    assert_eq!(filter.finish(|_| true), vec![(key(), "One.\n\nTwo".to_string())]);
+    assert_eq!(
+        filter.finish(DraftTarget::All),
+        vec![(key(), "One.\n\nTwo".to_string())]
+    );
 }
 
 #[test]
@@ -249,7 +253,7 @@ fn word_by_word_mode() {
         Some("One t")
     );
     assert_eq!(filter.next_due(), None);
-    assert!(filter.finish(|_| true).is_empty());
+    assert!(filter.finish(DraftTarget::All).is_empty());
 }
 
 #[test]

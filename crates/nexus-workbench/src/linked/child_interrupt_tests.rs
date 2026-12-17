@@ -33,7 +33,7 @@ impl Protocol for RecordingProtocol {
         vec![]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         vec![Out::Reply(match say {
             Say::User { text, .. } | Say::Steer { text, .. } => text,
             Say::Compact { .. } => "compact".into(),

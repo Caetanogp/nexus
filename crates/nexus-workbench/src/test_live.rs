@@ -10,9 +10,15 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::UnboundedReceiver<Input>) {
+    test_live_for(SessionAgent::Claude, protocol)
+}
+
+pub(crate) fn test_live_for(
+    agent: SessionAgent,
+    protocol: impl Protocol + 'static,
+) -> (Arc<Live>, mpsc::UnboundedReceiver<Input>) {
     let (tx, input) = mpsc::unbounded_channel();
     let (_, exited) = watch::channel(false);
-    let agent = SessionAgent::Claude;
     let live = Arc::new(Live {
         saved_provider: false,
         idle_result_seq: None,

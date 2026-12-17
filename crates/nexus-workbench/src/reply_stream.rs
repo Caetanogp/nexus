@@ -10,6 +10,7 @@
 //! starts one, nothing inside an open code fence counts, and a bold `**Title:**` line waits for the text under it.
 //! Text held back shows once its message has had no new text for [`IDLE_FLUSH`].
 
+use crate::draft_boundary::DraftTarget;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -83,7 +84,7 @@ pub const PARAGRAPH_EVERY: Duration = Duration::from_millis(400);
 const RESEND_AFTER: Duration = Duration::from_millis(50);
 
 /// A streamed message: its id and the sub-agent call it belongs to (None: the main answer).
-pub(crate) type Key = (String, Option<String>);
+pub(crate) use crate::draft_boundary::DraftKey as Key;
 
 /// The streamed messages of one running session, and what the screen has of each.
 #[derive(Debug, Default)]
@@ -132,8 +133,9 @@ impl ReplyFilter {
             ReplyStreaming::Word => {
                 track.shown = track.text.clone();
                 track.at = Some(now);
-                track.due = None;
-                track.resend = false;
+                if !track.resend {
+                    track.due = None;
+                }
                 Some(track.shown.clone())
             }
             ReplyStreaming::Whole => {
@@ -202,10 +204,10 @@ impl ReplyFilter {
     }
 
     /// The messages `ends` picks are over (turn end, stop, error): their held text, and they are forgotten.
-    pub(crate) fn finish(&mut self, ends: impl Fn(&Key) -> bool) -> Vec<(Key, String)> {
+    pub(crate) fn finish(&mut self, target: DraftTarget<'_>) -> Vec<(Key, String)> {
         let mut out = Vec::new();
         self.tracks.retain(|key, track| {
-            if !ends(key) {
+            if !target.matches(&key.0, key.1.as_deref()) {
                 return true;
             }
             if track.held() {
@@ -216,14 +218,33 @@ impl ReplyFilter {
         out
     }
 
-    /// The message's final text arrived and replaces its draft: nothing of it is held any more.
-    pub(crate) fn forget(&mut self, key: &Key) {
-        self.tracks.remove(key);
+    /// Settle drafts without publishing any held text.
+    pub(crate) fn discard(&mut self, target: DraftTarget<'_>) {
+        target.remove_from(&mut self.tracks);
     }
 
-    /// The lead turn ended. Keep tracks for sub-agents that may still be writing.
-    pub(crate) fn end_main(&mut self) {
-        self.tracks.retain(|(_, parent), _| parent.is_some());
+    pub(crate) fn withdraw(&mut self, target: DraftTarget<'_>) -> Vec<Key> {
+        let mut visible = Vec::new();
+        self.tracks.retain(|(id, parent), track| {
+            if !target.matches(id, parent.as_deref()) {
+                return true;
+            }
+            if !track.shown.is_empty() {
+                visible.push((id.clone(), parent.clone()));
+            }
+            false
+        });
+        visible.sort();
+        visible
+    }
+
+    pub(crate) fn published(&mut self, key: &Key) {
+        if let Some(track) = self.tracks.get_mut(key)
+            && track.resend
+        {
+            track.resend = false;
+            track.due = None;
+        }
     }
 
     /// The screen read the log again and has no draft: each message's shown text goes out again soon.

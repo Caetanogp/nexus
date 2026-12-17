@@ -1378,15 +1378,28 @@ impl CodeRunner {
 
     fn apply_scope(&self, scope: &str) {
         self.host.mcp_setup.leave_other_scope(scope);
-        if let Ok(mut current) = self.host.scope.write()
+        let changed = if let Ok(mut current) = self.host.scope.write()
             && current.as_str() != scope
         {
             self.host
                 .source_generation
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *current = SessionScope::from(scope);
-        }
+            true
+        } else {
+            false
+        };
         self.api.workbench().set_scope(scope);
+        if changed {
+            use crate::stream::{DraftSource, disconnected};
+            let source = if self.api.remote().is_some() {
+                DraftSource::BackgroundService
+            } else {
+                DraftSource::InProcess
+            };
+            disconnected(&source);
+            let _ = self.host.events().unbounded_send(CodeEvent::Streamed);
+        }
     }
 
     /// Reads every session from its owner, this build's workbench or the background service, and keeps their live
@@ -3049,11 +3062,17 @@ impl Host for GpuiHost {
     }
 
     fn emit(&self, emit: Emit) {
+        self.emit_from(emit, &crate::stream::DraftSource::InProcess);
+    }
+}
+
+impl GpuiHost {
+    fn emit_from(&self, emit: Emit, source: &crate::stream::DraftSource) {
         self.notify(&emit);
         match &emit {
             // Streamed text is not stored: the open view draws it until the turn's text event lands (`stream.rs`).
             Emit::Delta(delta) => {
-                if crate::stream::delta(delta) {
+                if crate::stream::delta_from(source, delta) {
                     let _ = self.events().unbounded_send(CodeEvent::Streamed);
                 }
                 return;
@@ -3124,6 +3143,25 @@ fn service_threads(
             .map_err(|error| error.to_string())?;
         serde_json::from_value(threads).map_err(|error| format!("The background service's threads: {error}"))
     }
+}
+
+pub(crate) async fn service_threads_with_replay(
+    remote: nexus_remote::machine::Remote,
+) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
+    use nexus_workbench::event::ThreadStatus;
+    let threads = service_threads(remote.clone()).await?;
+    for thread in &threads {
+        if (thread.in_background
+            || matches!(
+                thread.status,
+                ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Approval
+            ))
+            && let Err(error) = remote.refresh_reply(&thread.id).await
+        {
+            log::debug!("background service could not refresh a live reply: {error}");
+        }
+    }
+    Ok(threads)
 }
 
 /// Keeps the live fields of every session `read` returns (`live_fields::seed`), then the windows read again. A push
@@ -3322,8 +3360,16 @@ impl nexus_remote::machine::Sink for ServiceSink {
             _ => None,
         };
         match emit {
-            Some(emit) => self.host.emit(emit),
+            Some(emit) => self
+                .host
+                .emit_from(emit, &crate::stream::DraftSource::BackgroundService),
             None => self.notify_changed(),
+        }
+    }
+
+    fn retire_draft(&self, thread: &str, target: nexus_workbench::draft_boundary::DraftTarget<'_>) {
+        if crate::stream::retire_from(&crate::stream::DraftSource::BackgroundService, thread, target) {
+            let _ = self.host.events().unbounded_send(CodeEvent::Streamed);
         }
     }
 
@@ -3331,6 +3377,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
         use nexus_remote::machine::Status;
         if !matches!(status, Status::Connected { .. }) {
             self.host.result_revisions.disconnected("");
+            crate::stream::disconnected(&crate::stream::DraftSource::BackgroundService);
         }
         let changed = {
             let mut shown = self.status.lock().unwrap_or_else(|error| error.into_inner());
@@ -3352,7 +3399,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
                     reload_linked_limits(&self.runtime, remote);
                 }
                 if let Some(remote) = self.remote.get().cloned() {
-                    seed_live_fields(service_threads(remote), &self.host, &self.runtime);
+                    seed_live_fields(service_threads_with_replay(remote), &self.host, &self.runtime);
                 }
             }
             Status::NeedsUpdate { error, .. } | Status::Unreachable { error, .. } => {
@@ -3878,6 +3925,35 @@ pub mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_scope_round_trip_drops_only_the_runners_cached_drafts() {
+        use crate::stream::{DraftSource, delta_from, disconnected, text};
+        let data = std::env::temp_dir().join(format!("nexus-scope-draft-{}", uuid::Uuid::new_v4()));
+        let (runner, _events) = test_runner(data.clone(), "gateway|first");
+        let local = "scope-draft-return";
+        let remote = "unrelated-machine-draft";
+        let machine = DraftSource::Machine("scope-switch-independent-machine".into());
+        let draft = |thread: &str| nexus_workbench::event::Delta {
+            thread_id: thread.into(),
+            id: "reply".into(),
+            parent: None,
+            offset: None,
+            text: "Visible text".into(),
+        };
+        assert!(delta_from(&DraftSource::InProcess, &draft(local)));
+        assert!(delta_from(&machine, &draft(remote)));
+        runner.apply_scope("gateway|other");
+        // The old scope's producer can withdraw while hidden, with no delta for this view.
+        runner.apply_scope("gateway|first");
+        let cached = text(local);
+        let unrelated = text(remote);
+        disconnected(&machine);
+        runner.shutdown();
+        let _ = std::fs::remove_dir_all(data);
+        assert_eq!(cached, None);
+        assert_eq!(unrelated.as_deref(), Some("Visible text"));
     }
 
     #[test]

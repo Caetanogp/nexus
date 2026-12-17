@@ -1399,6 +1399,38 @@ pub struct Delta {
     pub offset: Option<u64>,
 }
 
+pub enum DeltaUpdate<'a> {
+    Full,
+    Suffix(u64),
+    Withdraw(crate::draft_boundary::DraftBoundary<'a>),
+}
+
+impl Delta {
+    /// An empty full replacement withdraws a draft, including on clients that only render its text.
+    pub(crate) fn withdraw(thread: &str, id: &str, parent: Option<&str>) -> Self {
+        Self {
+            thread_id: thread.into(),
+            id: id.into(),
+            text: String::new(),
+            parent: parent.map(str::to_owned),
+            offset: None,
+        }
+    }
+
+    pub fn update(&self) -> DeltaUpdate<'_> {
+        match self.offset {
+            Some(offset) => DeltaUpdate::Suffix(offset),
+            None if self.text.is_empty() => DeltaUpdate::Withdraw(crate::draft_boundary::DraftBoundary::interruption(
+                crate::draft_boundary::DraftTarget::Item {
+                    id: &self.id,
+                    parent: self.parent.as_deref(),
+                },
+            )),
+            None => DeltaUpdate::Full,
+        }
+    }
+}
+
 /// One model call's token counts, as Claude Code reports them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {

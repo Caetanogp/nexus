@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Result, Workbench};
 
+pub(super) const SESSION_CHANGING: &str = "A session is changing. Wait a moment, then try restarting again.";
+
 /// A conversation to offer after the app restarts. No prompts, credentials or native agent identifiers are kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -21,7 +23,11 @@ impl Workbench {
     /// Active work across every organization, including approvals and background work. Idle processes are omitted.
     pub fn update_restart_sessions(&self) -> Result<Vec<Session>> {
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
-        let states: Vec<_> = lives.values().map(|live| live.state()).collect();
+        let states: Vec<_> = lives
+            .values()
+            .map(|live| live.try_state())
+            .collect::<Option<_>>()
+            .ok_or(SESSION_CHANGING)?;
         lives
             .iter()
             .zip(states.iter())
@@ -41,7 +47,11 @@ impl Workbench {
     /// Freeze new work and return what will stop. Sessions started since the dialog opened require another confirmation.
     pub fn reserve_confirmed_update_restart(&self, confirmed: &[Session]) -> Result<Vec<Session>> {
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
-        let states: Vec<_> = lives.values().map(|live| live.state()).collect();
+        let states: Vec<_> = lives
+            .values()
+            .map(|live| live.try_state())
+            .collect::<Option<_>>()
+            .ok_or(SESSION_CHANGING)?;
         if self.inner.update_restart.load(Ordering::SeqCst) {
             return Err("An update restart is already in progress.".into());
         }

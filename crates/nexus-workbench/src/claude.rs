@@ -486,13 +486,22 @@ impl Translator {
                 let Some(stream) = self.streams.get_mut(&parent) else {
                     return vec![];
                 };
+                let id = format!("{}:{index}", stream.message_id);
+                let mut out = Vec::new();
+                if !stream.texts.contains_key(&index) {
+                    out.push(Out::DraftStarted {
+                        id: id.clone(),
+                        parent: parent.clone(),
+                    });
+                }
                 let text = stream.texts.entry(index).or_default();
                 text.push_str(delta.get("text").and_then(Value::as_str).unwrap_or_default());
-                vec![Out::Delta {
-                    id: format!("{}:{index}", stream.message_id),
+                out.push(Out::Delta {
+                    id,
                     text: text.clone(),
                     parent,
-                }]
+                });
+                out
             }
             "message_delta" => {
                 let Some(usage) = event.get("usage") else {
@@ -960,7 +969,7 @@ impl Protocol for Translator {
         true
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         if let Say::ForgetInspection { request } = &say {
             self.task_asks.remove(request);
             return vec![];
@@ -1838,10 +1847,18 @@ mod tests {
         assert_eq!(
             out,
             vec![
+                Out::DraftStarted {
+                    id: "msg_sub:0".into(),
+                    parent: Some("toolu_task".into()),
+                },
                 Out::Delta {
                     id: "msg_sub:0".into(),
                     text: "Looking".into(),
                     parent: Some("toolu_task".into())
+                },
+                Out::DraftStarted {
+                    id: "msg_main:0".into(),
+                    parent: None,
                 },
                 Out::Delta {
                     id: "msg_main:0".into(),

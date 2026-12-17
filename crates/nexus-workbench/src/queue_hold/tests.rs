@@ -75,7 +75,7 @@ impl Protocol for Quiet {
         vec![]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         assert!(matches!(say, Say::User { .. }));
         vec![]
     }

@@ -454,7 +454,7 @@ impl Protocol for Driver {
         vec![Driver::approvals(self.mode)]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         let refuse = |request: String, what: &str| {
             vec![Out::Answered {
                 request_id: request,
@@ -553,19 +553,25 @@ impl Protocol for Driver {
                 out
             }
             "delta" => {
+                let mut out = Vec::new();
                 if self.text.is_none() {
                     let id = self.id("text");
+                    out.push(Out::DraftStarted {
+                        id: id.clone(),
+                        parent: None,
+                    });
                     self.text = Some((id, String::new()));
                 }
                 let Some((id, so_far)) = &mut self.text else {
                     return Vec::new();
                 };
                 so_far.push_str(&text("text"));
-                vec![Out::Delta {
+                out.push(Out::Delta {
                     id: id.clone(),
                     text: so_far.clone(),
                     parent: None,
-                }]
+                });
+                out
             }
             "tool" => {
                 let parent = event
@@ -711,7 +717,8 @@ mod tests {
             [json!({ "type": "prompt", "text": "fix it", "model": "anthropic/claude-haiku-5.5" })]
         );
 
-        nexus.read(r#"{"type":"delta","turn":1,"text":"Let me "}"#);
+        let opening = nexus.read(r#"{"type":"delta","turn":1,"text":"Let me "}"#);
+        assert!(matches!(&opening[..], [Out::DraftStarted { .. }, Out::Delta { .. }]));
         let delta = nexus.read(r#"{"type":"delta","turn":1,"text":"look."}"#);
         assert!(matches!(&delta[..], [Out::Delta { text, .. }] if text == "Let me look."));
 

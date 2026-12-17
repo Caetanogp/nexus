@@ -74,6 +74,7 @@ pub mod diff_comment;
 pub mod diff_source;
 pub mod dirs;
 pub mod draft;
+pub mod draft_boundary;
 pub mod draft_write;
 pub mod driver;
 pub mod event;
@@ -89,6 +90,7 @@ pub mod harness;
 pub mod hooks;
 pub mod idle_hold;
 pub mod inline_media;
+mod input_receipts;
 pub mod interrupt;
 pub mod limit_stop;
 pub mod lines;
@@ -956,16 +958,13 @@ impl UnreservedSteers {
         }
     }
 
-    fn taken(&mut self, texts: &[String], read: &[(i64, bool)]) {
+    fn taken(&mut self, notice_texts: &[String], read: &[(i64, bool)]) {
         for (seq, _) in read {
             self.person.remove(seq);
         }
-        // The protocol reports text only. A person's receipt cannot also confirm a notice.
-        if read.is_empty() {
-            for text in texts {
-                if let Some(index) = self.notices.iter().position(|notice| notice.trim() == text.trim()) {
-                    self.notices.remove(index);
-                }
+        for text in notice_texts {
+            if let Some(index) = self.notices.iter().position(|notice| notice.trim() == text.trim()) {
+                self.notices.remove(index);
             }
         }
     }
@@ -1216,25 +1215,6 @@ struct LiveState {
     wake: Option<wake::Pending>,
 }
 
-/// The messages an echo of `texts` stands for, taken off `unread` (`LiveState::unread`): the oldest whose text it
-/// holds, and the ones right after it that it holds too (Codex's joined message). The agent reads in order, so older
-/// ones it skipped never get an echo (a slash command Claude Code runs itself): they leave unconfirmed. A message of
-/// only images matches an echo with no text.
-fn read_back(unread: &mut VecDeque<(i64, String)>, texts: &[String]) -> Vec<i64> {
-    let holds = |text: &str| match text.trim() {
-        "" => texts.iter().all(|t| t.trim().is_empty()),
-        text => texts.iter().any(|t| t.trim() == text),
-    };
-    let Some(first) = unread.iter().position(|(_, text)| holds(text)) else {
-        return vec![];
-    };
-    let mut end = first + 1;
-    while texts.len() > 1 && end < unread.len() && holds(&unread[end].1) {
-        end += 1;
-    }
-    unread.drain(..end).skip(first).map(|(seq, _)| seq).collect()
-}
-
 impl LiveState {
     /// Puts `say` (the message numbered `seq`) in line for the agent. True when it is first in line: the caller then
     /// sends the line (`Workbench::send_lined_up`). Otherwise whoever is sending the line sends this one too, after
@@ -1358,6 +1338,14 @@ impl Live {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn try_state(&self) -> Option<MutexGuard<'_, LiveState>> {
+        match self.state.try_lock() {
+            Ok(state) => Some(state),
+            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     fn turn_order(&self) -> MutexGuard<'_, ()> {
         self.turn_order.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -1384,6 +1372,7 @@ impl Live {
     fn tell_if(&self, say: Say, ready: impl FnOnce(&mut LiveState, u64) -> bool) -> Option<(u64, Vec<Out>)> {
         self.tell_before_output(
             say,
+            None,
             |state, n, _, _| ready(state, n),
             |queued| Some(Out::TurnQueued(queued)),
         )
@@ -1392,6 +1381,7 @@ impl Live {
     fn tell_before_output(
         &self,
         mut say: Say,
+        seq: Option<i64>,
         ready: impl FnOnce(&mut LiveState, u64, &mut Say, bool) -> bool,
         mut reserve: impl FnMut(QueuedTurn) -> Option<Out>,
     ) -> Option<(u64, Vec<Out>)> {
@@ -1405,7 +1395,7 @@ impl Live {
             state.said = n;
             n
         };
-        let outs = protocol.say(say);
+        let outs = protocol.say_with_seq(say, seq);
         self.mark_result(&outs);
         let outs = outs
             .into_iter()
@@ -2629,7 +2619,18 @@ impl Workbench {
     fn append_from(&self, thread_id: &str, live: &Live, event: WbEvent) -> Result<StoredEvent> {
         self.append_bound(thread_id, Some(live), event)
     }
-    fn append_bound(&self, thread_id: &str, producer: Option<&Live>, mut event: WbEvent) -> Result<StoredEvent> {
+    fn append_bound(&self, thread_id: &str, producer: Option<&Live>, event: WbEvent) -> Result<StoredEvent> {
+        self.append_bound_once(thread_id, producer, event, None)
+            .map(|row| row.expect("unfiltered append"))
+    }
+
+    fn append_bound_once(
+        &self,
+        thread_id: &str,
+        producer: Option<&Live>,
+        mut event: WbEvent,
+        check_text_from: Option<i64>,
+    ) -> Result<Option<StoredEvent>> {
         orchestra::redact_arguments(&mut event);
         let store = self.store();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
@@ -2637,10 +2638,16 @@ impl Workbench {
         if producer.is_some_and(|producer| live.is_none_or(|current| !std::ptr::eq(current.as_ref(), producer))) {
             return Err("The session's original process has retired.".into());
         }
+        if let Some(from) = check_text_from
+            && let WbEvent::Text { id, parent, .. } = &event
+            && store.final_reply_in_range(thread_id, from, id, parent.as_deref())?
+        {
+            return Ok(None);
+        }
         let stored = store.append(thread_id, now_ms(), &event)?;
         let mut created = created_pulls::Found::default();
         if let Some(live) = live {
-            live.partial.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
+            live.partial.lock().unwrap_or_else(|p| p.into_inner()).recorded(&stored);
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
         }
         drop(lives);
@@ -2655,7 +2662,7 @@ impl Workbench {
         if !created.is_empty() {
             self.link_created(thread_id, created);
         }
-        Ok(stored)
+        Ok(Some(stored))
     }
 
     /// [`Workbench::append`] for writes that go together (`linked::inbox`): `write` runs in one store transaction and
@@ -2666,10 +2673,7 @@ impl Workbench {
         let (out, stored) = store.atomically(write)?;
         for event in &stored {
             if let Some(live) = lives.get(&event.thread_id) {
-                live.partial
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .event(&event.event);
+                live.partial.lock().unwrap_or_else(|p| p.into_inner()).recorded(event);
             }
         }
         drop(lives);
@@ -5339,6 +5343,7 @@ impl Workbench {
         let mut deferred = None;
         let sent = live.tell_before_output(
             say,
+            seq,
             |state, _, say, can_run_unreserved_steer| {
                 if let Some(seq) = linked_seq {
                     if !state.linked_steer_current(seq) || self.message_refusal(thread_id).is_some() {
@@ -7164,12 +7169,64 @@ impl Workbench {
                     })?;
                 }
             }
+            Out::DraftStarted { id, parent } => {
+                if let Err(error) = self.start_partial(thread_id, live, id, parent) {
+                    eprintln!("nexus-workbench: {thread_id}: could not admit live draft: {error}");
+                }
+            }
+            Out::ChildTextIfNew {
+                id,
+                parent,
+                text,
+                summary,
+            } => {
+                let from = live
+                    .partial
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .producer_first_row();
+                let event = WbEvent::Text {
+                    id,
+                    parent: Some(parent),
+                    text,
+                };
+                self.replies_before(thread_id, live, &event);
+                if let Some(stored) = self.append_bound_once(thread_id, Some(live), event, Some(from.unwrap_or(0)))?
+                    && let Some(summary) = summary
+                    && let WbEvent::Text { text, .. } = stored.event
+                {
+                    summary.set(text);
+                }
+            }
+            Out::DraftInterrupted { ids } => {
+                self.interrupt_replies(thread_id, live, draft_boundary::DraftTarget::LeadItems(&ids));
+            }
+            Out::ChildDraftInterrupted { parent } => {
+                self.interrupt_replies(thread_id, live, draft_boundary::DraftTarget::Child(&parent));
+            }
+            Out::ChildDraftItemInterrupted { id, parent } => {
+                self.interrupt_replies(
+                    thread_id,
+                    live,
+                    draft_boundary::DraftTarget::Item {
+                        id: &id,
+                        parent: Some(&parent),
+                    },
+                );
+            }
             Out::Delta { id, text, parent } => {
+                if !live
+                    .partial
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .accepts(&id, parent.as_deref())
+                {
+                    return Ok(());
+                }
                 if parent.is_none() {
                     // Streamed content can precede the spontaneous turn's completed message.
                     self.begin_own_turn(thread_id, live)?;
                 }
-                self.partial_delta(thread_id, live, &id, parent.as_deref(), &text);
                 self.reply_delta(thread_id, live, (id, parent), &text);
             }
             Out::Event(event) => {
@@ -7732,7 +7789,7 @@ impl Workbench {
                         self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })?;
                     }
                     self.record_watch_turn(thread_id, live, Some(&turn))?;
-                    self.end_main_replies(live);
+                    self.end_main_replies(thread_id, live);
                     // The same words as the turn's error, inside the turn: the screen shows them once, as a quiet line.
                     if let (Some(_), Some(text)) = (busy_retry, &error) {
                         self.append_from(thread_id, live, WbEvent::Notice { text: text.clone() })?;
@@ -7901,58 +7958,10 @@ impl Workbench {
                 }
             }
             Out::Taken { texts } => {
-                let (read, person_steered) = {
-                    let mut state = live.state();
-                    let LiveState {
-                        turns,
-                        steered_notices,
-                        unread,
-                        paused,
-                        linked_steers,
-                        steering,
-                        unreserved_steers,
-                        ..
-                    } = &mut *state;
-                    let turn = if *paused { None } else { turns.front_mut() };
-                    let watch_turn = steered_notices.taken(&texts, turn.as_deref());
-                    let mut person_steered = false;
-                    let read = read_back(unread, &texts)
-                        .into_iter()
-                        .map(|seq| {
-                            person_steered |= steering.remove(&seq) == Some(SteerSource::Person);
-                            (seq, linked_steers.contains_key(&seq))
-                        })
-                        .collect::<Vec<_>>();
-                    unreserved_steers.taken(&texts, &read);
-                    if let Some(turn) = turn {
-                        turn.watch_turn |= watch_turn;
-                        if !read.is_empty() {
-                            turn.watch_turn = false;
-                            turn.spontaneous = false;
-                        }
-                    }
-                    (read, person_steered)
-                };
-                for (seq, linked) in read {
-                    // A receipt can arrive before the steer request's reply.
-                    if linked {
-                        self.answer_linked_steer(thread_id, live, seq, true)?;
-                    }
-                    self.append_from(thread_id, live, WbEvent::Read { seq })?;
-                    self.read_logged(thread_id, seq);
-                }
-                // A message sent into a turn that ended first (the person stopped it, or it had no step left): the
-                // agent answers it in a turn of its own. That turn answers the person, so it begins as theirs, and a
-                // stop's halt does not end it (`linked::halts`). A spend trip still does (`own_turn_begun`).
-                if person_steered && live.state().turns.is_empty() {
-                    if self.person_turn_begins(thread_id) {
-                        self.arm_live_result_resume(thread_id, live);
-                    }
-                    self.begin_automatic_turn(thread_id, live, steered_notices::TurnCause::Ordinary)?;
-                    if let Some(turn) = live.state().turns.front_mut() {
-                        turn.person = true;
-                    }
-                }
+                self.confirm_input(thread_id, live, input_receipts::Receipt::Texts(texts))?;
+            }
+            Out::InputConfirmed { origins } => {
+                self.confirm_input(thread_id, live, input_receipts::Receipt::Origins(origins))?;
             }
             #[cfg(feature = "grok")]
             Out::PlanReply(_) => {}
@@ -8027,7 +8036,7 @@ impl Workbench {
         started: Instant,
     ) {
         // Text held back shows before the run's last events.
-        self.finish_replies(thread_id, live, |_| true);
+        self.finish_replies(thread_id, live, draft_boundary::DraftTarget::All);
         let turn_order = live.turn_order();
         let (
             turns,
@@ -8710,11 +8719,8 @@ impl Workbench {
             }
             state.turns.front().map(|turn| turn.id.clone())
         };
-        self.finish_replies(thread_id, &live, |_| true);
-        live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
-        // Its wait ends, and what that carried goes back (linked `interrupt`). A result message's turn settles at
-        // its end: a queued message may still carry results in front of it.
-        self.cut_wait(thread_id);
+        let visible = self.shown(thread_id);
+        let turn_order = live.turn_order();
         let (spawned, held) = {
             let mut state = live.state();
             let front = state.turns.front();
@@ -8746,8 +8752,12 @@ impl Workbench {
                 });
             }
             state.spend_notice_pending |= matches!(source, InterruptSource::Spend(_));
+            self.stop_lead_replies(thread_id, &live, &mut state, visible, turn.is_some());
             (state.spawned, held)
         };
+        drop(turn_order);
+        // Its wait ends, and what it carried goes back (linked interrupt).
+        self.cut_wait(thread_id);
         if matches!(source, InterruptSource::Spend(_))
             && let Err(error) = self.append_from(
                 thread_id,
@@ -9463,14 +9473,21 @@ impl Workbench {
     }
 
     /// Reserve an update restart when Code has no active work, across all organizations.
-    /// Idle processes may remain: shut them down before installing. Holding `live` and each state closes the race
-    /// with agent launches, messages, compaction and automatic turns (`begin_turn_if`).
+    /// Idle processes may remain. The registry keeps launches out while the states are checked.
+    /// A busy state can be holding a store operation, so never wait for it under the registry.
     pub fn reserve_update_restart(&self) -> Result<()> {
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
-        let states: Vec<_> = lives.values().map(|live| live.state()).collect();
-        let active = states.iter().any(|state| state.has_active_work());
-        if active || self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-            return Err("Code sessions are still running. Finish or stop them, then choose Restart now again.".into());
+        let busy = || "Code sessions are still running. Finish or stop them, then choose Restart now again.".to_owned();
+        let mut states = Vec::with_capacity(lives.len());
+        for live in lives.values() {
+            let state = live.try_state().ok_or(update_restart::SESSION_CHANGING)?;
+            if state.has_active_work() {
+                return Err(busy());
+            }
+            states.push(state);
+        }
+        if self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            return Err(busy());
         }
         self.inner
             .update_restart
@@ -9574,7 +9591,7 @@ impl Unwritten {
 }
 
 /// A streamed message as the screen keys its draft: the message id and the sub-agent call it belongs to, if any.
-type StreamKey = (String, Option<String>);
+type StreamKey = draft_boundary::DraftKey;
 
 /// What the screen has of a streamed message: its text, and that text's length in UTF-16 units (JavaScript's).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9813,24 +9830,24 @@ mod tests {
         let texts = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
         let mut unread: VecDeque<(i64, String)> = [(3, "fix it".into()), (5, "yes".into()), (7, "yes".into())].into();
         // Each echo confirms one message, oldest first, even when two say the same.
-        assert_eq!(read_back(&mut unread, &texts(&["fix it"])), [3]);
-        assert_eq!(read_back(&mut unread, &texts(&["yes"])), [5]);
-        assert_eq!(read_back(&mut unread, &texts(&["yes"])), [7]);
+        assert_eq!(input_receipts::read_back(&mut unread, &texts(&["fix it"])), [3]);
+        assert_eq!(input_receipts::read_back(&mut unread, &texts(&["yes"])), [5]);
+        assert_eq!(input_receipts::read_back(&mut unread, &texts(&["yes"])), [7]);
         assert!(unread.is_empty());
         // An echo of nothing we sent confirms nothing.
         let mut unread: VecDeque<(i64, String)> = [(2, "a".into())].into();
-        assert!(read_back(&mut unread, &texts(&["something else"])).is_empty());
+        assert!(input_receipts::read_back(&mut unread, &texts(&["something else"])).is_empty());
         assert_eq!(unread.len(), 1);
         // Codex joins a message into the one before: one echo, both read.
         let mut unread: VecDeque<(i64, String)> = [(2, "one".into()), (4, "two".into()), (6, "three".into())].into();
-        assert_eq!(read_back(&mut unread, &texts(&["one", "two"])), [2, 4]);
+        assert_eq!(input_receipts::read_back(&mut unread, &texts(&["one", "two"])), [2, 4]);
         // One the agent skipped without an echo leaves unconfirmed.
         let mut unread: VecDeque<(i64, String)> = [(2, "/compact".into()), (4, "go on".into())].into();
-        assert_eq!(read_back(&mut unread, &texts(&["go on"])), [4]);
+        assert_eq!(input_receipts::read_back(&mut unread, &texts(&["go on"])), [4]);
         assert!(unread.is_empty());
         // A message of only images matches an echo with no text.
         let mut unread: VecDeque<(i64, String)> = [(2, String::new()), (4, "and this".into())].into();
-        assert_eq!(read_back(&mut unread, &[]), [2]);
+        assert_eq!(input_receipts::read_back(&mut unread, &[]), [2]);
     }
 
     #[test]

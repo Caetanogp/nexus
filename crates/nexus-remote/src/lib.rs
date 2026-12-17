@@ -73,3 +73,5 @@ mod setting_tests {
         assert_eq!(development_setting("PATH").is_some(), cfg!(debug_assertions));
     }
 }
+
+mod replay_drafts;

@@ -48,6 +48,7 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
 
 /// A connection after its hello. Dropping it closes the connection.
 pub struct Connection {
+    pub(super) draft_replay: Mutex<crate::replay_drafts::ReplayDrafts>,
     pub(crate) active: crate::machine::ActiveSecrets,
     out: mpsc::UnboundedSender<Message>,
     pending: Pending,
@@ -216,6 +217,7 @@ where
         }
     });
     let connection = Connection {
+        draft_replay: Mutex::default(),
         active: Default::default(),
         out,
         pending,

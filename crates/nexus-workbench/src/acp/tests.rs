@@ -766,7 +766,7 @@ fn in_own_turn() -> Driver {
     opened(&mut acp);
     let out = acp.read(&update("agent_message_chunk", "Done"));
     assert!(
-        matches!(&out[..], [Out::Delta { text, .. }] if text == "Done"),
+        matches!(&out[..], [Out::DraftStarted { .. }, Out::Delta { text, .. }] if text == "Done"),
         "{out:?}"
     );
     acp

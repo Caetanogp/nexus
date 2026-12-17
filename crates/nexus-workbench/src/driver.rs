@@ -4,6 +4,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
@@ -343,6 +344,45 @@ impl QueuedTurn {
 }
 
 /// What one line of the agent's output means for the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputOrigin {
+    Message(i64),
+    Notice(String),
+}
+
+/// The latest answer in one child turn. An output can update it after Workbench stores the answer.
+#[derive(Clone, Default)]
+pub struct ChildSummary(Arc<Mutex<String>>);
+
+impl ChildSummary {
+    pub(crate) fn text(&self) -> String {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub(crate) fn set(&self, text: String) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = text;
+    }
+
+    pub(crate) fn set_if_empty(&self, text: String) {
+        let mut summary = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if summary.is_empty() {
+            *summary = text;
+        }
+    }
+}
+
+impl std::fmt::Debug for ChildSummary {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ChildSummary").finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for ChildSummary {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
     /// The live runtime cannot take the prepared app server. Revoke the grant before opening the session.
@@ -353,9 +393,34 @@ pub enum Out {
     Title(String),
     /// An event for the session's log.
     Event(WbEvent),
+    /// A child final that needs a producer-scoped duplicate check.
+    ChildTextIfNew {
+        id: String,
+        parent: String,
+        text: String,
+        summary: Option<ChildSummary>,
+    },
     /// A running task's update as the agent reports it (a `task` event with `detail.progress`): the core merges it into
     /// its record and decides whether it reaches the log (agents.rs).
     Progress(WbEvent),
+    /// Exact unfinished lead items the provider has superseded.
+    DraftInterrupted {
+        ids: Vec<String>,
+    },
+    ChildDraftInterrupted {
+        parent: String,
+    },
+    ChildDraftItemInterrupted {
+        id: String,
+        parent: String,
+    },
+    DraftStarted {
+        id: String,
+        parent: Option<String>,
+    },
+    InputConfirmed {
+        origins: Vec<InputOrigin>,
+    },
     /// Streamed text of the message block `id` so far, for the screen only. `parent`: the sub-agent's tool call.
     /// The text is append-mostly: the screen gets only the new tail while it extends what was sent, else the whole text.
     Delta {
@@ -378,9 +443,14 @@ pub enum Out {
     /// The input needs its own turn. Reserve it before the active turn ends.
     TurnQueued(QueuedTurn),
     /// The agent's admission decision for a linked steer. A read receipt can come later.
-    LinkedSteer { seq: i64, taken: bool },
+    LinkedSteer {
+        seq: i64,
+        taken: bool,
+    },
     /// The provider injected a notice into the running prompt.
-    NoticeInjected { text: String },
+    NoticeInjected {
+        text: String,
+    },
     /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
     /// itself. Comes right before its `Result`.
     Busy(crate::provider_retry::Busy),
@@ -393,7 +463,10 @@ pub enum Out {
         context_window: Option<u64>,
     },
     /// The agent answered one of our requests.
-    Ack { request_id: String, error: Option<String> },
+    Ack {
+        request_id: String,
+        error: Option<String>,
+    },
     /// The agent answered a request about one task (`Say::TaskStop`, `TaskBackground`, `TaskOutput`): what it said, or why it refused. A refusal the
     /// protocol makes itself, without asking the agent, comes back the same way.
     Answered {
@@ -401,7 +474,9 @@ pub enum Out {
         result: Result<Value, String>,
     },
     /// The agent withdrew an approval it asked for (the turn was interrupted).
-    Cancelled { request_id: String },
+    Cancelled {
+        request_id: String,
+    },
     /// A line to write to the agent at once.
     Reply(String),
     /// A billing reply, including an ignored reply that must not extend a turn.
@@ -431,7 +506,9 @@ pub enum Out {
     /// The agent took one of the person's messages into its conversation: Claude Code echoed it
     /// (`--replay-user-messages`), or Codex recorded it as a `userMessage` item. `texts`: its text parts (Codex joins a
     /// message sent before its turn was named into the one before, so one echo can hold two).
-    Taken { texts: Vec<String> },
+    Taken {
+        texts: Vec<String>,
+    },
     /// Antigravity: whether agy offers its `auto` mode on this sign-in, as its session's answer or its refusal of
     /// `auto` said. Its next start's arguments depend on it ([`crate::harness::antigravity::args`]).
     AutoOffered(bool),
@@ -471,7 +548,11 @@ pub trait Protocol: Send {
         false
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out>;
+    fn say(&mut self, say: Say) -> Vec<Out> {
+        self.say_with_seq(say, None)
+    }
+
+    fn say_with_seq(&mut self, say: Say, seq: Option<i64>) -> Vec<Out>;
     /// One line of the agent's stdout.
     fn read(&mut self, line: &str) -> Vec<Out>;
     /// Absolute deadline for the next billing request or reply timeout.

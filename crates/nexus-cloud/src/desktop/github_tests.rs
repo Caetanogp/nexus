@@ -90,6 +90,7 @@ impl CloudEnv for TestEnv {
 struct NoSink;
 
 impl Sink for NoSink {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
     fn push(&self, _push: &Pushed) {}
     fn status(&self, _status: &Status) {}
 }

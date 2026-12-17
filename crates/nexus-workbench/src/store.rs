@@ -124,6 +124,15 @@ fn name_clash(error: rusqlite::Error) -> String {
     sql(error)
 }
 
+const FINAL_REPLY_INDEX: &str = "create index if not exists events_final_reply
+    on events (thread_id, json_extract(body, '$.id'), json_extract(body, '$.parent'), seq)
+    where json_extract(body, '$.kind')='text';";
+
+const FINAL_REPLY: &str =
+    "select exists(select 1 from events indexed by events_final_reply where thread_id=?1 and seq>=?2
+    and json_extract(body, '$.kind')='text'
+    and json_extract(body, '$.id')=?3 and json_extract(body, '$.parent') is ?4)";
+
 const SCHEMA: &str = "
 create table if not exists projects (
   id text primary key,
@@ -785,12 +794,21 @@ impl Reader {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum FinalReplyIndex {
+    #[default]
+    Untried,
+    Ready,
+    Unavailable,
+}
+
 pub struct Store {
     db: Connection,
     target: Arc<Target>,
     /// Where `open_sessions` lives when it is not in `db`.
     ledger: Option<Connection>,
     persistent: bool,
+    final_reply_index: std::cell::Cell<FinalReplyIndex>,
 }
 
 impl Store {
@@ -827,6 +845,7 @@ impl Store {
             target: Arc::new(target),
             ledger: None,
             persistent: true,
+            final_reply_index: Default::default(),
         })
     }
 
@@ -1013,6 +1032,7 @@ impl Store {
             target: Arc::new(target),
             ledger,
             persistent,
+            final_reply_index: Default::default(),
         })
     }
 
@@ -1034,6 +1054,7 @@ impl Store {
             target: self.target.clone(),
             ledger: None,
             persistent: self.persistent,
+            final_reply_index: Default::default(),
         })
     }
 
@@ -2088,6 +2109,62 @@ impl Store {
         })
     }
 
+    fn prepare_final_reply_index(&self) -> Result<()> {
+        // This optional index must not wait for the writer while Workbench holds the store.
+        let busy_ms: u32 = self
+            .db
+            .query_row("pragma busy_timeout", [], |row| row.get(0))
+            .map_err(sql)?;
+        self.db.busy_timeout(std::time::Duration::ZERO).map_err(sql)?;
+        let create = self.db.execute_batch(FINAL_REPLY_INDEX).map_err(sql);
+        self.db
+            .busy_timeout(std::time::Duration::from_millis(u64::from(busy_ms)))
+            .map_err(sql)?;
+        create
+    }
+
+    pub(crate) fn has_final_reply(&self, thread: &str, from: i64, id: &str, parent: Option<&str>) -> Result<bool> {
+        if matches!(self.final_reply_index.get(), FinalReplyIndex::Untried) {
+            let status = match self.prepare_final_reply_index() {
+                Ok(()) => FinalReplyIndex::Ready,
+                Err(error) => {
+                    eprintln!("nexus-workbench: using the producer's event range for draft admission: {error}");
+                    FinalReplyIndex::Unavailable
+                }
+            };
+            self.final_reply_index.set(status);
+        }
+        self.final_reply_in_range(thread, from, id, parent)
+    }
+
+    // Late finals use the same exact lookup without initiating an index build.
+    pub(crate) fn final_reply_in_range(&self, thread: &str, from: i64, id: &str, parent: Option<&str>) -> Result<bool> {
+        let lookup = |query: &str| {
+            self.db
+                .prepare_cached(query)
+                .and_then(|mut statement| statement.query_row(params![thread, from, id, parent], |row| row.get(0)))
+                .map_err(sql)
+        };
+        if matches!(self.final_reply_index.get(), FinalReplyIndex::Ready) {
+            match lookup(FINAL_REPLY) {
+                Ok(found) => return Ok(found),
+                Err(error) => {
+                    self.final_reply_index.set(FinalReplyIndex::Unavailable);
+                    eprintln!("nexus-workbench: using the producer's event range for draft admission: {error}");
+                }
+            }
+        }
+        // Use the same exact match and producer lower bound without the optional index.
+        lookup(&FINAL_REPLY.replacen(" indexed by events_final_reply", "", 1))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drop_final_reply_index_for_test(&self) {
+        self.db
+            .execute_batch("drop index events_final_reply")
+            .expect("drop fixture index");
+    }
+
     pub(crate) fn stream_events_after(&self, thread_id: &str, after: i64) -> Result<Vec<StoredEvent>> {
         let mut statement = self
             .db
@@ -3096,6 +3173,113 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_contended_final_reply_index_falls_back_without_retrying_ddl() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(sql)?;
+        let path = dir.path().join("contended.sqlite3");
+        let store = Store::open(&path)?;
+        let project = store.add_project(dir.path(), 0)?;
+        let mut thread = record("thread", "scope");
+        thread.summary.project_id = project.id;
+        store.insert_thread(&thread)?;
+        let finalized = store.append("thread", 1, &text("An earlier reply", None))?;
+        let WbEvent::Text { id, .. } = &finalized.event else {
+            unreachable!()
+        };
+        store
+            .db
+            .busy_timeout(std::time::Duration::from_millis(147))
+            .map_err(sql)?;
+        let busy_timeout = || {
+            store
+                .db
+                .query_row("pragma busy_timeout", [], |row| row.get::<_, u32>(0))
+                .map_err(sql)
+        };
+        let writer = Connection::open(&path).map_err(sql)?;
+        writer.execute_batch("begin immediate").map_err(sql)?;
+        assert!(store.has_final_reply("thread", finalized.seq, id, None)?);
+        assert_eq!(busy_timeout()?, 147, "busy timeout is restored after DDL failure");
+        assert!(!store.has_final_reply("thread", finalized.seq, "new", None)?);
+        writer.execute_batch("rollback").map_err(sql)?;
+        assert!(!store.has_final_reply("thread", finalized.seq, "new", None)?);
+        let exists: bool = store
+            .db
+            .query_row(
+                "select exists(select 1 from sqlite_schema where name = 'events_final_reply')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        assert!(!exists);
+        Ok(())
+    }
+
+    #[test]
+    fn final_reply_index_is_built_at_the_first_overflow_lookup() -> Result<()> {
+        let fixture = tempfile::tempdir().map_err(sql)?;
+        let path = fixture.path().join("existing.sqlite3");
+        let indexed = |store: &Store| -> Result<bool> {
+            store
+                .db
+                .query_row(
+                    "select exists(select 1 from sqlite_schema where name = 'events_final_reply')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(sql)
+        };
+        let schema_version = |store: &Store| -> Result<i64> {
+            store
+                .db
+                .query_row("pragma schema_version", [], |row| row.get(0))
+                .map_err(sql)
+        };
+
+        let store = Store::open(&path)?;
+        assert!(!indexed(&store)?);
+        let mut thread = record("thread", "scope");
+        thread.summary.project_id = store.add_project(fixture.path(), 0)?.id;
+        store.insert_thread(&thread)?;
+        store.append(
+            "thread",
+            1,
+            &WbEvent::Text {
+                id: "answer".into(),
+                text: "Earlier reply".into(),
+                parent: None,
+            },
+        )?;
+        store.db.execute_batch("begin immediate").map_err(sql)?;
+        let reader = Store::open_reading(&path)?;
+        assert!(!indexed(&reader)?);
+        assert_eq!(reader.events_after("thread", 0)?.len(), 1);
+        drop(reader);
+        store.db.execute_batch("rollback").map_err(sql)?;
+        drop(store);
+
+        let migrated = Store::open(&path)?;
+        assert!(!indexed(&migrated)?);
+        migrated
+            .db
+            .busy_timeout(std::time::Duration::from_millis(231))
+            .map_err(sql)?;
+        assert!(migrated.has_final_reply("thread", 1, "answer", None)?);
+        let busy_ms: u32 = migrated
+            .db
+            .query_row("pragma busy_timeout", [], |row| row.get(0))
+            .map_err(sql)?;
+        assert_eq!(busy_ms, 231, "busy timeout is restored after DDL success");
+        assert!(indexed(&migrated)?);
+        assert!(!migrated.has_final_reply("thread", 1, "answer", Some("child"))?);
+        let version = schema_version(&migrated)?;
+        drop(migrated);
+        let reopened = Store::open(&path)?;
+        assert!(reopened.has_final_reply("thread", 1, "answer", None)?);
+        assert_eq!(schema_version(&reopened)?, version);
+        Ok(())
+    }
+
     /// Every start looks for setup scripts left running. It reads their partial index, not every event's body: on a
     /// large store that the disk cache no longer held, the full read froze the app's window for seconds.
     #[test]
@@ -3133,6 +3317,12 @@ mod tests {
             }
             Ok(details.join(" | "))
         };
+        store.prepare_final_reply_index()?;
+        let final_reply = plan(FINAL_REPLY)?;
+        assert!(
+            final_reply.contains("INDEX events_final_reply") && final_reply.contains("seq>?"),
+            "{final_reply}"
+        );
         for query in [
             EVENTS_AFTER,
             APPEND_EVENT,
@@ -3637,6 +3827,7 @@ mod tests {
             target: Arc::new(Target::Memory(String::new())),
             ledger: None,
             persistent: false,
+            final_reply_index: Default::default(),
         };
         old.insert_thread(&record("a", "org1"))?;
         // Written straight to the log, the way a version without the index did.

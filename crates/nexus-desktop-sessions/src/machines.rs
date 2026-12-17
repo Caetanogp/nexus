@@ -344,6 +344,18 @@ impl Sink for MachineSink {
         }
     }
 
+    fn retire_draft(&self, thread: &str, target: nexus_workbench::draft_boundary::DraftTarget<'_>) {
+        if let Some(machines) = self.machines.upgrade()
+            && crate::stream::retire_from(
+                &crate::stream::DraftSource::Machine(self.machine.clone()),
+                thread,
+                target,
+            )
+        {
+            machines.tell(&self.machine, true);
+        }
+    }
+
     fn status(&self, status: &Status) {
         if let Some(machines) = self.machines.upgrade() {
             // No lock of the state here: the relay may hold its own while it says its status.
@@ -352,6 +364,7 @@ impl Sink for MachineSink {
                 machines.connected(&self.machine);
             } else {
                 machines.result_revisions.disconnected(&self.machine);
+                crate::stream::disconnected(&crate::stream::DraftSource::Machine(self.machine.clone()));
             }
             if matches!(status, Status::Unreachable { .. } | Status::Closed) {
                 machines.close_previews(Some(&self.machine));
@@ -987,7 +1000,7 @@ impl Machines {
             }
             "wb:delta" => {
                 if let Ok(delta) = serde_json::from_value::<Delta>(push.payload.clone())
-                    && crate::stream::delta(&delta)
+                    && crate::stream::delta_from(&crate::stream::DraftSource::Machine(machine.into()), &delta)
                 {
                     streamed = true;
                 }
