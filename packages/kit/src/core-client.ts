@@ -1012,12 +1012,14 @@ export function createCoreClient(options: CoreClientOptions) {
      * answer that is not one.
      */
     readServerConsent: async (proof: Record<string, string>): Promise<ServerConsent | undefined> =>
-      readServerConsent(await call<unknown>("GET", "/v1/computers/consent", undefined, undefined, undefined, proof)),
+      readServerConsent(
+        await call<unknown>("GET", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
+      ),
     recordServerConsent: (proof: Record<string, string>) =>
       call<unknown>("PUT", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
     /** The session server: the person withdrew Remote control on this device. */
     withdrawServerConsent: (proof: Record<string, string>) =>
-      call<unknown>("DELETE", "/v1/computers/consent", undefined, undefined, undefined, proof),
+      call<unknown>("DELETE", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
     /** The session server: deletes a session and its events. */
     deleteServerSession: (proof: Record<string, string>, computerId: string, sessionId: string) =>
       call<Record<string, never>>("DELETE", serverSessionPath(computerId, sessionId), undefined, undefined, undefined, proof),
