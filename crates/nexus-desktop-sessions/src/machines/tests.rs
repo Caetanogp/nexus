@@ -1225,3 +1225,19 @@ async fn a_servers_run_end_is_the_app_tools_not_a_sessions_event() {
     fake.push(nexus_workbench::app_socket::RUN_ENDED_EVENT, json!({"run": "run_9"}));
     until("the run's end", || machines.server_run_ended("run_9")).await;
 }
+
+/// A host newer than this build listed one project this build cannot read: the whole list read as empty, and every
+/// session left the sidebar.
+#[test]
+fn an_overview_entry_this_build_cannot_read_leaves_the_others_listed() {
+    let list = json!([
+        {"id": "p1", "name": "web", "path": "/w", "addedAt": 1},
+        {"id": 7},
+    ]);
+    let read: Vec<Project> = each_readable("m1", &list);
+    assert_eq!(
+        read.iter().map(|project| project.id.as_str()).collect::<Vec<_>>(),
+        ["p1"]
+    );
+    assert!(each_readable::<Project>("m1", &Value::Null).is_empty());
+}

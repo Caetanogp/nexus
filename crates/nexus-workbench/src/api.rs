@@ -2732,7 +2732,12 @@ impl Api {
 
     pub async fn thread_events(&self, thread_id: String, after_seq: i64) -> Result<Vec<StoredEvent>> {
         let wb = self.wb.clone();
-        blocking(move || wb.events(&thread_id, after_seq)).await
+        blocking(move || {
+            let events = wb.events(&thread_id, after_seq)?;
+            wb.known_session(&thread_id, events.is_empty())?;
+            Ok(events)
+        })
+        .await
     }
 
     /// A page of a session's log: the latest when `before_seq` is None (page.rs).
@@ -2743,7 +2748,12 @@ impl Api {
         limit: Option<usize>,
     ) -> Result<EventsPage> {
         let wb = self.wb.clone();
-        blocking(move || wb.events_page(&thread_id, before_seq, limit)).await
+        blocking(move || {
+            let page = wb.events_page(&thread_id, before_seq, limit)?;
+            wb.known_session(&thread_id, page.events.is_empty())?;
+            Ok(page)
+        })
+        .await
     }
 
     /// The scope's sessions whose prompts or answers match `query` (3+ letters a word), newest first, at most 20.

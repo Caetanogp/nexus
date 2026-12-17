@@ -3575,6 +3575,15 @@ impl Workbench {
         self.reader().events_after(thread_id, after_seq)
     }
 
+    /// Refuses a remote read that found nothing of a session this store has no row for (`api.rs`). By a wrong id, an
+    /// empty answer would read as an empty session on the other side; the error says the id is wrong.
+    pub(crate) fn known_session(&self, thread_id: &str, found_nothing: bool) -> Result<()> {
+        if found_nothing && self.reader().thread(thread_id)?.is_none() {
+            return Err(format!("No such session: {thread_id}."));
+        }
+        Ok(())
+    }
+
     /// A page of the session's log (page.rs): the latest when `before` is None, else the one ending before it.
     pub fn events_page(&self, thread_id: &str, before: Option<i64>, limit: Option<usize>) -> Result<store::EventsPage> {
         // The latest page stands in for a read of the log (see `events`): the next delta of each stream is whole again.

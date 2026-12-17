@@ -2102,3 +2102,19 @@ async fn a_voice_calls_card_is_kept_in_the_sessions_log() {
     api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+/// A read by an id this host does not have answered an empty session, so the app showed "Nothing in this session
+/// yet" for a session it had asked for by the wrong id. It says the session is not here.
+#[tokio::test]
+async fn a_read_of_a_session_this_host_does_not_have_says_so() {
+    let s = setup("unknown-read");
+    for (name, args) in [
+        ("wb_thread_page", json!({ "threadId": "cs_1", "limit": 10 })),
+        ("wb_thread_events", json!({ "threadId": "cs_1", "afterSeq": 0 })),
+    ] {
+        let error = s.api.call(name, args).await.expect_err(name).to_string();
+        assert!(error.contains("No such session: cs_1."), "{name}: {error}");
+    }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
