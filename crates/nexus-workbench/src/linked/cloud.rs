@@ -12,7 +12,7 @@ use nexus_client::sessions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{MAX_KEY, MAX_PROMPT, MAX_TITLE, OrchCode, OrchError, StartChild, refuse};
+use super::{MAX_CLOUD_PROMPT, MAX_KEY, MAX_TITLE, OrchCode, OrchError, StartChild, refuse};
 use crate::PermissionMode;
 use crate::event::SessionAgent;
 use crate::project_lookup::github_repo;
@@ -216,10 +216,10 @@ pub(crate) fn cloud_start(
         return refuse(OrchCode::BadInput, reason);
     }
     let prompt = child.prompt.trim();
-    if prompt.is_empty() || prompt.chars().count() > MAX_PROMPT {
+    if prompt.is_empty() || prompt.chars().count() > MAX_CLOUD_PROMPT {
         return refuse(
             OrchCode::BadInput,
-            format!("A prompt has 1 to {MAX_PROMPT} characters."),
+            format!("A prompt has 1 to {MAX_CLOUD_PROMPT} characters."),
         );
     }
     if prompt.starts_with(super::results::RESULTS_HEADER) {

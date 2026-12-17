@@ -287,7 +287,7 @@ impl Workbench {
                 return Err("terminal_user_action_required".into());
             }
             if args.get("command").is_some() {
-                let command = text(&args, "command", 32_000)?;
+                let command = command_text(&args)?;
                 let mut state = entry.state();
                 if state.info.status != "awaitingUser" {
                     return Err("terminal_already_started".into());

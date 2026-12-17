@@ -285,7 +285,11 @@ async fn refuses_bad_input() {
     };
     assert_eq!(refused(child(SessionAgent::Claude, "  ")).await, OrchCode::BadInput);
     assert_eq!(
-        refused(child(SessionAgent::Claude, &"x".repeat(32_001))).await,
+        refused(child(
+            SessionAgent::Claude,
+            &"x".repeat(nexus_workbench::linked::MAX_PROMPT + 1)
+        ))
+        .await,
         OrchCode::BadInput
     );
     let long_title = StartChild {

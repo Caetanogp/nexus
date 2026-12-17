@@ -458,12 +458,24 @@ async fn a_body_with_no_length_is_refused() {
 }
 
 #[tokio::test]
-async fn a_body_over_128_kib_is_refused_unread() {
+async fn a_body_over_the_cap_is_refused_unread() {
     let lead = lead("too-large").await;
     let at = &lead.at;
     // Nothing of it is sent: the length alone refuses it.
-    let head = good_head(at, 128 * 1024 + 1);
+    let head = good_head(at, nexus_workbench::orchestra::http::MAX_BODY as usize + 1);
     assert_eq!(exchange(at.port, &raw("POST", &at.path, &head, "")).await.status, 413);
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn a_body_with_a_pasted_spec_is_read() {
+    let lead = lead("large-body").await;
+    // A call that carries a long pasted text: well over the old 128 KiB cap.
+    let mut call = ping();
+    call["params"] = json!({"spec": "a pasted spec line\n".repeat(20_000)});
+    let answer = post(&lead.at, &call).await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(rpc(&answer)["id"], 1);
     done(lead).await;
 }
 

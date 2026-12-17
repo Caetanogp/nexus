@@ -6,7 +6,12 @@ use crate::Result;
 pub(crate) struct LinkedReport {
     pub id: i64,
     pub after_seq: i64,
+    /// The whole report, or a long one's start ([`crate::linked::results::report_head`]).
     pub text: String,
+    /// The report is longer than `text`: its whole text is in `linked_report_texts`.
+    pub long: bool,
+    /// A long report's last `Tests:` line, from its whole text.
+    pub tests: Option<String>,
 }
 
 macro_rules! watch_turn {
@@ -215,7 +220,11 @@ impl Reader {
     pub(crate) fn linked_reports(&self, child: &str) -> Result<Vec<LinkedReport>> {
         self.with(|db| {
             let mut query = db
-                .prepare_cached("select id, after_seq, text from linked_reports where thread_id = ?1 order by id")
+                .prepare_cached(
+                    "select r.id, r.after_seq, r.text, l.id is not null, l.tests from linked_reports r
+                     left join linked_report_texts l on l.thread_id = r.thread_id and l.id = r.id
+                     where r.thread_id = ?1 order by r.id",
+                )
                 .map_err(sql)?;
             let rows = query
                 .query_map([child], |row| {
@@ -223,6 +232,8 @@ impl Reader {
                         id: row.get(0)?,
                         after_seq: row.get(1)?,
                         text: row.get(2)?,
+                        long: row.get(3)?,
+                        tests: row.get(4)?,
                     })
                 })
                 .map_err(sql)?;
@@ -240,6 +251,20 @@ impl Reader {
                 .map_err(sql)?;
             let rows = query.query_map([], |row| row.get(0)).map_err(sql)?;
             rows.collect::<rusqlite::Result<_>>().map_err(sql)
+        })
+    }
+
+    /// The whole text of long report `id` that `child` sent `parent`. It stays after the parent read the report's
+    /// preview, so the parent can read it in pages, until `child` is deleted.
+    pub(crate) fn linked_report_text(&self, child: &str, id: i64, parent: &str) -> Result<Option<String>> {
+        self.with(|db| {
+            db.prepare_cached(
+                "select text from linked_report_texts where thread_id = ?1 and id = ?2 and parent_thread_id = ?3",
+            )
+            .map_err(sql)?
+            .query_row(params![child, id, parent], |row| row.get(0))
+            .optional()
+            .map_err(sql)
         })
     }
 
@@ -332,9 +357,11 @@ impl Store {
         Ok(rows != 0)
     }
 
-    pub(crate) fn add_linked_report(&self, child: &str, parent: &str, text: &str) -> Result<bool> {
-        let rows = self
-            .db
+    /// Queues `text` for `parent`. With `whole`, `text` is a long report's start, and its whole text is kept beside
+    /// it in the same write.
+    pub(crate) fn add_linked_report(&self, child: &str, parent: &str, text: &str, whole: Option<&str>) -> Result<bool> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        let rows = tx
             .execute(
                 "insert into linked_reports (thread_id, after_seq, text)
              select id, coalesce((select max(seq) from events where thread_id = ?1), 0), ?3
@@ -342,6 +369,17 @@ impl Store {
                 params![child, parent, text],
             )
             .map_err(sql)?;
+        if rows != 0
+            && let Some(whole) = whole
+        {
+            tx.execute(
+                "insert into linked_report_texts (thread_id, id, parent_thread_id, text, tests)
+                 values (?1, last_insert_rowid(), ?2, ?3, ?4)",
+                params![child, parent, whole, crate::branch_changes::tests_line(whole)],
+            )
+            .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)?;
         Ok(rows != 0)
     }
 

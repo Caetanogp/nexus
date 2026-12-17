@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// The largest request line.
-pub const LIMIT: u64 = 128 * 1024;
+/// The largest request line: room for a message of [`crate::linked::MAX_PROMPT`] characters, escaped as JSON.
+pub const LIMIT: u64 = 8 * 1024 * 1024;
 /// Connections answered at once. A browser call or a secret request holds its connection for minutes, and an agent
 /// sends several calls at once, so the cap is high. Its job is to bound the threads, not to refuse calls.
 const MAX_CONNECTIONS: usize = 64;

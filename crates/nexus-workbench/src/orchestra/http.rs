@@ -39,8 +39,9 @@ use crate::{Inner, Workbench};
 pub const MAX_UNAUTHENTICATED: usize = 16;
 /// Connections in all.
 pub const MAX_CONNECTIONS: usize = 64;
-/// The largest body a request may have.
-pub const MAX_BODY: u64 = 128 * 1024;
+/// The largest body a request may have: room for a prompt or a report of [`crate::linked::MAX_PROMPT`] characters,
+/// escaped as JSON. It only bounds memory, and it is read only after the request authenticated.
+pub const MAX_BODY: u64 = 8 * 1024 * 1024;
 
 /// The MCP versions this server speaks, newest first. An `initialize` asking for one of them gets it back; any other
 /// gets the first.
@@ -300,7 +301,7 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
         return Err((StatusCode::BAD_REQUEST, "One Content-Length."));
     };
     if length > MAX_BODY {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "The body is at most 128 KiB."));
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "The body is at most 8 MiB."));
     }
     if headers.contains_key(header::TRANSFER_ENCODING) {
         return Err((StatusCode::BAD_REQUEST, "No Transfer-Encoding."));

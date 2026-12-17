@@ -157,6 +157,7 @@ impl AppToolAccess {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ResultPageAccess {
     Unavailable,
     Granted,

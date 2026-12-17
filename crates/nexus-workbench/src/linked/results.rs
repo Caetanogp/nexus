@@ -17,8 +17,8 @@ mod read;
 pub(crate) mod stalls;
 mod watch_results;
 
-pub(crate) use read::preview_prefix;
-pub use read::{MAX_RESULT_PAGE_BYTES, ResultTurnEnd, SessionResultPage};
+pub use read::{MAX_PAGE_JSON, MAX_RESULT_PAGE_BYTES, ResultTurnEnd, SessionResultPage};
+pub(crate) use read::{preview_prefix, report_head};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, MutexGuard, Weak};
@@ -45,7 +45,6 @@ pub const RESULTS_HEADER: &str =
 pub(crate) const FORGED: &str = "A prompt or message can't start with the line that opens a batch of results.";
 /// The most a result's last message takes in its frame, escaped; then it is cut with [`CUT_MARK`].
 pub const MAX_MESSAGE: usize = 8 * 1024;
-pub(crate) const REPORT_ESCAPE_NOTE: &str = "Escaping uses 5 bytes for &, 4 for < or >, and 6 for \".";
 /// The most a wait's answer, or a batch of results in a message, holds: under the 64 KiB a tool's output is logged at.
 pub const MAX_ANSWER: usize = 48 * 1024;
 /// Room an answer keeps for its receipts and its running and blocked lines.
@@ -659,7 +658,11 @@ fn cut_preview(text: &str, marker: &str) -> Option<String> {
     if fits_result_message(text) {
         return None;
     }
-    let room = MAX_MESSAGE - marker.len();
+    Some(format!("{}{marker}", fit_prefix(text, MAX_MESSAGE - marker.len())))
+}
+
+/// The longest start of `text` that takes at most `room` bytes escaped.
+fn fit_prefix(text: &str, room: usize) -> &str {
     let mut used = 0;
     let mut end = 0;
     for (at, ch) in text.char_indices() {
@@ -669,7 +672,7 @@ fn cut_preview(text: &str, marker: &str) -> Option<String> {
         }
         end = at + ch.len_utf8();
     }
-    Some(format!("{}{marker}", &text[..end]))
+    &text[..end]
 }
 
 /// The answers of the held turns, `earlier` newest first, then `last`, oldest first and one blank line apart. The
@@ -1135,7 +1138,28 @@ impl Workbench {
             pending.push((result.seq, result));
         }
         if view.report_pending {
-            for report in self.reader().linked_reports(&summary.id)? {
+            let reports = self.reader().linked_reports(&summary.id)?;
+            // A long report's queue keeps its start; its preview offers the rest as the parent can read it.
+            let access = match (reports.iter().any(|report| report.long), &summary.parent_thread_id) {
+                (true, Some(parent)) => self
+                    .reader()
+                    .thread(parent)?
+                    .map(|parent| self.result_page_access(&parent.summary)),
+                _ => None,
+            }
+            .unwrap_or(crate::orchestra::ResultPageAccess::Unavailable);
+            for report in reports {
+                // Desktop pages turn ends only, so a long report's preview reads as cut there.
+                let (tests, last_message, availability) = if report.long {
+                    let whole = match &summary.parent_thread_id {
+                        Some(parent) => self.reader().linked_report_text(&summary.id, report.id, parent)?,
+                        None => None,
+                    };
+                    let preview = read::report_preview(whole.as_deref().unwrap_or(&report.text), access);
+                    (report.tests, preview, ResultAvailability::Truncated)
+                } else {
+                    (tests_line(&report.text), report.text, ResultAvailability::Complete)
+                };
                 let (branch, base, changes) = worktree_fields(summary);
                 pending.push((
                     report.after_seq,
@@ -1149,9 +1173,9 @@ impl Workbench {
                         } else {
                             ResultStatus::Completed
                         },
-                        tests: tests_line(&report.text),
-                        last_message: report.text,
-                        availability: ResultAvailability::Complete,
+                        tests,
+                        last_message,
+                        availability,
                         cost_usd: summary.cost_usd,
                         branch,
                         base,

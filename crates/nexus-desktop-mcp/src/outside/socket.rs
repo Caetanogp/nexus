@@ -15,7 +15,7 @@ use super::caller::Caller;
 use super::{Host, Outside};
 
 /// The largest request line.
-const LIMIT: u64 = 256 * 1024;
+const LIMIT: u64 = nexus_workbench::app_socket::LIMIT;
 /// Connections served at once. An agent sends several calls at once, and a call can wait on the person, so the cap is
 /// high. Its job is to bound the threads, not to refuse calls.
 const MAX_CONNECTIONS: usize = 64;

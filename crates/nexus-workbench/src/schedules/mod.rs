@@ -27,7 +27,8 @@ use when::{day_of, next_after};
 
 /// The most schedules an organization keeps on this computer.
 pub const MAX_SCHEDULES: usize = 50;
-pub const MAX_PROMPT: usize = 32_000;
+/// A schedule's prompt is a session's first message, so it takes as many characters as one.
+pub const MAX_PROMPT: usize = crate::linked::MAX_PROMPT;
 pub const MAX_TITLE: usize = 80;
 /// The highest daily cap a schedule may have, and the one it gets when none is given.
 pub const MAX_RUNS_PER_DAY: u32 = 48;
@@ -225,7 +226,7 @@ impl Schedule {
         if prompt.is_empty() {
             return Err("Give the schedule a prompt.".into());
         }
-        if prompt.len() > MAX_PROMPT {
+        if prompt.chars().count() > MAX_PROMPT {
             return Err(format!("A prompt is at most {MAX_PROMPT} characters."));
         }
         let title = input
@@ -687,9 +688,20 @@ mod tests {
         capped.max_runs_per_day = Some(MAX_RUNS_PER_DAY + 1);
         let mut zero = input(When::Manual);
         zero.max_runs_per_day = Some(0);
-        for bad in [blank, capped, zero, input(When::Interval { minutes: 1 })] {
+        let mut long = input(When::Manual);
+        long.prompt = "é".repeat(MAX_PROMPT + 1);
+        for bad in [blank, capped, zero, long, input(When::Interval { minutes: 1 })] {
             assert!(Schedule::build(bad, "s".into(), None, None, THURSDAY, &Utc).is_err());
         }
+    }
+
+    /// A schedule's prompt takes as much as a session's first message, counted in characters, not bytes.
+    #[test]
+    fn a_long_prompt_is_kept_whole() {
+        let mut long = input(When::Manual);
+        long.prompt = "é".repeat(MAX_PROMPT);
+        let built = Schedule::build(long, "s".into(), None, None, THURSDAY, &Utc).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(built.prompt.chars().count(), MAX_PROMPT);
     }
 
     #[test]

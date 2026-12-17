@@ -198,6 +198,32 @@ fn a_terminal_command_never_carries_a_runs_mark() {
     assert!(!env.contains_key(crate::run_mark::RUN_VAR), "{env:?}");
 }
 
+/// A pasted script far over the old 32000-byte cap stages. One over the system's argument limit is refused with a
+/// way to run it. Windows keeps 32000, under its command line.
+#[cfg(unix)]
+#[test]
+fn a_long_command_stages_and_one_over_the_argument_limit_says_how_to_run_it() {
+    let terminals = test_terminals("", &["thread"]);
+    let cwd = PathBuf::from("/unused");
+    let long = format!(
+        "cat > notes.txt <<'EOF'\n{}\nEOF",
+        "a line of the spec\n".repeat(MAX_COMMAND / 40)
+    );
+    assert!(long.len() > 32_000 && long.len() <= MAX_COMMAND);
+    let entry = terminals
+        .stage("", "thread", cwd.clone(), &json!({"command":long,"request_id":"long"}))
+        .expect("a long command stages");
+    assert_eq!(entry.info().command, long);
+    entry.stop();
+
+    let over = "a".repeat(MAX_COMMAND + 1);
+    let error = terminals
+        .stage("", "thread", cwd, &json!({"command":over,"request_id":"over"}))
+        .err()
+        .expect("over the argument limit");
+    assert!(error.contains("Write a longer script to a file"), "{error}");
+}
+
 #[test]
 fn an_evicted_execution_is_not_run_again_on_retry() {
     let terminals = test_terminals("", &["thread"]);

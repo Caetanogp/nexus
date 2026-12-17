@@ -916,7 +916,7 @@ async fn a_long_last_message_is_cut_at_8_kib() {
 async fn a_result_message_allows_a_later_read_of_the_full_answer() {
     let s = setup("long-result-message", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    let long = format!("recall {}", "&".repeat(2_000));
+    let long = format!("recall {}", "&".repeat(40_000));
     let child = start(&s, &lead.id, SessionAgent::Claude, "Builder", "Build it").await;
     wait_for(&s.workbench, &lead.id, |events| turn_ends(events).len() == 2).await;
     let first = last_end(&s, &child.id);

@@ -107,7 +107,7 @@ pub(super) fn definitions(person_turns: &str) -> Vec<Value> {
                 "properties": {
                     "session_id": {"type": "string", "description": "The session the message went to."},
                     "message_id": {"type": "integer", "description": "inbox_send's message_id."},
-                    "text": {"type": "string", "description": "The new text, 1 to 32000 characters."},
+                    "text": {"type": "string", "description": format!("The new text, 1 to {} characters.", crate::linked::MAX_PROMPT)},
                     "cancel": {"type": "boolean", "description": "Take the message back instead."}
                 },
                 "required": ["session_id", "message_id"],

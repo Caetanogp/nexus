@@ -15,7 +15,7 @@ use crate::linked::results::{
     ChildInfo, Children, FORGED, RESULTS_HEADER, ResultStatus, Running, SessionResult, Wait, WaitAnswer, WaitMode,
     unpageable_preview,
 };
-use crate::linked::{Halt, MAX_PROMPT, OrchCode, OrchError, refuse};
+use crate::linked::{Halt, MAX_CLOUD_PROMPT, OrchCode, OrchError, refuse};
 
 /// How often a wait reads a cloud child again.
 const POLL: Duration = Duration::from_secs(2);
@@ -143,10 +143,10 @@ impl Workbench {
             return refuse(OrchCode::Halted, crate::linked::halts::refusal(halt));
         }
         let text = text.trim();
-        if text.is_empty() || text.chars().count() > MAX_PROMPT {
+        if text.is_empty() || text.chars().count() > MAX_CLOUD_PROMPT {
             return refuse(
                 OrchCode::BadInput,
-                format!("A message has 1 to {MAX_PROMPT} characters."),
+                format!("A message has 1 to {MAX_CLOUD_PROMPT} characters."),
             );
         }
         if text.starts_with(RESULTS_HEADER) {

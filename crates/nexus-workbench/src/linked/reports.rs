@@ -1,16 +1,19 @@
 //! Explicit reports a subsession queues for its parent.
 
-use super::results::{FORGED, MAX_MESSAGE, REPORT_ESCAPE_NOTE, RESULTS_HEADER, fits_result_message};
-use super::{OrchCode, OrchError, refuse};
+use super::results::{FORGED, RESULTS_HEADER, report_head};
+use super::{MAX_PROMPT, OrchCode, OrchError, refuse};
 use crate::Workbench;
 
 impl Workbench {
     /// Queues a report even while the tree is paused. The result paths decide when the parent can read it.
+    ///
+    /// A report may hold up to [`MAX_PROMPT`] characters, as a prompt may. One longer than a result preview is queued
+    /// as its start, and its whole text is kept for the parent to read in pages (`read_session_result`).
     pub fn report_to_parent(&self, child_id: &str, text: &str) -> Result<(), OrchError> {
-        if text.is_empty() || !fits_result_message(text) {
+        if text.is_empty() || text.chars().count() > MAX_PROMPT {
             return refuse(
                 OrchCode::BadInput,
-                format!("A report must have 1 to {MAX_MESSAGE} bytes after escaping. {REPORT_ESCAPE_NOTE}"),
+                format!("A report has 1 to {MAX_PROMPT} characters."),
             );
         }
         if text.trim_start().starts_with(RESULTS_HEADER) {
@@ -29,7 +32,12 @@ impl Workbench {
         let Some(parent) = child.summary.parent_thread_id else {
             return refuse(OrchCode::NoParent, "This session has no parent.");
         };
-        if !self.store().add_linked_report(child_id, &parent, text)? {
+        let head = report_head(text);
+        let queued = match &head {
+            Some(head) => self.store().add_linked_report(child_id, &parent, head, Some(text))?,
+            None => self.store().add_linked_report(child_id, &parent, text, None)?,
+        };
+        if !queued {
             return refuse(OrchCode::NoParent, "This session has no parent.");
         }
         self.child_moved(child_id);

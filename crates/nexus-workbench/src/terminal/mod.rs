@@ -38,6 +38,13 @@ pub(crate) use tools::{DeferredReview, EXECUTION_TOOLS, NAMES, defer_review, def
 pub use watch::silence::{SilentNotice, silent_notice};
 pub use watch::{WatchEnd, WatchNotice, watch_notice};
 pub const FEATURE: &str = "shared-terminal";
+/// The longest command the shared terminal takes, in bytes. A command runs as the shell's one `-c` argument, so it
+/// stays under the most the system takes for one argument: 128 KiB on Linux (`MAX_ARG_STRLEN`), less on Windows,
+/// whose whole command line is 32767 characters.
+#[cfg(unix)]
+pub(crate) const MAX_COMMAND: usize = 128 * 1024 - 1;
+#[cfg(windows)]
+pub(crate) const MAX_COMMAND: usize = 32_000;
 
 /// The app's call to a host for the person's terminal actions (`threadId`, `op`, `args`), with the authority of the
 /// window that checked them ([`crate::Workbench::terminal`]'s `human`): to its own background service, or to a
@@ -526,7 +533,7 @@ impl Terminals {
     }
 
     fn stage(&self, scope: &str, thread: &str, cwd: PathBuf, args: &Value) -> Result<Arc<Execution>, String> {
-        let command = text(args, "command", 32_000)?;
+        let command = command_text(args)?;
         let key = text(args, "request_id", 128)?;
         let mut registry = self.0.lock().map_err(|_| "terminal_unavailable")?;
         if registry.scope != scope {
@@ -694,6 +701,12 @@ fn text(args: &Value, field: &str, max: usize) -> Result<String, String> {
         })
         .map(String::from)
         .ok_or_else(|| format!("terminal_invalid_arguments: {field} must contain 1 to {max} bytes."))
+}
+
+/// A command, or a refusal that says how to run a longer one.
+fn command_text(args: &Value) -> Result<String, String> {
+    text(args, "command", MAX_COMMAND)
+        .map_err(|error| format!("{error} Write a longer script to a file, then run the file."))
 }
 
 /// The agent controls the command: Auto or Full access, not private, and the person has not taken it over.

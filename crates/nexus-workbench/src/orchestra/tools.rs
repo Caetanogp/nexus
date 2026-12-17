@@ -13,8 +13,10 @@ use crate::harness::harness;
 use crate::linked::cloud::{Location, Placement};
 use crate::linked::handoff::HandOff;
 use crate::linked::outbox::MessageEdit;
-use crate::linked::results::{MAX_MESSAGE, REPORT_ESCAPE_NOTE, Wait, WaitAnswer, WaitMode};
-use crate::linked::{OrchCode, OrchError, StartChild, SubsessionAgents, plan_only_labels};
+use crate::linked::results::{Wait, WaitAnswer, WaitMode};
+use crate::linked::{
+    MAX_CLOUD_PROMPT, MAX_PROMPT, OrchCode, OrchError, StartChild, SubsessionAgents, plan_only_labels,
+};
 use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
 
@@ -101,6 +103,9 @@ const LOCATION: &str = "Where the subsession runs. auto: the project's Runs on d
 const PERSON_TURNS: &str =
     "Turns the person starts in a subsession stay there, and the subsession can send news with report_to_parent.";
 
+/// What the report tool says of a long report: the parent gets its start and reads the rest in pages.
+const LONG_REPORT: &str = "A long report reaches the parent cut, and the parent can read the rest.";
+
 pub(crate) fn report_definition() -> Value {
     json!({
         "name": REPORT,
@@ -108,8 +113,8 @@ pub(crate) fn report_definition() -> Value {
         "description": "Use when the person asks you to tell your parent, or your parent needs the news. Do not use for every reply.",
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": MAX_MESSAGE,
-                "description": format!("At most {MAX_MESSAGE} bytes after escaping. {REPORT_ESCAPE_NOTE}")}},
+            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": MAX_PROMPT,
+                "description": format!("At most {MAX_PROMPT} characters. {LONG_REPORT}")}},
             "required": ["text"],
             "additionalProperties": false
         },
@@ -171,7 +176,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                         "description": "The agent the subsession runs, on this session's route or the person's own sign-in to it. nexus: Nexus's agent, on any model the organization allows."},
                     "account": {"type": "string",
                         "description": "The account ID from check_usage for this agent. Use own for its own login. Supported on local plan routes for agents with multiple accounts. Cloud placement refuses account selection even when Cloud is unavailable. Omit to keep default routing. An unpinned Claude login can settle after the reply, which leaves account absent."},
-                    "prompt": {"type": "string", "description": "The subsession's first message: the whole task, 1 to 32000 characters."},
+                    "prompt": {"type": "string", "description": format!("The subsession's first message: the whole task, 1 to {MAX_PROMPT} characters ({MAX_CLOUD_PROMPT} on a cloud machine).")},
                     "title": {"type": "string", "description": "A short name for the subsession, at most 80 characters."},
                     "model": {"type": "string", "description": MODEL_DESCRIPTION},
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Never above this session's."},
@@ -282,7 +287,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "enum": agents, "description": "The agent the new session runs."},
-                    "prompt": {"type": "string", "description": "The handoff: the new session's first message, 1 to 32000 characters."},
+                    "prompt": {"type": "string", "description": format!("The handoff: the new session's first message, 1 to {MAX_PROMPT} characters.")},
                     "title": {"type": "string", "description": "At most 80 characters; default: this session's title."},
                     "model": {"type": "string", "description": MODEL_DESCRIPTION},
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Never above this session's."}
@@ -329,7 +334,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "properties": {
                     "session_id": {"type": "string", "description": "The session the message went to."},
                     "message_id": {"type": "integer", "description": "message_session's message_id."},
-                    "text": {"type": "string", "description": "The new text, 1 to 32000 characters."},
+                    "text": {"type": "string", "description": format!("The new text, 1 to {MAX_PROMPT} characters.")},
                     "cancel": {"type": "boolean", "description": "Take the message back instead."}
                 },
                 "required": ["session_id", "message_id"],
@@ -372,7 +377,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "prompt": {"type": "string", "description": "Each run's first message: the whole task, 1 to 32000 characters."},
+                    "prompt": {"type": "string", "description": format!("Each run's first message: the whole task, 1 to {} characters.", crate::schedules::MAX_PROMPT)},
                     "title": {"type": "string", "description": "A short name, at most 80 characters."},
                     "every_minutes": {"type": "integer", "minimum": 10, "maximum": 10080, "description": "Run every this many minutes. Give this, or weekly_days and time."},
                     "weekly_days": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}, "minItems": 1,
@@ -930,8 +935,8 @@ mod tests {
             report["inputSchema"],
             json!({
                 "type": "object",
-                "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 8192,
-                    "description": "At most 8192 bytes after escaping. Escaping uses 5 bytes for &, 4 for < or >, and 6 for \"."}},
+                "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 1_000_000,
+                    "description": "At most 1000000 characters. A long report reaches the parent cut, and the parent can read the rest."}},
                 "required": ["text"],
                 "additionalProperties": false
             })

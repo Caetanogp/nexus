@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use super::prompt_queue::PromptQueue;
 use super::{
-    CUT_MARK, End, FILES_TAG, OrchCode, OrchError, ResultStatus, Way, Workbench, cut_preview, escape, frame_attribute,
-    read_in_with_active, refuse,
+    CUT_MARK, End, FILES_TAG, MAX_MESSAGE, OrchCode, OrchError, ResultStatus, Way, Workbench, cut_preview, escape,
+    fit_prefix, fits_result_message, frame_attribute, read_in_with_active, refuse,
 };
 use crate::TurnPhase;
 use crate::event::{StoredEvent, WbEvent};
@@ -14,8 +14,11 @@ use crate::orchestra::{ResultPageAccess, tools::READ_SESSION_RESULT};
 use crate::session_results::ResultAvailability;
 use crate::store::{Reader, ThreadRecord};
 
-/// Raw UTF-8 bytes per page. Even JSON control escapes fit under the tool output cap.
-pub const MAX_RESULT_PAGE_BYTES: usize = 4 * 1024;
+/// Raw UTF-8 bytes per page, at most. A page also stops once its JSON form would pass [`MAX_PAGE_JSON`].
+pub const MAX_RESULT_PAGE_BYTES: usize = 32 * 1024;
+/// The most a page's text takes in the tool's JSON answer, with `<` and `>` as `<` and `>`: under the 64
+/// KiB a tool's output is logged at, with room for the rest of the answer.
+pub const MAX_PAGE_JSON: usize = 48 * 1024;
 
 /// The original positive sequence of a child's TurnEnd.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -70,6 +73,67 @@ pub(crate) fn preview_prefix(text: &str) -> Option<&str> {
     .find_map(|access| {
         let marker = retrieval_marker(access);
         text.strip_suffix(&marker).filter(|prefix| bounded(prefix, &marker))
+    })
+}
+
+/// The longest marker a cut preview ends with.
+fn longest_marker() -> usize {
+    [
+        ResultPageAccess::Unavailable,
+        ResultPageAccess::Granted,
+        ResultPageAccess::AwaitingLaunch,
+    ]
+    .into_iter()
+    .map(|access| retrieval_marker(access).len())
+    .max()
+    .unwrap_or_default()
+}
+
+/// A report too long for a result preview: its start, with room left for any marker. None when it fits whole.
+pub(crate) fn report_head(text: &str) -> Option<String> {
+    (!fits_result_message(text)).then(|| fit_prefix(text, MAX_MESSAGE - longest_marker()).to_owned())
+}
+
+/// A long report's preview: as much of `text` as fits with the marker for the parent's access. `text` is the whole
+/// report, or its stored start when the whole text is gone.
+pub(super) fn report_preview(text: &str, access: ResultPageAccess) -> String {
+    let marker = retrieval_marker(access);
+    cut_preview(text, &marker).unwrap_or_else(|| format!("{text}{marker}"))
+}
+
+/// The bytes `ch` takes in the tool's JSON answer.
+fn json_len(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '<' | '>' => 6,
+        ch if (ch as u32) < 0x20 => 6,
+        ch => ch.len_utf8(),
+    }
+}
+
+/// The page of `text` that starts at byte `offset`.
+fn page(text: &str, offset: usize) -> Result<SessionResultPage, OrchError> {
+    if offset > text.len() {
+        return refuse(OrchCode::BadInput, "The byte offset is past the end of the answer.");
+    }
+    if !text.is_char_boundary(offset) {
+        return refuse(
+            OrchCode::BadInput,
+            "Use a byte offset on a UTF-8 character boundary in the answer.",
+        );
+    }
+    let mut end = offset;
+    let mut json = 0;
+    for ch in text[offset..].chars() {
+        json += json_len(ch);
+        if json > MAX_PAGE_JSON || end + ch.len_utf8() - offset > MAX_RESULT_PAGE_BYTES {
+            break;
+        }
+        end += ch.len_utf8();
+    }
+    Ok(SessionResultPage {
+        text: text[offset..end].to_owned(),
+        next_offset: (end < text.len()).then_some(end),
     })
 }
 
@@ -131,7 +195,8 @@ impl Workbench {
     /// Start at byte offset zero and reuse the returned offset with the same child and sequence.
     /// This works for local children. The parent must already have the preview in a wait answer or a delivered message.
     /// A held continuation can expose its own final text once that text has a preview.
-    /// Reports and previews of synthetic diagnostics have no readable answer.
+    /// A report cut to its preview is read at its negative seq, as its frame gives it.
+    /// Previews of synthetic diagnostics have no readable answer.
     /// Unconfirmed person input blocks access to its turn and continuations.
     /// It does not confirm delivery or affect a session's execution.
     pub fn read_session_result(
@@ -142,20 +207,7 @@ impl Workbench {
         offset: usize,
     ) -> Result<SessionResultPage, OrchError> {
         let text = self.verified_session_result(parent_id, child_id, turn_end_seq)?;
-        if offset > text.len() {
-            return refuse(OrchCode::BadInput, "The byte offset is past the end of the answer.");
-        }
-        if !text.is_char_boundary(offset) {
-            return refuse(
-                OrchCode::BadInput,
-                "Use a byte offset on a UTF-8 character boundary in the answer.",
-            );
-        }
-        let end = text.floor_char_boundary(offset.saturating_add(MAX_RESULT_PAGE_BYTES).min(text.len()));
-        Ok(SessionResultPage {
-            text: text[offset..end].to_owned(),
-            next_offset: (end < text.len()).then_some(end),
-        })
+        page(&text, offset)
     }
 
     /// Checks the original child turn and the parent's receipt before returning the stored answer.
@@ -186,7 +238,16 @@ impl Workbench {
             );
         }
         let unavailable = || OrchError::new(OrchCode::BadInput, "No readable truncated result for that turn.");
-        if turn_end_seq <= 0 {
+        if turn_end_seq < 0 {
+            // A report's seq: the child sent this text to this parent, so no turn of the person's is in it.
+            let id = turn_end_seq.checked_neg().ok_or_else(unavailable)?;
+            let text = self
+                .reader()
+                .linked_report_text(child_id, id, parent_id)?
+                .ok_or_else(unavailable)?;
+            return Ok(text);
+        }
+        if turn_end_seq == 0 {
             return Err(unavailable());
         }
 
@@ -442,4 +503,52 @@ fn has_preview(batch: &str, session: &str, seq: i64, status: ResultStatus, previ
                 && frame_attribute(tag, "report").is_none()
                 && previews.iter().any(|preview| preview == message)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The page's text as the tool sends it.
+    fn sent(text: &str) -> usize {
+        serde_json::to_string(text)
+            .expect("JSON")
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .len()
+    }
+
+    #[test]
+    fn a_page_holds_32_kib_of_plain_text_and_stays_under_the_logged_output_when_it_escapes() {
+        let plain = "a".repeat(3 * MAX_RESULT_PAGE_BYTES);
+        let first = page(&plain, 0).expect("page");
+        assert_eq!(first.text.len(), MAX_RESULT_PAGE_BYTES);
+        assert_eq!(first.next_offset, Some(MAX_RESULT_PAGE_BYTES));
+
+        for heavy in ["<".repeat(40_000), "\u{1}".repeat(40_000), "\"\n".repeat(40_000)] {
+            let first = page(&heavy, 0).expect("page");
+            assert!(sent(&first.text) <= MAX_PAGE_JSON + 2, "{}", sent(&first.text));
+            assert!(first.next_offset.is_some());
+        }
+        let accents = "é".repeat(MAX_RESULT_PAGE_BYTES);
+        let first = page(&accents, 0).expect("page");
+        assert!(first.text.len() <= MAX_RESULT_PAGE_BYTES && accents.is_char_boundary(first.text.len()));
+        assert!(page(&accents, 1).is_err());
+        assert!(page(&accents, accents.len() + 1).is_err());
+        assert_eq!(page(&accents, accents.len()).expect("end").next_offset, None);
+    }
+
+    #[test]
+    fn a_long_reports_preview_fits_a_result_message_with_any_marker() {
+        let long = "&".repeat(3 * MAX_MESSAGE);
+        let head = report_head(&long).expect("cut");
+        for access in [
+            ResultPageAccess::Unavailable,
+            ResultPageAccess::Granted,
+            ResultPageAccess::AwaitingLaunch,
+        ] {
+            assert!(fits_result_message(&report_preview(&head, access)));
+        }
+        assert!(report_head(&"x".repeat(MAX_MESSAGE)).is_none());
+    }
 }

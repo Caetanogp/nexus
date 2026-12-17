@@ -246,6 +246,14 @@ create table if not exists linked_reports (
   text text not null
 );
 create index if not exists linked_reports_thread on linked_reports (thread_id, id);
+create table if not exists linked_report_texts (
+  thread_id text not null,
+  id integer not null,
+  parent_thread_id text not null,
+  text text not null,
+  tests text,
+  primary key (thread_id, id)
+);
 create table if not exists pushed_branches (
   thread_id text not null,
   host text not null,
@@ -1750,6 +1758,8 @@ impl Store {
         tx.execute("delete from linked_subscriptions where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from linked_reports where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from linked_report_texts where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from pushed_branches where thread_id = ?1", [id])
             .map_err(sql)?;

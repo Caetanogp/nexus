@@ -64,7 +64,7 @@ pub(crate) fn defer_review(
 
 pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
     let id = json!({"type":"string","maxLength":128});
-    let command = json!({"type":"string","minLength":1,"maxLength":32000});
+    let command = json!({"type":"string","minLength":1,"maxLength":super::MAX_COMMAND});
     let request = json!({"type":"string","minLength":1,"maxLength":128,"description":"A unique request ID. Retries with this ID attach to the same execution."});
     let mut run_properties = serde_json::Map::from_iter([
         ("command".into(), command.clone()),
