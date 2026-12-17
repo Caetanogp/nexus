@@ -94,7 +94,28 @@ export interface LinkPeerInfo {
   computer: LinkPeer;
 }
 
+/**
+ * Gateway's session server, when it serves this phone (`session-server-carrier.ts`). It carries every computer it
+ * knows: requests, commands, control state and watches go through it, and a computer it knows counts as live. A direct
+ * link (on a private network) stays the faster path for requests and commands while it is up.
+ */
+export interface LinkCarrier {
+  /** Gateway serves sessions and knows this computer. */
+  serves(computerId: string): boolean;
+  /** Gateway says the computer's own socket is up. */
+  online(computerId: string): boolean;
+  /** The computer as the session server sees it, or why Gateway refused this phone; `undefined` when it says nothing. */
+  state(computerId: string): LinkState | undefined;
+  subscribe(listener: () => void): () => void;
+  request(computerId: string, request: object, options?: { id?: string; timeoutMs?: number }): Promise<unknown>;
+  command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void): { id: string; sent: boolean; done: Promise<{ state: "completed" | "rejected"; reason?: string }> };
+  watch(computerId: string, threadId: string, after: number, listener: WatchListener): () => void;
+  control(computerId: string, threadId: string): ReturnType<LinkSession["control"]>;
+}
+
 export interface ComputerLinksDeps {
+  /** Gateway's session server, when this phone uses it. Without one, links work as before. */
+  carrier?: LinkCarrier;
   /** The account and the computer's verified runner; `undefined` when it is not a destination for this phone. */
   peer(computerId: string): Promise<LinkPeerInfo | undefined>;
   /** Gateway's relay leg with the proof headers (`CoreClient.computerLinkConnect`). */
@@ -271,25 +292,34 @@ export class ComputerLinks {
    */
   state(computerId: string): LinkState | undefined {
     const slot = this.slots.get(computerId);
+    if (slot?.status === "live") return { kind: slot.via ?? "relay" };
+    // The session server knows every computer's state; a link to it is only a faster path.
+    const carried = this.deps.carrier?.state(computerId);
+    if (carried) return carried;
     if (!slot || (slot.status === "idle" && !slot.problem && !slot.asleep)) return undefined;
-    if (slot.status === "live") return { kind: slot.via ?? "relay" };
     if (slot.problem) return { kind: "error", reason: slot.problem };
     if (slot.asleep) return { kind: "asleep" };
     if (slot.status === "connecting") return { kind: "connecting" };
     return { kind: "offline" };
   }
 
-  /** Whether a link is live now. */
+  /** Whether requests and commands to the computer go through Gateway's session server now, not a direct link. */
+  carried(computerId: string): boolean {
+    return !!this.carrierFor(computerId);
+  }
+
+  /** Whether a link is live now, or Gateway's session server carries the computer. */
   live(computerId: string): boolean {
-    return this.status(computerId) === "live";
+    return this.status(computerId) === "live" || !!this.deps.carrier?.serves(computerId);
   }
 
   /**
-   * Online for the phone: a live link, or Gateway lists a live host connection for it and this phone's last attempt
-   * to open a link did not fail. A listed computer this phone cannot reach is not online here.
+   * Online for the phone: a live link, the session server says the computer is connected, or Gateway lists a live
+   * host connection for it and this phone's last attempt to open a link did not fail. A listed computer this phone
+   * cannot reach is not online here.
    */
   online(computerId: string): boolean {
-    return this.live(computerId) || (this.connected.has(computerId) && this.status(computerId) !== "offline");
+    return this.status(computerId) === "live" || !!this.deps.carrier?.online(computerId) || (this.connected.has(computerId) && this.status(computerId) !== "offline");
   }
 
   /** Gateway lists a live host connection for the computer (`GET /v1/computers/connected`). */
@@ -345,13 +375,21 @@ export class ComputerLinks {
   subscribe(computerId: string, listener: () => void): () => void {
     const slot = this.slot(computerId);
     slot.listeners.add(listener);
-    return () => slot.listeners.delete(listener);
+    const carried = this.deps.carrier?.subscribe(listener);
+    return () => {
+      slot.listeners.delete(listener);
+      carried?.();
+    };
   }
 
   /** Hears every change of any computer's status, and of the connected list. */
   subscribeAll(listener: () => void): () => void {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    const carried = this.deps.carrier?.subscribe(listener);
+    return () => {
+      this.listeners.delete(listener);
+      carried?.();
+    };
   }
 
   /**
@@ -418,6 +456,8 @@ export class ComputerLinks {
 
   /** A computer request over the live link. Rejects with `LinkError` `closed` when there is none. */
   request(computerId: string, request: object, options?: { id?: string; timeoutMs?: number }): Promise<unknown> {
+    const carrier = this.carrierFor(computerId);
+    if (carrier) return carrier.request(computerId, request, options);
     const session = this.liveSession(computerId);
     return session ? session.request(request, options) : Promise.reject(new LinkError("closed"));
   }
@@ -427,6 +467,8 @@ export class ComputerLinks {
    * it may run even if no result comes back; with no live link nothing was sent.
    */
   command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void) {
+    const carrier = this.carrierFor(computerId);
+    if (carrier) return carrier.command(computerId, input, onState);
     const session = this.liveSession(computerId);
     if (!session) return { id: input.id ?? "", sent: false, done: Promise.reject(new LinkError("closed")) as Promise<{ state: "completed" | "rejected"; reason?: string }> };
     return session.command(input, onState);
@@ -441,16 +483,31 @@ export class ComputerLinks {
     // Watchers of this thread that a watch error left behind (one with no error handling of its own, such as the
     // control state's) ride along on the new watch.
     for (const other of slot.watches) if (other !== entry && other.threadId === threadId && !other.detach) this.attachWatch(slot.session, other);
+    // The session server follows it too. Its refusal (a session it does not hold) does not end the link's watch.
+    const { error: _linkOnly, ...carriedListener } = listener;
+    const carried = this.deps.carrier?.watch(computerId, threadId, after, carriedListener);
     return () => {
       slot.watches.delete(entry);
       entry.detach?.();
       entry.detach = undefined;
+      carried?.();
     };
   }
 
-  /** The last control state of a watched session, while the link is live. */
+  /** The last control state of a watched session, from the live link or the session server. */
   control(computerId: string, threadId: string) {
-    return this.liveSession(computerId)?.control(threadId);
+    return this.liveSession(computerId)?.control(threadId) ?? (this.deps.carrier?.serves(computerId) ? this.deps.carrier.control(computerId, threadId) : undefined);
+  }
+
+  /**
+   * The session server, for a request or a command to `computerId`: when it serves the computer and no direct link is
+   * up. A direct link on a private network is the faster path; the relay is not, so the server wins over it.
+   */
+  private carrierFor(computerId: string): LinkCarrier | undefined {
+    const carrier = this.deps.carrier;
+    if (!carrier?.serves(computerId)) return undefined;
+    const slot = this.slots.get(computerId);
+    return slot?.status === "live" && slot.via === "direct" && slot.session.open ? undefined : carrier;
   }
 
   private liveSession(computerId: string): LinkSession | undefined {

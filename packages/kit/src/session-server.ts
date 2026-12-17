@@ -8,8 +8,8 @@
  * same id, and nothing runs twice. Reconnects follow device link section 10.3: 1 s doubling to 30 s with jitter, reset
  * once a socket stayed up 60 s, a refusal's `Retry-After` honoured; a network change dials a replacement.
  *
- * Some answers mean "use today's sealed path": an end-to-end org (409 or `end_to_end_org`), a Gateway with the switch
- * off (503 or `session_server_disabled`) or without the route (404). The state says `unavailable` then, and nothing is
+ * Some answers mean "use today's sealed path": an end-to-end org (409 or `end_to_end_org`), a Gateway with no session
+ * store (503 or `session_server_unavailable`) or without the route (404). The state says `unavailable` then, and nothing is
  * retried until the foreground or a network change.
  */
 import { LinkError, LinkReplyError, statusIn, uuid, type LinkEndDetail } from "./link/device-link";
@@ -28,7 +28,7 @@ import {
   type ServerControl,
   type ServerHello,
   type ServerThread,
-  SESSION_SERVER_DISABLED,
+  SESSION_SERVER_UNAVAILABLE,
   WATCH_LAGGED,
 } from "./session-server-protocol";
 
@@ -99,7 +99,7 @@ export function serverBackoffMs(failures: number, random: () => number = Math.ra
 /** What an ended socket says: stop, fall back, or try again (after `retryAfterMs` when Gateway asked). */
 export function classifyServerEnd(detail: LinkEndDetail & { error?: string }): { unavailable?: UnavailableReason; stopped?: StoppedReason; retryAfterMs?: number } {
   if (detail.error === END_TO_END_ORG) return { unavailable: "end_to_end_org" };
-  if (detail.error === SESSION_SERVER_DISABLED) return { unavailable: "disabled" };
+  if (detail.error === SESSION_SERVER_UNAVAILABLE) return { unavailable: "disabled" };
   if (detail.bye === "revoked") return { stopped: "revoked" };
   if (detail.bye === "signed_out") return { stopped: "signed_out" };
   switch (detail.status) {
@@ -108,7 +108,7 @@ export function classifyServerEnd(detail: LinkEndDetail & { error?: string }): {
     case 404: return { unavailable: "not_served" };
     case 409: return { unavailable: "end_to_end_org" };
     case 429: return { retryAfterMs: detail.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS };
-    // A full Gateway copy sends `Retry-After`; a Gateway with the switch off does not.
+    // A full Gateway copy sends `Retry-After`; a Gateway with no session store does not.
     case 503: return detail.retryAfterMs !== undefined ? { retryAfterMs: detail.retryAfterMs } : { unavailable: "disabled" };
   }
   if (detail.code === 1008) return { stopped: "signed_out" };
@@ -577,7 +577,7 @@ export class SessionServerClient {
   private error(current: NonNullable<SessionServerClient["current"]>, message: Record<string, unknown>) {
     const error = readServerError(message);
     if (error.id && this.waiters.has(error.id)) return this.finish(error.id, { error: new LinkReplyError(error.code, error.message ?? "") });
-    if (error.code === END_TO_END_ORG || error.code === SESSION_SERVER_DISABLED) {
+    if (error.code === END_TO_END_ORG || error.code === SESSION_SERVER_UNAVAILABLE) {
       current.detail.error = error.code;
       current.socket.close(1000);
       return;

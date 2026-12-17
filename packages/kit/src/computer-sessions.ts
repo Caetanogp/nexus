@@ -89,6 +89,19 @@ export async function checkComputerPresence(input: Parameters<typeof verifyCompu
   }
 }
 
+/**
+ * A presence Gateway's session server lists, for a phone that sends over it: parsed and in this account's scope. The
+ * phone's device trust is not checked. Gateway checks the phone's device on its socket, and the computer checks each
+ * request against its own policy.
+ */
+export function readServedPresence(value: unknown, scope: ComputerScope): { presence: ComputerPresence } | { problem: ComputerProblem } {
+  let presence: ComputerPresence;
+  try { presence = parseComputerPresence(value); } catch { return { problem: { reason: "invalid" } }; }
+  if (sameScope(presence.scope, scope)) return { presence };
+  const other = presence.scope.gateway === scope.gateway && presence.scope.personId === scope.personId;
+  return { problem: other ? { reason: "organization", tenantId: presence.scope.tenantId } : { reason: "invalid" } };
+}
+
 export function parseComputerReplyEnvelope(value: unknown): ComputerReplyEnvelope {
   const fields = object(value);
   binary(fields.signature, 64);
@@ -133,10 +146,19 @@ type RequestInput = {
  * `computerRequest` and the operation. Device link v1 sends exactly this in its `request` message: the link's Noise
  * keys and `auth` stand in for the sealing and the signature. The checks are the mailbox's, except the presence's
  * expiry: on the link the computer is online because it answered (`online`).
+ *
+ * `served`: the request goes over Gateway's session server, as {@link readServedPresence} reads the computer. The
+ * phone's device trust is not checked, and `devices` may be empty.
  */
-export async function computerRequestPayload(input: RequestInput & { online?: boolean }): Promise<{ id: string; runnerDeviceId: string; payload: Record<string, unknown> }> {
-  const { route, selected } = await prepareRequest(input);
+export async function computerRequestPayload(input: RequestInput & { online?: boolean; served?: boolean }): Promise<{ id: string; runnerDeviceId: string; payload: Record<string, unknown> }> {
+  const { route, selected } = input.served ? servedRequest(input) : await prepareRequest(input);
   return { id: route.id, runnerDeviceId: route.runnerDeviceId, payload: { ...route, kind: "computerRequest", operation: selected } };
+}
+
+function servedRequest(input: RequestInput) {
+  const presence = readServedPresence(input.computer, input.scope);
+  if (!("presence" in presence)) throw protocolError();
+  return requestRoute(input, presence.presence.runnerDeviceId, true);
 }
 
 /**
@@ -152,8 +174,15 @@ export function readLinkComputerReply(request: { id: string; computerId: string;
   return readComputerResult(reply.result);
 }
 
-async function prepareRequest({ scope, computer, operation: requested, sender, devices, id = randomUuid(), now = Date.now(), expiresAt, online = false }: RequestInput & { online?: boolean }) {
-  await verifyComputerPresence({ presence: computer, scope, reader: sender, devices });
+async function prepareRequest(input: RequestInput & { online?: boolean }) {
+  await verifyComputerPresence({ presence: input.computer, scope: input.scope, reader: input.sender, devices: input.devices });
+  const checked = requestRoute(input, input.computer.runnerDeviceId, input.online ?? false);
+  const runner = await trustedRunner(input.devices, input.sender, input.computer.runnerDeviceId);
+  return { ...checked, runner };
+}
+
+/** The checks every request takes, and its route fields: the computer, the operation, its capability and deadline. */
+function requestRoute({ scope, computer, operation: requested, sender, id = randomUuid(), now = Date.now(), expiresAt }: RequestInput, runnerDeviceId: string, online: boolean) {
   if (!computer.enabled || (!online && computer.expiresAt <= now) || (!online && computer.issuedAt > now + 5_000)) throw protocolError("This computer is offline or phone control is turned off.");
   const selected = operation(requested);
   const capability = selected.kind === "startSession" ? "start" : (selected.kind === "describeProjects" || selected.kind === "describeBranches") ? "projects" : selected.kind === "readSessionChanges" ? "changes" : "settings";
@@ -161,14 +190,13 @@ async function prepareRequest({ scope, computer, operation: requested, sender, d
     throw protocolError(capability === "changes" ? "Update Nexus on the computer to view its recorded changes." : "Update Nexus on this computer to choose remote models and billing.");
   }
   if (selected.kind === "startSession" && selected.selection !== undefined && !computer.capabilities.includes("settings")) throw protocolError("Update Nexus on this computer to choose remote models and billing.");
-  const runner = await trustedRunner(devices, sender, computer.runnerDeviceId);
   const admission = selected.kind === "startSession" ? 15_000 : 30_000;
   const route = {
     version: 1 as const, scope: readScope(scope), computerId: computer.computerId, id: uuid(id), senderDeviceId: sender.deviceId,
-    runnerDeviceId: runner.id, generation: computer.generation, issuedAt: integer(now), expiresAt: expiresAt ?? now + admission,
+    runnerDeviceId, generation: computer.generation, issuedAt: integer(now), expiresAt: expiresAt ?? now + admission,
   };
   if (route.expiresAt <= now || route.expiresAt > now + admission) throw protocolError("The request has expired. Try again.");
-  return { route, selected, runner };
+  return { route, selected };
 }
 
 export async function sealComputerRequest(input: RequestInput): Promise<ComputerRequestEnvelope> {

@@ -87,7 +87,8 @@ export interface ServerError {
 /** Error codes that change what the viewer does. */
 export const WATCH_LAGGED = "watch_lagged";
 export const END_TO_END_ORG = "end_to_end_org";
-export const SESSION_SERVER_DISABLED = "session_server_disabled";
+/** Gateway has no session store (no database): the 503 code. */
+export const SESSION_SERVER_UNAVAILABLE = "session_server_unavailable";
 
 const text = (value: unknown, max = 4096): string | undefined => (typeof value === "string" && value.length <= max ? value : undefined);
 const whole = (value: unknown): number | undefined => (typeof value === "number" && Number.isSafeInteger(value) ? value : undefined);

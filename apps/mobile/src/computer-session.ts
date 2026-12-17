@@ -2,7 +2,7 @@ import { CoreError, type CoreClient, type E2eDevice } from "@nexus/kit";
 import type { DeviceTrustMode } from "@nexus/kit/device-trust";
 import type { DeviceKey } from "@nexus/kit/e2e";
 import type { ComputerAgent, ComputerAgentChoices, ComputerBranchList, ComputerEffort, ComputerHandoffChoices, ComputerOperation, ComputerPresence, ComputerProjectChoice, ComputerRequest, ComputerRequestEnvelope, ComputerResult, ComputerScope, ComputerSelection, ComputerSessionChanges, ComputerSessionSettings, ExecutionOrigin } from "@nexus/kit/computer-types";
-import { checkComputerPresence, type ComputerProblem, computerRequestPayload, isComputerEffort, openComputerReply, readLinkComputerReply, sealComputerRequest } from "@nexus/kit/computer-sessions";
+import { checkComputerPresence, type ComputerProblem, computerRequestPayload, isComputerEffort, openComputerReply, readLinkComputerReply, readServedPresence, sealComputerRequest } from "@nexus/kit/computer-sessions";
 import { LinkReplyError } from "@nexus/kit/link/device-link";
 import { thisDevice } from "@nexus/kit/pairing";
 import { followComputerEvents } from "@nexus/kit/synced-follow";
@@ -99,6 +99,11 @@ export class ComputerSession {
   /** A live device link to this computer: requests go over it, and nothing is polled. */
   private linked() { return !!this.options.links?.live(this.options.computerId); }
   /**
+   * Gateway's session server carries this computer's requests. Gateway checks this phone's device on its socket and the
+   * computer checks each request, so the phone need not be trusted. The mailbox and a direct link still need it.
+   */
+  private served() { return !!this.options.links?.carried?.(this.options.computerId); }
+  /**
    * The held presence may be out of date: a link just went live (the computer may have restarted or toggled Remote
    * control, which gives it a new generation), or the computer refused a request. One read of `GET /v1/computers` per
    * such event; nothing is polled.
@@ -107,7 +112,7 @@ export class ComputerSession {
   /** Whether the presence must be read before going on: no link, nothing held yet, or held presence out of date. */
   private needsPresence() {
     const held = this.state.computers.find((each) => each.computerId === this.options.computerId);
-    if (!this.linked() || !held || !this.directory.length || this.presenceStale) return true;
+    if (!this.linked() || !held || (!this.served() && !this.directory.length) || this.presenceStale) return true;
     // The computer's hello names its generation: a different one means a new presence on Gateway.
     const hello = this.options.links?.hello(this.options.computerId);
     return !!hello && hello.generation !== held.generation;
@@ -275,6 +280,7 @@ export class ComputerSession {
     this.timer = setTimeout(() => void this.check(), delay);
   }
   async refresh(signal?: AbortSignal) {
+    if (this.served()) { await this.refreshServed(signal); return; }
     const { core, scope, sender } = this.options;
     const readSignal = connectionSignal(signal);
     // The devices list is kept (`remote-cache.ts`): read again only when it is old or this computer does not verify.
@@ -296,10 +302,30 @@ export class ComputerSession {
     }
     if (signal?.aborted) return;
     keepComputers(core, computers, listed.serverTime);
-    this.presenceStale = false;
     this.directory = directory.devices;
     this.trust = trust;
-    this.serverTime = listed.serverTime;
+    this.listed(computers, problem, listed.serverTime);
+  }
+  /**
+   * The computers over Gateway's session server: read, not checked against this phone's trusted devices. They are not
+   * kept with the verified computers, which a device link takes its peer from.
+   */
+  private async refreshServed(signal?: AbortSignal) {
+    const { core, scope } = this.options;
+    const listed = await core.computers(connectionSignal(signal));
+    const computers: ComputerPresence[] = [];
+    let problem: ComputerProblem | undefined;
+    for (const presence of listed.computers) {
+      const checked = readServedPresence(presence, scope);
+      if ("presence" in checked) computers.push(checked.presence);
+      else if (computerIssue(presence, checked.problem).computerId === this.options.computerId) problem = checked.problem;
+    }
+    if (signal?.aborted) return;
+    this.listed(computers, problem, listed.serverTime);
+  }
+  private listed(computers: ComputerPresence[], problem: ComputerProblem | undefined, serverTime: number) {
+    this.presenceStale = false;
+    this.serverTime = serverTime;
     this.checkedAt = Date.now();
     this.update({ computers, problem: computers.some((each) => each.computerId === this.options.computerId) ? undefined : problem });
     const computer = computers.find((each) => each.computerId === this.options.computerId);
@@ -568,7 +594,7 @@ export class ComputerSession {
     // The same change again after one was cut off keeps its id: the computer runs a request id at most once.
     const key = JSON.stringify(operation);
     const kept = !reads && this.cutOff?.key === key ? this.cutOff.id : undefined;
-    const { id, runnerDeviceId, payload } = await computerRequestPayload({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000), online: true, ...(kept ? { id: kept } : {}) });
+    const { id, runnerDeviceId, payload } = await computerRequestPayload({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000), online: true, served: this.served(), ...(kept ? { id: kept } : {}) });
     if (generation !== this.generation) return;
     this.update({ notice: operation.kind === "startSession" ? "Starting on the computer…" : "Waiting for the computer…" });
     let reply: unknown;

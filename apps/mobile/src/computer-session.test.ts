@@ -12,7 +12,9 @@ const scope = { gateway: "https://gateway.test", tenantId: "tenant", personId: "
 const computerId = "0192f3a4-5b6c-7d8e-9fa0-b1c2d3e4f507";
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 const missing = () => json({ error: { code: "not_found", message: "Not found" } }, 404);
-async function setup({ asleep = false, lost = false, failStorage = false, delayed = false, refuseRetry = false, replies = [], settings = false, threadId, loseAt, controlOff = false, corrupt = false, live = false, refuse, gone = false }: { asleep?: boolean; settings?: boolean; threadId?: string; loseAt?: number; lost?: boolean; failStorage?: boolean; delayed?: boolean; refuseRetry?: boolean; replies?: ComputerResult[]; controlOff?: boolean; corrupt?: boolean; live?: boolean;
+async function setup({ asleep = false, lost = false, failStorage = false, delayed = false, refuseRetry = false, replies = [], settings = false, threadId, loseAt, controlOff = false, corrupt = false, live = false, refuse, gone = false, pending = false }: { asleep?: boolean;
+  /** This phone is waiting for approval: its device is `pending`, so it trusts no computer yet. */
+  pending?: boolean; settings?: boolean; threadId?: string; loseAt?: number; lost?: boolean; failStorage?: boolean; delayed?: boolean; refuseRetry?: boolean; replies?: ComputerResult[]; controlOff?: boolean; corrupt?: boolean; live?: boolean;
   /** Gateway refuses the first `times` posts with this code, storing nothing. */
   refuse?: { status: number; code: string; times: number };
   /** A receipt read of an unknown request answers as today's Gateway does: 404 `computer_request_not_found`. */
@@ -40,7 +42,7 @@ async function setup({ asleep = false, lost = false, failStorage = false, delaye
     if (!network) throw new TypeError("Gateway connection lost");
     const path = new URL(String(input)).pathname;
     reads.push(path);
-    if (path === "/v1/devices") return json({ devices: [fixtureDevice()] });
+    if (path === "/v1/devices") return json({ devices: [fixtureDevice(pending ? { state: "pending" } : {})] });
     if (path === "/v1/computers") {
       const unsigned: Omit<ComputerPresence, "signature"> = { version: 1, scope, computerId, runnerDeviceId: FIXTURE.deviceId, name: "Laptop", generation: presenceGeneration.value, issuedAt: Date.now() - (awake ? 0 : 60_000), expiresAt: Date.now() + (awake ? 45_000 : -15_000), enabled: !controlOff, capabilities: settings ? ["projects", "start", "settings"] : ["projects", "start"] };
       return json({ computers: [{ ...unsigned, signature: b64u(await sign(holder, computerPresenceMessage(unsigned))) }], serverTime: Date.now() });
@@ -765,6 +767,43 @@ describe("over a live device link", () => {
     } as unknown as ComputerLinks;
     return { links, requests, drop: () => { live = false; for (const listener of listeners) listener(); } };
   }
+
+  it("gives a phone that is not trusted yet the start and model menus over Gateway's session server, and nothing else", async () => {
+    const answer = (payload: Record<string, unknown>) => {
+      const kind = (payload.operation as { kind: string }).kind;
+      const result = kind === "describeProjects" ? { kind: "projects", projects: [project] } : { kind: "sessionSettings", session: sessionSettings };
+      return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result };
+    };
+    let carried = true;
+    const served = (threadId?: string) => setup({ settings: true, pending: true, threadId }).then(async (run) => {
+      const fake = fakeLinks(answer);
+      const links = Object.assign(Object.create(null) as object, fake.links, { carried: () => carried }) as unknown as ComputerLinks;
+      const session = new ComputerSession({ ...run.options, links });
+      await session.restore();
+      return { run, fake, session };
+    });
+
+    // A new session: the computer's projects, for the start menu.
+    const start = await served();
+    start.session.setActive(true);
+    await vi.waitFor(() => expect(start.session.snapshot().projects).toEqual([project]));
+    expect(start.fake.requests[0]).toMatchObject({ kind: "computerRequest", computerId, senderDeviceId: FIXTURE.deviceId, operation: { kind: "describeProjects" } });
+    expect(start.run.posts).toEqual([]);
+    start.session.setActive(false);
+
+    // A running session: its model and effort, for the settings menu.
+    const running = await served(FIXTURE.threadId);
+    running.session.setActive(true);
+    await vi.waitFor(() => expect(running.session.snapshot().settings).toEqual(sessionSettings));
+    running.session.setActive(false);
+
+    // Without the session server (a device link only), the phone must be trusted first.
+    carried = false;
+    const linked = await served(FIXTURE.threadId);
+    await linked.session.describe();
+    expect(linked.session.snapshot().error).toMatch(/trusted computer/);
+    expect(linked.fake.requests).toEqual([]);
+  });
 
   it("asks the computer on the link, posts nothing to the mailbox, and polls nothing while it is live", async () => {
     // The computer's presence is old (it no longer publishes it as a heartbeat), and the link says it is online.

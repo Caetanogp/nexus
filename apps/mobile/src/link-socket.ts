@@ -1,4 +1,5 @@
 import type { LinkSocket } from "@nexus/kit/link/device-link";
+import type { ServerSocket } from "@nexus/kit/session-server";
 import { requireOptionalNativeModule } from "expo";
 import { type LinkSocketNative, pinnedLinkSockets } from "./pinned-link-socket";
 
@@ -14,7 +15,15 @@ export function openLinkSocket(url: string, headers?: Record<string, string>): L
   return new (WebSocket as unknown as NativeSocket)(url, null, headers ? { headers } : undefined);
 }
 
-const pinnedNative = requireOptionalNativeModule<LinkSocketNative>("NexusLinkSocket");
+/**
+ * The platform's WebSocket for Gateway's session server, at the address and with the headers the kit's
+ * `computersLiveConnect` gives: the same socket as a link's, carrying text frames, one JSON object each.
+ */
+export function openServerSocket(url: string, headers: Record<string, string>): ServerSocket {
+  return openLinkSocket(url, headers) as unknown as ServerSocket;
+}
+
+const pinnedNative =requireOptionalNativeModule<LinkSocketNative>("NexusLinkSocket");
 
 /**
  * A computer's `wss://` direct address with its certificate pinned (section 10.9, `pinned-link-socket.ts`). Only

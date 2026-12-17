@@ -168,7 +168,7 @@ describe("the session server client", () => {
     expect(sockets).toHaveLength(2);
   });
 
-  it("falls back when the switch is off, and waits out a full Gateway", async () => {
+  it("falls back when Gateway has no session store, and waits out a full Gateway", async () => {
     const off = setup();
     off.client.start();
     await flush();
@@ -180,7 +180,7 @@ describe("the session server client", () => {
     told.client.start();
     await flush();
     told.last().accept();
-    told.last().receive({ type: "error", code: "session_server_disabled" });
+    told.last().receive({ type: "error", code: "session_server_unavailable" });
     expect(told.client.state).toEqual({ kind: "unavailable", reason: "disabled" });
     expect(told.client.serves).toBe(false);
 

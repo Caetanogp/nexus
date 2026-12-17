@@ -22,6 +22,8 @@ import { NativeSessionHeader } from "@/native-session-header";
 import { useComputerSession, useOptionalComputerState } from "@/computers";
 import { linkStateText } from "@/computer-status";
 import { useComputerLinkState } from "@/use-computer-links";
+import { useServedSession } from "@/use-session-server";
+import { useServerThread } from "@/use-server-thread";
 import { SettingsChip } from "@/remote-settings-ui";
 import { handoffPrompt } from "@/session-handoff";
 import { SessionSettingsSheet, type SessionSettingsPage } from "@/session-settings-sheet";
@@ -63,7 +65,14 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const models = useModels(core);
   const reader = useReader(core);
   const ready = reader.state.kind === "ready" ? reader.state : undefined;
-  const view = useSyncedThread(core, ready, threadId);
+  // Gateway's session server holds this session: it reads and steers from there, with no key and no pairing step.
+  // Otherwise the sealed path, as before (an end-to-end organization, the switch off, or a session not there yet).
+  const served = useServedSession(threadId);
+  const serverView = useServerThread(served, threadId);
+  const sealedView = useSyncedThread(core, serverView ? undefined : ready, threadId);
+  const view = serverView ?? sealedView;
+  const identity = serverView ? served?.server.identity() : undefined;
+  const steerReader = ready?.reader ?? identity;
   // The session's key, or a live link its computer accepted: either lets this phone steer it.
   const steerable = view.keyHeld === true || view.linked;
   // Trusted on Gateway, approver not confirmed here: the composer names it while the session is locked.
@@ -88,10 +97,11 @@ export function NativeConversation({ threadId }: { threadId: string }) {
     }, () => undefined);
     return () => request.abort();
   }, [core]);
-  const ownThread = viewer?.core === core && viewer.personId === view.thread?.personId;
+  // The session server serves only the person's own sessions.
+  const ownThread = !!serverView || (viewer?.core === core && viewer.personId === view.thread?.personId);
   // Known to be a teammate's: Report and Hide show only then, never while the viewer is still unknown.
   const viewerId = viewer?.core === core ? viewer.personId : undefined;
-  const teammate = !!viewerId && !!view.thread && view.thread.personId !== viewerId ? view.thread : undefined;
+  const teammate = !serverView && !!viewerId && !!view.thread && view.thread.personId !== viewerId ? view.thread : undefined;
   const author = useMember(core, teammate?.personId);
   const { hidden } = useHiddenAuthors();
   const hiddenEntry = teammate ? hiddenBy(hidden, threadKeys(teammate, author)) : undefined;
@@ -178,8 +188,8 @@ export function NativeConversation({ threadId }: { threadId: string }) {
 
   const s = reader.state;
   const connect = { label: "Connect phone", onPress: () => router.push("/connect") };
-  if (s.kind === "error") return gate(<Blank title="Couldn't load your devices" body={s.message} tone="danger" action={{ label: "Retry", onPress: reader.refresh }} />);
-  if (s.kind !== "loading" && s.kind !== "ready") return gate(<Blank title="This phone can't read your sessions yet" body={PAIRING_WORDS[s.kind]} action={connect} />);
+  if (!serverView && s.kind === "error") return gate(<Blank title="Couldn't load your devices" body={s.message} tone="danger" action={{ label: "Retry", onPress: reader.refresh }} />);
+  if (!serverView && s.kind !== "loading" && s.kind !== "ready" && s.kind !== "error") return gate(<Blank title="This phone can't read your sessions yet" body={PAIRING_WORDS[s.kind]} action={connect} />);
   if (view.deleted) return gate(<Blank title="This session was deleted" body="Nothing of it is kept on this phone." />);
   if (view.missing) return gate(<Blank title="This session isn't here" body="It was deleted, or it belongs to another organization." />);
   if (view.error && !view.thread) return gate(<Blank title="Couldn't load this session" body={view.error} tone="danger" action={{ label: "Retry", onPress: view.retry }} />);
@@ -201,8 +211,8 @@ export function NativeConversation({ threadId }: { threadId: string }) {
         <FlatList
           ref={list}
           style={styles.screen}
-          contentContainerStyle={[styles.content, { paddingBottom: ready ? dock + 8 : 24 }]}
-          scrollIndicatorInsets={{ bottom: ready ? dock : 0 }}
+          contentContainerStyle={[styles.content, { paddingBottom: steerReader ? dock + 8 : 24 }]}
+          scrollIndicatorInsets={{ bottom: steerReader ? dock : 0 }}
           keyboardDismissMode="interactive"
           data={items}
           keyExtractor={(item) => item.key}
@@ -241,11 +251,11 @@ export function NativeConversation({ threadId }: { threadId: string }) {
           ListEmptyComponent={<Text style={[styles.note, { color: theme.tertiary }]}>Nothing to show yet. It appears here as the session runs.</Text>}
           keyboardShouldPersistTaps="handled"
         />
-      {ready ? (
+      {steerReader ? (
         <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
           {/* The activity and receipt lines sit over the transcript too: the screen fades in behind the whole dock. */}
           <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
-          <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} linkNote={linkNote} reader={ready.reader} events={timeline.events} running={running}
+          <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} linkNote={linkNote} reader={steerReader} events={timeline.events} running={running}
             unlocked={steerable} checkingKey={view.keyHeld === undefined && !view.linked} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} />
         </View>
       ) : null}

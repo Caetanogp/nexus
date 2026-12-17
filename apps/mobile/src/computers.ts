@@ -2,7 +2,7 @@ import { CoreError, type CoreClient, type E2eDevice } from "@nexus/kit";
 import type { ComputerPresence, ComputerScope } from "@nexus/kit/computer-types";
 import { unconfirmedApprover } from "@nexus/kit/device-trust";
 import type { DeviceKey } from "@nexus/kit/e2e";
-import { checkComputerPresence, parseComputerRequestEnvelope, readComputerBranchList, readComputerSelection, readExecutionOrigin } from "@nexus/kit/computer-sessions";
+import { checkComputerPresence, parseComputerRequestEnvelope, readComputerBranchList, readComputerSelection, readExecutionOrigin, readServedPresence } from "@nexus/kit/computer-sessions";
 import { holderKind, revokeWith, thisDevice, webCryptoSigner } from "@nexus/kit/pairing";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -21,6 +21,8 @@ import { shownError } from "./shown-error";
 import { gatewayListWaits, trustGatewayHere } from "./trust-pin";
 import type { ComputerLinks } from "./computer-links";
 import { computerLinks, useComputerLink, useComputerLinks, useLinksVersion } from "./use-computer-links";
+import { phoneIdentity } from "./server-identity";
+import { remoteControlOn } from "./remote-control-consent-store";
 import { COMPUTERS_REFRESH_MS, refreshWhileVisible } from "./visible-refresh";
 
 /**
@@ -146,7 +148,16 @@ export function useComputers({ poll = false }: { poll?: boolean } = {}) {
     if (!gateway || reading.current === owner) return;
     reading.current = owner;
     try {
-      const account = await computerAccount(core, gateway);
+      const account = await computerAccount(core, gateway).catch((e: unknown) => {
+        if (e instanceof PairingError && remoteControlOn()) return undefined;
+        throw e;
+      });
+      if (!account) {
+        // Not trusted yet, over Gateway's session server: the computers as Gateway lists them, with nothing to approve.
+        const listed = await servedComputers(core, gateway);
+        if (current.current === owner) setState({ owner, computers: listed.computers, issues: listed.issues, pending: [], serverTime: listed.serverTime, at: Date.now() });
+        return;
+      }
       const trusts = account.trust === "gateway";
       const { sender } = account;
       // The computers waiting for this phone's approval come from the same directory read.
@@ -226,8 +237,35 @@ function parseSaved(value: unknown): ComputerSaved | undefined {
   if (created) return;
   return { ...saved, pending: { kind: pending.kind, envelope: parseComputerRequestEnvelope(pending.envelope) } };
 }
+/**
+ * This phone as a sender over Gateway's session server, trusted or not: Gateway checks its device on the socket, and
+ * the computer checks each request. A revoked phone is refused.
+ */
+async function servedAccount(core: CoreClient, gateway: string) {
+  const [me, device] = await Promise.all([core.me(connectionSignal()), phoneIdentity(core)]);
+  if (!me.user?.id) throw new PairingError("Sign in with your personal account to connect a computer.");
+  const scope: ComputerScope = { gateway: gateway.replace(/\/+$/, ""), tenantId: me.tenant.id, personId: me.user.id };
+  return { scope, sender: { deviceId: device.deviceId, holder: device.holder } };
+}
+/** The computers Gateway lists, read for a phone that sends over the session server (`readServedPresence`). */
+export async function servedComputers(core: CoreClient, gateway: string, signal?: AbortSignal) {
+  const [{ scope }, list] = await Promise.all([servedAccount(core, gateway), core.computers(signal)]);
+  const computers: ComputerPresence[] = [];
+  const issues: ComputerIssue[] = [];
+  for (const presence of list.computers) {
+    const read = readServedPresence(presence, scope);
+    if ("presence" in read) computers.push(read.presence);
+    else issues.push(computerIssue(presence, read.problem));
+  }
+  // Not kept with the verified computers: a device link takes its peer from those.
+  return { computers, issues, serverTime: list.serverTime };
+}
 async function acquire(core: CoreClient, gateway: string, computerId: string, threadId?: string) {
-  const account = await computerAccount(core, gateway);
+  // A phone that is not trusted yet steers over the session server only: its mailbox and device links still refuse it.
+  const account = await computerAccount(core, gateway).catch((e: unknown) => {
+    if (e instanceof PairingError && remoteControlOn()) return servedAccount(core, gateway);
+    throw e;
+  });
   const journal = computerJournal(`${JSON.stringify(account.scope)}:${computerId}${threadId ? `:session:${threadId}` : ""}`, account.sender.deviceId, account.sender.holder, parseSaved);
   return computerSession({ core, scope: account.scope, computerId, threadId, sender: account.sender, journal, links: computerLinks(core, gateway) });
 }

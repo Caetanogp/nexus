@@ -1,6 +1,8 @@
 import type { createCoreClient } from "@nexus/kit";
 import { compareSessions, createUnifiedHistory, originLabel, sessionKey, type UnifiedSession } from "@nexus/kit/session-history";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { serverRows, serverTitle, withServed } from "./server-sessions";
+import { useSessionServer } from "./use-session-server";
 import { useHeldThreads, useReader, useTitles, useUnconfirmedApprover } from "./code-reader";
 import { accessOf, STATUS_WORDS, titleText, type TitleState } from "./code-sessions";
 import { aheadDue } from "./drawer-groups";
@@ -82,12 +84,29 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false, k
   }, [pager, owner, limit, includeTeam]);
   // A hidden person's sessions leave the list at once (`team-sessions.ts`).
   const { hidden } = useHiddenAuthors();
-  const sessions = useMemo(() => visibleSessions(active.sessions, hidden), [active.sessions, hidden]);
-  const { titles, approver, recoveryCode } = useHistoryReader(core, sessions);
+  // Every session Gateway's session server holds, on any computer, with its title: none of them is locked.
+  const served = useServedThreads();
+  const sessions = useMemo(() => visibleSessions(withServed(active.sessions, served.rows), hidden), [active.sessions, served.rows, hidden]);
+  const reader = useHistoryReader(core, sessions);
+  const titles = useMemo(() => (served.rows.length ? { ...reader.titles, ...served.titles } : reader.titles), [reader.titles, served]);
+  const { approver, recoveryCode } = reader;
   const remove = (session: Pick<UnifiedSession, "source" | "id">) => setState((previous) => previous.owner === pager ? { ...previous, sessions: previous.sessions.filter((row) => sessionKey(row) !== sessionKey(session)) } : previous);
-  // `approver`: only while a computer session is listed, since only those lock.
-  const locked = sessions.some((session) => session.source === "synced") ? approver : undefined;
+  // `approver`: only while a computer session the server does not hold is listed, since only those lock.
+  const locked = sessions.some((session) => session.source === "synced" && !served.titles[session.id]) ? approver : undefined;
   return { ...active, sessions, loading, titles, approver: locked, recoveryCode, remove, refresh: useCallback(() => { void load(true); }, [load]), refreshQuiet: useCallback((readAhead = false) => { void load(true, true, readAhead); }, [load]), loadMore: () => active.more && void load(false) };
+}
+
+/** The sessions Gateway's session server holds, as list rows and their titles; none while it does not serve. */
+function useServedThreads(): { rows: UnifiedSession[]; titles: Record<string, TitleState> } {
+  const server = useSessionServer();
+  const [revision, setRevision] = useState(0);
+  useEffect(() => server?.connection.subscribe(() => setRevision((n) => n + 1)), [server]);
+  return useMemo(() => {
+    const threads = server?.connection.serves ? server.connection.threads() : [];
+    return { rows: serverRows(threads, ""), titles: Object.fromEntries(threads.map((thread) => [thread.sessionId, serverTitle(thread)])) };
+    // `revision` says when the server's list changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [server, revision]);
 }
 
 /** Opens titles through the current account’s existing key cache. */
