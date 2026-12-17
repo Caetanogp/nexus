@@ -9,6 +9,7 @@ use nexus_remote::machine::Status;
 use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::{SessionAgent, Via};
 
+use super::RECONNECTING as RETRY_STEP;
 use super::{CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, WAKING};
 use crate::machine_view::{Action, StatusView, Tone, status_view};
 use crate::machines::CloudView;
@@ -202,6 +203,10 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
     }
     let step = machine.progress.as_ref().filter(|_| coming.steps);
     Some(StartLine::Busy(match step {
+        // Waiting out an error that heals: it says so, not the step it waits at.
+        Some(progress) if progress.detail.as_deref() == Some(RETRY_STEP) => {
+            format!("{} · {RETRY_STEP}", coming.title)
+        }
         Some(progress) => format!("{} · {}", coming.title, step_line(progress.step)),
         None => coming.title,
     }))

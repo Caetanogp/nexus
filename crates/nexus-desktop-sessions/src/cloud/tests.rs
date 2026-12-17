@@ -1156,6 +1156,32 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     assert_eq!(words::step_line(CloudStep::Connect), "Starting Nexus");
 }
 
+/// A start waiting out an error that heals reads as busy, never as the red failure with Gateway's raw code.
+#[test]
+fn a_start_that_waits_out_an_error_reads_as_reconnecting() {
+    let machine = CloudView {
+        id: "cm_1".into(),
+        info: machine_info(CloudState::Creating),
+        status: Status::Unreachable {
+            error: "HTTP 502".into(),
+            retry_in_secs: 4,
+        },
+        progress: Some(CloudProgress {
+            machine: "cm_1".into(),
+            step: CloudStep::Connect,
+            detail: Some(RECONNECTING.into()),
+            error: None,
+            code: None,
+            wake: false,
+        }),
+        read: false,
+    };
+    assert_eq!(
+        words::machine_line(&machine, now()),
+        Some(StartLine::Busy("Starting a machine · Reconnecting".into()))
+    );
+}
+
 /// The reported bug: a session whose machine ran read "Starting a machine" after a reconnect or a wake.
 #[test]
 fn a_running_or_waking_machine_never_reads_as_a_new_one() {

@@ -21,22 +21,22 @@ use crate::link::Provision;
 
 const TOKEN: &str = "nxd_test";
 
-struct TestEnv {
+pub(super) struct TestEnv {
     settings: Mutex<Settings>,
     vault: Vault,
     client: Client,
-    data: PathBuf,
+    pub(super) data: PathBuf,
     /// Every `cloud:progress` sent.
     progress: Mutex<Vec<CloudProgress>>,
 }
 
 impl TestEnv {
-    fn progress(&self) -> Vec<CloudProgress> {
+    pub(super) fn progress(&self) -> Vec<CloudProgress> {
         self.progress.lock().expect("progress").clone()
     }
 }
 
-struct NoSink;
+pub(super) struct NoSink;
 
 impl Sink for NoSink {
     fn push(&self, _push: &Pushed) {}
@@ -110,16 +110,16 @@ impl CloudEnv for TestEnv {
     }
 }
 
-struct Rig {
+pub(super) struct Rig {
     _boat: FakeBoat,
     _gateway: FakeGateway,
-    env: Arc<TestEnv>,
-    cloud: Cloud,
-    id: String,
+    pub(super) env: Arc<TestEnv>,
+    pub(super) cloud: Cloud,
+    pub(super) id: String,
 }
 
 /// A running machine this device knows (listed, saved Ready), with no create or wake asked for here.
-async fn running() -> Rig {
+pub(super) async fn running() -> Rig {
     let boat = FakeBoat::start(Config::default()).await.expect("the fake boat");
     let gateway = FakeGateway::start(GatewayConfig {
         tokens: vec![TOKEN.into()],

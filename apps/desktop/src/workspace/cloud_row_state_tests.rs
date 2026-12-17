@@ -217,10 +217,22 @@ fn a_grey_row_never_stands_beside_a_known_row_or_for_it() {
     let mixed = [unnamed(connecting()), named(connecting())];
     let shown = waiting(&mixed, false);
     assert_eq!((shown.rows, shown.skeleton), (vec![0, 1], false));
-    // With no name and no answer, one line with Retry.
-    let lost = [unnamed(unreachable()), unnamed(Link::Closed)];
+    // With no name and a link that gave up, one line with Retry.
+    let gave_up = Link::Unreachable {
+        error: "refused".into(),
+        retry_in_secs: 0,
+    };
+    let lost = [unnamed(gave_up), unnamed(Link::Closed)];
     let shown = waiting(&lost, true);
     assert_eq!((shown.failed, shown.rows.len()), (vec![0, 1], 0));
+    // A link that tries again on its own, or a machine still coming up, is loading: no "Couldn't load".
+    let loading = [
+        unnamed(unreachable()),
+        machine(CloudState::Starting, Link::Closed),
+        machine(CloudState::Queued, Link::Closed),
+    ];
+    let shown = waiting(&loading, false);
+    assert_eq!((shown.failed.len(), shown.skeleton), (0, true));
 }
 
 #[test]

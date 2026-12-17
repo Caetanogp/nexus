@@ -364,10 +364,20 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
     assert!(drawn(cx, "code-s-m2-title"));
     assert!(drawn(cx, "code-s-m1-title"));
     assert!(!drawn(cx, "cloud-skeleton"));
-    // It could not be read: one line with Retry, in that group only. A named one keeps its row.
+    // Its link tries again on its own: still loading, not lost.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.cloud_machines = vec![unnamed(Status::Unreachable {
+            error: "refused".into(),
+            retry_in_secs: 30,
+        })];
+        cx.notify();
+    });
+    assert!(drawn(cx, "cloud-skeleton"));
+    assert!(!drawn(cx, "cloud-failed"));
+    // Its link gave up: one line with Retry, in that group only. A named one keeps its row.
     let lost = || Status::Unreachable {
         error: "refused".into(),
-        retry_in_secs: 30,
+        retry_in_secs: 0,
     };
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.cloud_machines = vec![unnamed(lost()), machine("m2", "acme/web", lost())];

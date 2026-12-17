@@ -125,6 +125,9 @@ pub const ASLEEP: &str = "Asleep";
 /// wake, not as a new machine.
 pub const WAKING: &str = "Waking the machine";
 
+/// The step a start says while it waits out an error that heals (a 502, a sandbox still starting, a lost network).
+pub const RECONNECTING: &str = "Reconnecting";
+
 /// What [`Cloud::repos`] answers without a GitHub sign-in to list them with: the app shows the GitHub step for it,
 /// not an error.
 pub const GITHUB_NOT_CONNECTED: &str = "Connect GitHub in Settings › Cloud to pick a repository.";
@@ -563,6 +566,9 @@ struct Live {
     slept: Mutex<Option<Instant>>,
     /// When the last wake was asked for: a Gateway list asked before it may still say "sleeping".
     woke: Mutex<Option<Instant>>,
+    /// When `wake` went up: a wake that never connects stops counting after [`WAKE_DEADLINE`], so Gateway's idle
+    /// sleep parks the machine again instead of a stuck flag waking it forever.
+    wake_at: Mutex<Option<Instant>>,
     /// How the last connect reached it, for the SSH commands.
     target: Mutex<Option<Target>>,
     /// The step the last connect reached.
@@ -602,6 +608,25 @@ impl Live {
         if let Ok(mut slept) = self.slept.lock() {
             *slept = at;
         }
+    }
+
+    /// Raises `wake`: the next connects may wake the machine, for [`WAKE_DEADLINE`] at most.
+    fn ask_wake(&self) {
+        if let Ok(mut at) = self.wake_at.lock() {
+            *at = Some(Instant::now());
+        }
+        self.wake.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a wake was asked for, not yet connected, and asked less than [`WAKE_DEADLINE`] ago.
+    fn waking(&self) -> bool {
+        self.wake.load(Ordering::SeqCst)
+            && self
+                .wake_at
+                .lock()
+                .ok()
+                .and_then(|at| *at)
+                .is_none_or(|at| at.elapsed() < WAKE_DEADLINE)
     }
 
     /// Whether a wake was asked for after `asked`: what Gateway said then about its sleep is out of date.
@@ -1532,7 +1557,7 @@ impl Cloud {
             if let Some(error) = live.failed() {
                 return Err(error);
             }
-            if live.asleep.load(Ordering::SeqCst) && !live.wake.load(Ordering::SeqCst) {
+            if live.asleep.load(Ordering::SeqCst) && !live.waking() {
                 return Err(ASLEEP.into());
             }
             if started.elapsed() > inner.options.wake_wait {
@@ -2286,7 +2311,7 @@ impl Inner {
         let live = self.live_of(id);
         live.set_failed(None);
         live.set_slept(None);
-        live.wake.store(true, Ordering::SeqCst);
+        live.ask_wake();
         if let Ok(mut woke) = live.woke.lock() {
             *woke = Some(Instant::now());
         }
@@ -2673,7 +2698,7 @@ impl Inner {
         }
         self.while_owner(owner, || {
             live.asleep.store(false, Ordering::SeqCst);
-            live.wake.store(true, Ordering::SeqCst);
+            live.ask_wake();
             match live.remote() {
                 Some(remote) => {
                     remote.resume();
@@ -2738,17 +2763,48 @@ impl Inner {
     }
 
     /// A failed step with Gateway's error: said and kept as [`Inner::fail_as`] does, with whether waiting may fix it.
+    /// Waiting may fix it (a 502, a sandbox still starting, a lost network): the relay tries again on its own, so the
+    /// step only says it reconnects. Nothing is kept for a call waiting on it: the call goes on waiting.
     fn stop(&self, owner: Owner, id: &str, step: CloudStep, error: CloudError) -> OpenError {
+        if error.heals() {
+            eprintln!("nexus-cloud: machine {id}: {error}; trying again");
+            if self.owns(owner) {
+                self.retrying(id, step);
+            }
+            return OpenError {
+                heals: true,
+                message: error.to_string(),
+            };
+        }
         OpenError {
-            heals: error.heals(),
+            heals: false,
             message: self.fail_as(owner, id, step, error),
         }
+    }
+
+    /// A step of a machine that comes up met an error waiting may fix: the step reads as busy ([`RECONNECTING`]), as a
+    /// wake when it was one. A reconnect to a running machine, or a step that failed already, says nothing.
+    fn retrying(&self, id: &str, step: CloudStep) {
+        let Some(last) = self.live_get(id).and_then(|live| live.progress.lock().ok()?.clone()) else {
+            return;
+        };
+        if last.step == CloudStep::Ready || last.error.is_some() {
+            return;
+        }
+        self.say(CloudProgress {
+            machine: id.to_string(),
+            step,
+            detail: Some(RECONNECTING.to_string()),
+            error: None,
+            code: None,
+            wake: last.wake,
+        });
     }
 
     /// Whether a connect may go on with the machine in `machine`'s state. Gone, its disk expired or failed: said, and
     /// its relay held. Asleep with no wake asked: the relay waits for one instead of waking it.
     fn check_state(&self, owner: Owner, id: &str, live: &Live, machine: &Machine) -> Result<(), OpenError> {
-        let waking = live.wake.load(Ordering::SeqCst);
+        let waking = live.waking();
         match &machine.state {
             ProviderState::Gone => {
                 live.park();
@@ -2788,7 +2844,7 @@ impl Inner {
 
     /// Which steps a connect to machine `id` says, read once when it begins ([`Steps`]): the wake flag drops midway.
     fn steps(&self, id: &str, live: &Live) -> Steps {
-        if live.wake.load(Ordering::SeqCst) {
+        if live.waking() {
             // [`Inner::wake`] notes when; a create raises the flag without it.
             return match live.woke.lock().is_ok_and(|woke| woke.is_some()) {
                 true => Steps::Wake,
@@ -3235,7 +3291,7 @@ impl Inner {
         let (state, error) = from_provider(&machine.state);
         // A list asked before the last wake (the 30-second poll on its way) still says "sleeping": it parks nothing,
         // or it would hold the relay the wake just connected.
-        let waking = live.wake.load(Ordering::SeqCst) || live.woke_after(asked);
+        let waking = live.waking() || live.woke_after(asked);
         match state {
             CloudState::Sleeping | CloudState::Stopping if !waking => {
                 if !live.asleep.swap(true, Ordering::SeqCst) {
@@ -3419,12 +3475,18 @@ impl Sink for CloudSink {
                 let detail = format!("nexus-host {} on {}", host.version, host.machine);
                 inner.progress(&self.id, CloudStep::Ready, Some(&detail), None);
             }
-            Status::Unreachable { error, .. } => {
+            // The link tries again on its own while it can: a start that reached its last step fails only once the
+            // link gives up (`retry_in_secs` 0), so a dropped hello is not a red Try again.
+            Status::Unreachable { error, retry_in_secs } => {
                 let last = inner
                     .live_get(&self.id)
                     .and_then(|l| l.step.lock().ok().and_then(|s| *s));
-                if last == Some(CloudStep::Connect) {
-                    inner.fail(&self.id, CloudStep::Connect, error.clone());
+                match (last, retry_in_secs) {
+                    (Some(CloudStep::Connect), 0) => {
+                        inner.fail(&self.id, CloudStep::Connect, error.clone());
+                    }
+                    (Some(CloudStep::Connect), _) => inner.retrying(&self.id, CloudStep::Connect),
+                    _ => {}
                 }
             }
             _ => {}
@@ -3440,3 +3502,5 @@ mod handover_tests;
 mod reconnect_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transient_tests;

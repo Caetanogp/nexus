@@ -641,10 +641,13 @@ impl Workspace {
                         .child(tr("Retry"))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             for (id, failed) in &failed {
-                                let _ = match crate::cloud::get() {
+                                let retried = match crate::cloud::get() {
                                     Some(cloud) if *failed => cloud.retry(id),
                                     _ => crate::machines::get().reconnect(id),
                                 };
+                                if let Err(error) = retried {
+                                    eprintln!("nexus-desktop: Retry on cloud machine {id} failed: {error}");
+                                }
                             }
                             cx.notify();
                         })),

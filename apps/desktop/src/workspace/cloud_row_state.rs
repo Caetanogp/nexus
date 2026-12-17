@@ -192,11 +192,18 @@ pub(super) fn waiting<'a>(machines: impl IntoIterator<Item = &'a CloudView>, gro
     let mut unnamed = Vec::new();
     for (ix, machine) in machines.into_iter().enumerate() {
         let named = machine.info.title.as_deref().is_some_and(|title| !title.is_empty());
-        match machine.status {
+        let coming = matches!(
+            machine.info.state,
+            CloudState::Queued | CloudState::Creating | CloudState::Starting
+        );
+        match &machine.status {
             _ if named || words::is_asleep(&machine.info) => out.rows.push(ix),
             Link::Connected { .. } => out.rows.push(ix),
             // Its host updates, then the link connects on its own: it is still loading, not lost.
             Link::Connecting { .. } | Link::Updating => unnamed.push(ix),
+            // The link tries again on its own, or the machine is not up yet to connect to: still loading.
+            Link::Unreachable { retry_in_secs, .. } if *retry_in_secs > 0 => unnamed.push(ix),
+            Link::Closed if coming => unnamed.push(ix),
             _ => out.failed.push(ix),
         }
     }
