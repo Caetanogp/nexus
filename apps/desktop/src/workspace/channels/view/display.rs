@@ -9,6 +9,7 @@ pub(super) struct Layout {
     pub pane: f32,
     pub thread: f32,
     pub compact: bool,
+    pub controls: f32,
 }
 
 impl Layout {
@@ -23,21 +24,29 @@ impl Layout {
             pane: (width - thread).max(0.),
             thread,
             compact: height < 540.,
+            controls: 0.,
         }
     }
 
     /// With the sidebar hidden, the six native navigation buttons precede the
-    /// conversation heading. Keep the split boundary aligned with the body.
+    /// conversation heading. Reserve their width before applying a saved split.
     pub fn with_title_controls(mut self, visible: bool) -> Self {
         if visible {
-            let controls = 10. + 6. * 28. + 6. * 2. + 4. + 8.;
+            let controls = 10. + 6. * crate::ui::buttons::CONTROL_HEIGHT + 6. * 2. + 4. + 8.;
             let traffic = if cfg!(target_os = "macos") {
                 tokens::TRAFFIC_LIGHTS + 2.
             } else {
                 0.
             };
-            self.pane = (self.pane - controls - traffic).max(0.);
+            self.controls = controls + traffic;
         }
+        self
+    }
+
+    /// Only the title slot follows the native navigation controls. The message
+    /// pane extends to the window edge, with the same divider in both slots.
+    pub fn for_header(mut self) -> Self {
+        self.pane = (self.pane - self.controls).max(0.);
         self
     }
 }
@@ -204,11 +213,12 @@ mod tests {
     fn the_collapsed_sidebar_leaves_room_for_the_channel_name_at_high_zoom() {
         let panel = Layout::at(720. / 1.2, 480. / 1.2, false);
         assert_eq!(panel.with_title_controls(false), panel);
-        let header = panel.with_title_controls(true);
+        let header = panel.with_title_controls(true).for_header();
         assert!((280. ..=400.).contains(&header.pane));
         let split = Layout::at(810., 600., true);
-        assert_eq!(split.with_title_controls(true).thread, split.thread);
-        assert!(split.with_title_controls(true).pane >= 150.);
+        let header = split.with_title_controls(true).for_header();
+        assert_eq!(header.thread, split.thread);
+        assert!(header.pane >= 150.);
     }
 
     #[test]

@@ -142,6 +142,7 @@ impl Channels {
     fn channel_head(&self, width: f32, p: Palette, cx: &Context<Self>) -> Div {
         let path = self.destination.path.as_deref().unwrap_or_default();
         let room = self.directory.room(path);
+        let history = self.directory.slack.as_ref().and_then(|s| s.history_url(path));
         let sign = if room.is_some() { Lucide::Lock } else { Lucide::Hash };
         let title_text = if self.nexus.open && self.destination.root.is_some() {
             format!("{}  ·  Thread", self.channel_title())
@@ -155,9 +156,10 @@ impl Channels {
             .pl(px(if width >= 520. { 24. } else { 12. }))
             .pr(px(if width >= 520. { 16. } else { 5. }))
             .gap(px(if width >= 360. { 8. } else { 4. }))
-            .when(!path.is_empty(), |r| {
-                r.child(glyph(sign, p.icon).size(px(17.)).flex_none())
-            })
+            .when(
+                !path.is_empty() && (room.is_some() || history.is_none() || width >= 190.),
+                |r| r.child(glyph(sign, p.icon).size(px(17.)).flex_none()),
+            )
             .child(
                 title(title_text, p)
                     .min_w_0()
@@ -186,7 +188,7 @@ impl Channels {
                     .debug_selector(|| "board-search".into())
                     .on_click(cx.listener(|this, _, w, cx| this.change_panel(Some(Mode::Search), w, cx))),
             );
-        if let Some(url) = self.directory.slack.as_ref().and_then(|s| s.history_url(path)) {
+        if let Some(url) = history {
             head = head.child(
                 tool("history", Lucide::SquareArrowOutUpRight, "Open earlier messages", p)
                     .on_click(move |_, _, cx| crate::external_link::open(&url, cx)),

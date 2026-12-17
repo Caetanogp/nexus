@@ -126,7 +126,7 @@ impl Render for Region {
         self.board
             .update(cx, |board, cx| {
                 if self.header {
-                    board.heading(board.layout(window, true, cx), p, cx)
+                    board.heading(board.layout(window, cx).for_header(), p, cx)
                 } else {
                     board.navigation(p, cx)
                 }
@@ -136,7 +136,7 @@ impl Render for Region {
 }
 
 impl Channels {
-    fn layout(&self, window: &Window, header: bool, cx: &App) -> Layout {
+    fn layout(&self, window: &Window, cx: &App) -> Layout {
         let size = window.viewport_size();
         let sidebar = self.host.as_ref().and_then(WeakEntity::upgrade).map_or(0., |owner| {
             let ws = owner.read(cx);
@@ -147,8 +147,8 @@ impl Channels {
             size.height.into(),
             self.nexus.open || self.destination.root.is_some(),
         )
+        .with_title_controls(sidebar == 0.)
         .with_preference(self.split.width)
-        .with_title_controls(header && sidebar == 0.)
     }
 
     fn content(&self, layout: Layout, p: Palette, cx: &Context<Self>) -> Div {
@@ -193,7 +193,7 @@ impl Channels {
 impl Render for Channels {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::pages::palette(cx).solid();
-        let layout = self.layout(window, false, cx);
+        let layout = self.layout(window, cx);
         #[cfg(test)]
         if self.host.is_none() {
             // The standalone GPUI test window provides the two slots normally owned by Workspace.

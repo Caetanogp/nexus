@@ -22,8 +22,12 @@ impl Split {
 
 impl Layout {
     fn maximum(self) -> f32 {
+        // Leave the channel name, search and Nexus on their side of the
+        // divider even when the collapsed sidebar adds its buttons here.
+        const CHANNEL_HEADER_MIN: f32 = 154.;
         let room = self.pane + self.thread;
-        pane_resize::maximum(room, room)
+        let header_limit = (room - self.controls - CHANNEL_HEADER_MIN).floor();
+        pane_resize::maximum(room, room).min(header_limit.max(pane_resize::MIN))
     }
 
     pub(super) fn with_preference(self, width: Option<f32>) -> Self {
@@ -129,6 +133,27 @@ mod tests {
         assert_eq!(wide.with_preference(Some(568.)).thread, 568.);
         assert_eq!(Layout::at(910., 900., true).with_preference(Some(568.)).thread, 546.);
         assert_eq!(wide.with_preference(None).thread, 440.);
+    }
+
+    #[test]
+    fn a_wide_saved_thread_leaves_room_for_the_collapsed_sidebar_controls() {
+        // Simulate the macOS title bar on every CI platform. At 980px the
+        // normal 60% limit used to leave only 100px for the channel heading.
+        for width in 810..=2100 {
+            let mut layout = Layout::at(width as f32, 680., true);
+            layout.controls = 292.;
+            for preference in [None, Some(624.), Some(4096.)] {
+                let body = layout.with_preference(preference);
+                let header = body.for_header();
+                assert!(header.pane >= 154.);
+                assert_eq!(header.thread, body.thread);
+                assert_eq!(header.pane + layout.controls, body.pane);
+                assert_eq!(body.pane + body.thread, width as f32);
+                assert!(body.thread <= layout.maximum());
+            }
+        }
+        let wide = Layout::at(1640., 970., true).with_title_controls(true);
+        assert_eq!(wide.with_preference(Some(624.)).thread, 624.);
     }
 
     #[gpui_kit::test]

@@ -59,6 +59,8 @@ impl Channels {
                     tr("Direct messages")
                 };
                 let header = h_flex()
+                    .w_full()
+                    .min_w_0()
                     .h(px(NAV_HEIGHT))
                     .pr(px(3.))
                     .child(
@@ -201,7 +203,8 @@ impl Channels {
         let items = self.nav_items();
         let mut group = v_flex().w_full().min_w_0().flex_none().pb(px(8.));
         // Let the native sidebar own scroll for normal groups. Virtualize long lists only.
-        if items.len() <= 16 {
+        const VISIBLE_ROWS: usize = 12;
+        if items.len() <= VISIBLE_ROWS {
             return group
                 .children(items.into_iter().filter_map(|row| self.path_row(row, p, cx)))
                 .children(self.group_editor(p, cx));
@@ -215,7 +218,7 @@ impl Channels {
             })
             .unwrap_or_default()
         });
-        group = group.child(list.h(px(12. * NAV_HEIGHT)).w_full());
+        group = group.child(list.h(px(VISIBLE_ROWS as f32 * NAV_HEIGHT)).w_full());
         group.children(self.group_editor(p, cx))
     }
 }
