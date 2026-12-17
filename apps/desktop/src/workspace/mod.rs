@@ -38,7 +38,6 @@ mod cite_selection;
 mod claude_trust;
 mod clone_form;
 mod clones;
-mod cloud_account_chip;
 mod cloud_accounts;
 mod cloud_asleep;
 mod cloud_codex;
@@ -50,6 +49,7 @@ mod cloud_ending;
 mod cloud_memory;
 mod cloud_plan_login;
 mod cloud_questions;
+mod cloud_ready;
 mod cloud_row_state;
 mod cloud_saved;
 #[cfg(test)]
@@ -82,6 +82,8 @@ mod gateway_pick;
 #[path = "gateway_pick_tests.rs"]
 mod gateway_pick_tests;
 mod gateway_project_delete;
+mod gauge;
+mod gauge_look;
 use nexus_desktop_sidebar::gateway_rows;
 mod ide;
 mod kept_chats;

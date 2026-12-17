@@ -887,6 +887,7 @@ fn a_hosts_clone_progress_reads_as_a_stage_and_a_percentage() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_servers_answer_streams_until_its_text_lands() {
     let fake = Fake::new(PROTOCOL);
+    let store = crate::stream::DraftStore::Machine("m1".into());
     let machines = machines(&fake);
     let mut changes = machines.subscribe();
     machines.sync(&settings(&[("m1", "me@box")]));
@@ -894,7 +895,7 @@ async fn a_servers_answer_streams_until_its_text_lands() {
     fake.push_delta("t-stream", "a1", "Look", None);
     fake.push_delta("t-stream", "a1", "ing at it", Some(4));
     until("the streamed text", || {
-        crate::stream::text("t-stream").as_deref() == Some("Looking at it")
+        crate::stream::text(&store, "t-stream").as_deref() == Some("Looking at it")
     })
     .await;
     // A streamed piece only redraws: nothing is read again.
@@ -907,7 +908,7 @@ async fn a_servers_answer_streams_until_its_text_lands() {
         "t-stream",
         json!({ "kind": "text", "id": "a1", "text": "Looking at it.", "parent": null }),
     );
-    until("the final text", || crate::stream::text("t-stream").is_none()).await;
+    until("the final text", || crate::stream::text(&store, "t-stream").is_none()).await;
     machines.shutdown();
 }
 

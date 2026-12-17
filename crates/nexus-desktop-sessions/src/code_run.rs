@@ -62,6 +62,7 @@ use crate::app_socket::AppSocket;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
 use crate::secret_request::GpuiSecrets;
+use crate::stream::DraftSource;
 use nexus_remote::engine::Engine;
 use nexus_workbench::agent_launch::{LocalLaunch, admit_local_launch};
 use nexus_workbench::provider::LocalProvidersOptIn;
@@ -3050,18 +3051,26 @@ impl Host for GpuiHost {
     }
 
     fn emit(&self, emit: Emit) {
+        self.emit_from(emit, &DraftSource::InProcess);
+    }
+}
+
+impl GpuiHost {
+    fn emit_from(&self, emit: Emit, source: &DraftSource) {
         self.notify(&emit);
         match &emit {
             // Streamed text is not stored: the open view draws it until the turn's text event lands (`stream.rs`).
             Emit::Delta(delta) => {
-                if crate::stream::delta(delta) {
-                    let _ = self.events().unbounded_send(CodeEvent::Streamed);
+                if crate::stream::delta_from(source, delta)
+                    && let Err(error) = self.events().unbounded_send(CodeEvent::Streamed)
+                {
+                    log::debug!("could not report a draft change: {error}");
                 }
                 return;
             }
             Emit::Event(stored) => {
                 self.result_revisions.event("", stored);
-                crate::stream::event(&stored.thread_id, &stored.event);
+                crate::stream::event_from(source, &stored.thread_id, &stored.event);
             }
             // The store did not change; the open views show the plan book's news on their next tick.
             Emit::Plan(_) => return,
@@ -3070,7 +3079,7 @@ impl Host for GpuiHost {
                 let _ = self.events().unbounded_send(CodeEvent::AppAction(notice.clone()));
                 return;
             }
-            _ => {}
+            Emit::Thread(_) | Emit::Projects(_) => {}
         }
         let _ = self.events().unbounded_send(CodeEvent::Changed);
     }
@@ -3323,7 +3332,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
             _ => None,
         };
         match emit {
-            Some(emit) => self.host.emit(emit),
+            Some(emit) => self.host.emit_from(emit, &DraftSource::BackgroundService),
             None => self.notify_changed(),
         }
     }

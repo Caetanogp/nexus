@@ -384,7 +384,8 @@ impl Workspace {
                     self.cloud_ui.starts.recorded(&view.id);
                 }
                 // A spoken turn hears its answer so far (`session_voice.rs`).
-                let streaming = crate::stream::text(&view.id);
+                let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&view.id));
+                let streaming = crate::stream::text(&store, &view.id);
                 self.code_state
                     .voice
                     .follow(&view.id, &view.blocks, streaming.as_deref(), cx);

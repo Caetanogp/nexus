@@ -130,6 +130,17 @@ pub fn default_grace() -> Duration {
 }
 
 impl Workbench {
+    /// Whether an agent's own background work runs now in any session, while its turn runs too: a command it left
+    /// running in the background, or a sub-agent. [`Workbench::holds`] folds that work into the turn's hold while a
+    /// turn runs; a cloud machine's host needs it apart, because a turn that waits for the person's answer does not
+    /// keep the machine up by itself, and the command it started still runs.
+    pub fn agent_work_running(&self) -> bool {
+        self.all_live().into_iter().any(|(_, live)| {
+            let state = live.state();
+            !state.done && (state.agents_running() || !crate::running_work::agent_running(&state).is_empty())
+        })
+    }
+
     /// Every activity that holds the computer awake now, in every organization. It covers
     /// [`Workbench::has_active_work`] and adds wake-ups the agents set.
     pub fn holds(&self) -> Vec<Hold> {

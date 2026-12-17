@@ -712,10 +712,19 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
     let other = setup("grok-background-billing", Default::default());
     let mut probe = billing_fixture(&other);
     let program = other.host.memory.join(if cfg!(windows) { "grok.exe" } else { "grok" });
-    std::fs::copy(&probe.program, &program).expect("copy the fake Grok to a new executable path");
+    // The cache keys on the executable path. On Unix, link it so a concurrent fork cannot
+    // inherit a writable descriptor and keep the executable busy when the probe starts.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&probe.program, &program).expect("link the fake Grok at a new path");
+    #[cfg(not(unix))]
+    std::fs::copy(&probe.program, &program).expect("copy the fake Grok to a new path");
     probe.program = program;
     let live = read_billing(&probe).await;
-    assert_eq!(live.limits[0].used_percent, 9.);
+    assert_eq!(
+        live.limits.first().map(|limit| limit.used_percent),
+        Some(9.),
+        "expected live usage from the alternate executable: {live:?}"
+    );
     assert!(live.source.is_live());
     assert!(!other.host.memory.join("prompts").exists());
     let profile = std::path::Path::new(&probe.env["GROK_HOME"]);

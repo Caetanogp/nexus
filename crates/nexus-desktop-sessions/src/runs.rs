@@ -125,6 +125,16 @@ pub enum Source {
     Machine(String),
 }
 
+impl Source {
+    pub fn draft_store(&self) -> crate::stream::DraftStore {
+        use crate::stream::DraftStore;
+        match self {
+            Self::Local { .. } => DraftStore::Local,
+            Self::Machine(id) => DraftStore::Machine(id.clone()),
+        }
+    }
+}
+
 /// A session's or a project's commands.
 #[derive(Clone)]
 pub enum Runs {

@@ -96,6 +96,7 @@ pub mod limit_stop;
 pub mod lines;
 pub mod link_menu;
 pub mod linked;
+pub mod machine_awake;
 pub mod markdown_indent;
 pub mod markdown_newline;
 pub mod mcp_bridge;
@@ -662,6 +663,9 @@ pub struct Config {
     /// A turn that a host restart cut resumes once, by itself, at the next start ([`restart_resume`]). Off by default,
     /// so a test's reopened store stays as it was: every host and the desktop app turn it on.
     pub resume_cut_turns: bool,
+    /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
+    /// by default.
+    pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
 }
 
 impl Default for Config {
@@ -699,6 +703,7 @@ impl Default for Config {
             control_records: Vec::new(),
             legacy_mailbox: device_link::legacy_mailbox(&|name| std::env::var(name).ok()),
             resume_cut_turns: false,
+            machine_awake: None,
         }
     }
 }
@@ -7983,7 +7988,10 @@ impl Workbench {
                     grant.toolsets.crew = false;
                 }
             }
-            Out::Taken { texts } => self.confirm_text_input(thread_id, live, texts)?,
+            Out::Taken { texts } => self.confirm_input(thread_id, live, input_receipts::Receipt::Texts(texts))?,
+            Out::InputConfirmed { origins } => {
+                self.confirm_input(thread_id, live, input_receipts::Receipt::Origins(origins))?;
+            }
             #[cfg(feature = "grok")]
             Out::PlanReply(_) => {}
             Out::RateLimit {

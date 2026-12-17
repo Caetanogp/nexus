@@ -33,7 +33,7 @@
 //! is (`host_folder`), for the app's "Open in" on this computer. It passes its agents' calls of the app's tools to the
 //! app as `host:app_call` pushes, which the app answers with `host_app_reply` ([`crate::app_relay`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -47,6 +47,7 @@ use nexus_workbench::Emit;
 use nexus_workbench::api::{Answer, Api, Push, Reply, Request};
 pub use nexus_workbench::api::{HostInfo, PROTOCOL};
 use nexus_workbench::event::ThreadStatus;
+use nexus_workbench::machine_awake::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -87,7 +88,7 @@ fn busy(status: ThreadStatus) -> bool {
 }
 
 /// Whether a session's agent is working right now. A turn that waits for the person's answer (a permission prompt) is
-/// not: for a cloud machine's sleep, that counts as idle.
+/// not: for a cloud machine's sleep, it holds the machine only for the person's answer wait ([`Activity::answering`]).
 fn working(status: ThreadStatus) -> bool {
     matches!(status, ThreadStatus::Starting | ThreadStatus::Running)
 }
@@ -101,6 +102,27 @@ fn background_work(holds: &[nexus_workbench::awake::Hold], setup_running: bool) 
         || holds
             .iter()
             .any(|hold| hold.activity != nexus_workbench::awake::Activity::Turn)
+}
+
+/// Everything on a cloud machine that runs outside a working turn, read for one heartbeat. While any of it runs the
+/// machine is busy, whatever its idle time: a command is never cut by idle sleep.
+struct MachineWork {
+    /// What holds the machine ([`nexus_workbench::Workbench::holds`]): commands in the shared terminal, wake-ups,
+    /// sub-agents and waits on subsessions past a turn.
+    holds: Vec<nexus_workbench::awake::Hold>,
+    /// The machine's own setup: the clone and the setup script.
+    setup: bool,
+    /// An agent's background command or sub-agent, while its turn runs too. The holds fold it into the turn, and a turn
+    /// that waits for the person's answer does not keep the machine up by itself.
+    agent_work: bool,
+    /// Something runs in one of the person's own shells: a build, a server, a job in the background.
+    shells: bool,
+}
+
+impl MachineWork {
+    fn any(&self) -> bool {
+        background_work(&self.holds, self.setup) || self.agent_work || self.shells
+    }
 }
 
 fn now_ms() -> i64 {
@@ -136,6 +158,8 @@ struct Activity {
     background: bool,
     /// Unix ms: the last call from a client that was the person using the machine. None until the first one.
     interacted: Option<i64>,
+    /// Sessions that wait for the person's answer, with when they began to wait (unix ms).
+    asking: HashMap<String, i64>,
 }
 
 /// Since when, given the sessions remembered as active and how many are active right now: None while any is.
@@ -160,11 +184,17 @@ impl Activity {
             agent_since: now,
             background: false,
             interacted: None,
+            asking: HashMap::new(),
         }
     }
 
     /// A thread update: its session is busy or it is not, working or not.
     fn seen(&mut self, thread: &str, status: ThreadStatus, now: i64) {
+        if status == ThreadStatus::Approval {
+            self.asking.entry(thread.to_string()).or_insert(now);
+        } else {
+            self.asking.remove(thread);
+        }
         if busy(status) {
             self.busy.insert(thread.to_string());
         } else if self.busy.remove(thread) {
@@ -180,6 +210,16 @@ impl Activity {
     /// `idleSince` given how many sessions are busy right now: None while any is.
     fn idle_since(&mut self, running: usize, now: i64) -> Option<i64> {
         quiet_since(&mut self.busy, &mut self.since, running, now)
+    }
+
+    /// Whether a session in `asking` (the sessions that wait for the person's answer now) still counts as work under
+    /// `settings`. A session the host never saw begin to ask began now.
+    fn answering(&mut self, asking: &[&str], settings: Settings, now: i64) -> bool {
+        self.asking.retain(|thread, _| asking.contains(&thread.as_str()));
+        asking.iter().any(|thread| {
+            let since = *self.asking.entry((*thread).to_string()).or_insert(now);
+            settings.answer_counts(since, now)
+        })
     }
 
     /// `agentIdleSince` given how many agents are working right now and whether background work runs: None while
@@ -199,8 +239,8 @@ impl Activity {
 /// What a cloud machine's heartbeat says about its sessions ([`crate::cloud`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heartbeat {
-    /// An agent is working now, its background work runs, or the machine sets itself up (a turn waiting for a
-    /// permission answer is idle).
+    /// An agent is working now, its background work runs, or the machine sets itself up. A turn waiting for the
+    /// person's answer counts for the person's answer wait ([`Settings::answer_wait`]), then as idle.
     pub busy: bool,
     /// Unix ms: when the last agent stopped working. None while one works.
     pub agent_idle_since: Option<i64>,
@@ -208,6 +248,8 @@ pub struct Heartbeat {
     pub interacted_at: Option<i64>,
     /// Unix ms: when the machine's next scheduled run is due. None when no schedule is on and timed.
     pub next_run_at: Option<i64>,
+    /// Unix ms: until when the person or an agent asked to keep the machine awake. None when nothing holds it.
+    pub held_until: Option<i64>,
 }
 
 impl Default for Hub {
@@ -251,6 +293,23 @@ impl Hub {
     /// When the person last used the machine (unix ms).
     pub fn interacted_at(&self) -> Option<i64> {
         self.activity.lock().ok().and_then(|activity| activity.interacted)
+    }
+
+    /// The sessions that wait for the person's answer, with when each began to wait (unix ms), oldest first.
+    pub fn asking(&self) -> Vec<(String, i64)> {
+        let mut asking: Vec<(String, i64)> = self
+            .activity
+            .lock()
+            .map(|activity| {
+                activity
+                    .asking
+                    .iter()
+                    .map(|(thread, since)| (thread.clone(), *since))
+                    .collect()
+            })
+            .unwrap_or_default();
+        asking.sort_by_key(|(thread, since)| (*since, thread.clone()));
+        asking
     }
 
     /// Sends the host's own event `event` to every client connected now; with none, it is dropped.
@@ -446,6 +505,13 @@ impl Server {
             "host_status" => Reply {
                 id: request.id,
                 answer: match self.status() {
+                    Ok(value) => Answer::Ok(value),
+                    Err(error) => Answer::Error(error),
+                },
+            },
+            crate::keep_awake::READ_CALL | crate::keep_awake::SET_CALL => Reply {
+                id: request.id,
+                answer: match self.keep_awake(&request.call, request.args) {
                     Ok(value) => Answer::Ok(value),
                     Err(error) => Answer::Error(error),
                 },
@@ -766,23 +832,67 @@ impl Server {
         Ok(status)
     }
 
+    /// `host_keep_awake` and `host_keep_awake_set` ([`crate::keep_awake`]).
+    fn keep_awake(&self, call: &str, args: Value) -> Result<Value, String> {
+        let awake = crate::keep_awake::of(self.api.workbench())?;
+        let asking = self.hub.asking();
+        let now = now_ms();
+        if call == crate::keep_awake::SET_CALL {
+            crate::keep_awake::set(&awake, args, &asking, now)
+        } else {
+            Ok(crate::keep_awake::read(&awake, &asking, now))
+        }
+    }
+
     /// What a cloud machine's heartbeat sends: whether an agent works now, since when none has, the person's last
-    /// call, and when the next scheduled run is due.
+    /// call, when the next scheduled run is due, and until when a hold keeps the machine awake.
     pub fn heartbeat(&self) -> Result<Heartbeat, String> {
-        let threads = self.api.workbench().threads()?;
-        let next_run_at = self.api.workbench().next_schedule_at();
+        let workbench = self.api.workbench();
+        let next_run_at = workbench.next_schedule_at();
+        let awake = workbench.machine_awake();
+        let now = now_ms();
+        // A host that cannot read its sessions cannot tell that nothing runs: it says busy rather than let a command
+        // be cut. Without a report Gateway would sleep the machine once the host is silent for long enough.
+        let threads = match workbench.threads() {
+            Ok(threads) => threads,
+            Err(error) => {
+                eprintln!("nexus-host: heartbeat: the sessions are unreadable, so the machine stays busy: {error}");
+                return Ok(Heartbeat {
+                    busy: true,
+                    agent_idle_since: None,
+                    interacted_at: self.hub.interacted_at(),
+                    next_run_at,
+                    held_until: awake.and_then(|awake| awake.hold(now)).map(|hold| hold.until),
+                });
+            }
+        };
         let working_now = threads.iter().filter(|t| working(t.status)).count();
-        let background = background_work(&self.api.workbench().holds(), self.api.cloud_setup_running());
+        let asking: Vec<&str> = threads
+            .iter()
+            .filter(|t| t.status == ThreadStatus::Approval)
+            .map(|t| t.id.as_str())
+            .collect();
+        let settings = awake.as_ref().map(|awake| awake.settings()).unwrap_or_default();
+        // Read before the activity's lock: each looks at the sessions and the shells.
+        let running = MachineWork {
+            holds: workbench.holds(),
+            setup: self.api.cloud_setup_running(),
+            agent_work: workbench.agent_work_running(),
+            shells: self.shells.as_ref().is_some_and(|shells| shells.any_busy()),
+        };
         let mut activity = self
             .hub
             .activity
             .lock()
             .map_err(|_| "The host's activity is unavailable.")?;
+        // A question to the person holds the machine as background work does: its idle time starts when it stops.
+        let background = running.any() || activity.answering(&asking, settings, now);
         Ok(Heartbeat {
             busy: working_now > 0 || background,
-            agent_idle_since: activity.agent_idle_since(working_now, background, now_ms()),
+            agent_idle_since: activity.agent_idle_since(working_now, background, now),
             interacted_at: activity.interacted,
             next_run_at,
+            held_until: awake.and_then(|awake| awake.hold(now)).map(|hold| hold.until),
         })
     }
 }
@@ -1699,6 +1809,31 @@ mod tests {
         activity.seen("a", ThreadStatus::Idle, 500);
         assert_eq!(activity.agent_idle_since(0, false, 550), Some(500));
         assert_eq!(activity.idle_since(0, 550), Some(500));
+    }
+
+    /// A question to the person holds the machine for the person's answer wait, counted from when the agent asked; its
+    /// idle time starts when the wait runs out, and an answer ends the question.
+    #[test]
+    fn a_question_holds_the_machine_for_the_answer_wait_only() {
+        const MIN: i64 = 60_000;
+        let wait = Settings::with_answer_wait(Some(10)).expect("valid");
+        let mut activity = Activity::new(0);
+        activity.seen("a", ThreadStatus::Running, MIN);
+        activity.seen("a", ThreadStatus::Approval, 2 * MIN);
+        assert!(activity.answering(&["a"], wait, 11 * MIN));
+        assert!(!activity.answering(&["a"], wait, 12 * MIN), "the wait ran out");
+        let held = activity.answering(&["a"], wait, 11 * MIN);
+        assert_eq!(activity.agent_idle_since(0, held, 11 * MIN), None);
+        assert_eq!(activity.agent_idle_since(0, false, 12 * MIN), Some(12 * MIN));
+        // Answered, then asked again: the wait starts over.
+        activity.seen("a", ThreadStatus::Running, 13 * MIN);
+        activity.seen("a", ThreadStatus::Approval, 14 * MIN);
+        assert!(activity.answering(&["a"], wait, 23 * MIN));
+        // A question the host never saw begin (a restart) begins at the first look.
+        assert!(activity.answering(&["b"], wait, 30 * MIN));
+        assert!(!activity.answering(&["b"], wait, 40 * MIN));
+        let none = Settings::with_answer_wait(Some(0)).expect("valid");
+        assert!(!activity.answering(&["c"], none, 50 * MIN));
     }
 
     /// A sub-agent or a command left running after the turn keeps the machine up; its idle time starts when it ends.

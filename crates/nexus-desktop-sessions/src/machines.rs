@@ -809,7 +809,11 @@ impl Machines {
         // Reducing a long transcript must not hold the mutex that UI status reads use.
         answer.map(|answer| {
             answer.map(|(events, more)| {
-                crate::stream::settle(thread, events.iter().map(|(_, _, event)| event));
+                crate::stream::settle(
+                    &crate::stream::DraftStore::Machine(machine.into()),
+                    thread,
+                    events.iter().map(|(_, _, event)| event),
+                );
                 Transcript {
                     more,
                     ..Transcript::of(events)
@@ -976,7 +980,11 @@ impl Machines {
                     notify = Some((moment, stored.thread_id.clone(), title, body, buttons));
                 }
                 told.extend(server.told_event(&stored));
-                crate::stream::event(&stored.thread_id, &stored.event);
+                streamed = crate::stream::event_from(
+                    &crate::stream::DraftSource::Machine(machine.into()),
+                    &stored.thread_id,
+                    &stored.event,
+                );
                 match server.followed.get_mut(&stored.thread_id) {
                     Some(followed) => {
                         followed.events.insert(stored.seq, (stored.at, stored.event));
@@ -987,7 +995,7 @@ impl Machines {
             }
             "wb:delta" => {
                 if let Ok(delta) = serde_json::from_value::<Delta>(push.payload.clone())
-                    && crate::stream::delta(&delta)
+                    && crate::stream::delta_from(&crate::stream::DraftSource::Machine(machine.into()), &delta)
                 {
                     streamed = true;
                 }
