@@ -9474,22 +9474,6 @@ impl Workbench {
             || self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0
     }
 
-    /// Reserve an update restart when Code has no active work, across all organizations.
-    /// Idle processes may remain: shut them down before installing. Holding `live` and each state closes the race
-    /// with agent launches, messages, compaction and automatic turns (`begin_turn_if`).
-    pub fn reserve_update_restart(&self) -> Result<()> {
-        let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
-        let states: Vec<_> = lives.values().map(|live| live.state()).collect();
-        let active = states.iter().any(|state| state.has_active_work());
-        if active || self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-            return Err("Code sessions are still running. Finish or stop them, then choose Restart now again.".into());
-        }
-        self.inner
-            .update_restart
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-
     pub fn cancel_update_restart(&self) {
         use std::sync::atomic::Ordering::SeqCst;
 

@@ -2058,6 +2058,7 @@ impl CodeRunner {
     }
 
     /// The existing idle-only reservation, also used when switching to the background service.
+    /// Errors tell the person whether to retry or wait for active work to finish.
     pub fn reserve_update_restart(&self) -> Result<(), String> {
         if let Some(remote) = self.api.remote().cloned() {
             // The rule for the service: refused while it runs sessions, or when it does not say.

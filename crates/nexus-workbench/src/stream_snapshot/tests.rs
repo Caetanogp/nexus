@@ -8,8 +8,8 @@ use futures::future::BoxFuture;
 use serde_json::json;
 use std::{
     path::Path,
-    sync::{Arc, Mutex, OnceLock, TryLockError, Weak},
-    time::Instant,
+    sync::{Arc, Mutex, OnceLock, TryLockError, Weak, atomic::Ordering, mpsc},
+    time::{Duration, Instant},
 };
 #[derive(Default)]
 struct Owner {
@@ -303,6 +303,56 @@ fn coherent_snapshot_survives_log_reads_and_final_text_removes_exact_partial() {
     assert!(!wire.contains("person-a") && !wire.contains("scope-a"));
     assert!(live.state().nexus_session.is_none()); // plan/no Nexus session ID does not prevent a run incarnation.
 }
+#[test]
+fn restart_calls_release_the_registry_when_live_state_is_held() {
+    let (wb, _, live) = fixture();
+    let state = live.state();
+    let store = wb.store();
+    let (result, complete) = mpsc::channel();
+
+    let restart = wb.clone();
+    let worker = std::thread::spawn(move || {
+        result
+            .send((
+                restart.reserve_update_restart(),
+                restart.update_restart_sessions(),
+                restart.reserve_confirmed_update_restart(&[]),
+            ))
+            .expect("return restart results");
+    });
+
+    let while_contended = complete.recv_timeout(Duration::from_secs(5));
+    let append_can_take_registry = wb.inner.live.try_lock().is_ok();
+    let reserved_while_contended = wb.inner.update_restart.load(Ordering::SeqCst);
+    // Release the locks before joining so a blocking regression fails instead of hanging the test.
+    drop(store);
+    drop(state);
+    worker.join().expect("restart worker returns");
+
+    let (idle, preview, confirmed) = while_contended.expect("restart calls return while the session state is held");
+    assert!(
+        append_can_take_registry,
+        "an append holding the store can take the registry"
+    );
+    assert!(!reserved_while_contended);
+    let retry = "A session is changing. Wait a moment, then try restarting again.";
+    assert_eq!(idle.expect_err("idle reservation refuses contention"), retry);
+    assert_eq!(preview.expect_err("preview refuses contention"), retry);
+    assert_eq!(confirmed.expect_err("confirmed reservation refuses contention"), retry);
+
+    let sessions = wb.update_restart_sessions().expect("preview after contention");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "side");
+    assert_eq!(
+        wb.reserve_confirmed_update_restart(&sessions)
+            .expect("reserve after contention"),
+        sessions
+    );
+    wb.cancel_update_restart();
+    live.state().initialized = true;
+    wb.reserve_update_restart().expect("reserve once the session is idle");
+}
+
 #[test]
 fn old_producer_delta_and_final_event_cannot_mutate_replacement_cut() {
     let (wb, _, old) = fixture();
