@@ -4,7 +4,7 @@ import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "
 import { useCore, useStored } from "./auth";
 import type { CloudAttachment } from "./cloud-attachments";
 import type { ComputerPresence } from "@nexus/kit/computer-types";
-import { computerState, issueText, linkStateWords, shortComputerName, STATE_WORDS } from "./computer-status";
+import { computerState, issueText, linkStateWords, shortComputerName, STATE_WORDS, trustContext } from "./computer-status";
 import { RemoteChoice, RemoteSection, SettingsNote } from "./remote-settings-ui";
 import { useComputerLinkState } from "./use-computer-links";
 import { useComputers } from "./computers";
@@ -66,7 +66,7 @@ export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRun
         {computers.computers.length || computers.issues.length ? <RemoteSection>Your computers</RemoteSection> : null}
         {computers.computers.map((computer) => <ComputerChoice key={computer.computerId} computer={computer} awake={computers.awake(computer)} selected={computerId === computer.computerId} onPress={() => choose(computer.computerId)} />)}
         {/* Listed but not usable here: shown with why, and not a choice. Computers says what fixes it. */}
-        {computers.issues.map((issue, n) => <RemoteChoice key={`${issue.computerId}:${n}`} icon="computer" label={issue.name} detail={issueText(issue.problem)} disabled onPress={() => undefined} />)}
+        {computers.issues.map((issue, n) => <RemoteChoice key={`${issue.computerId}:${n}`} icon="computer" label={issue.name} detail={issueText(issue.problem, undefined, trustContext(issue, computers.pending, computers.gatewayWaits))} disabled onPress={() => undefined} />)}
         {computers.issues.length ? <RemoteChoice icon="settings" label="Fix in Computers" opens onPress={() => { haptic("tap"); setOpen(false); router.push("/computers"); }} /> : null}
         {computers.error && !computers.needsPairing ? <SettingsNote icon="warning">{computers.error}</SettingsNote> : null}
         {/* Gateway vouches for the person's devices: their computers list here with no scan. */}

@@ -7,6 +7,7 @@ import { LinkReplyError } from "@nexus/kit/link/device-link";
 import type { LinkControl } from "@nexus/kit/link/protocol";
 import { CommandFeed, commandFeed, type FeedChange } from "./command-feed";
 import type { ComputerLinks } from "./computer-links";
+import { policyText, refusedText } from "./computer-reasons";
 import { transientError } from "./connection-errors";
 import { readDevices } from "./remote-cache";
 import { phoneTrustMode } from "./trust-pin";
@@ -18,7 +19,8 @@ import { phoneTrustMode } from "./trust-pin";
  * can be sent.
  */
 export type ControlState =
-  | { kind: "loading" | "disabled" | "unsupported" | "locked" | "reconnecting" }
+  // `reason`: why a disabled session is off, as the computer said on the device link (`computer-reasons.ts`).
+  | { kind: "loading" | "disabled" | "unsupported" | "locked" | "reconnecting"; reason?: string }
   | { kind: "offline"; waits?: { computer: string }; online?: { computer: string } }
   | { kind: "ready"; control: CodeControl }
   | { kind: "error"; message: string };
@@ -28,7 +30,9 @@ type Submission = { id: string; action: CodeAction; waitsFor?: string };
 export type Delivery =
   | { kind: "idle" }
   | { kind: "sending"; action: CodeAction }
-  | ({ kind: "queued" | "claimed" | "completed" | "rejected" | "expired" | "unconfirmed" | "cancelled" } & Submission)
+  | ({ kind: "queued" | "claimed" | "completed" | "expired" | "unconfirmed" | "cancelled" } & Submission)
+  // `reason`: the computer's code for a refusal over the device link, when it gave one.
+  | ({ kind: "rejected"; reason?: string } & Submission)
   | ({ kind: "unknown" | "retry" | "recheck"; message: string } & Submission)
   | { kind: "failed"; message: string };
 
@@ -204,7 +208,7 @@ export class CodeControlSession {
   /** The computer's control state on the link: it replaces Gateway's lease. */
   private showLinkControl(control: LinkControl) {
     if (!this.linked()) return;
-    this.update({ control: control.enabled ? { kind: "ready", control: { runnerDeviceId: null, enabled: true, expiresAt: null } } : { kind: "disabled" } });
+    this.update({ control: control.enabled ? { kind: "ready", control: { runnerDeviceId: null, enabled: true, expiresAt: null } } : { kind: "disabled", ...(control.reason ? { reason: control.reason } : {}) } });
   }
 
   /** Gateway's clock now, as far as this phone knows it. */
@@ -508,7 +512,12 @@ export class CodeControlSession {
       }
       // A result: the computer ran it or refused it, so a new send is a new command.
       if (this.linkIds[slot]?.id === id) this.linkIds[slot] = undefined;
-      if (!signal.aborted) this.set(slot, { kind: result.state, id, action });
+      if (signal.aborted) return;
+      if (result.state === "completed") return this.set(slot, { kind: "completed", id, action });
+      // A plain `refused` says no more: the session's control state on the link, when off, says why.
+      const control = this.value.control;
+      const reason = result.reason === "refused" && control.kind === "disabled" && control.reason ? control.reason : result.reason;
+      this.set(slot, { kind: "rejected", id, action, ...(reason ? { reason } : {}) });
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof LinkReplyError) {
@@ -655,7 +664,7 @@ export function deliveryText(delivery: Delivery): string | null {
     case "cancelled": return "Cancelled. Your message is still here.";
     case "claimed": return "The computer received it. Waiting for confirmation…";
     case "completed": return delivery.action.kind === "send" ? "Message delivered to the session." : delivery.action.kind === "stop" ? "The session stopped." : "Your answer reached the session.";
-    case "rejected": return "The computer didn't run it. The session says why.";
+    case "rejected": return refusedText(delivery.reason);
     case "expired": return expiredText(delivery.action);
     case "unconfirmed": return "Stopped checking delivery. The action may already have run. Check the session before sending it again.";
     case "unknown":
@@ -683,5 +692,5 @@ function expiredText(action: CodeAction): string {
 }
 
 function failure(error: unknown): string {
-  return error instanceof Error ? error.message : "Couldn't reach the computer. Try again.";
+  return policyText(error) ?? (error instanceof Error ? error.message : "Couldn't reach the computer. Try again.");
 }

@@ -79,7 +79,7 @@ export function linkStateText(state: LinkState, name: string): string {
     case "error": switch (state.reason) {
       case "revoked": return "This phone was removed from the computer. Connect them again to use it from here.";
       case "remote_control_off": return `Turn on Remote control on ${name}.`;
-      case "policy": return "Your organization doesn't allow controlling this computer from a phone.";
+      case "policy": return "Your organization doesn't allow controlling this computer from a phone. An org admin can change it.";
       case "computer_signed_out": return `Nexus on ${name} is signed out. Sign in on it to use it from here.`;
       case "taken_over": return "Another Nexus took over this computer. Reconnecting…";
       case "access_ended": return "This phone no longer has access to this computer.";
@@ -91,14 +91,40 @@ export function linkStateText(state: LinkState, name: string): string {
   }
 }
 
-/** Why a computer cannot be used, in a sentence that names the fix. `organization`: its name, when known. */
-export function issueText(problem: ComputerProblem, organization?: string): string {
+/**
+ * What this phone knows about trust when a computer does not verify. `approval`: the computer's device waits for this
+ * phone's approval. `gatewayWaits`: Gateway offers to trust the person's devices, and this phone has not opted in.
+ */
+export type TrustContext = { approval?: boolean; gatewayWaits?: boolean };
+
+/** What fixes a computer that cannot be used: the step a row's tap takes, or none. */
+export type IssueFix = "switch" | "confirm" | "approve" | "trust" | "connect" | undefined;
+
+/** The next step for an issue, given what this phone knows about trust. */
+export function issueFix(problem: ComputerProblem, context: TrustContext = {}): IssueFix {
   switch (problem.reason) {
-    case "organization": return `This computer is signed in to ${organization ?? "another organization"}. Switch to it to use this computer.`;
-    case "unconfirmed": return "This phone doesn't trust this computer yet. Confirm the device that approved this phone.";
-    case "untrusted": return "This phone doesn't trust this computer yet. Connect them again.";
-    case "invalid": return "Couldn't verify this computer. Update Nexus on it, or connect them again.";
+    case "organization": return "switch";
+    case "unconfirmed": return "confirm";
+    case "untrusted": return context.approval ? "approve" : context.gatewayWaits ? "trust" : "connect";
+    case "invalid": return undefined;
   }
+}
+
+/** Why a computer cannot be used, in a sentence that names the fix. `organization`: its name, when known. */
+export function issueText(problem: ComputerProblem, organization?: string, context: TrustContext = {}): string {
+  switch (issueFix(problem, context)) {
+    case "switch": return `This computer is signed in to ${organization ?? "another organization"}. Switch to it to use this computer.`;
+    case "confirm": return "This phone doesn't trust this computer yet. Confirm the device that approved this phone.";
+    case "approve": return "This computer waits for this phone's approval. Approve it in Computers, under Waiting for approval.";
+    case "trust": return "This phone still uses approvals. Approve this computer on a trusted device, or choose Trust Gateway's list in Computers.";
+    case "connect": return "This phone doesn't trust this computer yet. Connect them again.";
+    case undefined: return "Couldn't verify this computer. Update Nexus on it, or connect them again.";
+  }
+}
+
+/** The trust context of one listed computer: whether its device is among those waiting for this phone's approval. */
+export function trustContext(issue: Pick<ComputerIssue, "runnerDeviceId">, pending: readonly { id: string }[], gatewayWaits: boolean): TrustContext {
+  return { approval: !!issue.runnerDeviceId && pending.some((device) => device.id === issue.runnerDeviceId), gatewayWaits };
 }
 
 /** The two ways to take a computer off Computers. Remove from list keeps its device; the other revokes it. */

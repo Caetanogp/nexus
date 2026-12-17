@@ -1,4 +1,5 @@
 import { CoreError } from "@nexus/kit";
+import { policyText } from "./computer-reasons";
 import { explainRefusal } from "./plan";
 
 /** What the phone says in place of a server's words about a limit that is reached: a fact, with no way to pay. */
@@ -43,6 +44,9 @@ function messageOf(e: unknown): string {
 export function shownError(e: unknown, fallback = "Something went wrong. Try again."): string {
   const code = codeOf(e);
   if (code && LIMIT_CODES.has(code)) return LIMIT_REACHED;
+  // An organization policy names itself and who can change it.
+  const policy = policyText(e);
+  if (policy) return policy;
   const message = messageOf(e).trim();
   if (!message) return fallback;
   if (!PAYING.test(message)) return message;

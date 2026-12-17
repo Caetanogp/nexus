@@ -11,6 +11,7 @@ import { useAuth, useCore } from "./auth";
 import { ensurePhoneDevice } from "./code-reader";
 import { computerSession, type ComputerSession, type ComputerSaved } from "./computer-session";
 import { computerJournal } from "./computer-journal";
+import { computersNotFound } from "./computer-reasons";
 import { computerIssue, type ComputerIssue } from "./computer-status";
 import { failureCause, PairingError, type FailureCause } from "./connection-errors";
 import { pendingApprovals, type PendingApproval } from "./pending-approvals";
@@ -20,6 +21,7 @@ import { shownError } from "./shown-error";
 import { gatewayListWaits, trustGatewayHere } from "./trust-pin";
 import type { ComputerLinks } from "./computer-links";
 import { computerLinks, useComputerLink, useComputerLinks, useLinksVersion } from "./use-computer-links";
+import { COMPUTERS_REFRESH_MS, refreshWhileVisible } from "./visible-refresh";
 
 /**
  * This phone as a sender to the person's computers. When Gateway vouches for the person's devices (`trust`
@@ -126,7 +128,7 @@ export function phoneApprover(devices: E2eDevice[], holder: DeviceKey): string |
   return thisDevice(devices, holder)?.approvedBy ?? undefined;
 }
 
-export function useComputers() {
+export function useComputers({ poll = false }: { poll?: boolean } = {}) {
   const core = useCore();
   const { gateway } = useAuth();
   const links = useComputerLinks();
@@ -154,7 +156,7 @@ export function useComputers() {
       ]);
       const approvedBy = phoneApprover(account.devices, sender.holder);
       if (current.current === owner) setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], issues: [], serverTime: 0, at: 0 }), pending, gateway: trusts, approver, approvedBy }));
-      // Which computers have a live link host: read once here (on focus and back in the foreground), never on a timer.
+      // Which computers have a live link host: read with the list, never in the background.
       // An older Gateway has no such route: then no computer speaks the link through it.
       const [listed, connected] = await Promise.all([
         verifyComputers(core, account),
@@ -163,18 +165,15 @@ export function useComputers() {
       links?.noteConnected(connected);
       if (current.current !== owner) return;
       setState({ owner, computers: listed.computers, issues: listed.issues, pending, serverTime: listed.serverTime, at: Date.now(), gateway: trusts, approver, approvedBy });
-    } catch (e) { if (current.current !== owner) return; setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0 }), ...(e instanceof PairingError ? { pending: [], issues: [], gateway: e.trust === "gateway", approver: undefined, approvedBy: undefined } : {}), needsPairing: e instanceof PairingError, error: e instanceof CoreError && e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : e instanceof CoreError ? shownError(e) : e instanceof Error ? e.message : String(e) })); }
+    } catch (e) { if (current.current !== owner) return; setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0 }), ...(e instanceof PairingError ? { pending: [], issues: [], gateway: e.trust === "gateway", approver: undefined, approvedBy: undefined } : {}), needsPairing: e instanceof PairingError, error: computersNotFound(e) ?? (e instanceof CoreError ? shownError(e) : e instanceof Error ? e.message : String(e)) })); }
     finally {
       if (reading.current === owner) reading.current = undefined;
       if (current.current === owner) setWaits(gatewayListWaits());
     }
   }, [core, gateway, owner, links]);
-  // Read on focus and on each return to the foreground. No timer: a computer's link says when it comes and goes.
-  useFocusEffect(useCallback(() => {
-    void refresh();
-    const subscription = AppState.addEventListener("change", (s) => { if (s === "active") void refresh(); });
-    return () => { subscription.remove(); };
-  }, [refresh]));
+  // Read on focus and on each return to the foreground. With `poll` (the Computers screen), also every 30 seconds while
+  // it shows and the app is active, so a computer that comes or goes shows without a pull. Never in the background.
+  useFocusEffect(useCallback(() => refreshWhileVisible(() => void refresh(), AppState, poll ? COMPUTERS_REFRESH_MS : undefined), [refresh, poll]));
   // A link opening or closing, or a new connected list, changes who is online.
   useLinksVersion(links);
   const visible = state.owner === owner ? state : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0, error: undefined, needsPairing: false, gateway: undefined, approver: undefined, approvedBy: undefined };

@@ -6,6 +6,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { approvalPreview, type PreviewBody } from "./approval-preview";
 import { useAuth } from "./auth";
 import { deliveryPending, deliveryText, deliveryUnderway, SLOW_DELIVERY_MS, slotOf, type ControlState, type Delivery, type Slot } from "./code-control";
+import { controlOffText } from "./computer-reasons";
 import type { CodeDraftStore } from "./code-draft";
 import { answerReceipt, answerValues, codeAnswers, codeQuestions, type QuestionChoice } from "./code-questions";
 import { canSendLater, showsOwnReceipt } from "./code-send-later";
@@ -215,7 +216,7 @@ function controlText(control: ControlState): string {
   switch (control.kind) {
     case "loading": return "Checking the computer…";
     case "ready": return "";
-    case "disabled": return "Turn on Remote control on the computer running this session.";
+    case "disabled": return controlOffText(control.reason);
     case "offline": return control.online
       ? `${control.online.computer} is online, but this session can't take commands. Open Settings › Devices on ${control.online.computer} to see why.`
       : control.waits

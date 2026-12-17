@@ -7,6 +7,7 @@ import { LinkReplyError } from "@nexus/kit/link/device-link";
 import { thisDevice } from "@nexus/kit/pairing";
 import { followComputerEvents } from "@nexus/kit/synced-follow";
 import type { ComputerLinks } from "./computer-links";
+import { GATEWAY_TOO_OLD, gatewayLacksRoute } from "./computer-reasons";
 import { computerIssue, issueText } from "./computer-status";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
 import { keepComputers, readDevices } from "./remote-cache";
@@ -726,7 +727,7 @@ export function refusalText(e: CoreError, name: string) {
 }
 
 // Gateway's words that send the person to pay become a fact (`shown-error.ts`); the app's own words stay.
-function message(e: unknown) { if (e instanceof CoreError) return e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : shownError(e); return e instanceof Error ? e.message : String(e); }
+function message(e: unknown) { if (e instanceof CoreError) return gatewayLacksRoute(e) ? GATEWAY_TOO_OLD : shownError(e); return e instanceof Error ? e.message : String(e); }
 
 const owners = new WeakMap<CoreClient, Map<string, Promise<ComputerSession>>>();
 /** A route releases only its foreground lease; the same account and phone reacquire the unresolved request. */

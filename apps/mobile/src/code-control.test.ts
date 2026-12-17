@@ -728,11 +728,11 @@ describe("over a live device link", () => {
    * `result` decides each command's end; `claim` says whether the computer said `claimed` first; `sent` whether the
    * frame went out. A command without an id gets a fresh one, as the real link does.
    */
-  function fakeLinks(result: () => Promise<{ state: "completed" | "rejected" }>, options: { claim?: boolean; sent?: boolean } = {}) {
+  function fakeLinks(result: () => Promise<{ state: "completed" | "rejected"; reason?: string }>, options: { claim?: boolean; sent?: boolean } = {}) {
     const listeners = new Set<() => void>();
     let live = true;
     let fresh = 0;
-    let control: ((value: { threadId: string; enabled: boolean }) => void) | undefined;
+    let control: ((value: { threadId: string; enabled: boolean; reason?: string }) => void) | undefined;
     const commands: { id?: string; threadId: string; action: CodeAction }[] = [];
     const ids: string[] = [];
     const links = {
@@ -749,7 +749,7 @@ describe("over a live device link", () => {
         return { id, sent: options.sent ?? true, done: result() };
       },
     } as unknown as ComputerLinks;
-    return { links, commands, ids, control: (enabled: boolean) => control?.({ threadId: FIXTURE.threadId, enabled }), drop: () => { live = false; for (const listener of listeners) listener(); } };
+    return { links, commands, ids, control: (enabled: boolean, reason?: string) => control?.({ threadId: FIXTURE.threadId, enabled, ...(reason ? { reason } : {}) }), drop: () => { live = false; for (const listener of listeners) listener(); } };
   }
 
   it("takes control state and sends commands on the link, with no control poll and no mailbox post", async () => {
@@ -851,5 +851,28 @@ describe("over a live device link", () => {
     expect(refused.commands[1]?.id).toBeUndefined();
     second.session.pause();
     second.session.attachLink(undefined, undefined);
+  });
+
+  it("says why the computer refused a command, from its reason or the session's control state", async () => {
+    const { session } = await setup();
+    let answer: () => Promise<{ state: "completed" | "rejected"; reason?: string }> = async () => ({ state: "rejected", reason: "unknown_thread" });
+    const fake = fakeLinks(() => answer());
+    session.attachLink(fake.links, "computer-1");
+    fake.control(true);
+    await session.submit({ kind: "send", text: "Gone" });
+    expect(session.snapshot().delivery).toMatchObject({ kind: "rejected", reason: "unknown_thread" });
+    expect(deliveryText(session.snapshot().delivery)).toBe("The computer doesn't have this session anymore.");
+    // A plain refusal while the computer turned control off for its policy: the policy is the reason.
+    answer = async () => { fake.control(false, "policy"); return { state: "rejected", reason: "refused" }; };
+    await session.submit({ kind: "send", text: "Blocked" });
+    expect(session.snapshot().control).toEqual({ kind: "disabled", reason: "policy" });
+    expect(deliveryText(session.snapshot().delivery)).toBe("Your organization's session policy doesn't allow Remote control. An org admin can change it.");
+    // A plain refusal with control on says no more than the session does.
+    fake.control(true);
+    answer = async () => ({ state: "rejected", reason: "refused" });
+    await session.submit({ kind: "send", text: "Failed" });
+    expect(deliveryText(session.snapshot().delivery)).toBe("The computer didn't run it. The session says why.");
+    session.pause();
+    session.attachLink(undefined, undefined);
   });
 });

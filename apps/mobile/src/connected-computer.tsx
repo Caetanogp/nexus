@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { UNCONFIRMED_TEXT } from "./code-sessions";
 import { ConnectButton, ConnectHeader, ConnectMessage } from "./connect-controls";
-import { issueText } from "./computer-status";
+import { issueText, trustContext } from "./computer-status";
 import { useComputers } from "./computers";
 import { haptic } from "./haptics";
 import { Icon } from "./icon";
@@ -66,7 +66,7 @@ export function ConnectedComputer({ target, name, onOpen, onDone, waiting, celeb
     if (!computer.enabled) message = `Turn on Remote control in Settings → Devices on ${name}.`;
     else if (!ready) message = `Wake ${name} and keep Nexus open to control it.`;
   } else if (late) {
-    message = issue ? issueText(issue.problem) : computers.approver ? UNCONFIRMED_TEXT : computers.error
+    message = issue ? issueText(issue.problem, undefined, trustContext(issue, computers.pending, computers.gatewayWaits)) : computers.approver ? UNCONFIRMED_TEXT : computers.error
       ?? `${name} hasn't shown up yet. Make sure Nexus is open on it, signed in to this account and organization.`;
   }
 

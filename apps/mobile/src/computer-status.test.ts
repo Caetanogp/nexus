@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computerIssue, computerState, issueText, issueWords, linkStateText, linkStateWords, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, shortComputerName, STATE_DETAIL, STATE_WORDS } from "./computer-status";
+import { computerIssue, computerState, issueFix, issueText, issueWords, trustContext, linkStateText, linkStateWords, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, shortComputerName, STATE_DETAIL, STATE_WORDS } from "./computer-status";
 
 describe("what the phone says about each computer", () => {
   it("names a verified computer's state: online, offline, or Remote control off", () => {
@@ -48,6 +48,26 @@ describe("what the phone says about each computer", () => {
     expect(issueText({ reason: "untrusted" })).toContain("Connect them again");
     expect(issueText({ reason: "invalid" })).toContain("Couldn't verify");
     expect(issueWords({ reason: "unconfirmed" })).toBe("Not trusted yet");
+  });
+
+  it("gives the next step for an untrusted computer from what this phone knows about trust", () => {
+    const untrusted = { reason: "untrusted" } as const;
+    const issue = { runnerDeviceId: "dev_mac" };
+    // Its device waits for this phone's approval: approve it, whatever else holds.
+    const waiting = trustContext(issue, [{ id: "dev_other" }, { id: "dev_mac" }], true);
+    expect(issueFix(untrusted, waiting)).toBe("approve");
+    expect(issueText(untrusted, undefined, waiting)).toBe("This computer waits for this phone's approval. Approve it in Computers, under Waiting for approval.");
+    // Gateway offers its list and this phone has not opted in: say so, and leave the choice to the person.
+    const opted = trustContext(issue, [{ id: "dev_other" }], true);
+    expect(issueFix(untrusted, opted)).toBe("trust");
+    expect(issueText(untrusted, undefined, opted)).toBe("This phone still uses approvals. Approve this computer on a trusted device, or choose Trust Gateway's list in Computers.");
+    // Nothing else known: connect them again.
+    expect(issueFix(untrusted, trustContext(issue, [], false))).toBe("connect");
+    // A listing with no device never matches a waiting one.
+    expect(trustContext({}, [{ id: "" }], false).approval).toBe(false);
+    // The other reasons keep their step.
+    expect(issueFix({ reason: "unconfirmed" }, waiting)).toBe("confirm");
+    expect(issueFix({ reason: "invalid" }, waiting)).toBeUndefined();
   });
 });
 
