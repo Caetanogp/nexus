@@ -98,7 +98,7 @@ impl Workspace {
             self.code_form = Default::default();
             self.code_form.local_subscription = true;
             self.cloud_ui.on = false;
-            self.cloud_ui.reset_repos();
+            self.forget_owner_cloud(cx);
             self.groups = Default::default();
             self.readiness = Default::default();
             self.clear_navigation();

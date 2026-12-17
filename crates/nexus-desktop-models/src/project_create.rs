@@ -332,24 +332,21 @@ pub fn step_label(step: &Step) -> String {
 pub enum Access {
     Readable,
     Unreadable,
-    /// No sign-in to ask with, or a list too long to be sure.
+    /// No list, or an incomplete list that does not include this repository.
     Unknown,
 }
 
-/// The most repositories `Cloud::repos` reads: a list this long may leave some out.
-pub const SEEN_LIMIT: usize = 200;
-
-/// `full_name`'s access, from the repositories the person's GitHub sign-in lists (`Cloud::repos`). None: no list.
-pub fn access(full_name: &str, seen: Option<&[String]>) -> Access {
+/// Only a complete list can rule out access. Filtering and deduplication can shorten a partial list.
+pub fn access(full_name: &str, seen: Option<&nexus_cloud::desktop::RepositoryList>) -> Access {
     let Some(seen) = seen else {
         return Access::Unknown;
     };
-    if seen.iter().any(|name| name.eq_ignore_ascii_case(full_name)) {
+    if seen.repos.iter().any(|repo| repo.name.eq_ignore_ascii_case(full_name)) {
         Access::Readable
-    } else if seen.len() >= SEEN_LIMIT {
-        Access::Unknown
-    } else {
+    } else if seen.complete {
         Access::Unreadable
+    } else {
+        Access::Unknown
     }
 }
 

@@ -534,12 +534,7 @@ impl Workspace {
     /// only; in Local mode nothing writes to `/v1/projects`.
     pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_add_group_menu();
-        let seen = self.cloud_ui.repos.as_ref().map(|repos| {
-            repos
-                .as_ref()
-                .map(|repos| repos.iter().map(|repo| repo.name.clone()).collect())
-                .map_err(Clone::clone)
-        });
+        let seen = self.cloud_ui.repos.clone();
         let (who, mode, gateway) = (
             self.project_who(cx),
             self.org_scope.projects_mode.clone(),
@@ -566,6 +561,9 @@ impl Workspace {
             cx.notify();
         });
         self.groups.new_project = Some((dialog, subscription));
+        if super::new_project::read_github_again(&self.cloud_ui.repos) {
+            self.load_cloud_repos(window, cx);
+        }
         cx.notify();
     }
 

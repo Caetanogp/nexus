@@ -1582,6 +1582,7 @@ impl Workspace {
         let this = cx.entity().downgrade();
         Some(crate::pages::Ctx {
             device: self.device_page_ctx(cx),
+            identity: self.current_identity(&account),
             gateway,
             org: account.org.clone(),
             org_name: account.org_name.clone(),

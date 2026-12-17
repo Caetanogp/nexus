@@ -42,6 +42,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<DefaultComputer>, Arc<BackendFixt
             org: "example".into(),
             org_name: "Example".into(),
             email: "a@example.test".into(),
+            identity: None,
             new_cloud_session: Rc::new(|_, _| {}),
             codex_team_api: Rc::new(|_, _| {}),
             team: Rc::new(|_| Default::default()),

@@ -127,7 +127,7 @@ mod usage_export;
 mod worktrees;
 
 pub use agents::connect_on_open;
-pub use cloud::{CloudAccountSaved, GITHUB_ANCHOR as CLOUD_GITHUB_ANCHOR};
+pub use cloud::{CloudAccountSaved, CloudRevision, CloudSetupChanged, GITHUB_ANCHOR as CLOUD_GITHUB_ANCHOR};
 pub use connectors::{authorize_url, oauth_request, row_anchor, usable_accounts};
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub use devices::register_this_computer;
@@ -193,6 +193,8 @@ pub struct DeviceCtx {
 pub struct Ctx {
     pub device: DeviceCtx,
     pub gateway: crate::gateway::account::AccountGateway,
+    /// The account that opened this page. Only matching windows can use its cloud setup.
+    pub identity: Option<crate::gateway::identity::Identity>,
     /// The organization's segment in Nexus UI's URLs: its slug, else its id.
     pub org: String,
     pub org_name: String,

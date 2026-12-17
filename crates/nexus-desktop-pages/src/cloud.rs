@@ -38,15 +38,48 @@ pub const NATIVE: bool = true;
 /// finished step from the new session's card without a restart.
 pub struct CloudAccountSaved {
     pub account: CloudAccount,
-}
-
-impl CloudAccountSaved {
-    pub fn publish(account: CloudAccount, cx: &mut App) {
-        cx.set_global(Self { account });
-    }
+    pub owner: crate::gateway::identity::Identity,
+    pub revision: CloudRevision,
 }
 
 impl Global for CloudAccountSaved {}
+
+/// A device-level change has no window identity. Each signed-in window must read its own setup.
+pub struct CloudSetupChanged;
+
+impl Global for CloudSetupChanged {}
+
+impl CloudAccountSaved {
+    /// Keep the device notification separate from snapshots that carry their owner's identity.
+    pub fn publish(_account: CloudAccount, cx: &mut App) {
+        cx.set_global(CloudSetupChanged);
+    }
+}
+
+/// Order reads across Settings and all windows by when they start, not when the UI receives the answer.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CloudRevision(u64);
+
+impl CloudRevision {
+    pub fn next() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn publish(self, owner: crate::gateway::identity::Identity, account: CloudAccount, cx: &mut App) {
+        if cx
+            .try_global::<CloudAccountSaved>()
+            .is_none_or(|saved| saved.owner != owner || saved.revision < self)
+        {
+            cx.set_global(CloudAccountSaved {
+                account,
+                owner,
+                revision: self,
+            });
+        }
+    }
+}
 
 /// The GitHub step's Settings anchor, for a setup line that opens it (`Fix::open_at`).
 pub const GITHUB_ANCHOR: &str = "cloud-github";
@@ -68,6 +101,7 @@ pub fn build(ctx: Ctx, _window: &mut Window, cx: &mut App) -> Option<AnyView> {
         let mut page = CloudPage {
             ctx,
             personal,
+            revision: CloudRevision::next(),
             account: None,
             saved: Setup::default(),
             machines: crate::machines::get().cloud(),
@@ -124,6 +158,7 @@ enum Secret {
 
 struct CloudPage {
     ctx: Ctx,
+    revision: CloudRevision,
     /// The cloud setup as the cloud machines see it (`cloud_account`), while they run here.
     account: Option<Result<CloudAccount, SharedString>>,
     /// The setup as the Nexus app saved it, while it runs the cloud machines.
@@ -221,10 +256,16 @@ fn civil(ms: i64) -> (i64, i64, i64) {
 }
 
 impl CloudPage {
+    fn begin_read(&mut self) -> CloudRevision {
+        self.revision = CloudRevision::next();
+        self.revision
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
+        let revision = self.begin_read();
         match nexus_desktop_sessions::cloud::get() {
-            Some(cloud) => on_runtime(cx, async move { cloud.account().await }, |this, account, cx| {
-                this.account_arrived(Ok(account), cx);
+            Some(cloud) => on_runtime(cx, async move { cloud.account().await }, move |this, account, cx| {
+                this.account_arrived(revision, Ok(account), cx);
             }),
             None => off_thread(cx, Setup::load, |this, setup, _| this.saved = setup),
         }
@@ -233,9 +274,17 @@ impl CloudPage {
     /// The setup as the cloud machines just answered: the page shows it, and the app hears it
     /// ([`CloudAccountSaved`]), so the new session's card drops the step the person just finished. An error is not
     /// published: there is no account to show.
-    fn account_arrived(&mut self, account: Result<CloudAccount, SharedString>, cx: &mut Context<Self>) {
-        if let Ok(account) = &account {
-            CloudAccountSaved::publish(account.clone(), cx);
+    fn account_arrived(
+        &mut self,
+        revision: CloudRevision,
+        account: Result<CloudAccount, SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.revision != revision || !self.ctx.gateway.current() {
+            return;
+        }
+        if let (Some(owner), Ok(account)) = (&self.ctx.identity, &account) {
+            revision.publish(owner.clone(), account.clone(), cx);
         }
         self.account = Some(account);
     }
@@ -246,13 +295,16 @@ impl CloudPage {
             return;
         };
         self.account = None;
+        let revision = self.begin_read();
         on_runtime(
             cx,
             async move {
                 let synced = cloud.sync().await;
                 (synced, cloud.account().await)
             },
-            |this, (synced, account), cx| this.account_arrived(setup_line::read_again(synced, account), cx),
+            move |this, (synced, account), cx| {
+                this.account_arrived(revision, setup_line::read_again(synced, account), cx)
+            },
         );
         cx.notify();
     }
@@ -332,11 +384,12 @@ impl CloudPage {
         };
         self.busy = Some(what);
         self.error = None;
+        let revision = self.begin_read();
         on_runtime(cx, work(cloud), move |this, done, cx| {
             this.busy = None;
             this.confirm = None;
             match done {
-                Ok(account) => this.account_arrived(Ok(account), cx),
+                Ok(account) => this.account_arrived(revision, Ok(account), cx),
                 Err(error) => {
                     this.error = Some(error.into());
                     this.error_at = ErrorAt::of(what);

@@ -145,10 +145,12 @@ impl Workspace {
         let Some(cloud) = self.cloud_machine_id(id).and_then(|_| crate::cloud::get()) else {
             return;
         };
+        let Some(owner) = self.cloud_identity(cx) else { return };
+        let revision = crate::pages::CloudRevision::next();
         let read = crate::code_run::runtime().spawn(async move { cloud.account().await });
         cx.spawn(async move |_, cx| {
             if let Ok(account) = read.await {
-                cx.update(|cx| crate::pages::CloudAccountSaved::publish(account, cx));
+                cx.update(|cx| revision.publish(owner, account, cx));
             }
         })
         .detach();

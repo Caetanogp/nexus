@@ -186,6 +186,7 @@ fn fixture<'a>(
             org: "fixture".into(),
             org_name: "Fixture".into(),
             email: "fixture@example.test".into(),
+            identity: None,
             new_cloud_session: Rc::new(|_, _| {}),
             codex_team_api: Rc::new(|_, _| {}),
             team: Rc::new(|_| Default::default()),
