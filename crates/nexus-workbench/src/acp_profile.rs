@@ -4,6 +4,7 @@
 
 mod policy;
 mod registry;
+pub mod setup;
 pub use registry::{ApprovedProfile, Profiles, Review};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +25,7 @@ pub enum ToolGroup {
     App,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Request {
     version: u32,
@@ -39,7 +40,7 @@ struct Request {
     nexus_tools: ToolRequest,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ToolRequest {
     enabled: bool,
@@ -83,6 +84,7 @@ fn tool_names<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<ToolGrou
 }
 
 /// A portable request carries neither a local identity nor any approval.
+#[derive(Clone)]
 pub struct Profile(Request);
 
 const MAX_PROFILE_JSON: usize = 64 * 1024;
@@ -169,6 +171,26 @@ impl Profile {
     pub fn environment_names(&self) -> &[String] {
         &self.0.env
     }
+
+    fn declaration(&self, environment: BTreeMap<String, String>) -> Result<Declaration, &'static str> {
+        let Request {
+            version: _,
+            name: _,
+            protocol: _,
+            command,
+            args,
+            env: _,
+            nexus_tools,
+        } = &self.0;
+        Ok(Declaration {
+            command: command.clone(),
+            resolved: policy::resolve(Path::new(command))?,
+            args: args.clone(),
+            environment,
+            tools_enabled: nexus_tools.enabled,
+            tools: nexus_tools.effective(),
+        })
+    }
 }
 
 /// The prefix keeps local identities separate from catalog and built-in session ids.
@@ -241,23 +263,7 @@ impl LocalProfile {
 
     fn declaration(&self) -> Result<Declaration, &'static str> {
         self.check_values()?;
-        let Request {
-            version: _,
-            name: _,
-            protocol: _,
-            command,
-            args,
-            env: _,
-            nexus_tools,
-        } = &self.profile.0;
-        Ok(Declaration {
-            command: command.clone(),
-            resolved: policy::resolve(Path::new(command))?,
-            args: args.clone(),
-            environment: self.values.clone(),
-            tools_enabled: nexus_tools.enabled,
-            tools: nexus_tools.effective(),
-        })
+        self.profile.declaration(self.values.clone())
     }
 }
 

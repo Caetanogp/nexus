@@ -3,8 +3,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use uuid::Uuid;
 
+mod new_profile;
+pub(super) use new_profile::NewReview;
 mod storage;
 use storage::{Storage, fingerprint};
+
+const STALE_REVIEW: &str = "Review this profile again for the current user and installation.";
 
 /// A single decision for the displayed declaration. Approval consumes the handle.
 pub struct Review {
@@ -18,6 +22,23 @@ pub struct Review {
 impl Review {
     pub fn declaration(&self) -> &Declaration {
         &self.declaration
+    }
+
+    pub(super) fn owner(&self) -> LocalScope {
+        self.owner
+    }
+
+    fn check_identity(&self, registry: Uuid, id: ProfileId, owner: LocalScope) -> Result<(), &'static str> {
+        (self.registry == registry && self.id == id && self.owner == owner)
+            .then_some(())
+            .ok_or(STALE_REVIEW)
+    }
+
+    fn checked_fingerprint(&self, entry: &Entry, current: &Declaration) -> Result<[u8; 32], &'static str> {
+        if self.revision != entry.revision || self.declaration != *current {
+            return Err(STALE_REVIEW);
+        }
+        Ok(fingerprint(&entry.local, current))
     }
 }
 
@@ -165,17 +186,11 @@ impl Profiles {
     }
 
     pub fn approve(&mut self, id: ProfileId, scope: LocalScope, review: Review) -> Result<(), &'static str> {
-        let stale = "Review this profile again for the current user and installation.";
-        if review.registry != self.instance || review.id != id || review.owner != scope {
-            return Err(stale);
-        }
+        review.check_identity(self.instance, id, scope)?;
         self.check_scope(scope)?;
         let entry = self.entries.get_mut(&id).ok_or("Unknown profile.")?;
         let current = Self::check_current(self.storage.as_ref(), id, entry)?;
-        if review.revision != entry.revision || review.declaration != current {
-            return Err(stale);
-        }
-        let value = fingerprint(&entry.local, &review.declaration);
+        let value = review.checked_fingerprint(entry, &current)?;
         Self::save_approval(self.storage.as_ref(), id, entry, Some(value))?;
         entry.approval = Some(review.declaration);
         Ok(())

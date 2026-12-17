@@ -35,6 +35,16 @@ fn open_database(path: &Path) -> Result<Connection, &'static str> {
 }
 
 impl Profiles {
+    #[cfg(all(test, unix))]
+    pub(in crate::acp_profile) fn on_busy(&mut self, callback: fn(i32) -> bool) {
+        self.storage
+            .as_mut()
+            .expect("durable registry")
+            .db
+            .busy_handler(Some(callback))
+            .expect("install busy handler");
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn check_persisted_scope(&self, scope: &str, owner: LocalScope) -> Result<(), &'static str> {
         self.check_scope(owner)?;
@@ -140,18 +150,22 @@ impl Storage {
 
     pub(super) fn insert(&self, id: ProfileId, entry: &Entry) -> Result<(), &'static str> {
         let gate = self.write_gate()?;
-        gate.execute(
-            "insert into acp_approvals(scope,installation,owner,id,profile,revision) values (?1,?2,?3,?4,?5,?6)",
+        let inserted = gate.execute(
+            "insert into acp_approvals(scope,installation,owner,id,profile,revision,approved) values (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 self.scope,
                 self.owner.installation.as_bytes(),
                 self.owner.user.as_bytes(),
                 id.to_string(),
                 entry.local.profile().persisted_json()?,
-                entry.revision.as_bytes()
+                entry.revision.as_bytes(),
+                entry.fingerprint.as_ref().map(<[u8; 32]>::as_slice)
             ],
         )
         .map_err(|_| STORAGE)?;
+        if inserted != 1 {
+            return Err(STORAGE);
+        }
         gate.commit().map_err(|_| STORAGE)
     }
 
