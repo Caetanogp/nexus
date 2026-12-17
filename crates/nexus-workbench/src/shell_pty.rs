@@ -14,8 +14,8 @@
 //!   while the bytes are kept ([`Limits::buffer`]); `truncated` says when older ones were dropped.
 //! - `wb_shell_close { id }`: hangs the shell up and ends its process group.
 //!
-//! A shell nobody read, typed into or resized for [`Limits::orphan`] is closed ([`Shells::reap`]), and a host keeps at
-//! most [`Limits::shells`].
+//! A shell nobody read, typed into or resized for [`Limits::orphan`] is closed ([`Shells::reap`]) when nothing runs
+//! in it: a dev server outlives a laptop that sleeps. A host keeps at most [`Limits::shells`].
 
 mod output;
 mod pty;
@@ -59,11 +59,11 @@ const MAX_INPUT: usize = 64 * 1024;
 /// How much a host keeps.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Shells open at once.
+    /// Shells open at once. Each holds a pseudo-terminal, which the system bounds (511 on macOS).
     pub shells: usize,
     /// Output bytes kept per shell.
     pub buffer: usize,
-    /// How long a shell may go unused before it is closed.
+    /// How long a shell with nothing running may go unused before it is closed.
     pub orphan: Duration,
     /// The most bytes one read returns.
     pub read_max: usize,
@@ -72,7 +72,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
-            shells: 16,
+            shells: 256,
             buffer: 1024 * 1024,
             orphan: Duration::from_secs(10 * 60),
             read_max: 256 * 1024,
@@ -260,13 +260,14 @@ impl Shells {
         Ok(())
     }
 
-    /// Closes the shells nobody used for [`Limits::orphan`]: an app that went away without closing them.
+    /// Closes the shells nobody used for [`Limits::orphan`] and with nothing running in them: an app that went away
+    /// without closing them. A shell whose command or job still runs stays, as the person left it.
     pub fn reap(&self) {
         let orphans: Vec<Arc<Pty>> = match self.open.lock() {
             Ok(mut open) => {
                 let ids: Vec<String> = open
                     .iter()
-                    .filter(|(_, pty)| pty.state().used.elapsed() >= self.limits.orphan)
+                    .filter(|(_, pty)| pty.state().used.elapsed() >= self.limits.orphan && !pty.busy())
                     .map(|(id, _)| id.clone())
                     .collect();
                 ids.iter().filter_map(|id| open.remove(id)).collect()

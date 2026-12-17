@@ -45,8 +45,14 @@ pub const FEATURE: &str = "shared-terminal";
 /// its sessions have the shared terminal. Agents' tools never reach it.
 pub const SERVICE_CALL: &str = "host_terminal";
 const OUTPUT_LIMIT: usize = 512 * 1024;
+/// How many command records the registry keeps in memory: past it, the oldest ended ones go first. A live command is
+/// never dropped and never refused for it, and the store keeps every receipt.
 const MAX_ENTRIES: usize = 256;
+/// How many command records one session keeps in memory: past it, its oldest ended ones go first.
 const MAX_PER_THREAD: usize = 64;
+/// How many commands one session may have running or waiting for approval at once. Only a runaway loop meets it. The
+/// machine's own PTY limit is the real bound across sessions.
+const MAX_LIVE_PER_THREAD: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +113,14 @@ pub struct Info {
     /// The agent waits on it, while it runs ([`waits`]). An older record has none: true.
     #[serde(default = "crate::event::yes", skip_serializing_if = "Clone::clone")]
     pub waits: bool,
+}
+
+/// A command still holds, or may soon hold, a process: none of the ended statuses.
+fn live(status: &str) -> bool {
+    !matches!(
+        status,
+        "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "unknown" | "denied"
+    )
 }
 
 fn workbench_route() -> String {
@@ -561,30 +575,25 @@ impl Terminals {
             ));
         }
         let entries = &mut registry.entries;
-        // Keep active commands; discard the oldest ended records first.
-        while entries.len() >= MAX_ENTRIES
-            || entries
-                .iter()
-                .filter(|e| e.scope == scope && e.thread == thread)
-                .count()
-                >= MAX_PER_THREAD
-        {
-            let full_thread = entries
-                .iter()
-                .filter(|e| e.scope == scope && e.thread == thread)
-                .count()
-                >= MAX_PER_THREAD;
-            let at = entries
-                .iter()
-                .position(|entry| {
-                    (!full_thread || (entry.scope == scope && entry.thread == thread))
-                        && matches!(
-                            entry.info().status.as_str(),
-                            "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "unknown" | "denied"
-                        )
-                })
-                .ok_or("terminal_limit: Close a terminal before starting another.")?;
+        // Bound memory: drop the oldest ended records, never a live command. Only a runaway session is refused.
+        let same = |e: &Arc<Execution>| e.scope == scope && e.thread == thread;
+        let ended = |e: &Arc<Execution>| !live(&e.info().status);
+        loop {
+            let full_thread = entries.iter().filter(|e| same(e)).count() >= MAX_PER_THREAD;
+            let full = entries.len() >= MAX_ENTRIES;
+            let at = full_thread
+                .then(|| entries.iter().position(|e| same(e) && ended(e)))
+                .flatten()
+                .or_else(|| full.then(|| entries.iter().position(ended)).flatten());
+            let Some(at) = at else { break };
             entries.remove(at);
+        }
+        let running = entries.iter().filter(|e| same(e) && !ended(e)).count();
+        if running >= MAX_LIVE_PER_THREAD {
+            return Err(format!(
+                "terminal_limit: This session has {running} commands running or waiting for approval. Stop the ones \
+                 you no longer need with terminal_stop, then start this one."
+            ));
         }
         let pending_parent = registry.pending_parent(thread, &key, &command);
         let entry = Arc::new(Execution {
