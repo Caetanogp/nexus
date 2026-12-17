@@ -98,6 +98,8 @@ struct Foot {
     closed: Option<String>,
     /// Gateway refused it just now, at the person's ask: the reason rises into place.
     arriving: bool,
+    /// Where the next runs change model after this finished run. The run at work has its marks after its live line.
+    marks: Vec<String>,
 }
 
 /// The line of the run at work, at the chat's end.
@@ -217,6 +219,7 @@ impl BotPage {
             let mut hasher = DefaultHasher::new();
             (
                 self.live(cx).map(|live| (live.run, live.starting)),
+                self.live_marks(cx),
                 f32::from(self.dock_height.room()).to_bits(),
             )
                 .hash(&mut hasher);
@@ -249,9 +252,13 @@ impl BotPage {
                 let foot = self.foot_at(ix, cx).map(|foot| self.render_foot(foot, p, cx));
                 column.child(row).children(foot)
             }
-            None => column
-                .children(self.render_live(p, cx))
-                .child(div().h(self.dock_height.room() + px(20.)).flex_none()),
+            None => {
+                let (run, marks) = self.live_marks(cx);
+                column
+                    .children(self.render_live(p, cx))
+                    .children(render_marks(&run, marks, p))
+                    .child(div().h(self.dock_height.room() + px(20.)).flex_none())
+            }
         };
         // The list lays each item out as a root, where auto margins do nothing: the column centres in a full-width
         // parent, as the session's rows do.
@@ -299,12 +306,18 @@ impl BotPage {
                 _ => None,
             },
             arriving,
+            marks: if live {
+                Vec::new()
+            } else {
+                self.model_marks_after(run, cx)
+            },
         };
         let empty = !foot.read_only
             && foot.answer.is_none()
             && foot.note.is_none()
             && foot.closed.is_none()
-            && foot.show == Show::Hidden;
+            && foot.show == Show::Hidden
+            && foot.marks.is_empty();
         (!empty).then_some(foot)
     }
 
@@ -363,6 +376,7 @@ impl BotPage {
                 .children(show)
         });
         let note = foot.note.map(|note| self.render_note(&run, note, p, cx));
+        let marks = render_marks(&run, foot.marks, p);
         v_flex()
             .debug_selector(move || format!("bot-run-foot-{run}"))
             .w_full()
@@ -375,7 +389,27 @@ impl BotPage {
             .children(note)
             .children(closed)
             .children(row)
+            .children(marks)
             .into_any_element()
+    }
+
+    /// The marks after the chat's last run while it is queued or at work: they sit under its live line.
+    fn live_marks(&self, cx: &App) -> (String, Vec<String>) {
+        let Some(segment) = self.transcript.chat.segments.last() else {
+            return (String::new(), Vec::new());
+        };
+        let bots = self.bots.read(cx);
+        let live = bots
+            .chat(&self.id)
+            .ready()
+            .and_then(|chat| chat.cards.iter().find(|card| card.run.id == segment.run))
+            .is_some_and(live_status);
+        let marks = if live {
+            self.model_marks_after(&segment.run, cx)
+        } else {
+            Vec::new()
+        };
+        (segment.run.clone(), marks)
     }
 
     /// What happened to a run, or what it waits for, with the one thing to do about it.
@@ -509,12 +543,30 @@ impl BotPage {
     }
 }
 
+/// The session's divider with "Next runs use …", 16 px under what comes before it (design board C3). It fades in over
+/// `motion::fade_in` when the pick lands.
+fn render_marks(run: &str, marks: Vec<String>, p: Palette) -> Vec<AnyElement> {
+    marks
+        .into_iter()
+        .enumerate()
+        .map(|(ix, words)| {
+            let id = SharedString::from(format!("bot-model-mark-{run}-{ix}"));
+            let row = div()
+                .debug_selector(|| "bot-model-mark".into())
+                .w_full()
+                .pt(px(10.))
+                .child(transcript_lines::notice_row(ix, words, p));
+            motion::fade_in(row, id).into_any_element()
+        })
+        .collect()
+}
+
 fn live_status(card: &RunCard) -> bool {
     nexus_desktop_models::bots::chat::live(card.run.status)
 }
 
 /// The moment `at` (ms since 1970), on this computer's clock.
-fn ago(at: i64) -> Instant {
+pub(super) fn ago(at: i64) -> Instant {
     let ago = Duration::from_millis((now_ms() - at).max(0) as u64);
     Instant::now().checked_sub(ago).unwrap_or_else(Instant::now)
 }

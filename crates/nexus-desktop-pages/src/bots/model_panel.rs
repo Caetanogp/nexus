@@ -30,7 +30,7 @@ use crate::palette::Palette;
 /// The panel's state: open, its search and the highlighted row.
 #[derive(Default)]
 pub(super) struct ModelPanel {
-    open: bool,
+    pub(super) open: bool,
     cursor: usize,
     search: Option<Entity<InputState>>,
     _search: Option<Subscription>,
@@ -51,6 +51,19 @@ impl BotPage {
             .map(|links| (links.catalog)(agent, cx))
             .unwrap_or_default();
         Some(Shown { agent, catalog })
+    }
+
+    /// The chat's lines after run `run` where the next runs change model, oldest first (design board C3).
+    pub(super) fn model_marks_after(&self, run: &str, cx: &App) -> Vec<String> {
+        let bots = self.bots.read(cx);
+        let Some(shown) = bots.bot(&self.id).and_then(|bot| self.shown(bot, cx)) else {
+            return Vec::new();
+        };
+        bots.model_marks(&self.id)
+            .iter()
+            .filter(|mark| mark.after == run)
+            .map(|mark| model_words::mark_words(shown.agent, &shown.catalog, mark))
+            .collect()
     }
 
     fn panel_rows(&self, cx: &App) -> Vec<(LaunchRow, String)> {

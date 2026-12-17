@@ -80,3 +80,26 @@ fn the_chip_says_the_model_and_its_level() {
     );
     assert_eq!(effort_words(&[], None, Some(false)), None);
 }
+
+/// The chat's mark names the next runs' model, and their level only where the model takes one.
+#[test]
+fn the_mark_says_what_the_next_runs_use() {
+    let catalog = [
+        model("claude-sonnet-5-5", "Sonnet 5.5", &[Effort::Low, Effort::High], false),
+        model("claude-haiku-5-5", "Haiku 5.5", &[], false),
+    ];
+    let mark = |model: &str| ModelMark {
+        after: "r1".into(),
+        model: Some(model.into()),
+        effort: Some(BotEffort::High),
+        fast: false,
+    };
+    assert_eq!(
+        mark_words(SessionAgent::Claude, &catalog, &mark("claude-sonnet-5-5")),
+        "Next runs use Sonnet 5.5 · High"
+    );
+    assert_eq!(
+        mark_words(SessionAgent::Claude, &catalog, &mark("claude-haiku-5-5")),
+        "Next runs use Haiku 5.5"
+    );
+}

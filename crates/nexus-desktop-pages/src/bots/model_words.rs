@@ -2,6 +2,7 @@
 //! them). The catalog is the session panel's, read from the window.
 
 use nexus_client::bots::{Bot, BotEffort, BotPays};
+use nexus_desktop_models::bots::model_pick::ModelMark;
 use nexus_desktop_new_session::form::LaunchRow;
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{Effort, SessionAgent, Via};
@@ -101,6 +102,17 @@ pub(super) fn effort_words(
     } else {
         name.to_string()
     })
+}
+
+/// The chat's line where the next runs change model (design board C3): "Next runs use Sonnet 5.5 · High".
+pub(super) fn mark_words(agent: SessionAgent, catalog: &[Model], mark: &ModelMark) -> String {
+    let model = mark.model.as_deref();
+    let name = model_name(agent, catalog, model);
+    let levels = efforts(agent, catalog, model);
+    match effort_words(&levels, session_effort(mark.effort), Some(mark.fast)) {
+        Some(words) => format!("Next runs use {name} · {words}"),
+        None => format!("Next runs use {name}"),
+    }
 }
 
 /// Whether `row` is the bot's model.
