@@ -520,6 +520,57 @@ pub fn toolbar_slot(id: &'static str, shown: bool, button: impl IntoElement) -> 
     crate::motion::reveal_width(id, shown, Some(button))
 }
 
+/// The activity pill's dot in `tone`. It breathes as the brand's calm working mark (`motion::BREATHE`), not a blink,
+/// and holds still when `still` (less motion, or a wait, where nothing works).
+pub fn activity_dot(tone: Hsla, still: bool) -> AnyElement {
+    let dot = div().size(px(6.)).flex_none().rounded_full().bg(tone);
+    if still {
+        return dot.into_any_element();
+    }
+    dot.with_animation(
+        "composer-activity-dot",
+        Animation::new(crate::motion::BREATHE)
+            .repeat()
+            .with_max_fps(crate::motion::LOOP_FPS)
+            .with_easing(pulsating_between(0.62, 1.0)),
+        |dot, delta| dot.opacity(delta),
+    )
+    .into_any_element()
+}
+
+/// The activity pill at the strip's left end: quiet text as the toolbar's chips, no fill. The dot, the words, and the
+/// clock since `since` in tabular figures, so it does not jitter as it counts. A `narrow` composer keeps the dot and
+/// the clock; the words move to the tooltip.
+pub fn activity_pill(
+    id: impl Into<ElementId>,
+    dot: AnyElement,
+    label: SharedString,
+    since: Option<std::time::Instant>,
+    narrow: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    let tip = label.clone();
+    h_flex()
+        .id(id)
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .h(px(28.))
+        .px(px(6.))
+        .gap(px(7.))
+        .flex_none()
+        .text_size(px(13.))
+        .text_color(palette.muted)
+        .child(dot)
+        .when(!narrow, |pill| pill.child(label))
+        .when_some(since, |pill, since| {
+            pill.child(
+                div()
+                    .font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+                    .text_color(palette.faint)
+                    .child(crate::format::elapsed_clock(since.elapsed())),
+            )
+        })
+}
+
 /// Cmd+Enter: the keys that send a Code session's message into its running turn (and a chat's next message now).
 pub fn queue_keys() -> &'static str {
     if cfg!(target_os = "macos") {
