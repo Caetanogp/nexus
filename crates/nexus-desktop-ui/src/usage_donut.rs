@@ -5,6 +5,26 @@ use gpui_kit::*;
 
 use crate::palette::Palette;
 
+/// The gauge's chip in a composer's strip: quiet until hovered, its hover `hint` naming each limit. The hover rests
+/// while its popover is `open`, which says the same. The caller adds the donut, the number and what a click opens.
+pub fn usage_gauge(id: impl Into<ElementId>, hint: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
+    gpui_kit::component::h_flex()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(hint.clone())
+        .h(px(26.))
+        .px(px(4.))
+        .gap(px(5.))
+        .rounded(px(6.))
+        .text_size(px(13.))
+        .text_color(palette.faint)
+        .cursor_pointer()
+        .hover(|style| style.text_color(palette.foreground))
+        .when(!open, |gauge| {
+            gauge.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx))
+        })
+}
+
 /// The donut: the share used as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
 /// arc) when nothing was read or nothing is used. The Overview's Context fact uses it as its gauge.
 pub fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {

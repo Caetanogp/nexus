@@ -50,6 +50,7 @@ pub mod short_links;
 pub mod shortcut_label;
 pub mod snooze;
 pub mod source_selection;
+pub mod stash_parts;
 pub mod title_bar;
 pub mod title_fade;
 pub mod tokens;

@@ -639,24 +639,7 @@ impl Workspace {
             None => hint,
         };
         let open = self.overlay.usage_meter();
-        let gauge = h_flex()
-            .id("usage-donut")
-            .role(Role::Button)
-            .aria_label(SharedString::from(hint.clone()))
-            .h(px(26.))
-            .px(px(4.))
-            .gap(px(5.))
-            .rounded(px(6.))
-            .text_size(px(13.))
-            .text_color(palette.faint)
-            .cursor_pointer()
-            .hover(|style| style.text_color(palette.foreground))
-            // The popover says what the tooltip does, so the tooltip rests while it is open.
-            .when(!open, |gauge| {
-                gauge.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
-                })
-            })
+        let gauge = nexus_desktop_ui::usage_donut::usage_gauge("usage-donut", hint.into(), open, palette)
             .menu_trigger(
                 open,
                 cx,
