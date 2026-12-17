@@ -30,6 +30,16 @@ pub(super) struct Queue {
 
 pub(super) type SharedQueue = Rc<RefCell<Queue>>;
 
+impl Queue {
+    /// A queue that only keeps what is typed, until [`Writer::release`].
+    pub(super) fn held() -> Self {
+        Self {
+            waiting: VecDeque::new(),
+            sending: true,
+        }
+    }
+}
+
 /// The next write: the typing that waits, together up to [`MAX_WRITE`], or the last of the sizes in a row.
 pub(super) fn next_write(waiting: &mut VecDeque<Write>) -> Option<Write> {
     match waiting.pop_front()? {
@@ -85,6 +95,16 @@ struct Sent {
 impl Writer {
     pub(super) fn push(self: &Rc<Self>, write: Write) {
         self.queue.borrow_mut().waiting.push_back(write);
+        self.start();
+    }
+
+    /// Send what a held queue kept, and from then on what is typed.
+    pub(super) fn release(self: &Rc<Self>) {
+        self.queue.borrow_mut().sending = false;
+        self.start();
+    }
+
+    fn start(self: &Rc<Self>) {
         if self.queue.borrow().sending {
             return;
         }

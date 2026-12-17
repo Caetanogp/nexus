@@ -11,6 +11,7 @@ mod inline;
 mod input;
 mod list;
 mod now;
+mod opening;
 mod pane;
 #[cfg(test)]
 mod pane_tests;
@@ -228,6 +229,8 @@ pub struct SharedTerminals {
     /// A server's pane: what was typed, for the task that reads its echo.
     echo: Option<futures::channel::mpsc::UnboundedSender<String>>,
     _echo: Option<Task<()>>,
+    /// The row of a server's shell that has not started yet (`opening.rs`).
+    opening: Option<Entry>,
     runner: Rc<CodeRunner>,
     /// Where the pane's actions go: the runner's own workbench, or a server's host.
     dispatch: Dispatch,
@@ -368,6 +371,7 @@ impl SharedTerminals {
             inputs: Default::default(),
             echo: None,
             _echo: None,
+            opening: None,
             runner,
             dispatch,
             thread,
@@ -565,6 +569,7 @@ impl SharedTerminals {
                                                 && e.status != "declined"))
                                 })
                                 .collect();
+                            let entries = this.with_opening(entries);
                             let failed = this.list_error.take();
                             if failed.is_some() && this.error == failed {
                                 this.error = None;
@@ -668,6 +673,7 @@ impl SharedTerminals {
                         .iter()
                         .filter(|e| {
                             e.attached()
+                                && !this.is_opening(&e.id)
                                 && !e.private
                                 && !matches!(e.status.as_str(), "awaitingUser" | "declined")
                                 && (e.status == "running" || !this.collapsed.contains(&e.id))
@@ -773,6 +779,7 @@ impl SharedTerminals {
     }
     pub fn open_shell(&mut self, cx: &mut Context<Self>) {
         self.tab = Tab::Active;
+        self.show_opening(cx);
         self.perform(
             "stage_shell",
             json!({"request_id":uuid::Uuid::new_v4().to_string()}),

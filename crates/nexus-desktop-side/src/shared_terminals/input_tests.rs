@@ -20,6 +20,11 @@ type Reply = (
     Result<Value, String>,
 );
 
+fn shell(status: &str) -> Value {
+    json!({"id":"shell", "name":"Shell", "command":"Interactive shell", "interactive":true, "cwd":"/work",
+        "status":status, "owner":"user", "private":false, "exitCode":null})
+}
+
 /// A host `one_way` ms away whose pseudo-terminal echoes what it takes. Calls that arrive together run in the reverse
 /// of the order they were sent, as independent tasks may.
 #[derive(Default)]
@@ -31,6 +36,11 @@ struct Line {
     pty: Vec<u8>,
     writes: Vec<usize>,
     sizes: Vec<Value>,
+    /// Ms a shell takes to start, and whether it fails to.
+    start: u64,
+    broken: bool,
+    /// When the shell of New shell runs; None until it is asked for.
+    opens: Option<u64>,
     /// What the next inputs answer instead of being taken.
     refuse: VecDeque<String>,
 }
@@ -38,8 +48,24 @@ struct Line {
 impl Line {
     fn take(&mut self, call: &Call) -> Option<Result<Value, String>> {
         Some(Ok(match call.op.as_str() {
-            "list" => json!([{"id":"shell", "name":"Shell", "command":"Interactive shell", "interactive":true,
-                "cwd":"/work", "status":"running", "owner":"user", "private":false, "exitCode":null}]),
+            "list" => match self.opens {
+                None => json!([]),
+                Some(at) => json!([shell(if self.now < at { "awaitingUser" } else { "running" })]),
+            },
+            "stage_shell" => {
+                self.opens = Some(self.now + self.start);
+                shell("awaitingUser")
+            }
+            "execute" => {
+                if self.opens.is_some_and(|at| self.now < at) {
+                    return None;
+                }
+                if self.broken {
+                    self.opens = None;
+                    return Some(Err("terminal_start_failed".into()));
+                }
+                shell("running")
+            }
             "read" => {
                 let after = call.args["after"].as_u64().unwrap() as usize;
                 if self.pty.len() == after && call.until.is_some_and(|until| self.now < until) {
@@ -97,6 +123,23 @@ struct Typist<'a> {
 impl<'a> Typist<'a> {
     /// A pane on a server `one_way` ms away, once it shows the running shell.
     fn new(one_way: u64, cx: &'a mut TestAppContext) -> Self {
+        let mut typist = Self::on(
+            Line {
+                one_way,
+                opens: Some(0),
+                ..Line::default()
+            },
+            cx,
+        );
+        typist.run_until("the shell shows", |typist| {
+            typist
+                .view
+                .read_with(typist.cx, |view, _| view.outputs.contains_key("shell"))
+        });
+        typist
+    }
+
+    fn on(line: Line, cx: &'a mut TestAppContext) -> Self {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             cx.set_global(crate::pages::Theme(Palette::for_choice(
@@ -106,10 +149,7 @@ impl<'a> Typist<'a> {
         });
         let dir = tempfile::tempdir().unwrap();
         let (runner, _) = crate::code_run::test_runner(dir.path().into(), "https://gateway|org");
-        let line = Arc::new(Mutex::new(Line {
-            one_way,
-            ..Line::default()
-        }));
+        let line = Arc::new(Mutex::new(line));
         let far = line.clone();
         runner.fixture_terminal(move |_, op, args, _| {
             let (answer, answered) = futures::channel::oneshot::channel();
@@ -131,18 +171,27 @@ impl<'a> Typist<'a> {
             view.follow_echo(cx);
             view.monitor(true, cx);
         });
-        let mut typist = Typist {
+        Typist {
             line,
             view,
             cx,
             _dir: dir,
-        };
-        typist.run_until("the shell shows", |typist| {
-            typist
-                .view
-                .read_with(typist.cx, |view, _| view.outputs.contains_key("shell"))
+        }
+    }
+
+    /// New shell, then each key of `text` to the screen that has the focus, `pause` ticks apart.
+    fn open_and_type(&mut self, text: &str, pause: usize) {
+        self.view.update(self.cx, |view, cx| {
+            view.allow_history(true, cx);
+            view.open_shell(cx);
         });
-        typist
+        self.cx.run_until_parked();
+        for key in text.chars() {
+            self.cx.simulate_input(&key.to_string());
+            for _ in 0..pause {
+                self.tick();
+            }
+        }
     }
 
     fn tick(&mut self) {
@@ -277,4 +326,66 @@ fn sizes_in_a_row_send_only_the_last_and_keep_their_place() {
     let mut waiting = VecDeque::from([typed("a"), size(80), size(90), typed("b"), typed("c"), size(100)]);
     let sent: Vec<_> = std::iter::from_fn(|| next_write(&mut waiting)).collect();
     assert_eq!(sent, [typed("a"), size(90), typed("bc"), size(100)]);
+}
+
+/// A machine that first wakes up: the typing that came before the shell goes first, then what is typed after.
+#[gpui_kit::test]
+fn typing_while_a_servers_shell_starts_reaches_it_first_and_in_order(cx: &mut TestAppContext) {
+    let slow = Line {
+        one_way: 150,
+        start: 4_000,
+        ..Line::default()
+    };
+    let mut typist = Typist::on(slow, cx);
+    typist.open_and_type("hostname && ", 5);
+    let rows = typist.view.read_with(typist.cx, |view, _| view.entries.len());
+    assert_eq!(rows, 1, "the shell that starts shows once");
+    assert_eq!(typist.received(), "");
+    typist.run_until("the shell runs", |typist| {
+        typist.view.read_with(typist.cx, |view, _| {
+            view.entries.iter().any(|entry| entry.id == "shell")
+        })
+    });
+    // The same screen still has the focus.
+    for key in "git status".chars() {
+        typist.cx.simulate_input(&key.to_string());
+        typist.tick();
+    }
+    typist.run_until("all of it arrives", |typist| typist.received().len() >= 22);
+    assert_eq!(typist.received(), "hostname && git status");
+    typist.run_until("its echo shows", |typist| {
+        let shell = typist.shell();
+        shell
+            .read_with(typist.cx, |shell, _| shell.fixture_text())
+            .starts_with("hostname && git status")
+    });
+    typist.view.read_with(typist.cx, |view, _| {
+        assert_eq!(view.entries.len(), 1);
+        assert_eq!(view.outputs.len(), 1);
+        assert_eq!(view.selected.as_deref(), Some("shell"));
+        assert!(!view.collapsed.contains("shell"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_servers_shell_that_fails_to_start_takes_its_row_and_its_typing_with_it(cx: &mut TestAppContext) {
+    let broken = Line {
+        one_way: 20,
+        start: 500,
+        broken: true,
+        ..Line::default()
+    };
+    let mut typist = Typist::on(broken, cx);
+    typist.open_and_type("ls", 1);
+    typist.run_until("the error shows", |typist| {
+        typist.view.read_with(typist.cx, |view, _| view.error.is_some())
+    });
+    typist.view.read_with(typist.cx, |view, _| {
+        assert!(view.entries.is_empty() && view.outputs.is_empty() && view.inputs.borrow().is_empty());
+    });
+    // The next shell does not get it.
+    typist.line.lock().unwrap().broken = false;
+    typist.open_and_type("w", 1);
+    typist.run_until("the next shell takes typing", |typist| !typist.received().is_empty());
+    assert_eq!(typist.received(), "w");
 }

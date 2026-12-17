@@ -23,6 +23,7 @@ pub struct RetainedSharedTerminals {
     pending_input: Rc<std::cell::RefCell<Vec<crate::code_run::Answer<Value>>>>,
     inputs: std::cell::RefCell<HashMap<String, input::SharedQueue>>,
     follows_echo: bool,
+    opening: Option<Entry>,
     entries: Vec<Entry>,
     selected: Option<String>,
     collapsed: HashSet<String>,
@@ -74,10 +75,23 @@ impl SharedTerminals {
 
     /// What command `execution`'s screen sends it: typing and sizes, in order (`input.rs`).
     pub(super) fn output_sender(&self, execution: String, cx: &App) -> Rc<dyn Fn(&str, Value)> {
+        // Admission belongs to this presentation; the resulting receipt belongs to the owner.
         let valid = self.presentation_guard();
         let read_only = self.read_only;
-        // Admission belongs to this presentation; the resulting receipt belongs to the owner.
-        let writer = Rc::new(input::Writer {
+        let writer = self.writer(execution, cx);
+        Rc::new(move |op, args| {
+            if read_only || !valid() {
+                return;
+            }
+            writer.push(match (op, args["data"].as_str()) {
+                ("input", Some(data)) => input::Write::Input(data.into()),
+                _ => input::Write::Resize(args),
+            });
+        })
+    }
+
+    pub(super) fn writer(&self, execution: String, cx: &App) -> Rc<input::Writer> {
+        Rc::new(input::Writer {
             dispatch: self.dispatch.clone(),
             thread: self.thread.clone(),
             owner: self.owner_guard.clone(),
@@ -87,15 +101,6 @@ impl SharedTerminals {
             echo: self.echo.clone(),
             foreground: cx.foreground_executor().clone(),
             background: cx.background_executor().clone(),
-        });
-        Rc::new(move |op, args| {
-            if read_only || !valid() {
-                return;
-            }
-            writer.push(match (op, args["data"].as_str()) {
-                ("input", Some(data)) => input::Write::Input(data.into()),
-                _ => input::Write::Resize(args),
-            });
         })
     }
 
@@ -153,6 +158,7 @@ impl SharedTerminals {
             pending_input: std::mem::take(&mut self.pending_input),
             inputs: std::mem::take(&mut self.inputs),
             follows_echo: self.echo.is_some(),
+            opening: std::mem::take(&mut self.opening),
             entries: std::mem::take(&mut self.entries),
             selected: std::mem::take(&mut self.selected),
             collapsed: std::mem::take(&mut self.collapsed),
@@ -208,6 +214,7 @@ impl SharedTerminals {
         if saved.follows_echo {
             view.follow_echo(cx);
         }
+        view.opening = saved.opening;
         view.entries = saved.entries;
         view.selected = saved.selected;
         view.collapsed = saved.collapsed;

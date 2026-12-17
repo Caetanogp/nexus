@@ -88,6 +88,9 @@ impl SharedTerminals {
                         .as_ref()
                         .and_then(|progress| progress.borrow_mut().complete(&result));
                     self.apply_action(op, target, result, batch.is_none(), cx);
+                    if shell {
+                        self.drop_opening();
+                    }
                     if let Some(summary) = summary {
                         self.error = Some(summary);
                     }
@@ -131,6 +134,10 @@ impl SharedTerminals {
                         let id = entry.id.clone();
                         if op == "execute" {
                             self.accepted.insert(id.clone());
+                        }
+                        if self.open_shell.as_deref() == Some(id.as_str()) && self.opening.is_some() {
+                            self.adopt_opening(entry, cx);
+                            return;
                         }
                         let known = self.entries.iter().any(|e| e.id == id);
                         if let Some(existing) = self.entries.iter_mut().find(|e| e.id == id) {
