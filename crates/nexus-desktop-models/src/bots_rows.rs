@@ -4,7 +4,8 @@
 use crate::bots_run_state::overdue;
 use nexus_client::bot_triggers::BotTriggerRequest;
 use nexus_client::bots::{
-    Bot, BotAudience, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn, CreateBotRequest,
+    Bot, BotAudience, BotEffort, BotOwnerKind, BotPauseReason, BotPays, BotRun, BotRunStatus, BotRunsOn,
+    CreateBotRequest,
 };
 
 /// Whether the window shows bots for a sign-in: the desktop's `NEXUS_UI_BOTS` is on (`flag`), and bots are on for the
@@ -90,6 +91,10 @@ pub struct NewBot {
     /// The coding agent its sessions run.
     pub agent: String,
     pub model: Option<String>,
+    /// None is the agent's default level.
+    pub effort: Option<BotEffort>,
+    /// None leaves fast mode to Gateway: off.
+    pub fast: Option<bool>,
     pub runs_on: BotRunsOn,
     /// Only for [`BotRunsOn::Byoc`].
     pub runner_id: Option<String>,
@@ -158,6 +163,8 @@ impl NewBot {
             agent: agent.into(),
             runs_on: self.runs_on,
             model: text(&self.model),
+            effort: self.effort,
+            fast: self.fast,
             runner_id: (self.runs_on == BotRunsOn::Byoc)
                 .then(|| text(&self.runner_id))
                 .flatten(),

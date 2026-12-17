@@ -14,8 +14,6 @@ use crate::{tokens, ui};
 /// Which select's menu is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Select {
-    Agent,
-    Model,
     WorksIn,
     Audience,
 }
@@ -23,8 +21,6 @@ pub(super) enum Select {
 impl Select {
     fn key(self) -> &'static str {
         match self {
-            Select::Agent => "agent",
-            Select::Model => "model",
             Select::WorksIn => "works-in",
             Select::Audience => "audience",
         }

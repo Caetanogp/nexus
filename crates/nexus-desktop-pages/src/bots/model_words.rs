@@ -8,12 +8,12 @@ use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{Effort, SessionAgent, Via};
 
 /// The agent a bot runs: the registry's `claude-code` or the sessions' `claude`, as the client that made it wrote it.
-pub(super) fn bot_agent(id: &str) -> Option<SessionAgent> {
+pub(crate) fn bot_agent(id: &str) -> Option<SessionAgent> {
     SessionAgent::parse(id.strip_suffix("-code").unwrap_or(id))
 }
 
 /// Who pays for the bot's runs, as the session's fast rules read it (`effort::has_fast`).
-pub(super) fn bot_via(bot: &Bot) -> Via {
+pub(crate) fn bot_via(bot: &Bot) -> Via {
     match bot.pays {
         Some(BotPays::Plan) => Via::Subscription,
         _ => Via::Nexus,
@@ -21,12 +21,12 @@ pub(super) fn bot_via(bot: &Bot) -> Via {
 }
 
 /// The bot's level as the session names it. None: Default, or a level this build does not know.
-pub(super) fn session_effort(effort: Option<BotEffort>) -> Option<Effort> {
+pub(crate) fn session_effort(effort: Option<BotEffort>) -> Option<Effort> {
     effort.and_then(|effort| effort.as_str()).and_then(Effort::parse)
 }
 
 /// A session level as a bot carries it. None: a bot has no such level.
-pub(super) fn bot_effort(effort: Effort) -> Option<BotEffort> {
+pub(crate) fn bot_effort(effort: Effort) -> Option<BotEffort> {
     match effort {
         Effort::Low => Some(BotEffort::Low),
         Effort::Medium => Some(BotEffort::Medium),
@@ -38,7 +38,7 @@ pub(super) fn bot_effort(effort: Effort) -> Option<BotEffort> {
 }
 
 /// The Reasoning levels the panel offers for `model`: the model's own, less those a bot cannot carry.
-pub(super) fn efforts(agent: SessionAgent, catalog: &[Model], model: Option<&str>) -> Vec<(Effort, &'static str)> {
+pub(crate) fn efforts(agent: SessionAgent, catalog: &[Model], model: Option<&str>) -> Vec<(Effort, &'static str)> {
     nexus_desktop_models::effort::options(agent, catalog, model)
         .into_iter()
         .filter(|(effort, _)| bot_effort(*effort).is_some())
@@ -47,7 +47,7 @@ pub(super) fn efforts(agent: SessionAgent, catalog: &[Model], model: Option<&str
 
 /// The panel's rows: the agent's models whose name or id holds `query`, as `(row, name)`. The agent's own default
 /// model is the row with no model.
-pub(super) fn rows(agent: SessionAgent, catalog: &[Model], query: &str) -> Vec<(LaunchRow, String)> {
+pub(crate) fn rows(agent: SessionAgent, catalog: &[Model], query: &str) -> Vec<(LaunchRow, String)> {
     let query = query.trim().to_lowercase();
     catalog
         .iter()
@@ -66,7 +66,7 @@ pub(super) fn rows(agent: SessionAgent, catalog: &[Model], query: &str) -> Vec<(
 
 /// The chip's model: the catalog's name for the bot's model, else the model Default runs, else the id as the bot has
 /// it, else the agent.
-pub(super) fn model_name(agent: SessionAgent, catalog: &[Model], model: Option<&str>) -> String {
+pub(crate) fn model_name(agent: SessionAgent, catalog: &[Model], model: Option<&str>) -> String {
     let named = |id: &str| {
         catalog
             .iter()
@@ -82,7 +82,7 @@ pub(super) fn model_name(agent: SessionAgent, catalog: &[Model], model: Option<&
 
 /// The chip's effort words: the level's name, or Default, with " · Fast" when the bot runs fast on a model that has
 /// it. None where the model takes no level and has no fast mode.
-pub(super) fn effort_words(
+pub(crate) fn effort_words(
     levels: &[(Effort, &'static str)],
     effort: Option<Effort>,
     fast: Option<bool>,
@@ -105,7 +105,7 @@ pub(super) fn effort_words(
 }
 
 /// The chat's line where the next runs change model (design board C3): "Next runs use Sonnet 5.5 · High".
-pub(super) fn mark_words(agent: SessionAgent, catalog: &[Model], mark: &ModelMark) -> String {
+pub(crate) fn mark_words(agent: SessionAgent, catalog: &[Model], mark: &ModelMark) -> String {
     let model = mark.model.as_deref();
     let name = model_name(agent, catalog, model);
     let levels = efforts(agent, catalog, model);
@@ -116,7 +116,7 @@ pub(super) fn mark_words(agent: SessionAgent, catalog: &[Model], mark: &ModelMar
 }
 
 /// Whether `row` is the bot's model.
-pub(super) fn picked(row: &LaunchRow, model: Option<&str>) -> bool {
+pub(crate) fn picked(row: &LaunchRow, model: Option<&str>) -> bool {
     let raw = |id: &str| nexus_desktop_models::effort::raw_id(id).to_string();
     row.model.as_deref().map(raw) == model.map(raw)
 }

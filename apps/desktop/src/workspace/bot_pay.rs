@@ -14,20 +14,13 @@ use super::mic::Field;
 use super::overlay::OverlaySlot as _;
 use super::usage_meter::PlanRead;
 use super::{SettingsSection, Workspace, mic_actions, new_code, sidebar_budget, stash};
-use crate::pages::bots::{BotMic, BudgetWords, ComposerLinks, PayFacts, PayLinks, PlanWords, StashLinks};
+use crate::pages::bots::{BotMic, BudgetWords, Catalog, ComposerLinks, PayFacts, PayLinks, PlanWords, StashLinks};
 
 /// The dictation a bot page's message box in `workspace`'s window shows: the session editor's, writing into the box.
 /// The bot page takes the session's place, so the two never show at once.
 pub(super) fn composer_links(workspace: WeakEntity<Workspace>) -> ComposerLinks {
-    let catalog = workspace.clone();
     ComposerLinks {
-        // The session panel's catalog for the agent: the same models, names and levels.
-        catalog: Rc::new(move |agent, cx: &App| {
-            catalog
-                .upgrade()
-                .map(|workspace| workspace.read(cx).agent_catalog(agent))
-                .unwrap_or_default()
-        }),
+        catalog: catalog(workspace.clone()),
         stash: StashLinks {
             list: Rc::new(stash::bot_drafts),
             take: Rc::new(stash::bot_take),
@@ -44,6 +37,17 @@ pub(super) fn composer_links(workspace: WeakEntity<Workspace>) -> ComposerLinks 
             Some(BotMic::On(look, actions))
         }),
     }
+}
+
+/// The session panel's catalog for an agent: the same models, names and levels. The bot's model panel and the New bot
+/// dialog's read it.
+pub(super) fn catalog(workspace: WeakEntity<Workspace>) -> Catalog {
+    Rc::new(move |agent, cx: &App| {
+        workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).agent_catalog(agent))
+            .unwrap_or_default()
+    })
 }
 
 /// The links a bot page in `workspace`'s window reads.

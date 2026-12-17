@@ -252,18 +252,6 @@ fn new_bot_selects_and_add_menu_open_over_the_dialog(cx: &mut TestAppContext) {
     };
     draw(cx);
 
-    // Coding agent: the menu opens, and a press on Codex picks it and closes the menu.
-    click(cx, "new-bot-agent");
-    draw(cx);
-    assert!(form.read_with(cx, |form, _| form.panel_open()), "the select opened");
-    assert!(cx.debug_bounds("new-bot-agent-1").is_some(), "its menu is drawn");
-    click(cx, "new-bot-agent-1");
-    draw(cx);
-    form.read_with(cx, |form, cx| {
-        assert_eq!(form.draft(cx).agent, "codex");
-        assert!(!form.panel_open(), "a pick closes it");
-    });
-
     // Add: its menu opens, and a press on Slack channel opens that trigger's form.
     click(cx, "new-bot-add-trigger");
     draw(cx);
@@ -275,6 +263,15 @@ fn new_bot_selects_and_add_menu_open_over_the_dialog(cx: &mut TestAppContext) {
         "the menu closed"
     );
     form.read_with(cx, |form, _| assert!(form.panel_open(), "the trigger form is open"));
+
+    // The footer's model chip: the session's model panel opens over the dialog. It comes last: a closed panel
+    // leaves over `motion::MENU_OUT` on the wall clock, and covers the dialog while it does.
+    click(cx, "new-bot-model-chip");
+    draw(cx);
+    assert!(
+        cx.debug_bounds("launch-model-menu").is_some(),
+        "the panel is drawn over the dialog"
+    );
 }
 
 #[gpui_kit::test]
