@@ -82,6 +82,8 @@ mod gateway_pick;
 #[path = "gateway_pick_tests.rs"]
 mod gateway_pick_tests;
 mod gateway_project_delete;
+mod gauge;
+mod gauge_look;
 use nexus_desktop_sidebar::gateway_rows;
 mod ide;
 mod kept_chats;

@@ -1,19 +1,21 @@
-//! The model panel's Who pays, for a new session on Gateway: one select row, the same for every agent. Closed, it
-//! shows the pick and what it means. A click opens the choices under it, each with its full name, so a long plan or
-//! organization name wraps instead of clipping. A choice that can't run stays in the list, locked, and a line under
-//! the select says why.
+//! Who pays for a new session, at the top of the gauge's popover (`gauge.rs`), for the composer's agent: one select,
+//! the same for every agent. Closed, it shows the pick and what it means; open, the choices under it, each with its
+//! full name. A choice that can't run stays in the list, locked, and a line under the select says why (rule M6). An
+//! agent that can only ever use one payer shows it as a fact with its reason (rule M9). A model that needs a payer
+//! locks the other choices (rule M3). The pick is saved for the agent (`CodeForm::via_for`, rule M4).
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_ui::gauge_popover::{PayAdd, PayChoice, WhoPays, click};
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{SessionAgent, Via};
 
 use super::{LaunchRow, auto_row_hint, payer_name, plan_only, plan_payer_label};
+use crate::agents::modes::local_plan_agent;
 use crate::code_run::Payer;
 use crate::palette::Palette;
-use crate::workspace::{Workspace, menu_item_hover};
+use crate::workspace::Workspace;
+use crate::workspace::gauge_look::{OnlyPayer, forced_reason, only_payer};
 
 /// One choice of the Who pays select.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +58,13 @@ pub(in crate::workspace) fn pay_options(
         locked: plan_only(agent),
     });
     options
+}
+
+/// The choices while the picked model needs `forced`: the others stay listed, locked (rules M3 and M6).
+pub(in crate::workspace) fn lock_to(options: &mut [PayOption], forced: Via) {
+    for option in options.iter_mut().filter(|option| option.pick != Some(forced)) {
+        option.locked = true;
+    }
 }
 
 /// What the plan means for an agent that signs in on each cloud machine (design page "Codex", board C2).
@@ -118,6 +127,15 @@ fn auto_via(workspace: &Workspace, agent: SessionAgent) -> Option<Via> {
     })
 }
 
+fn line(text: impl Into<SharedString>, palette: Palette) -> AnyElement {
+    div()
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(palette.faint)
+        .child(text.into())
+        .into_any_element()
+}
+
 impl Workspace {
     /// Whether the person has `agent`'s plan here: plans are allowed, and this computer is signed in to it.
     fn has_plan_account(&self, agent: SessionAgent) -> bool {
@@ -139,35 +157,142 @@ impl Workspace {
         }
     }
 
-    /// The Who pays section of the model panel for `row`, on Gateway.
-    pub(super) fn render_who_pays(&self, row: &LaunchRow, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// The payer a panel row needs, if any: one of OpenCode's Gateway rows runs on the budget, one of its own
+    /// providers on its plan (`opencode_rows::pick_via`). Picking it moves who pays there (rule M3).
+    pub(in crate::workspace) fn row_forced_via(&self, row: &LaunchRow) -> Option<Via> {
+        crate::workspace::opencode_rows::pick_via(row.agent, self.opencode_sets(), self.launch_row_source(row))
+    }
+
+    /// The payer the composer's model needs, if any.
+    fn form_forced_via(&self) -> Option<Via> {
         let form = &self.code_form;
-        let agent = row.agent;
-        if agent == SessionAgent::Acp {
-            return div().into_any_element();
+        if form.auto_any || self.is_local() {
+            return None;
         }
-        let org = self
-            .org_scope
-            .account(cx)
-            .map(|account| account.org_name.clone())
-            .unwrap_or_default();
+        self.row_forced_via(&LaunchRow {
+            agent: form.agent,
+            model: form.model.clone(),
+        })
+    }
+
+    /// The name of payer `via` for the composer's agent: its plan, or the organization's budget.
+    pub(in crate::workspace) fn via_name(&self, via: Via, cx: &App) -> String {
+        let agent = self.code_form.agent;
+        match via {
+            Via::Subscription => plan_payer_label(agent),
+            _ => payer_name(Payer::Credits, agent, &self.org_label(cx)).unwrap_or_default(),
+        }
+    }
+
+    /// The model panel's line for a row that needs payer `via`.
+    pub(in crate::workspace) fn forced_line(&self, row: &LaunchRow, via: Via, cx: &App) -> String {
+        forced_reason(&self.via_name(via, cx), &self.row_name(row))
+    }
+
+    /// Who pays in the gauge's popover, for the composer's agent.
+    pub(in crate::workspace) fn gauge_who_pays(&self, palette: Palette, cx: &mut Context<Self>) -> WhoPays {
+        let form = &self.code_form;
+        let agent = form.agent;
+        let org = self.org_label(cx);
+        if form.auto_any {
+            let resolved = auto_via(self, agent)
+                .and_then(|via| form.access.as_ref().map(|access| access.payer(agent, via, &org).0));
+            return WhoPays::Fact {
+                name: "Auto".into(),
+                note: Some(auto_row_hint(resolved, form.plans_allowed(), agent, &org).into()),
+                reasons: vec![line(
+                    "Auto · any agent picks who pays. Pick a model to choose.",
+                    palette,
+                )],
+            };
+        }
+        if self.is_local() {
+            return self.local_who_pays(palette, cx);
+        }
+        match only_payer(agent) {
+            Some(OnlyPayer::Profile) => WhoPays::Fact {
+                name: "The profile's own sign-in pays".into(),
+                note: None,
+                reasons: Vec::new(),
+            },
+            Some(OnlyPayer::Budget) => WhoPays::Fact {
+                name: payer_name(Payer::Credits, agent, &org).unwrap_or_default().into(),
+                note: None,
+                reasons: vec![line(
+                    format!("{} runs through Gateway, on {}.", label(agent), budget_of(&org)),
+                    palette,
+                )],
+            },
+            Some(OnlyPayer::Plan) => {
+                let plan = plan_payer_label(agent);
+                let mut reasons = vec![line(
+                    format!(
+                        "{} runs on your {plan} only. It has no route through {}.",
+                        label(agent),
+                        budget_of(&org)
+                    ),
+                    palette,
+                )];
+                reasons.extend(self.plan_reasons(agent, &org, palette, cx));
+                WhoPays::Fact {
+                    name: plan.into(),
+                    note: None,
+                    reasons,
+                }
+            }
+            None => self.select_who_pays(palette, cx),
+        }
+    }
+
+    /// Why the agent's plan can't run now, when it can't: plans off, not signed in on Cloud, or not installed.
+    fn plan_reasons(
+        &self,
+        agent: SessionAgent,
+        org: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let cloud = self.cloud_ui.on && signs_in_on_machine(agent);
+        if agent.coding().is_none() {
+            None
+        } else if !self.code_form.plans_allowed() {
+            Some(self.plan_off_reason(&plan_payer_label(agent), org, palette))
+        } else if cloud && !self.has_plan_account(agent) {
+            Some(line(
+                format!("Sign in to your {} on this computer first", plan_payer_label(agent)),
+                palette,
+            ))
+        } else if !cloud && !self.agent_installed(agent) {
+            Some(self.plan_install_reason(agent, palette, cx))
+        } else {
+            None
+        }
+    }
+
+    /// The select: Auto, the plan and the budget.
+    fn select_who_pays(&self, palette: Palette, cx: &mut Context<Self>) -> WhoPays {
+        let form = &self.code_form;
+        let agent = form.agent;
+        let org = self.org_label(cx);
         let plans = form.plans_allowed();
-        let coding = agent.coding().is_some();
         // On Cloud, an agent that signs in on its machine needs its login here, not its install.
         let cloud = self.cloud_ui.on && signs_in_on_machine(agent);
         let installed = match cloud {
             true => self.has_plan_account(agent),
-            false => coding && self.agent_installed(agent),
+            false => agent.coding().is_some() && self.agent_installed(agent),
         };
         let row_pay = form.row_pay(agent, &org);
-        let options = pay_options(agent, &org, plans, installed);
-        let marked = shown_pick(agent, row_pay.marked());
+        let mut options = pay_options(agent, &org, plans, installed);
+        let forced = self.form_forced_via();
+        if let Some(forced) = forced {
+            lock_to(&mut options, forced);
+        }
+        let marked = forced.or(shown_pick(agent, row_pay.marked()));
         let auto_hint = {
             let resolved = auto_via(self, agent)
                 .and_then(|via| form.access.as_ref().map(|access| access.payer(agent, via, &org).0));
             auto_row_hint(resolved, plans, agent, &org)
         };
-        let open = self.composer.state(cx).picker.who_pays_open.as_ref() == Some(row);
         let name = options
             .iter()
             .find(|option| option.pick == marked)
@@ -179,195 +304,170 @@ impl Workspace {
             _ => pay_note(marked, agent, row_pay.payer, &auto_hint, &org),
         };
 
-        let toggle = row.clone();
-        let select = h_flex()
-            .id("launch-who-pays")
-            .gap(px(8.))
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(8.))
-            .bg(palette.hover)
-            .cursor_pointer()
-            .hover(|style| menu_item_hover(style, palette))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.composer.edit(cx, |composer, _| {
-                    composer.picker.who_pays_open = if composer.picker.who_pays_open.as_ref() == Some(&toggle) {
-                        None
-                    } else {
-                        Some(toggle.clone())
-                    };
-                });
-                cx.notify();
-            }))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .text_color(palette.foreground)
-                            .child(name),
-                    )
-                    .children(note.map(|note| div().text_size(px(12.)).text_color(palette.faint).child(note))),
-            )
-            .child(
-                Icon::new(if open { Lucide::ChevronUp } else { Lucide::ChevronDown })
-                    .size(px(14.))
-                    .text_color(palette.icon),
-            );
-
-        let menu = open.then(|| {
-            let mut list = v_flex()
-                .p(px(3.))
-                .gap(px(1.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(palette.border)
-                .bg(palette.menu);
-            for option in &options {
-                list = list.child(self.pay_choice(row, option, option.pick == marked, palette, cx));
-            }
-            list.child(
-                h_flex()
-                    .id("launch-link-plan")
-                    .gap(px(8.))
-                    .min_h(px(28.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .text_size(px(12.5))
-                    .text_color(palette.muted)
-                    .cursor_pointer()
-                    .hover(|style| menu_item_hover(style, palette).text_color(palette.foreground))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.composer
-                            .edit(cx, |composer, _| composer.picker.who_pays_open = None);
-                        this.close_launch_menu(cx);
-                        this.open_native(crate::pages::PageId::Subscriptions, window, cx);
-                    }))
-                    .child(Icon::new(Lucide::Plus).size(px(12.)).text_color(palette.icon))
-                    .child("Link a plan…"),
-            )
-        });
-
-        // Why a choice is locked, or why nothing pays yet: always in a line, never in a tooltip only.
-        let plan_reason = if !coding {
-            None
-        } else if !plans {
-            Some(self.plan_off_reason(&plan_payer_label(agent), &org, palette))
-        } else if !installed && cloud {
-            Some(
-                div()
-                    .text_size(px(12.))
-                    .text_color(palette.faint)
-                    .child(format!(
-                        "Sign in to your {} on this computer first",
-                        plan_payer_label(agent)
-                    ))
-                    .into_any_element(),
-            )
-        } else if !installed {
-            Some(self.plan_install_reason(agent, palette, cx))
+        let mut reasons = Vec::new();
+        if let Some(forced) = forced {
+            reasons.push(line(
+                forced_reason(&self.via_name(forced, cx), &self.launch_chip_model()),
+                palette,
+            ));
         } else {
-            None
-        };
-        let budget_reason = plan_only(agent).then(|| {
-            div()
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .child(format!("{} runs on its own plan only", label(agent)))
-        });
-        let payer_reason = match row_pay.payer {
+            reasons.extend(self.plan_reasons(agent, &org, palette, cx));
+            if plan_only(agent) {
+                reasons.push(line(format!("{} runs on its own plan only", label(agent)), palette));
+            }
+        }
+        match row_pay.payer {
             // The key source stays, with its reason; who may add a key gets the way to it.
-            Payer::None => Some(self.no_key_reason(agent, palette, cx).text_size(px(12.))),
-            Payer::Checking => Some(
-                div()
+            Payer::None => reasons.push(
+                self.no_key_reason(agent, palette, cx)
                     .text_size(px(12.))
-                    .text_color(palette.faint)
-                    .child("Checking who pays…"),
+                    .into_any_element(),
             ),
-            Payer::Key | Payer::Credits | Payer::Plan => None,
-        };
+            Payer::Checking => reasons.push(line("Checking who pays…", palette)),
+            Payer::Key | Payer::Credits | Payer::Plan => {}
+        }
 
-        v_flex()
-            .id("launch-via")
-            .gap(px(6.))
-            .child(div().text_size(px(11.5)).text_color(palette.faint).child("Who pays"))
-            .child(select)
-            .children(menu)
-            .children(plan_reason)
-            .children(budget_reason)
-            .children(payer_reason)
-            .into_any_element()
+        let choices = options
+            .iter()
+            .map(|option| {
+                let pick = option.pick;
+                PayChoice {
+                    id: match pick {
+                        None => "gauge-via-auto",
+                        Some(Via::Subscription) => "gauge-via-plan",
+                        Some(_) => "gauge-via-nexus",
+                    }
+                    .into(),
+                    name: option.name.clone().into(),
+                    on: option.pick == marked,
+                    locked: option.locked,
+                    click: Some(click(cx.listener(move |this, _, _, cx| this.pick_payer(pick, cx)))),
+                }
+            })
+            .collect();
+        WhoPays::Select {
+            name: name.into(),
+            note: note.map(SharedString::from),
+            open: self.plan_probe.gauge.select_open,
+            options: choices,
+            add: Some(PayAdd {
+                label: "Link a plan…".into(),
+                click: click(cx.listener(|this, _, window, cx| {
+                    this.close_gauge(cx);
+                    this.open_native(crate::pages::PageId::Subscriptions, window, cx);
+                })),
+            }),
+            toggle: click(cx.listener(|this, _, _, cx| {
+                this.plan_probe.gauge.select_open = !this.plan_probe.gauge.select_open;
+                cx.notify();
+            })),
+            reasons,
+        }
     }
 
-    /// One choice in the open Who pays menu: a radio, a lock when it can't run, and its full name.
-    fn pay_choice(
-        &self,
-        row: &LaunchRow,
-        option: &PayOption,
-        on: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let id = match option.pick {
-            None => "launch-via-auto",
-            Some(Via::Subscription) => "launch-via-plan",
-            Some(_) => "launch-via-nexus",
-        };
-        let (pick, row) = (option.pick, row.clone());
-        let radio = div()
-            .flex_none()
-            .size(px(12.))
-            .rounded_full()
-            .border_color(if on { palette.foreground } else { palette.icon })
-            .map(|dot| if on { dot.border(px(3.5)) } else { dot.border_1() });
-        h_flex()
-            .id(id)
-            .gap(px(8.))
-            .min_h(px(28.))
-            .py(px(5.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .text_size(px(12.5))
-            .text_color(if option.locked {
-                palette.muted
-            } else {
-                palette.foreground
-            })
-            .when(on, |choice| choice.bg(palette.selected))
-            .child(radio)
-            .when(option.locked, |choice| {
-                choice.child(Icon::new(Lucide::Lock).size(px(11.)).text_color(palette.icon))
-            })
-            .child(div().flex_1().min_w(px(0.)).truncate().child(option.name.clone()))
-            .when(!option.locked, |choice| {
-                choice
-                    .cursor_pointer()
-                    .when(!on, |choice| choice.hover(|style| menu_item_hover(style, palette)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.composer
-                            .edit(cx, |composer, _| composer.picker.who_pays_open = None);
-                        this.select_launch_row(row.clone());
-                        match pick {
-                            Some(Via::Subscription) => this.code_form.pick_plan(row.agent),
-                            via => {
-                                this.code_form.provider = None;
-                                this.code_form.set_via(via);
-                            }
-                        }
-                        this.refresh_auto_route(cx);
+    /// This computer: the agent's plan and each provider that only brings a key (design board S1). A server with its
+    /// own models changes what runs, so it is picked in the model panel; while one runs, it pays.
+    fn local_who_pays(&self, palette: Palette, cx: &mut Context<Self>) -> WhoPays {
+        let form = &self.code_form;
+        let agent = form.agent;
+        let selected = form.selected_provider();
+        if let Some(server) = selected.filter(|provider| provider.server_models.is_some()) {
+            return WhoPays::Fact {
+                name: server.name.clone().into(),
+                note: Some("This server runs the model and pays for it".into()),
+                reasons: Vec::new(),
+            };
+        }
+        let plan = local_plan_agent(agent).then(|| PayChoice {
+            id: "gauge-via-plan".into(),
+            name: plan_payer_label(agent).into(),
+            on: selected.is_none(),
+            locked: false,
+            click: Some(click(cx.listener(move |this, _, _, cx| {
+                this.clear_failed_provider_draft();
+                this.code_form.pick_plan(agent);
+                this.plan_probe.gauge.select_open = false;
+                cx.notify();
+            }))),
+        });
+        let keys = form
+            .providers
+            .iter()
+            .filter(|provider| provider.agents.contains(&agent) && provider.server_models.is_none())
+            .enumerate()
+            .map(|(ix, provider)| {
+                let id = provider.id.clone();
+                PayChoice {
+                    id: format!("gauge-via-key-{ix}").into(),
+                    name: provider.name.clone().into(),
+                    on: selected.is_some_and(|on| on.id == provider.id),
+                    locked: false,
+                    click: Some(click(cx.listener(move |this, _, _, cx| {
+                        this.clear_failed_provider_draft();
+                        this.code_form.pick_local_provider(id.clone());
+                        this.plan_probe.gauge.select_open = false;
                         cx.notify();
-                    }))
-            })
+                    }))),
+                }
+            });
+        let options: Vec<PayChoice> = plan.into_iter().chain(keys).collect();
+        let name = options
+            .iter()
+            .find(|option| option.on)
+            .map(|option| option.name.clone())
+            .unwrap_or_else(|| "Choose a provider".into());
+        let reasons = (form.needs_local_provider() || form.provider_selection_error().is_some())
+            .then(|| line(format!("Pick a provider for {} to run on.", label(agent)), palette))
+            .into_iter()
+            .collect();
+        WhoPays::Select {
+            name,
+            note: Some(format!("Runs with {}", label(agent)).into()),
+            open: self.plan_probe.gauge.select_open,
+            options,
+            add: Some(PayAdd {
+                label: "Add a provider…".into(),
+                click: click(cx.listener(|this, _, window, cx| {
+                    this.close_gauge(cx);
+                    this.open_settings(crate::workspace::SettingsSection::LocalProviders, window, cx);
+                })),
+            }),
+            toggle: click(cx.listener(|this, _, _, cx| {
+                this.plan_probe.gauge.select_open = !this.plan_probe.gauge.select_open;
+                cx.notify();
+            })),
+            reasons,
+        }
+    }
+
+    /// A Who pays pick for the composer's agent, saved for that agent.
+    fn pick_payer(&mut self, pick: Option<Via>, cx: &mut Context<Self>) {
+        self.plan_probe.gauge.select_open = false;
+        match pick {
+            Some(Via::Subscription) => self.code_form.pick_plan(self.code_form.agent),
+            via => {
+                self.code_form.provider = None;
+                self.code_form.set_via(via);
+            }
+        }
+        self.refresh_auto_route(cx);
+        self.probe_plans_in_view(cx);
+        cx.notify();
+    }
+}
+
+/// "Acme's budget", or the organization's when its name is not known.
+fn budget_of(org: &str) -> String {
+    if org.is_empty() {
+        "your organization's budget".into()
+    } else {
+        format!("{org}'s budget")
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PayOption, Payer, SessionAgent, Via, pay_note, pay_options, plan_only, shown_pick};
+    use super::{PayOption, Payer, SessionAgent, Via, lock_to, pay_note, pay_options, plan_only, shown_pick};
 
     fn picks(options: &[PayOption]) -> Vec<Option<Via>> {
         options.iter().map(|option| option.pick).collect()
@@ -406,6 +506,15 @@ mod tests {
         // A budget pick saved earlier shows as the plan, which is what runs.
         assert_eq!(shown_pick(agent, Some(Via::Nexus)), Some(Via::Subscription));
         assert_eq!(shown_pick(SessionAgent::Claude, Some(Via::Nexus)), Some(Via::Nexus));
+    }
+
+    #[test]
+    fn a_model_that_needs_the_budget_locks_the_other_choices_but_keeps_them_listed() {
+        let mut options = pay_options(SessionAgent::Opencode, "Acme", true, true);
+        lock_to(&mut options, Via::Nexus);
+        let locked: Vec<bool> = options.iter().map(|option| option.locked).collect();
+        assert_eq!(locked, [true, true, false]);
+        assert_eq!(picks(&options).len(), 3);
     }
 
     #[test]

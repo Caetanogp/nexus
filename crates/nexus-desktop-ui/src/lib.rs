@@ -25,6 +25,7 @@ pub mod fold_rows;
 pub mod folder_motion;
 pub mod format;
 pub mod frost;
+pub mod gauge_popover;
 pub mod glass;
 pub mod i18n;
 pub mod logo;

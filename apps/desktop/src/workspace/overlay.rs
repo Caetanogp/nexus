@@ -66,8 +66,8 @@ pub(super) enum Overlay {
     LocalHeadMenu,
     /// The prompt stash's menu (`stash.rs`).
     StashMenu,
-    /// The usage popover over the composer's usage gauge (`usage_meter.rs`).
-    UsageMeter,
+    /// The composer's gauge popover: who pays and what is left (`gauge.rs`).
+    Gauge,
     /// What teammates see, from the sidebar Team head's info icon (`team_presence.rs`).
     TeamSharing,
     /// The open Code session's top bar panel: its meter, commands, git panel, pull request card, Cloud. Opening one
@@ -235,7 +235,7 @@ slots! {
         AddGroupMenu: add_group_menu, close_add_group_menu;
         LocalHeadMenu: local_head_menu, close_local_head_menu;
         StashMenu: stash_menu, close_stash_menu;
-        UsageMeter: usage_meter, close_usage_meter;
+        Gauge: gauge, close_gauge;
         TeamSharing: team_sharing, close_team_sharing;
         AssistantMenu: assistant_menu, close_assistant_menu;
         ConversationList: conversation_list, close_conversation_list;
