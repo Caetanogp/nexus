@@ -9,7 +9,7 @@ use sha2::Digest as _;
 #[path = "computer/settings.rs"]
 mod settings;
 
-struct AgentMachine(std::path::PathBuf, std::path::PathBuf);
+pub(super) struct AgentMachine(pub(super) std::path::PathBuf, pub(super) std::path::PathBuf);
 impl Machine for AgentMachine {
     fn tool_path(&self) -> String {
         std::env::var("PATH").unwrap_or_default()
