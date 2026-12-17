@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_actions::setup_rights::with_desktop_input;
 use crate::{
     Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd,
     api::{AgentInfo, Api, Machine},
@@ -878,7 +879,7 @@ async fn provider_retries_take_their_own_origin_ahead_of_held_messages() {
         wb.handle(
             id,
             &live,
-            crate::driver::Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(retry)),
+            crate::driver::Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(retry.map(Into::into))),
         )
         .expect("reserve the provider's next input");
     }
@@ -1094,7 +1095,7 @@ async fn check_opencode_steer_order(timing: AcpSteerTiming) {
         live.state()
             .turns
             .front()
-            .is_some_and(|turn| turn.seq.is_some() && turn.mcp_setup.is_some())
+            .is_some_and(|turn| turn.seq.is_some() && turn.setup_authority.is_some())
     );
     wb.stop(id).expect("stop");
 }

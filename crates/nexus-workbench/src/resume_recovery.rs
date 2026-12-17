@@ -126,7 +126,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             person: true,
-            mcp_setup: None,
+            setup_authority: None,
         }
     }
 

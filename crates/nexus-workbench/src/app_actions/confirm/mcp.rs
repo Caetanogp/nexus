@@ -8,12 +8,11 @@ use std::sync::{
 mod card;
 pub(super) mod desktop;
 mod person;
+pub use crate::app_actions::setup_rights::with_desktop_input;
 use crate::event::PermissionMode;
 use card::review;
-pub use desktop::{
-    ADD, Action, Consent, EXAMPLE, EXAMPLE_STDIO, Revision, STATUS, STATUSES, Store, Target, with_desktop_input,
-};
-pub(crate) use desktop::{Origin, available, direct_input, instructions, origin, outside};
+pub use desktop::{ADD, Action, Consent, EXAMPLE, EXAMPLE_STDIO, Revision, STATUS, STATUSES, Store, Target};
+pub(crate) use desktop::{available, instructions, origin, outside};
 pub(super) use person::Approved;
 use std::time::Duration;
 use tokio::time::Instant;

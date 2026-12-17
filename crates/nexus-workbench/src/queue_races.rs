@@ -91,8 +91,8 @@ pub(crate) struct Resend {
     pub(crate) text: String,
     pub(crate) images: Vec<Image>,
     pub(crate) queued: bool,
-    /// The Desktop's direct-input authority the person's action carried (`app_actions::mcp`).
-    pub(crate) authority: Option<String>,
+    /// The Desktop's direct-input authority the person's action carried (`app_actions::setup_rights`).
+    pub(crate) authority: Option<crate::app_actions::setup_rights::Authority>,
 }
 
 impl Workbench {
@@ -120,7 +120,7 @@ impl Workbench {
         thread_id: &str,
         seq: i64,
         (lead, text, added): (&str, &str, Vec<Image>),
-        authority: Option<String>,
+        authority: Option<crate::app_actions::setup_rights::Authority>,
         ended: bool,
     ) -> Result<()> {
         if !lead.is_empty() {
@@ -159,7 +159,7 @@ impl Workbench {
                     text,
                     images,
                     queued: false,
-                    authority: crate::app_actions::mcp::direct_input(),
+                    authority: crate::app_actions::setup_rights::direct_input(),
                 },
             ),
             Left::Cancelled | Left::Unknown => Err(NOT_WAITING.into()),
@@ -181,7 +181,7 @@ impl Workbench {
                 queued,
                 authority,
             } = resend;
-            let sent = crate::app_actions::mcp::with_desktop_input(
+            let sent = crate::app_actions::setup_rights::with_input(
                 authority,
                 this.send_message_as(&thread_id, &text, images, "", queued),
             )

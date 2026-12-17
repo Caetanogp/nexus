@@ -111,7 +111,7 @@ fn run(
     workbench: &Workbench,
     caller: &str,
     grant: Option<&super::Grant>,
-    origin: Option<&app_actions::mcp::Origin>,
+    origin: Option<&app_actions::setup_rights::Origin>,
     args: &Map<String, Value>,
 ) -> Result<Value, OrchError> {
     let id = match args.get("id") {

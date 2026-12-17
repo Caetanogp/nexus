@@ -924,7 +924,7 @@ struct Turn {
     /// The turn serves the person, including after one of their steers joins it.
     person: bool,
     /// The Desktop settings authority captured from this turn's original prompt.
-    mcp_setup: Option<String>,
+    setup_authority: Option<app_actions::setup_rights::Authority>,
     /// Reserved for Nexus's notice whose steer the agent refused (`Out::TurnQueued`): when it begins,
     /// a halt or a spend trip interrupts it at once (`Workbench::notice_turn_begun`).
     notice: bool,
@@ -990,10 +990,8 @@ impl UnreservedSteers {
 }
 
 impl Turn {
-    fn restrict_mcp_setup(&mut self, origin: Option<&str>) {
-        if self.mcp_setup.as_deref() != origin {
-            self.mcp_setup = None;
-        }
+    fn restrict_setup(&mut self, authority: Option<&app_actions::setup_rights::Authority>) {
+        app_actions::setup_rights::Authority::restrict(&mut self.setup_authority, authority);
     }
 }
 
@@ -5151,7 +5149,7 @@ impl Workbench {
             if let Some(live) = self.live(thread_id)
                 && let Some(turn) = live.state().turns.front_mut()
             {
-                turn.mcp_setup = None;
+                turn.setup_authority = None;
             }
             return self.send_native_command(thread_id, name, text, images).map(|()| None);
         }
@@ -5220,7 +5218,7 @@ impl Workbench {
                 text: said,
                 images: images.clone(),
                 person: true,
-                mcp_setup: None,
+                setup_authority: None,
             }
         } else {
             Say::User {
@@ -5355,7 +5353,7 @@ impl Workbench {
                         return false;
                     }
                     if let Some(turn) = state.turns.front_mut() {
-                        turn.mcp_setup = None;
+                        turn.setup_authority = None;
                     }
                 } else if !state.can_send_input() {
                     return false;
@@ -5364,7 +5362,7 @@ impl Workbench {
                     text,
                     person,
                     images,
-                    mcp_setup,
+                    setup_authority,
                 } = say
                 {
                     let turn = state.turns.front();
@@ -5382,13 +5380,13 @@ impl Workbench {
                             text: std::mem::take(text),
                             images: std::mem::take(images),
                         };
-                        deferred = Some((prompt, *person, mcp_setup.take()));
+                        deferred = Some((prompt, *person, setup_authority.take()));
                         return false;
                     }
                     if !*person {
                         state.steered_notices.sent(text);
                     } else if let Some(turn) = state.turns.front_mut() {
-                        turn.restrict_mcp_setup(mcp_setup.as_deref());
+                        turn.restrict_setup(setup_authority.as_ref());
                     }
                 }
                 if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
@@ -5438,7 +5436,7 @@ impl Workbench {
             };
             let cause = notice
                 .as_deref()
-                .map_or(TurnCause::DeferredInput(authority.as_deref()), TurnCause::QueuedNotice);
+                .map_or(TurnCause::DeferredInput(authority.as_ref()), TurnCause::QueuedNotice);
             return Some(
                 self.begin_turn_if(thread_id, live, true, Some(prompt), seq, person, |_| true, cause)
                     .map(drop),
@@ -5548,9 +5546,11 @@ impl Workbench {
     ) -> Result<bool> {
         use steered_notices::TurnCause;
         let turn_id = format!("turn_{}", short_id());
-        let mcp_setup = match cause {
-            TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) => authority.map(str::to_owned),
-            _ => (person && seq.is_some()).then(app_actions::mcp::direct_input).flatten(),
+        let setup_authority = match cause {
+            TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) => authority.cloned(),
+            _ => (person && seq.is_some())
+                .then(app_actions::setup_rights::direct_input)
+                .flatten(),
         };
         // Nexus's notice (`steer_notice`): logged as a `Notice` once a turn took it, before the agent gets it. A refused
         // one leaves no row, and the agent's first events come after it.
@@ -5651,7 +5651,7 @@ impl Workbench {
                     }
                     if let Some(turn) = state.turns.front_mut() {
                         turn.person |= person;
-                        turn.restrict_mcp_setup(mcp_setup.as_deref());
+                        turn.restrict_setup(setup_authority.as_ref());
                         turn.watch_turn = false;
                         turn.spontaneous = false;
                     }
@@ -5667,7 +5667,7 @@ impl Workbench {
                             text,
                             images,
                             person,
-                            mcp_setup,
+                            setup_authority,
                         },
                     );
                     (false, false, Some((seq, first_in_line)), None)
@@ -5708,7 +5708,7 @@ impl Workbench {
                         seq,
                         person_input: person,
                         person,
-                        mcp_setup,
+                        setup_authority,
                         notice,
                         watch_turn,
                         spontaneous: matches!(cause, TurnCause::Own),
@@ -5912,7 +5912,7 @@ impl Workbench {
         text: &str,
         lead: &str,
         added: Vec<Image>,
-        desktop_authority: Option<String>,
+        desktop_authority: Option<app_actions::setup_rights::Authority>,
     ) -> Result<()> {
         let text = text.trim_end();
         if commands::native_name(text).is_some() {
@@ -5938,7 +5938,7 @@ impl Workbench {
             // The rewrite is saved: it holds the queue no longer (`queue_hold.rs`).
             state.turns[at].editing = false;
             let turn = &mut state.turns[at];
-            turn.mcp_setup = if turn.person { desktop_authority } else { None };
+            turn.setup_authority = if turn.person { desktop_authority } else { None };
         }
         // The rewritten text no longer holds the results said in front of it.
         self.release_message(thread_id, seq);
@@ -6027,10 +6027,8 @@ impl Workbench {
             let Some(Say::User { text, images }) = queued.held else {
                 return Ok(());
             };
-            if let Some(turn) = state.turns.front_mut()
-                && turn.mcp_setup != queued.mcp_setup
-            {
-                turn.mcp_setup = None;
+            if let Some(turn) = state.turns.front_mut() {
+                turn.restrict_setup(queued.setup_authority.as_ref());
             }
             state.steering.insert(seq, SteerSource::Person);
             state.line_up(
@@ -6039,7 +6037,7 @@ impl Workbench {
                     text,
                     images,
                     person: true,
-                    mcp_setup: queued.mcp_setup,
+                    setup_authority: queued.setup_authority,
                 },
             )
         };
@@ -6077,7 +6075,7 @@ impl Workbench {
             text: text.into(),
             images: vec![],
             person: false,
-            mcp_setup: None,
+            setup_authority: None,
         };
         // `begin_turn_if` logs the `Notice` row once a turn took it.
         if !self.begin_turn_if(

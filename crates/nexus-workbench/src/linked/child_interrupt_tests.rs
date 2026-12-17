@@ -58,7 +58,7 @@ fn turn(phase: TurnPhase) -> Turn {
         seq: None,
         person_input: false,
         person: false,
-        mcp_setup: None,
+        setup_authority: None,
         notice: false,
         watch_turn: false,
         spontaneous: false,
@@ -279,7 +279,7 @@ async fn a_deferred_interrupt_waits_for_its_prompt_after_an_older_steer() {
                     text: "older steer".into(),
                     images: vec![],
                     person: false,
-                    mcp_setup: None,
+                    setup_authority: None,
                 },
             );
             let prompt = if seq.is_none() {
@@ -339,7 +339,7 @@ fn a_spend_notice_waits_for_a_deferred_steer_and_prefixes_only_one_prompt() {
                 text: "first prompt".into(),
                 images: vec![],
                 person: true,
-                mcp_setup: Some("desktop".into()),
+                setup_authority: Some("desktop".into()),
             },
         );
         state.turns.front_mut().expect("current turn").phase = TurnPhase::ResultReady;
@@ -351,7 +351,10 @@ fn a_spend_notice_waits_for_a_deferred_steer_and_prefixes_only_one_prompt() {
         assert!(state.spend_notice_pending, "a deferred steer has not used the notice");
         state.turns.pop_front();
         let next = state.turns.front_mut().expect("deferred turn");
-        assert_eq!(next.mcp_setup.as_deref(), Some("desktop"));
+        assert_eq!(
+            next.setup_authority.as_ref().map(|authority| authority.as_str()),
+            Some("desktop")
+        );
         let seq = next.seq;
         let prompt = next.held.take().expect("deferred prompt");
         state.line_up(seq, prompt);

@@ -14,8 +14,8 @@ pub(super) enum NoticeKind {
 #[derive(Clone, Copy)]
 pub(super) enum TurnCause<'a> {
     Ordinary,
-    DriverInput(Option<&'a str>),
-    DeferredInput(Option<&'a str>),
+    DriverInput(Option<&'a crate::app_actions::setup_rights::Authority>),
+    DeferredInput(Option<&'a crate::app_actions::setup_rights::Authority>),
     Own,
     Notice(NoticeKind),
     QueuedNotice(&'a str),
@@ -288,7 +288,7 @@ impl crate::Workbench {
     ) -> crate::Result<()> {
         use crate::driver::QueuedTurn;
         let (person, cause) = match &queued {
-            QueuedTurn::DriverInput(authority) => (true, TurnCause::DriverInput(authority.as_deref())),
+            QueuedTurn::DriverInput(authority) => (true, TurnCause::DriverInput(authority.as_ref())),
             QueuedTurn::Notice(text) => (false, TurnCause::QueuedNotice(text)),
         };
         self.begin_turn_if(id, live, false, None, None, person, |_| true, cause)?;

@@ -266,7 +266,7 @@ pub enum Say {
         images: Vec<Image>,
         person: bool,
         /// Desktop settings authority attached to this exact message by Workbench.
-        mcp_setup: Option<String>,
+        setup_authority: Option<crate::app_actions::setup_rights::Authority>,
     },
     /// A linked session's message or inbox nudge. Its refusal leaves the message in the inbox.
     LinkedSteer {
@@ -328,14 +328,18 @@ pub enum Say {
 #[derive(Debug, Clone, PartialEq)]
 pub enum QueuedTurn {
     /// A person's input already queued in the driver, with its own Desktop authority.
-    DriverInput(Option<String>),
+    DriverInput(Option<crate::app_actions::setup_rights::Authority>),
     Notice(String),
 }
 
 impl QueuedTurn {
-    pub(crate) fn steer(person: bool, text: &str, mcp_setup: Option<String>) -> Self {
+    pub(crate) fn steer(
+        person: bool,
+        text: &str,
+        setup_authority: Option<crate::app_actions::setup_rights::Authority>,
+    ) -> Self {
         if person {
-            Self::DriverInput(mcp_setup)
+            Self::DriverInput(setup_authority)
         } else {
             Self::Notice(text.into())
         }

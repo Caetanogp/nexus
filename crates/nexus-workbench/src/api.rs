@@ -2896,7 +2896,7 @@ impl Api {
         images: Vec<Image>,
         files: Vec<FileInput>,
     ) -> Result<()> {
-        let authority = crate::app_actions::mcp::direct_input();
+        let authority = crate::app_actions::setup_rights::direct_input();
         self.queue_edit_input(thread_id, seq, text, images, files, authority)
             .await
     }
@@ -2921,7 +2921,7 @@ impl Api {
         text: String,
         images: Vec<Image>,
         files: Vec<FileInput>,
-        authority: Option<String>,
+        authority: Option<crate::app_actions::setup_rights::Authority>,
     ) -> Result<()> {
         if !files.is_empty() && self.wb.record(&thread_id)?.summary.provider.is_some() {
             return Err("This computer cannot save shared files for a local provider session.".into());

@@ -11,7 +11,10 @@ use super::person::{Answer, Decision, Outcome};
 use super::{
     Access, Approved, Binding, Definition, Endpoint, Error, Labels, Owner, Proposer, Requests, Timeout, change_context,
 };
-use crate::app_actions::ActionRequest;
+use crate::app_actions::{
+    ActionRequest,
+    setup_rights::{self, Origin},
+};
 use crate::event::PermissionMode;
 use crate::{Workbench, orchestra};
 
@@ -89,56 +92,11 @@ pub(crate) fn outside() -> Value {
     Status::Unavailable.response(None)
 }
 
-tokio::task_local! {
-    static DESKTOP_INPUT: Option<String>;
-}
-
-/// Scope an in-process interaction from the Desktop Code composer. Wire handlers
-/// and service routes never enter this scope.
-pub async fn with_desktop_input<T>(authority: Option<String>, input: impl Future<Output = T>) -> T {
-    DESKTOP_INPUT.scope(authority, input).await
-}
-
-pub(crate) fn direct_input() -> Option<String> {
-    DESKTOP_INPUT.try_with(Clone::clone).ok().flatten()
-}
-
-pub(crate) struct Origin {
-    turn: String,
-    authority: String,
-}
-
-impl Origin {
-    fn matches(&self, state: &crate::LiveState, run: &str) -> bool {
-        !state.unreserved_steers.crossed_result
-            && state.grant.as_ref().is_some_and(|grant| grant.agent_id == run)
-            && state.turns.front().is_some_and(|turn| {
-                turn.phase == crate::TurnPhase::Active
-                    && turn.id == self.turn
-                    && turn.mcp_setup.as_deref() == Some(self.authority.as_str())
-            })
-    }
-}
-
 pub(crate) fn origin(wb: &Workbench, caller: &str, grant: &orchestra::Grant) -> Option<Origin> {
     let store = wb.inner.host.mcp_setup()?;
-    let session = Session {
-        wb,
-        caller,
-        run: &grant.agent_id,
-        store,
-    };
-    let record = session.record().ok()?;
-    if !session.store.writable() || wb.mode_in_force(&record) == PermissionMode::Plan {
-        return None;
-    }
-    let live = wb.live(caller)?;
-    let state = live.state();
-    let origin = Origin {
-        turn: state.turns.front()?.id.clone(),
-        authority: session.store.authority().to_owned(),
-    };
-    origin.matches(&state, &grant.agent_id).then_some(origin)
+    setup_rights::origin(wb, caller, &grant.agent_id, store.authority(), |record| {
+        store.is_current(store.authority(), &record.scope) && store.writable()
+    })
 }
 
 pub(crate) fn available(wb: &Workbench, caller: &str, grant: &orchestra::Grant) -> bool {
@@ -192,15 +150,8 @@ struct Session<'a> {
 
 impl Session<'_> {
     fn bound_record(&self) -> Result<crate::store::ThreadRecord, Error> {
-        let record = self.wb.record(self.caller).map_err(|_| Error::Unavailable)?;
-        let current = self.wb.live(self.caller).and_then(|live| live.state().grant.clone());
-        if current.is_none_or(|grant| {
-            grant.agent_id != self.run || grant.choice_identity != self.wb.inner.host.session_choice_identity()
-        }) || !self.store.is_current(self.store.authority(), &record.scope)
-            || record.summary.parent_thread_id.is_some()
-            || record.summary.side_chat
-            || record.summary.archived
-        {
+        let record = setup_rights::bound_record(self.wb, self.caller, self.run).ok_or(Error::Unavailable)?;
+        if !self.store.is_current(self.store.authority(), &record.scope) {
             return Err(Error::Unavailable);
         }
         Ok(record)
@@ -215,7 +166,7 @@ impl Session<'_> {
     }
 
     fn origin_run(&self, origin: &Origin) -> Result<Arc<crate::Live>, Error> {
-        if origin.authority != self.store.authority() {
+        if origin.authority().as_str() != self.store.authority() {
             return Err(Error::Unavailable);
         }
         self.wb.live(self.caller).ok_or(Error::Unavailable)
@@ -478,7 +429,7 @@ impl Workbench {
             text: text.clone(),
             images: vec![],
             person: false,
-            mcp_setup: None,
+            setup_authority: None,
         };
         let sent = self.begin_turn_if(
             caller,

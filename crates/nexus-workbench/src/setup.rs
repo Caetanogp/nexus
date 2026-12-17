@@ -454,7 +454,7 @@ impl Workbench {
         let wb = self.clone();
         // The start's timing goes on in the spawned task: its line is written once the first message reached the agent.
         let timing = crate::start_timing::current();
-        let direct = crate::app_actions::mcp::direct_input();
+        let direct = crate::app_actions::setup_rights::direct_input();
         let send = async move {
             if let Err(text) = wb
                 .send_creation_message(&thread_id, &text, images, &context, admitted.as_ref())
@@ -471,7 +471,7 @@ impl Workbench {
                     None => send.await,
                 }
             };
-            crate::app_actions::mcp::with_desktop_input(direct, send).await;
+            crate::app_actions::setup_rights::with_input(direct, send).await;
         });
     }
 }

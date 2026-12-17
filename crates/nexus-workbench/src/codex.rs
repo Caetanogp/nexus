@@ -1543,10 +1543,10 @@ impl Protocol for Driver {
                 text,
                 images,
                 person,
-                mcp_setup,
+                setup_authority,
             } => {
                 let steer = input(&text, &images);
-                let retry = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
+                let retry = crate::driver::QueuedTurn::steer(person, &text, setup_authority);
                 match &self.turn {
                     Turn::Running { id } => {
                         let id = id.clone();
@@ -2612,7 +2612,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             person: true,
-            mcp_setup: None,
+            setup_authority: None,
         }
     }
 
@@ -2627,7 +2627,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             person: false,
-            mcp_setup: None,
+            setup_authority: None,
         };
         assert!(c.say(notice("before the name")).is_empty());
         lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
@@ -2667,10 +2667,14 @@ mod tests {
         c.say(user("one"));
         lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
         let mut verified = steer("local Desktop follow-up");
-        let Say::Steer { ref mut mcp_setup, .. } = verified else {
+        let Say::Steer {
+            ref mut setup_authority,
+            ..
+        } = verified
+        else {
             panic!("steer input")
         };
-        *mcp_setup = Some("desktop-authority".into());
+        *setup_authority = Some("desktop-authority".into());
         c.say(verified);
         c.say(steer("wire follow-up"));
         // Replies need not arrive in the order the inputs were sent.

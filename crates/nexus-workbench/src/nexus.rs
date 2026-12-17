@@ -467,9 +467,9 @@ impl Protocol for Driver {
                 text,
                 images,
                 person,
-                mcp_setup,
+                setup_authority,
             } if self.running => {
-                let queued = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
+                let queued = crate::driver::QueuedTurn::steer(person, &text, setup_authority);
                 self.waiting.push((text, images));
                 vec![Out::TurnQueued(queued)]
             }
@@ -793,7 +793,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             person,
-            mcp_setup: None,
+            setup_authority: None,
         };
         assert_eq!(
             nexus.say(steer("a notice", false)),

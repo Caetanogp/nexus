@@ -22,6 +22,7 @@ mod confirm;
 mod outside;
 mod owned;
 pub mod settings;
+pub mod setup_rights;
 mod store;
 mod undo;
 pub mod window;
