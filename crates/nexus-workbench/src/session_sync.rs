@@ -632,6 +632,10 @@ impl Workbench {
             if current.as_ref().is_none_or(|current| current.sync_id != target.sync_id) {
                 return Ok(0);
             }
+            // The session server took the session while it was queued: its sealed copy is gone for good.
+            if self.sealed_copy_gone(backend.identity(), &target.sync_id) {
+                return Ok(0);
+            }
         }
         local(self.store().sync_touch(target))?;
         if target.deleted {

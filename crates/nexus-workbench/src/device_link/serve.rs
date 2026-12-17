@@ -69,14 +69,16 @@ impl crate::Workbench {
     }
 
     /// The sync ids of the sessions the session server holds, which sealed sync leaves alone: no upload, key copy,
-    /// backfill, key wave, archive or deletion check. While this computer may not serve them (the person's
-    /// answer or Remote control is off, or Gateway refused the socket, as for an end-to-end org), every one
+    /// backfill, key wave, archive or deletion check. A session counts once Gateway confirmed it holds it
+    /// ([`crate::store::Kept::confirmed`]). While Gateway's store is full, only a session whose sealed copy is gone
+    /// counts: the rest go on sealed sync, so none is left on neither. While this computer may not serve them (the
+    /// person's answer or Remote control is off, or Gateway refused the socket, as for an end-to-end org), every one
     /// goes back to sealed sync first ([`crate::store::Store::release_served`]), and the set is empty.
     pub(crate) fn held_sessions(&self, backend: &dyn crate::session_sync::Backend) -> HashSet<String> {
         let identity = backend.identity();
-        let refused = self
-            .session_server_state(identity)
-            .is_some_and(|state| state.starts_with("refused:"));
+        let state = self.session_server_state(identity);
+        let refused = state.as_deref().is_some_and(|state| state.starts_with("refused:"));
+        let full = state.as_deref() == Some("store_full");
         if !self.serves_sessions(backend) || refused {
             if let Ok(released) = self.store().release_served(identity)
                 && released > 0
@@ -89,8 +91,19 @@ impl crate::Workbench {
             .kept(identity)
             .unwrap_or_default()
             .into_iter()
+            .filter(|kept| kept.sealed_deleted || (kept.confirmed && !full))
             .map(|kept| kept.sync_id)
             .collect()
+    }
+
+    /// Whether sealed sync must leave `sync_id` alone now: the session server holds it and its sealed copy is gone.
+    /// Read under the session's sync lock, after a pass chose it ([`Self::held_sessions`] runs before).
+    pub(crate) fn sealed_copy_gone(&self, identity: &crate::session_sync::Identity, sync_id: &str) -> bool {
+        self.store()
+            .kept(identity)
+            .unwrap_or_default()
+            .iter()
+            .any(|kept| kept.sync_id == sync_id && kept.sealed_deleted)
     }
 
     /// Deletes from the session server the old copies of sessions that went back to sealed sync under a new id

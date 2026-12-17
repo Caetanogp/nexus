@@ -354,11 +354,23 @@ async fn the_sealed_copy_goes_once_gateway_holds_the_whole_session() {
         last_seq,
         placeholders: Vec::new(),
     };
+    let confirmed = || opened.wb.store().kept(&identity()).expect("kept")[0].confirmed;
+    assert!(!confirmed(), "sealed sync goes on until Gateway takes an append");
     // Part of it: the sealed copy stays.
     opened.gateway.send(appended(1));
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(opened.account.1.lock().expect("deleted").is_empty(), "one event short");
+    assert!(confirmed());
+    // A sealed upload holds the session's sync lock: the sealed copy waits for it.
+    let lock = opened.wb.session_sync_lock("local-a");
+    let sealing = lock.lock().await;
     opened.gateway.send(appended(2));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        opened.account.1.lock().expect("deleted").is_empty(),
+        "not beside a sealed upload"
+    );
+    drop(sealing);
     let kept = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let kept = opened.wb.store().kept(&identity()).expect("kept");

@@ -6,8 +6,9 @@
 //! watches it. Gateway's `seq_gap` resends from the seq it expects; `seq_conflict` uploads the session again under a
 //! new id; `session_store_full` stops every upload and tells the panel, so nothing is dropped without a word.
 //!
-//! Migration: once Gateway holds a session's last event, its sealed copy and key copies go, and sealed sync leaves the
-//! session alone from then on (`Workbench::held_sessions`).
+//! Migration: sealed sync leaves a session alone once Gateway confirms it holds it, by its `appended` or its `hello`
+//! (`Workbench::held_sessions`). Once Gateway holds the session's last event, its sealed copy and key copies go, under
+//! the session's sync lock.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -119,6 +120,11 @@ pub(super) async fn run(computer: Arc<dyn Computer>, state: State, link: Link, f
                     .into_iter()
                     .map(|held| (held.session_id, held.last_seq))
                     .collect();
+                for kept in serving.kept().values() {
+                    if uploads.held.contains_key(&kept.server_id) {
+                        serving.confirm(kept);
+                    }
+                }
                 break;
             }
             Some(_) => {}
@@ -165,7 +171,14 @@ impl Serving {
         kept.into_iter().map(|kept| (kept.sync_id.clone(), kept)).collect()
     }
 
-    /// The session's id on the server, kept from now on.
+    /// Gateway said it holds `kept`: sealed sync leaves it alone from now on (`Workbench::held_sessions`).
+    fn confirm(&self, kept: &Kept) {
+        if !kept.confirmed {
+            let _ = self.wb().store().confirm_served(&self.identity, &kept.sync_id);
+        }
+    }
+
+    /// The session's id on the server, kept from now on. Sealed sync goes on until Gateway confirms it ([`Self::confirm`]).
     fn server_id(&self, kept: &mut HashMap<String, Kept>, session: &Served) -> String {
         if let Some(kept) = kept.get(&session.sync_id) {
             return kept.server_id.clone();
@@ -204,7 +217,8 @@ impl Serving {
     }
 
     /// Deletes the sealed copy and key copies of one session Gateway now holds whole, with sealed sync's own delete
-    /// (`DELETE /v1/threads/{t}`), and keeps that it is gone. One a tick; a failure waits [`SEALED_RETRY`].
+    /// (`DELETE /v1/threads/{t}`), and keeps that it is gone. One a tick; a failure waits [`SEALED_RETRY`]. It holds
+    /// the session's sync lock, so no sealed upload runs beside it, and sealed sync skips the session after it.
     async fn migrate(&self, uploads: &mut Uploads, own: &[Served], kept: &HashMap<String, Kept>) {
         let now = Instant::now();
         for session in own {
@@ -214,11 +228,17 @@ impl Serving {
             if uploads.sealed_retry.get(&kept.server_id).is_some_and(|due| *due > now) {
                 continue;
             }
+            let held = uploads.held.get(&kept.server_id).copied();
+            if !plan::whole(held, session.last) {
+                continue;
+            }
+            let lock = self.wb().session_sync_lock(&session.local);
+            let _sealing = lock.lock().await;
+            // Read under the lock: a sealed upload that just ended may have changed the sealed copy.
             let target = self.wb().store().sync_target(&session.local).ok().flatten();
             let Some(target) = target.filter(|target| target.identity == self.identity && !target.deleted) else {
                 continue;
             };
-            let held = uploads.held.get(&kept.server_id).copied();
             if !plan::sealed_copy_goes(held, session.last, target.confirmed, target.epoch) {
                 continue;
             }
@@ -356,6 +376,9 @@ impl Serving {
                     );
                 }
                 uploads.in_flight.remove(&session_id);
+                if let Some(kept) = self.kept().values().find(|kept| kept.server_id == session_id) {
+                    self.confirm(kept);
+                }
                 uploads.held.insert(session_id, last_seq);
             }
             Down::Error {

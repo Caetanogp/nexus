@@ -128,6 +128,19 @@ async fn an_end_to_end_org_keeps_todays_path() {
 }
 
 #[tokio::test]
+async fn a_gateway_without_the_route_never_gets_a_session() {
+    let (fake, mut seen) = fake(refusing("404 Not Found", r#"{"error":{"code":"not_found"}}"#).await);
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    until(&fake, State::Down("network".into())).await;
+    stop.send(true).expect("stop");
+    running.await.expect("run");
+    assert_eq!(dials(&fake), 1, "dialled again only after the long wait");
+    assert!(!fake.states.lock().expect("states").contains(&State::Up));
+    assert!(seen.try_recv().is_err(), "the computer never served a socket");
+}
+
+#[tokio::test]
 async fn an_unavailable_session_server_is_dialled_again_with_the_usual_waits() {
     let body = r#"{"error":{"code":"session_server_unavailable"}}"#;
     let (fake, _) = fake(refusing("503 Service Unavailable", body).await);

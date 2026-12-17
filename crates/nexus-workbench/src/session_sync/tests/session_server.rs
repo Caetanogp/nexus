@@ -79,6 +79,7 @@ async fn turning_remote_control_off_gives_held_sessions_back_to_sealed_sync() {
     let identity = f.backend.identity.clone();
     let sync_id = f.target("a").sync_id;
     f.wb.store().keep_served(&identity, &sync_id, "a").expect("kept");
+    f.wb.store().confirm_served(&identity, &sync_id).expect("confirmed");
     assert_eq!(
         f.wb.sync_sessions_once().await.confirmed_events,
         0,
@@ -91,4 +92,52 @@ async fn turning_remote_control_off_gives_held_sessions_back_to_sealed_sync() {
     assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1);
     assert_eq!(f.target("a").sync_id, sync_id);
     assert!(f.wb.store().kept(&identity).expect("kept").is_empty());
+}
+
+#[tokio::test]
+async fn sealed_sync_goes_on_until_gateway_confirms_a_session_and_while_its_store_is_full() {
+    let f = Fixture::new();
+    f.thread("a");
+    f.event("a", "one");
+    f.backend.controls.store(true, Ordering::SeqCst);
+    f.backend.gateway_trust.store(true, Ordering::SeqCst);
+    f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
+    let identity = f.backend.identity.clone();
+    let sync_id = f.target("a").sync_id;
+
+    // The socket took the session, and Gateway has not said it holds it.
+    f.wb.store().keep_served(&identity, &sync_id, "a").expect("kept");
+    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1);
+
+    // Gateway took an append: sealed sync leaves it alone.
+    f.wb.store().confirm_served(&identity, &sync_id).expect("confirmed");
+    f.event("a", "two");
+    f.ready();
+    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 0);
+
+    // Gateway's store is full: its sealed copy is still there, so sealed sync takes the new event.
+    let full = crate::device_link::serve::tagged(&identity, "store_full");
+    f.wb.store()
+        .set_link_setting(crate::device_link::serve::STATE_KEY, &full)
+        .expect("full");
+    f.ready();
+    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1);
+}
+
+#[tokio::test]
+async fn a_queued_sealed_upload_skips_a_session_whose_sealed_copy_went_meanwhile() {
+    let f = Fixture::new();
+    f.thread("a");
+    f.event("a", "one");
+    let identity = f.backend.identity.clone();
+    let target = f.target("a");
+    // A pass chose the session; the session server took it whole and deleted its sealed copy before it ran.
+    f.wb.store().keep_served(&identity, &target.sync_id, "a").expect("kept");
+    f.wb.store()
+        .mark_sealed_deleted(&identity, &target.sync_id)
+        .expect("marked");
+    let attempts = f.backend.attempts().len();
+    let sent = f.wb.sync_thread(f.backend.as_ref(), &target).await;
+    assert_eq!(sent.ok(), Some(0));
+    assert_eq!(f.backend.attempts().len(), attempts, "no sealed upload");
 }
