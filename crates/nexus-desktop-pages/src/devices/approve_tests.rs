@@ -53,6 +53,7 @@ fn page_with_a_found_device(
         phone_control: Load::Loading,
         control_busy: false,
         control_watched: true,
+        remote_consent: Default::default(),
         link_invitation: None,
         link_candidate: None,
         link_busy: false,

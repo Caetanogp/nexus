@@ -191,6 +191,17 @@ impl Projects {
         })
     }
 
+    /// The person's answer to "Enable Remote control on this computer?". `signed_in_at`: the app's last sign-in.
+    pub fn answer_remote_control(
+        &self,
+        accept: bool,
+        signed_in_at: Option<i64>,
+    ) -> Answer<nexus_workbench::session_sync::control::Settings> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.answer_remote_control(accept, signed_in_at).await
+        })
+    }
+
     /// Set the setup script (blank takes it away); answers with what was saved.
     pub fn set_setup(&self, project: String, script: String) -> Answer<Option<String>> {
         let script = Some(script.trim().to_string()).filter(|script| !script.is_empty());

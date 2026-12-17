@@ -81,6 +81,7 @@ fn expired_pairing(cx: &mut TestAppContext) -> Expired<'_> {
         phone_control: Load::Loading,
         control_busy: false,
         control_watched: true,
+        remote_consent: Default::default(),
         link_invitation: None,
         link_candidate: None,
         link_busy: false,

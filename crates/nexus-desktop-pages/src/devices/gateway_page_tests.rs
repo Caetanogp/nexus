@@ -79,6 +79,7 @@ fn open(cx: &mut TestAppContext) -> Page<'_> {
         phone_control: Load::Loading,
         control_busy: false,
         control_watched: true,
+        remote_consent: Default::default(),
         link_invitation: None,
         link_candidate: None,
         link_busy: false,

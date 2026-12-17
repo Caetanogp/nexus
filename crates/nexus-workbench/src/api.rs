@@ -218,6 +218,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_threads",
     "wb_code_control",
     "wb_code_control_set",
+    "wb_remote_control_answer",
     "wb_control_recent",
     "wb_agent_models",
     "wb_project_add",
@@ -1005,6 +1006,17 @@ impl Api {
                 }
                 let choice: Choice = args_of(name, args)?;
                 json(self.set_code_control(choice.enabled).await)
+            }
+            "wb_remote_control_answer" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Answer {
+                    accept: bool,
+                    #[serde(default)]
+                    signed_in_at: Option<i64>,
+                }
+                let answer: Answer = args_of(name, args)?;
+                json(self.answer_remote_control(answer.accept, answer.signed_in_at).await)
             }
             "wb_control_recent" => {
                 #[derive(Deserialize)]
@@ -2820,6 +2832,16 @@ impl Api {
     pub async fn set_code_control(&self, enabled: bool) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.set_code_control(enabled)).await
+    }
+
+    /// The person's answer to "Enable Remote control on this computer?" ([`crate::device_link::consent`]).
+    pub async fn answer_remote_control(
+        &self,
+        accept: bool,
+        signed_in_at: Option<i64>,
+    ) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.answer_remote_control(accept, signed_in_at)).await
     }
 
     pub async fn approve(

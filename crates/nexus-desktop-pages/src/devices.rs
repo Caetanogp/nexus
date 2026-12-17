@@ -41,6 +41,7 @@ mod gateway_trust;
 mod gateway_view;
 mod org_key;
 mod remote_computers;
+mod remote_consent;
 mod sign_in;
 mod trust_pin;
 mod view;
@@ -112,6 +113,7 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             phone_control: Load::Loading,
             control_busy: false,
             control_watched: false,
+            remote_consent: Default::default(),
             link_invitation: None,
             link_candidate: None,
             link_busy: false,
@@ -726,6 +728,8 @@ struct DevicesPage {
     control_busy: bool,
     /// Whether the loop that reads Phone control again runs.
     control_watched: bool,
+    /// "Enable Remote control on this computer?" (`devices/remote_consent.rs`).
+    remote_consent: remote_consent::Prompt,
     link_invitation: Option<PhoneLink>,
     link_candidate: Option<nexus_workbench::computer::LinkStatus>,
     link_busy: bool,
@@ -1024,6 +1028,14 @@ impl DevicesPage {
 
     fn set_control(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.control_busy {
+            return;
+        }
+        // Under the session server, Remote control turns on through the question, once per account here.
+        if let Load::Ready(settings) = &self.phone_control
+            && remote_consent::switch_asks(settings, enabled)
+        {
+            self.remote_consent.reopened = true;
+            cx.notify();
             return;
         }
         let Some(commands) = (self.ctx.code)(cx).projects else {

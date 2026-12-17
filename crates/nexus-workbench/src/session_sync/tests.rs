@@ -454,6 +454,8 @@ mod gateway_trust;
 mod policy_grace;
 #[path = "tests/presence.rs"]
 mod presence;
+#[path = "tests/remote_consent.rs"]
+mod remote_consent;
 #[path = "tests/shared_inbox.rs"]
 mod shared_inbox;
 

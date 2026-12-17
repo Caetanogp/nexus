@@ -28,6 +28,9 @@ mod computer;
 #[path = "device_link/storage.rs"]
 mod device_link;
 
+#[path = "device_link/consent_storage.rs"]
+mod remote_consent;
+
 #[path = "cli_log/storage.rs"]
 mod cli_log;
 
@@ -836,6 +839,7 @@ impl Store {
         code_control::migrate(&db)?;
         db.execute_batch(computer::SCHEMA).map_err(sql)?;
         db.execute_batch(device_link::SCHEMA).map_err(sql)?;
+        db.execute_batch(remote_consent::SCHEMA).map_err(sql)?;
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
         db.execute_batch(hooks::SCHEMA).map_err(sql)?;
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;

@@ -500,6 +500,8 @@ pub(super) struct Prompts {
     pub(super) crash_task: Option<Task<()>>,
     /// The first start's question about usage data, its own view (`usage_prompt.rs`).
     pub(super) usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
+    /// "Enable Remote control on this computer?", asked by the app itself (`remote_control_prompt.rs`).
+    pub(super) remote_control_prompt: Entity<super::remote_control_prompt::RemoteControlPrompt>,
     /// The prompt for a client that asks for outside access, its own view (`outside_prompt.rs`).
     pub(super) outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
     /// Send Feedback… (`feedback_dialog.rs`).
@@ -507,6 +509,7 @@ pub(super) struct Prompts {
 }
 
 impl Prompts {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         update_toast: super::update_toast::UpdateToast,
         revoked_notice: super::revoked_notice::RevokedNotice,
@@ -515,6 +518,7 @@ impl Prompts {
         usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
         outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
         restart_prompt: Entity<super::restart_prompt::RestartPrompt>,
+        remote_control_prompt: Entity<super::remote_control_prompt::RemoteControlPrompt>,
     ) -> Self {
         Self {
             update_toast,
@@ -526,6 +530,7 @@ impl Prompts {
             crash_task: None,
             usage_prompt,
             outside_prompt,
+            remote_control_prompt,
             feedback: Default::default(),
         }
     }

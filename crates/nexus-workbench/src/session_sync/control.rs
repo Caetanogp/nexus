@@ -181,6 +181,9 @@ pub struct Settings {
     /// Where this computer's device link host stands (LINK.md, Reliability). None for a store in memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<crate::device_link::LinkState>,
+    /// The person's answer to "Enable Remote control on this computer?" here. None: not asked yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<bool>,
 }
 
 /// One of the person's other trusted devices that can send this computer commands.
@@ -354,6 +357,9 @@ impl Workbench {
             .as_ref()
             .map(|backend| self.controllers(backend.as_ref(), enabled))
             .unwrap_or_default();
+        let consent = current
+            .as_ref()
+            .and_then(|backend| self.remote_control_consent(backend.as_ref()));
         Ok(Settings {
             available,
             enabled,
@@ -362,6 +368,7 @@ impl Workbench {
             pairing,
             controllers,
             link: self.link_dir().map(|_| self.link_state()),
+            consent,
         })
     }
 

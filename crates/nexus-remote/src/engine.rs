@@ -262,6 +262,20 @@ impl Engine {
         }
     }
 
+    pub async fn answer_remote_control(
+        &self,
+        accept: bool,
+        signed_in_at: Option<i64>,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"accept": accept, "signedInAt": signed_in_at});
+                Self::relay(remote, "wb_remote_control_answer", args).await
+            }
+            None => self.api.answer_remote_control(accept, signed_in_at).await,
+        }
+    }
+
     /// The commands on the app's own workbench.
     pub fn here(api: Arc<Api>) -> Engine {
         Engine {

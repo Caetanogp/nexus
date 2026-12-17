@@ -255,7 +255,9 @@ impl DevicesPage {
                         line
                     })
                 };
+                let consent = self.render_remote_consent(cx);
                 v_flex()
+                    .when_some(consent, |column, consent| column.child(consent))
                     .child(row(
                         super::gateway_trust::control_detail(self.trust, enabled).into(),
                         ui::switch("phone-control", enabled, busy, p)

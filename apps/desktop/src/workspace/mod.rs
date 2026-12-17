@@ -412,6 +412,7 @@ mod team_sessions;
 mod text_paste;
 mod title_bar;
 use crate::ui::title_fade;
+mod remote_control_prompt;
 mod tool_body;
 mod transcript;
 mod update_restart;
@@ -1053,6 +1054,7 @@ impl Workspace {
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
         let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
+        let remote_control_prompt = remote_control_prompt::RemoteControlPrompt::mount(&mut subscriptions, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1332,6 +1334,7 @@ impl Workspace {
                 usage_prompt,
                 outside_prompt,
                 restart_prompt,
+                remote_control_prompt,
             ),
             groups: Default::default(),
             session_anchor: None,
@@ -1607,6 +1610,10 @@ impl Workspace {
                 // The last run's crash waits for a sign-in that can send it, in an app window.
                 if !self.panel {
                     self.take_crash(window, cx);
+                    let projects = self.runner.as_ref().map(|runner| runner.projects());
+                    let signed_in_at = crate::paths::signed_in_at(self.gateway.url());
+                    let prompt = &self.prompts.remote_control_prompt;
+                    prompt.update(cx, |prompt, cx| prompt.ask(projects, signed_in_at, cx));
                 }
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
@@ -3472,6 +3479,7 @@ impl Render for Workspace {
             .children(self.render_file_picker())
             .child(self.prompts.crash_prompt.clone())
             .child(self.prompts.usage_prompt.clone())
+            .child(self.prompts.remote_control_prompt.clone())
             .children(self.render_link_menu())
             .children(self.render_feedback())
             .children(self.render_new_bot())
