@@ -381,6 +381,9 @@ pub enum Out {
     LinkedSteer { seq: i64, taken: bool },
     /// The provider injected a notice into the running prompt.
     NoticeInjected { text: String },
+    /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
+    /// itself. Comes right before its `Result`.
+    Busy(crate::provider_retry::Busy),
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,

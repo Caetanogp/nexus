@@ -130,6 +130,7 @@ mod project_place;
 pub mod prompt_cache;
 pub mod prompt_stash;
 pub mod provider;
+mod provider_retry;
 pub mod provision;
 pub mod pty;
 pub mod pull_link;
@@ -1194,6 +1195,10 @@ struct LiveState {
     /// the agent said); None once a call goes through or the turn ends. A turn that fails meanwhile stopped at the
     /// limit.
     refused: Option<Option<i64>>,
+    /// The passing provider fault the turn about to end failed on (`Out::Busy`); taken when it ends.
+    busy: Option<provider_retry::Busy>,
+    /// The turns run again after a passing provider fault since the person's last turn (`provider_retry`).
+    busy_retries: usize,
     /// The login folder this run started on (`LaunchRequest::account_dir`), so the plan it reports is kept for that
     /// login (`plan_tier`).
     account_dir: Option<PathBuf>,
@@ -6330,6 +6335,8 @@ impl Workbench {
                 notice_due: None,
                 grant: Some(orchestra::Grant::new()),
                 refused: None,
+                busy: None,
+                busy_retries: 0,
                 account_dir: None,
                 browser: Default::default(),
                 resend: resume_recovery::Resend::keep(agent, resumed || fork.is_some(), sent, seq, turn),
@@ -7442,6 +7449,7 @@ impl Workbench {
             }
             Out::TurnQueued(queued) => self.reserve_turn(thread_id, live, queued)?,
             Out::NoticeInjected { text } => self.notice_injected(thread_id, live, &text),
+            Out::Busy(busy) => live.state().busy = Some(busy),
             Out::Result {
                 total_cost_usd,
                 duration_ms: _,
@@ -7464,7 +7472,7 @@ impl Workbench {
                     let automatic = state.turns.front().is_some_and(|turn| !turn.person);
                     (state.book.due(None), automatic)
                 };
-                let error = self.signed_out_error(thread_id, error);
+                let mut error = self.signed_out_error(thread_id, error);
                 // A late success cannot complete a turn forbidden by a halt or spend trip.
                 let interrupted = interrupted
                     || (automatic && (self.message_refusal(thread_id).is_some() || self.tripped(thread_id)));
@@ -7589,6 +7597,32 @@ impl Workbench {
                 // The plan refused the turn at its usage limit, and no message waits to run next: it stops there. Taken:
                 // a refused call says so again in the next turn, so a later failure is not read as this limit.
                 let refused = live.state().refused.take();
+                // A passing provider fault ended the turn, and nothing else runs next: it runs again by itself, a few
+                // times, and says so in one line (`provider_retry`). Not after a Stop, or at the plan's limit.
+                let busy_retry = {
+                    let mut state = live.state();
+                    let busy = state.busy.take();
+                    if turn.person {
+                        state.busy_retries = 0;
+                    }
+                    let retries = busy
+                        .is_some()
+                        .then_some(state.busy_retries)
+                        .filter(|_| !interrupted && next.is_none() && refused.is_none())
+                        .filter(|_| !state.done && state.stop.is_none());
+                    match (retries, error.as_deref()) {
+                        (Some(retries), Some(said)) => {
+                            let (wait, said) = provider_retry::next(said, retries);
+                            state.busy_retries = if wait.is_some() { retries + 1 } else { 0 };
+                            error = Some(said);
+                            wait
+                        }
+                        _ => {
+                            state.busy_retries = 0;
+                            None
+                        }
+                    }
+                };
                 // The message whose turn this was: a result message's turn that ended complete confirms it.
                 let row = turn.seq;
                 // Recorded apart from the send below: a failed log write must not leave the next message at the front
@@ -7619,6 +7653,10 @@ impl Workbench {
                     }
                     self.record_watch_turn(thread_id, live, Some(&turn))?;
                     self.end_main_replies(live);
+                    // The same words as the turn's error, inside the turn: the screen shows them once, as a quiet line.
+                    if let (Some(_), Some(text)) = (busy_retry, &error) {
+                        self.append_from(thread_id, live, WbEvent::Notice { text: text.clone() })?;
+                    }
                     let ended = self.append_from(
                         thread_id,
                         live,
@@ -7632,6 +7670,9 @@ impl Workbench {
                         },
                     )?;
                     self.checkpoint_after(thread_id, ended.seq, written);
+                    if let Some(wait) = busy_retry {
+                        self.retry_busy_turn(thread_id, ended.seq, wait);
+                    }
                     // Its agent may have merged a subsession's branch: that subsession archives itself.
                     self.after_turn_merges(thread_id);
                     self.keep_transcript(thread_id, live);

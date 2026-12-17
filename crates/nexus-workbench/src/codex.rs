@@ -30,6 +30,7 @@ use crate::driver::{Background, Out, Protocol, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, TaskDetail, TaskStatus, Usage, WbEvent};
 use crate::harness::Harness;
 use crate::harness::codex::{collaboration_mode, policy, reviewer, sandbox_policy};
+use crate::provider_retry::Busy;
 
 /// The arguments for one run: the model and effort as config overrides (so the host can replace the model, as it does
 /// Claude Code's `--model`), then the app server.
@@ -182,9 +183,9 @@ pub struct Driver {
     /// When the plan's used-up limit resets (epoch milliseconds), as Codex last reported its limits
     /// (`account/rateLimits/updated`).
     limit_resets: Option<i64>,
-    /// The error Codex last said it retries after, in the turn under way: each one is said once (`error` with
-    /// `willRetry`).
-    retrying: Option<String>,
+    /// The `codexErrorInfo` of the error that Codex said ends the turn under way (`error` with `willRetry: false`): a
+    /// `turn/completed` that carries none reads it (`provider_retry`).
+    failure: Option<Value>,
 }
 
 /// A turn's `codexErrorInfo` says the plan's usage limit stopped it: `usageLimitExceeded`, as a name or as the one key
@@ -280,7 +281,7 @@ impl Driver {
             version: None,
             account_revision: 0,
             limit_resets: None,
-            retrying: None,
+            failure: None,
         }
     }
 
@@ -650,7 +651,7 @@ impl Driver {
             return vec![];
         };
         self.turn = Turn::Running { id: id.into() };
-        self.retrying = None;
+        self.failure = None;
         let mut out = vec![Out::Cursor(id.into())];
         if interrupt {
             // Interrupted before it was named: what was meant for it runs as the next turn.
@@ -888,13 +889,21 @@ impl Driver {
         // Ended before Codex named it: what was meant for it runs next.
         let mut out = self.defer_steers();
         let status = text(turn.get("status"));
-        let error = (status == "failed").then(|| {
-            turn.pointer("/error/message")
+        let failure = self.failure.take();
+        let info = turn.pointer("/error/codexErrorInfo").or(failure.as_ref());
+        let busy = (status == "failed").then(|| Busy::of_codex(info)).flatten();
+        let error = (status == "failed").then(|| match busy {
+            Some(busy) => busy.sentence("Codex"),
+            None => turn
+                .pointer("/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("Codex could not finish the turn.")
-                .to_string()
+                .to_string(),
         });
-        if error.is_some() && usage_limit(turn.pointer("/error/codexErrorInfo")) {
+        if let Some(busy) = busy {
+            out.push(Out::Busy(busy));
+        }
+        if error.is_some() && usage_limit(info) {
             out.push(Out::RateLimit {
                 session: None,
                 weekly: None,
@@ -1215,26 +1224,16 @@ impl Driver {
                 }
                 None => vec![],
             },
-            // Codex retries a failed request by itself (the model at capacity, the stream cut) and says so only here:
-            // without it the turn shows nothing while it waits. Only the turn under way's: a notice outside a turn
-            // would open one that Codex never ends. One that will not retry ends the turn, which says it.
+            // Codex retries a failed request by itself (the model at capacity, the stream cut): those errors say
+            // nothing, as Codex handles them. One it will not retry ends the turn; its kind decides whether Nexus runs
+            // the turn again.
             "error"
-                if params.get("willRetry").and_then(Value::as_bool) == Some(true)
+                if params.get("willRetry").and_then(Value::as_bool) == Some(false)
                     && matches!(&self.turn, Turn::Running { id }
                         if params.get("turnId").and_then(Value::as_str).is_none_or(|turn| turn == id)) =>
             {
-                let error = params
-                    .pointer("/error/message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("an error")
-                    .to_string();
-                if self.retrying.as_ref() == Some(&error) {
-                    return vec![];
-                }
-                self.retrying = Some(error.clone());
-                vec![Out::Event(WbEvent::Notice {
-                    text: format!("Codex is retrying after an error: {error}"),
-                })]
+                self.failure = params.pointer("/error/codexErrorInfo").cloned();
+                vec![]
             }
             "turn/completed" => self.completed(params.get("turn").unwrap_or(&Value::Null)),
             "item/agentMessage/delta" => {
@@ -2764,31 +2763,51 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_says_its_error_once_per_turn_and_only_inside_one() {
+    fn codex_retries_say_nothing_and_an_overloaded_end_runs_the_turn_again() {
         let mut c = codex(false);
         running(&mut c);
-        let retry = |message: &str, will: bool| {
+        let error = |will: bool| {
             json!({"method":"error","params":{"threadId":"thr_1","turnId":"turn_1","willRetry":will,
-                "error":{"message":message,"codexErrorInfo":"serverOverloaded"}}})
+                "error":{"message":"Selected model is at capacity. Please try a different model.",
+                "codexErrorInfo":"serverOverloaded"}}})
         };
-        let capacity = "Selected model is at capacity. Please try a different model.";
-        // Outside a turn: nothing, as a notice would open a turn Codex never ends.
-        assert_eq!(lines(&mut c, &[retry(capacity, true)]), []);
         c.say(user("work"));
         lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
+        // Codex retries these by itself: no raw notice.
+        assert_eq!(lines(&mut c, &[error(true), error(true)]), []);
+        // The last one ends the turn. The end carries no kind; the error before it says the servers were busy.
         let out = lines(
             &mut c,
-            &[retry(capacity, true), retry(capacity, true), retry(capacity, false)],
+            &[
+                error(false),
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"failed",
+                    "error":{"message":"Selected model is at capacity. Please try a different model."}}}}),
+            ],
         );
         assert!(
-            matches!(out.as_slice(), [Out::Event(WbEvent::Notice { text })] if text.ends_with(capacity)),
+            matches!(
+                out.as_slice(),
+                [Out::Busy(Busy::Overloaded), Out::Result { error: Some(e), .. }, ..]
+                    if e == "Codex's servers are overloaded."
+            ),
             "{out:?}"
         );
-        // Another error in the same turn is said too; another turn's retry is not this one's.
-        assert_eq!(lines(&mut c, &[retry("stream disconnected", true)]).len(), 1);
-        let other = json!({"method":"error","params":{"threadId":"thr_1","turnId":"turn_0","willRetry":true,
-            "error":{"message":"late"}}});
-        assert_eq!(lines(&mut c, &[other]), []);
+        // The next turn's failure of another kind keeps Codex's words and does not run again.
+        c.say(user("again"));
+        let out = lines(
+            &mut c,
+            &[
+                json!({"id":4,"result":{"turn":{"id":"turn_2"}}}),
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_2","status":"failed",
+                    "error":{"message":"bad request","codexErrorInfo":"badRequest"}}}}),
+            ],
+        );
+        assert!(!out.iter().any(|out| matches!(out, Out::Busy(_))), "{out:?}");
+        assert!(
+            out.iter()
+                .any(|out| matches!(out, Out::Result { error: Some(e), .. } if e == "bad request")),
+            "{out:?}"
+        );
     }
 
     #[test]
