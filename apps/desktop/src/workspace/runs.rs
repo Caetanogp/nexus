@@ -303,7 +303,8 @@ impl Workspace {
             return false;
         };
         // The transcript's list follows its own end (`FollowMode::Tail`) when the tail item is measured again.
-        let text = crate::stream::text(&view.id);
+        let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&view.id));
+        let text = crate::stream::text(&store, &view.id);
         // What the running sub-agents are still writing, drawn at the end of their open rows.
         let running: Vec<String> = view
             .agents
@@ -311,7 +312,7 @@ impl Workspace {
             .filter(|(_, at)| at.running)
             .map(|(call, _)| call.clone())
             .collect();
-        let drafts = crate::stream::agent_texts(&view.id, running.iter().map(String::as_str));
+        let drafts = crate::stream::agent_texts(&store, &view.id, running.iter().map(String::as_str));
         let agents = view.stream_agents(drafts);
         // A spoken turn hears the answer as the agent writes it (`session_voice.rs`).
         self.code_state

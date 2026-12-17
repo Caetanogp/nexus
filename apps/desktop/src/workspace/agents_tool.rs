@@ -200,7 +200,7 @@ impl AgentsTool {
         self.next <= now || self.read_at.is_some_and(|at| at + every <= now)
     }
 
-    fn refresh_live(&mut self, cx: &mut App) {
+    fn refresh_live(&mut self, store: &crate::stream::DraftStore, cx: &mut App) {
         let text = self
             .selected
             .as_deref()
@@ -208,6 +208,7 @@ impl AgentsTool {
             .filter(|node| node.kind != AgentKind::Lead)
             .and_then(|node| {
                 crate::stream::agent_texts(
+                    store,
                     &self.id,
                     node.call_id.iter().chain(node.task_id.iter()).map(String::as_str),
                 )
@@ -294,7 +295,8 @@ impl Workspace {
         if self.side.agents.as_ref().is_none_or(|a| a.id != id) {
             self.side.agents = Some(AgentsTool::new(id.clone(), provider, cx));
         }
-        self.side.agents.as_mut().unwrap().refresh_live(cx);
+        let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&id));
+        self.side.agents.as_mut().unwrap().refresh_live(&store, cx);
         let state = self.side.agents.as_ref().unwrap();
         if state.loading || !state.due(every) {
             return;
@@ -637,7 +639,8 @@ impl Workspace {
             state.generation += 1;
             state.next = Instant::now();
             state.refresh_detail(cx);
-            state.refresh_live(cx);
+            let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&state.id));
+            state.refresh_live(&store, cx);
         }
         self.agent_focus_changed(cx);
         if let Some((epoch, generation, selected)) = clock {
