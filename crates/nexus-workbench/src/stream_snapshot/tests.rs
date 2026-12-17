@@ -1,10 +1,11 @@
 //! Real in-memory store, registered producers, handle/append and coherent read; no agent process/toolchain fixtures.
 
+mod codex_child_stop;
 mod receipts;
 
 use super::Partial;
 use crate::driver::{Out, Protocol, Say};
-use crate::event::{ThreadSummary, TurnStatus, Usage, WbEvent};
+use crate::event::{SessionAgent, ThreadSummary, TurnStatus, Usage, WbEvent};
 use crate::store::{Store, ThreadRecord};
 use crate::{Config, Emit, Host, Launch, LaunchRequest, Live, ProcessEnd, Result, Workbench};
 use futures::future::BoxFuture;
@@ -64,11 +65,15 @@ fn producer() -> Arc<Live> {
 }
 
 fn fixture() -> (Workbench, Arc<Owner>, Arc<Live>) {
+    fixture_for(SessionAgent::Claude)
+}
+
+fn fixture_for(agent: SessionAgent) -> (Workbench, Arc<Owner>, Arc<Live>) {
     let store = Store::in_memory().expect("in-memory fixture store");
     let project = store
         .add_project(Path::new("/fixture/snapshot"), 100)
         .expect("fixture project insertion");
-    let summary:ThreadSummary=serde_json::from_value(json!({"id":"side","projectId":project.id,"title":"Side","agent":"claude","model":null,"permissionMode":"default","via":"nexus","status":"idle","costUsd":0.,"nexusSessions":[],"createdAt":100,"updatedAt":100,"archived":false,"sideChat":true,"sourceThreadId":"parent"})).expect("valid fixture thread summary");
+    let summary:ThreadSummary=serde_json::from_value(json!({"id":"side","projectId":project.id,"title":"Side","agent":agent,"model":null,"permissionMode":"default","via":"nexus","status":"idle","costUsd":0.,"nexusSessions":[],"createdAt":100,"updatedAt":100,"archived":false,"sideChat":true,"sourceThreadId":"parent"})).expect("valid fixture thread summary");
     store
         .insert_thread(&ThreadRecord {
             summary,
