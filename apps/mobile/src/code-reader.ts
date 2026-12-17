@@ -12,9 +12,10 @@ import { followThread } from "@nexus/kit/synced-follow";
 import { gatewayKeyCopies, openSyncedEvent, type OpenedEvent, readLinkEvent, SyncedKeyError, type SyncedReader, ThreadKeys } from "@nexus/kit/synced-sessions";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useComputerLink } from "./use-computer-links";
+import { useComputerLink, useComputerLinks, useLinksVersion } from "./use-computer-links";
 import { AppState, Platform } from "react-native";
 import { commandFeed } from "./command-feed";
+import { findLinkComputer } from "./link-owner";
 import { latestTitle, mergeEvents, readerState, waitsOnYou, type ReaderState, type TitleState } from "./code-sessions";
 import { createDeviceKey, forgetDeviceKey, loadDeviceKey } from "./device-key";
 import { ensureGatewayDevice, needsGatewayRegistration, type PhoneDevice } from "./gateway-device";
@@ -383,6 +384,16 @@ export interface ThreadView {
    * not take it away. `undefined` while this phone checks.
    */
   keyHeld?: boolean;
+  /**
+   * The computer the session runs on. Its history names it; with no readable history, the device links find it
+   * (`link-owner.ts`).
+   */
+  computerId?: string;
+  /**
+   * A live device link carries the session: its computer accepted this phone's link and answered the watch with its
+   * control state. Commands then go over the link, so they need no key copy; the computer still checks each one.
+   */
+  linked: boolean;
   /** Loads again after a failed first load. */
   retry: () => void;
 }
@@ -391,7 +402,8 @@ export interface ThreadView {
  * One session: its last page from Gateway's history, opened; earlier pages on request; then its live part. While a
  * device link to its computer is live, the computer sends the events on it (no Gateway stream); otherwise Gateway's
  * stream follows, reopened after a drop. The follow restarts at once when the app returns to the foreground, so it
- * never waits out the follow's backoff.
+ * never waits out the follow's backoff. A phone with no copy of the session's key finds its computer over the links,
+ * and that computer's link sends the session readable.
  */
 export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: string): ThreadView {
   const [thread, setThread] = useState<SyncedThread>();
@@ -489,11 +501,45 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
     };
   }, [core, ready, threadId, attempt]);
 
+  const known = keyHeld?.threadId === threadId && keyHeld.keyVersion === (thread?.keyVersion ?? 0) ? keyHeld.held : undefined;
+  const keyHeldNow = useRef(false);
+  keyHeldNow.current = known === true;
+  // In the background nothing follows: links close there, and Gateway's stream must not open in their place.
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
+  useEffect(() => {
+    const listener = AppState.addEventListener("change", (next) => setForeground(next === "active"));
+    return () => listener.remove();
+  }, []);
+
   // The computer the session runs on, as its history names it: its device link carries the live session.
-  const computerId = useMemo(() => {
+  const named = useMemo(() => {
     const origin = latestTitle(events)?.origin;
     return origin?.kind === "computer" ? origin.computerId : undefined;
   }, [events]);
+  // No key copy here, so no history names it: the computers a link reaches say which one runs it.
+  const allLinks = useComputerLinks();
+  const [found, setFound] = useState<{ threadId: string; computerId: string }>();
+  const foundId = found?.threadId === threadId ? found.computerId : undefined;
+  const asks = !named && !foundId && known === false && foreground && !!allLinks;
+  useLinksVersion(asks ? allLinks : undefined);
+  const candidates = asks && allLinks ? allLinks.reachable().sort().join("\n") : "";
+  useEffect(() => {
+    if (!asks || !allLinks) return;
+    // Gateway's list of the computers whose link host is up, read once: they are asked too.
+    let live = true;
+    core.connectedComputers().then((answer) => {
+      if (live) allLinks.noteConnected(answer.computers.map((entry) => entry.computerId));
+    }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [core, asks, allLinks, threadId, attempt]);
+  useEffect(() => {
+    if (!asks || !allLinks || !candidates) return;
+    return findLinkComputer(allLinks, candidates.split("\n"), threadId, (computerId) => setFound({ threadId, computerId }));
+  }, [asks, allLinks, candidates, threadId]);
+  const computerId = named ?? foundId;
+
   const { links, status: linkStatus } = useComputerLink(computerId);
   // Once a link could not open, a computer that is trying again follows Gateway meanwhile instead of waiting.
   const failedLink = useRef(false);
@@ -502,15 +548,12 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
   // The computer ended this session's watch for good (section 10.8): Gateway's stream follows it instead.
   const [refused, setRefused] = useState<{ threadId: string; attempt: number }>();
   const watchRefused = refused?.threadId === threadId && refused.attempt === attempt;
-  // In the background nothing follows: links close there, and Gateway's stream must not open in their place.
-  const [foreground, setForeground] = useState(AppState.currentState === "active");
-  useEffect(() => {
-    const listener = AppState.addEventListener("change", (next) => setForeground(next === "active"));
-    return () => listener.remove();
-  }, []);
   const mode: "link" | "wait" | "gateway" = !foreground ? "wait"
     : linkStatus === "live" && !watchRefused ? "link"
       : linkStatus === "connecting" && !failedLink.current && !watchRefused ? "wait" : "gateway";
+  // The computer answered this phone's watch on the live link: it carries the session.
+  const [linkedTo, setLinkedTo] = useState<{ threadId: string; computerId: string; attempt: number }>();
+  const linked = mode === "link" && linkedTo?.threadId === threadId && linkedTo.computerId === computerId && linkedTo.attempt === attempt;
 
   /**
    * The live part. On a live device link: the computer's watch, after the last event held (it sends the gap), and no
@@ -533,7 +576,12 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
       let retry: ReturnType<typeof setTimeout> | undefined;
       let retries = 0;
       const watch = () => {
-        unwatch = links.watch(computerId, threadId, lastSeen.current, {
+        // With no key copy, the history held only sealed events: the computer sends the same page again, readable.
+        const after = keyHeldNow.current ? lastSeen.current : Math.min(lastSeen.current, (first.current ?? 0) - 1);
+        unwatch = links.watch(computerId, threadId, after, {
+          control: () => {
+            if (!signal.aborted) setLinkedTo({ threadId, computerId, attempt });
+          },
           events: (fresh) => {
             const opened = fresh.map(readLinkEvent);
             for (const event of opened) if (event.seq > lastSeen.current) lastSeen.current = event.seq;
@@ -624,7 +672,6 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
       .finally(() => setLoadingOlder(false));
   }, [core, threadId, loadingOlder]);
 
-  const known = keyHeld?.threadId === threadId && keyHeld.keyVersion === (thread?.keyVersion ?? 0) ? keyHeld.held : undefined;
   // No copy for this phone yet: a computer may give it one (after approval, or as it syncs). Ask now and then, and
   // load the session again when one is there.
   const waitsForCopy = known === false && !!keyHeld?.missing && !!ready && !!thread?.keyVersion;
@@ -643,5 +690,5 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
     }, LOCKED_POLL_MS);
     return () => clearInterval(timer);
   }, [core, threadId, readerId, version, waitsForCopy]);
-  return { thread, events, more, live, deleted, missing, error, loadingOlder, loadOlder, keyHeld: known, retry };
+  return { thread, events, more, live, deleted, missing, error, loadingOlder, loadOlder, keyHeld: known, computerId, linked, retry };
 }

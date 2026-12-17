@@ -297,6 +297,12 @@ export class ComputerLinks {
     return this.connected.has(computerId);
   }
 
+  /** The computers with a live link, then the others Gateway lists: where a link may reach a session now. */
+  reachable(): string[] {
+    const live = [...this.slots.values()].filter((slot) => slot.status === "live").map((slot) => slot.computerId);
+    return [...new Set([...live, ...this.connected])];
+  }
+
   /**
    * Waits up to `timeoutMs` for a live link to the computer, opening one (or trying again now) if needed. `true` once
    * live; `false` when an attempt failed or the time ran out.

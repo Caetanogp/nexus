@@ -64,9 +64,11 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const reader = useReader(core);
   const ready = reader.state.kind === "ready" ? reader.state : undefined;
   const view = useSyncedThread(core, ready, threadId);
+  // The session's key, or a live link its computer accepted: either lets this phone steer it.
+  const steerable = view.keyHeld === true || view.linked;
   // Trusted on Gateway, approver not confirmed here: the composer names it while the session is locked.
   const approver = useUnconfirmedApprover(ready);
-  const unconfirmed = approver && view.keyHeld !== true ? approver.name : undefined;
+  const unconfirmed = approver && !steerable ? approver.name : undefined;
   const running = view.thread?.status === "running";
   const last = useStored<SessionPlace>("place", LAST_SESSION_PLACE);
   const loaded = view.thread?.threadId;
@@ -103,7 +105,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const terminal = useMemo(() => terminalCommands(timeline.events), [timeline.events]);
   const title = latestTitle(view.events);
   const unread = unreadCounts(view.events);
-  const computerId = title?.origin?.kind === "computer" ? title.origin.computerId : "";
+  const computerId = view.computerId ?? "";
   const remote = useComputerSession(computerId, threadId);
   // The computer's device link: asleep, or why it can't be reached, said where the composer's status goes.
   const link = useComputerLinkState(computerId || undefined);
@@ -244,7 +246,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
           {/* The activity and receipt lines sit over the transcript too: the screen fades in behind the whole dock. */}
           <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
           <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} linkNote={linkNote} reader={ready.reader} events={timeline.events} running={running}
-            unlocked={view.keyHeld === true} checkingKey={view.keyHeld === undefined} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} />
+            unlocked={steerable} checkingKey={view.keyHeld === undefined && !view.linked} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} />
         </View>
       ) : null}
       </View>
