@@ -3742,14 +3742,26 @@ async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_
     s.workbench
         .queue_edit(&id, seqs[1], "rewritten recall")
         .unwrap_or_else(|e| panic!("{e}"));
-    // Taken back already: nothing left to take back or rewrite.
-    assert!(s.workbench.queue_cancel(&id, seqs[0]).is_err());
+    // Taken back already: a second take-back has nothing to do, and a rewrite has nothing to rewrite.
+    s.workbench.queue_cancel(&id, seqs[0]).unwrap_or_else(|e| panic!("{e}"));
     assert!(s.workbench.queue_edit(&id, seqs[0], "again").is_err());
     // An empty rewrite is no message.
     assert!(s.workbench.queue_edit(&id, seqs[1], "  ").is_err());
-    // The turn under way is no queued message.
+    let cancels = |events: &[StoredEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(e.event, WbEvent::QueueCancel { .. }))
+            .count()
+    };
+    assert_eq!(
+        cancels(&s.workbench.events(&id, 0).unwrap_or_default()),
+        1,
+        "taken back once"
+    );
+    // The turn under way is no queued message, nor is a number that names no message.
     let first = user_seq(&s.workbench.events(&id, 0).unwrap_or_default(), "slow");
     assert!(s.workbench.queue_cancel(&id, first).is_err());
+    assert!(s.workbench.queue_cancel(&id, 9_999).is_err());
 
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
@@ -3768,6 +3780,59 @@ async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(turn_ends(&s.workbench.events(&id, 0).unwrap_or_default()).len(), 2);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A rewrite of a message the agent already has, pressed as the queue let it go, goes as a follow-up message.
+#[tokio::test]
+async fn a_rewrite_of_a_message_the_agent_has_goes_as_a_follow_up() {
+    let s = setup_with_interrupt_grace("queue-edit-given", QUEUE_INTERRUPT_GRACE);
+    let (id, seqs) = busy_with_queue(&s, &["first recall"]).await;
+    // The turn under way ends: the queue gives the agent its message, as the person opens it to rewrite.
+    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| {
+        texts(e).iter().any(|text| text.ends_with("Heard: first recall"))
+    })
+    .await;
+    s.workbench
+        .queue_edit(&id, seqs[0], "follow-up recall")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&s.workbench, &id, |e| {
+        texts(e).iter().any(|text| text.ends_with("Heard: follow-up recall"))
+    })
+    .await;
+    assert!(
+        !events.iter().any(|e| matches!(e.event, WbEvent::QueueEdit { .. })),
+        "the message the agent has stays as it was"
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Send now on a queued message the run stopped with starts the agent with it; a rewrite of another does too.
+#[tokio::test]
+async fn send_now_or_a_rewrite_after_the_run_stopped_starts_the_agent() {
+    let s = setup_with_interrupt_grace("queue-after-stop", QUEUE_INTERRUPT_GRACE);
+    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall", "third recall"]).await;
+    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &id).await;
+    // A take-back of one the run stopped with is Ok, and its row goes.
+    s.workbench.queue_cancel(&id, seqs[2]).unwrap_or_else(|e| panic!("{e}"));
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert!(events.iter().any(|e| e.event == WbEvent::QueueCancel { seq: seqs[2] }));
+    s.workbench.queue_steer(&id, seqs[0]).unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| {
+        texts(e).iter().any(|text| text.ends_with("Heard: first recall"))
+    })
+    .await;
+    s.workbench
+        .queue_edit(&id, seqs[1], "rewritten recall")
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| {
+        texts(e).iter().any(|text| text.ends_with("Heard: rewritten recall"))
+    })
+    .await;
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

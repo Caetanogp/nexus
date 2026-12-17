@@ -136,6 +136,7 @@ pub mod pty;
 pub mod pull_link;
 pub mod pushed_branches;
 mod queue_hold;
+mod queue_races;
 pub mod queued_delivery;
 pub mod reader;
 mod receipt;
@@ -5856,11 +5857,18 @@ impl Workbench {
     }
 
     /// Takes the queued message numbered `seq` out of the queue, before the agent gets it.
+    /// Pressed just as the agent got it, or as the run ended, it has nothing left to take back: Ok (`queue_races.rs`).
     pub fn queue_cancel(&self, thread_id: &str, seq: i64) -> Result<()> {
-        let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
+        let Some(live) = self.live(thread_id) else {
+            return self.cancel_left(thread_id, seq, true);
+        };
         {
             let mut state = live.state();
-            let at = Self::waiting(&mut state, seq)?;
+            let Some(at) = queue_races::place(&state, seq) else {
+                let ended = state.done || state.reaped;
+                drop(state);
+                return self.cancel_left(thread_id, seq, ended);
+            };
             state.turns.remove(at);
         }
         self.release_message(thread_id, seq);
@@ -5868,7 +5876,8 @@ impl Workbench {
         self.resume_queue(thread_id, &live, false)
     }
 
-    /// Rewrites the queued message numbered `seq` before the agent gets it. Its images stay.
+    /// Rewrites the queued message numbered `seq` before the agent gets it. Its images stay. Pressed just as the agent
+    /// got it, the new words go as a follow-up; as the run ended, they start the agent (`queue_races.rs`).
     pub fn queue_edit(&self, thread_id: &str, seq: i64, text: &str) -> Result<()> {
         self.queue_edit_as(thread_id, seq, text, "", Vec::new(), None)
     }
@@ -5895,10 +5904,16 @@ impl Workbench {
         if commands::native_name(text).is_some() {
             return Err("Run slash commands from the composer after the current turn finishes.".into());
         }
-        let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
+        let Some(live) = self.live(thread_id) else {
+            return self.edit_left(thread_id, seq, (lead, text, added), desktop_authority, true);
+        };
         {
             let mut state = live.state();
-            let at = Self::waiting(&mut state, seq)?;
+            let Some(at) = queue_races::place(&state, seq) else {
+                let ended = state.done || state.reaped;
+                drop(state);
+                return self.edit_left(thread_id, seq, (lead, text, added), desktop_authority, ended);
+            };
             if let Some(Say::User { text: said, images }) = &mut state.turns[at].held {
                 if text.trim().is_empty() && images.is_empty() && added.is_empty() {
                     return Err("The message is empty. Remove it from the queue instead.".into());
@@ -5961,10 +5976,18 @@ impl Workbench {
     /// A steer joins the active turn without another placeholder. Codex reserves a fallback turn after refusal.
     /// Claude Code can start a separate turn when no step remains.
     pub fn queue_steer(&self, thread_id: &str, seq: i64) -> Result<()> {
-        let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
+        // The run ended with it: it starts the agent, as a message sent now does (`queue_races.rs`).
+        let Some(live) = self.live(thread_id) else {
+            return self.steer_left(thread_id, seq);
+        };
         // Out of the queue and in line in one hold of the lock: a turn end can't slip the next message in between.
         let first = {
             let mut state = live.state();
+            // The run's clean-up began: the queue it had never goes (`finish`).
+            if state.done {
+                drop(state);
+                return self.steer_left(thread_id, seq);
+            }
             if !state.can_send_input() {
                 return Err("The agent is stopping, so that message can't go now.".into());
             }
