@@ -380,6 +380,7 @@ impl Workspace {
                     },
                     cx,
                 );
+                this.held_send_attached(problem.is_some(), cx);
                 let unread = (!unread.is_empty()).then(|| {
                     format!(
                         "Nexus could not attach the source of {}, so the agent gets its reference only.",

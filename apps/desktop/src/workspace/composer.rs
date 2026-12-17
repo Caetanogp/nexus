@@ -902,6 +902,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.composer.edit(cx, |composer, _| composer.attaching -= 1);
                 let problem = this.merge_attachments(owner, prepared, cx).or(after);
+                this.held_send_attached(problem.is_some(), cx);
                 this.composer
                     .edit(cx, |composer, _| composer.note = problem.map(Into::into));
                 cx.notify();

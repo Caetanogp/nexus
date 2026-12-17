@@ -196,8 +196,8 @@ fn a_spoken_turn_is_followed_unless_the_composer_refused_it() {
         "held for a limit: it goes once lifted"
     );
     assert_eq!(
-        sent(&session, 7, false, true, Some("The session is still starting.")),
-        Sent::Refused("The session is still starting.".into())
+        sent(&session, 7, false, true, Some("Sign out to continue on this provider")),
+        Sent::Refused("Sign out to continue on this provider".into())
     );
     assert_eq!(sent(&Place::New, i64::MIN, true, false, None), Sent::Moved);
     assert_eq!(

@@ -520,6 +520,38 @@ async fn a_question_or_pull_request_news_wakes_a_snoozed_session_early() {
     reopened.shutdown().await;
 }
 
+/// An approval answered after its agent stopped is Ok and does nothing: the request ended with the run, and the next
+/// message resumes the session. It used to say "The agent is no longer running" over the composer.
+#[tokio::test]
+async fn an_approval_answered_after_the_agent_stopped_is_ok() {
+    let s = setup("approve-after-stop");
+    let created = s
+        .workbench
+        .create_thread(new_thread(&s.project, "use a tool"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&s.workbench, &created.id, |e| {
+        e.iter().any(|e| matches!(e.event, WbEvent::Approval { .. }))
+    })
+    .await;
+    let Some(request_id) = events.iter().find_map(|e| match &e.event {
+        WbEvent::Approval { request_id, .. } => Some(request_id.clone()),
+        _ => None,
+    }) else {
+        panic!("no approval")
+    };
+    s.workbench.stop(&created.id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &created.id).await;
+    for decision in [Decision::Allow, Decision::Deny] {
+        let answered = s
+            .workbench
+            .approve(&created.id, &request_id, decision, None, None, None);
+        assert_eq!(answered, Ok(()), "{decision:?}");
+    }
+    assert!(!s.workbench.is_live(&created.id), "the answer started nothing");
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A merged pull request settles an idle session once; "Keep in list" brings it back and opts it out; a
 /// busy session never settles, and a new turn brings a settled one back.
 #[tokio::test]
@@ -1479,7 +1511,7 @@ async fn capabilities_reach_the_summary_after_init_and_leave_at_the_end() {
 
 /// A stop of one sub-agent stops it, its foreground sub-agent and its shell, each with its own stopped row, and its
 /// background sub-agent runs on (Claude Code's `stop_task`). Asked again, or about a task the book never saw, the core
-/// refuses without asking: the stand-in would answer with an error of its own.
+/// does not ask the stand-in (it would answer with an error of its own): nothing runs under that id, so it is Ok.
 #[tokio::test]
 async fn stops_one_sub_agent_and_logs_each_stopped_row() {
     let (s, id) = team_running("task-stop", "team", &[]).await;
@@ -1494,9 +1526,15 @@ async fn stops_one_sub_agent_and_logs_each_stopped_row() {
         "{events:#?}"
     );
     for task in ["boss", "nope"] {
-        let refused = s.workbench.task_stop(&id, task).await;
-        assert_eq!(refused, Err("That task is not running.".into()), "{task}");
+        let again = s.workbench.task_stop(&id, task).await;
+        assert_eq!(again, Ok(()), "{task}");
     }
+    let quiet = s.workbench.events(&id, 0).unwrap_or_default();
+    assert_eq!(
+        ended_tasks(&quiet),
+        ["boss", "bshell", "worker"],
+        "no second stop reached the agent"
+    );
     // A kind of task the capabilities do not list.
     let refused = s.workbench.task_stop(&id, "flow").await;
     assert_eq!(refused, Err("Claude Code can't stop this kind of task.".into()));
@@ -1547,8 +1585,8 @@ async fn an_unanswered_stop_is_an_error_without_a_notice() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A stop waiting for its answer when the agent's run ends hears "The agent stopped." at once, not after five seconds.
-/// Once the run is stopping, a stop is refused: the agent's input is closing, so it would never read the request.
+/// A stop waiting for its answer when the agent's run ends is answered at once, not after five seconds. Once the run
+/// is stopping, a stop is not sent (the agent's input is closing), and it is Ok: the task ends with its agent.
 #[tokio::test]
 async fn a_run_that_ends_answers_a_waiting_stop() {
     let (s, id) = team_running("task-stop-ended", "team", &[("FAKE_CLAUDE_IGNORE_STOPS", "1")]).await;
@@ -1558,16 +1596,11 @@ async fn a_run_that_ends_answers_a_waiting_stop() {
     let waiting = tokio::spawn(async move { workbench.task_stop(&task, "helper").await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
+    // The task stops with its agent: a stop asked now, or one still waiting, has nothing left to do.
     let late = s.workbench.task_stop(&id, "boss").await;
-    assert!(
-        matches!(
-            late.as_ref().map_err(String::as_str),
-            Err("The agent is stopping." | "The agent is not running.")
-        ),
-        "{late:?}"
-    );
+    assert_eq!(late, Ok(()));
     let answer = waiting.await.unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(answer, Err("The agent stopped.".into()));
+    assert_eq!(answer, Ok(()));
     assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
     until_stopped(&s.workbench, &id).await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -1704,7 +1737,7 @@ async fn reads_a_shells_output_and_refuses_a_sub_agents() {
 }
 
 /// A Claude Code older than the recorded one offers no control, and the core refuses a stop without asking. With no
-/// agent running, it refuses too.
+/// agent running, a stop has nothing to do and is Ok.
 #[tokio::test]
 async fn an_older_claude_code_offers_no_stop() {
     let (s, id) = team_running("task-stop-old", "team", &[("FAKE_CLAUDE_VERSION", "2.1.291")]).await;
@@ -1719,8 +1752,9 @@ async fn an_older_claude_code_offers_no_stop() {
     assert_eq!(refused, Err("This version of Claude Code can't stop one task.".into()));
     s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &id).await;
-    let refused = s.workbench.task_stop(&id, "helper").await;
-    assert_eq!(refused, Err("The agent is not running.".into()));
+    // With no agent running, nothing is left to stop.
+    let ended = s.workbench.task_stop(&id, "helper").await;
+    assert_eq!(ended, Ok(()));
     let _ = std::fs::remove_dir_all(&s.root);
 }
 

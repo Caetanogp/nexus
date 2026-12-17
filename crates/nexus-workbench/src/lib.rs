@@ -1719,6 +1719,18 @@ impl SavedProviderStart {
     }
 }
 
+/// A task control's refusals that mean the task or its agent has ended or is ending ([`Workbench::ask_about_task`]).
+const AGENT_NOT_RUNNING: &str = "The agent is not running.";
+const AGENT_STOPPING: &str = "The agent is stopping.";
+const AGENT_STOPPED: &str = "The agent stopped.";
+const TASK_NOT_RUNNING: &str = "That task is not running.";
+
+/// Whether a task control's refusal `error` says the task already ended, or ends with its agent: a stop has nothing
+/// left to do.
+fn task_ended(error: &str) -> bool {
+    [AGENT_NOT_RUNNING, AGENT_STOPPING, AGENT_STOPPED, TASK_NOT_RUNNING].contains(&error)
+}
+
 /// How long a revert, an archive or a delete waits for the last turn's checkpoint (it takes milliseconds).
 const CHECKPOINT_WAIT: Duration = Duration::from_secs(10);
 
@@ -8355,14 +8367,16 @@ impl Workbench {
         mut remember: Option<Value>,
         answers: Option<Map<String, Value>>,
     ) -> Result<()> {
-        let live = self
-            .live(thread_id)
-            .ok_or("The agent is no longer running; send a message to resume it.")?;
+        // The agent stopped before the answer came: its request ended with it, and the next message resumes the
+        // session. An answer to nothing is not the person's mistake, so it does nothing and says nothing.
+        let Some(live) = self.live(thread_id) else {
+            return Ok(());
+        };
         let no_request = "That request was already answered, or the agent withdrew it.";
         let (input, terminal) = {
             let state = live.state();
             if !state.can_send_input() {
-                return Err("The agent is no longer running; send a message to resume it.".into());
+                return Ok(());
             }
             let asked = state.pending.get(request_id).ok_or(no_request)?;
             let terminal =
@@ -8671,8 +8685,14 @@ impl Workbench {
     /// Stops one task of the running agent: a sub-agent or a background command (`wb_task_stop`). Claude Code also stops
     /// its foreground sub-agents and commands, and lets its background sub-agents run on; Codex ends a child's turn, and
     /// its command under way runs on. The task's own `stopped` row confirms the stop.
+    ///
+    /// A task that no longer runs, or an agent that stopped or is stopping, leaves nothing to stop: that is what the
+    /// caller asked for, so it is Ok.
     pub async fn task_stop(&self, thread_id: &str, task_id: &str) -> Result<()> {
-        self.ask_about_task(thread_id, TaskAsk::Stop(task_id)).await.map(|_| ())
+        match self.ask_about_task(thread_id, TaskAsk::Stop(task_id)).await {
+            Err(error) if task_ended(&error) => Ok(()),
+            answer => answer.map(|_| ()),
+        }
     }
 
     /// Moves a running foreground command (its tool call) to the background (`wb_task_background`): Claude Code's
@@ -8706,13 +8726,13 @@ impl Workbench {
     /// for a control that acts (stop, background) it is also a notice in the log. No answer in time is an error with no
     /// notice, since nothing says the agent refused.
     async fn ask_about_task(&self, thread_id: &str, ask: TaskAsk<'_>) -> Result<Value> {
-        let live = self.live(thread_id).ok_or("The agent is not running.")?;
+        let live = self.live(thread_id).ok_or(AGENT_NOT_RUNNING)?;
         self.ask_about_task_on(thread_id, &live, ask).await
     }
 
     /// A spend trip controls this exact run, even if another process starts meanwhile.
     async fn ask_about_task_on(&self, thread_id: &str, live: &Live, ask: TaskAsk<'_>) -> Result<Value> {
-        let not_running = || "The agent is not running.".to_string();
+        let not_running = || AGENT_NOT_RUNNING.to_string();
         let label = driver::label(live.agent);
         let request = live.next_request();
         let (asked, answer) = oneshot::channel();
@@ -8723,7 +8743,7 @@ impl Workbench {
             }
             // Its input is closing: a line said now would never reach it.
             if state.stop.is_some() {
-                return Err("The agent is stopping.".into());
+                return Err(AGENT_STOPPING.into());
             }
             let Some(capabilities) = state.capabilities.clone().filter(|capabilities| {
                 !capabilities.stop.is_empty() || !capabilities.background.is_empty() || !capabilities.output.is_empty()
@@ -8739,7 +8759,7 @@ impl Workbench {
             let (kinds, kind, title) = match ask {
                 TaskAsk::Stop(task) | TaskAsk::Output(task) => {
                     let Some((kind, title)) = state.book.running(task) else {
-                        return Err("That task is not running.".into());
+                        return Err(TASK_NOT_RUNNING.into());
                     };
                     let kinds = if matches!(ask, TaskAsk::Stop(_)) {
                         &capabilities.stop
@@ -8814,7 +8834,7 @@ impl Workbench {
                 }
                 Err(error)
             }
-            Ok(Err(_)) => Err("The agent stopped.".into()),
+            Ok(Err(_)) => Err(AGENT_STOPPED.into()),
             Err(_) => {
                 live.state().task_asks.remove(&request);
                 Err(format!("{label} did not answer."))

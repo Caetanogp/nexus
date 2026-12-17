@@ -398,7 +398,7 @@ async fn quitting_counts_only_the_persons_steer_on_a_waiting_linked_turn() {
 }
 
 #[tokio::test]
-async fn an_approval_on_a_reaped_run_stays_pending_for_cleanup() {
+async fn an_approval_on_a_reaped_run_is_done_and_stays_pending_for_cleanup() {
     let (workbench, live) = fixture();
     live.state().pending.insert(
         "approval".into(),
@@ -410,17 +410,16 @@ async fn an_approval_on_a_reaped_run_stays_pending_for_cleanup() {
         },
     );
     live.mark_reaped();
-    assert!(
-        workbench
-            .answer_approval("t", "approval", crate::event::Decision::Allow, None, None, None)
-            .is_err()
+    assert_eq!(
+        workbench.answer_approval("t", "approval", crate::event::Decision::Allow, None, None, None),
+        Ok(())
     );
     assert!(live.state().pending.contains_key("approval"));
     assert!(workbench.events("t", 0).expect("events").is_empty());
 }
 
 #[tokio::test]
-async fn a_reaped_run_refuses_task_requests() {
+async fn a_reaped_run_asks_nothing_and_its_task_stop_is_done() {
     let (workbench, live) = fixture();
     {
         let mut state = live.state();
@@ -428,10 +427,8 @@ async fn a_reaped_run_refuses_task_requests() {
         state.spawned = true;
     }
     live.mark_reaped();
-    assert_eq!(
-        workbench.task_stop("t", "task").await.expect_err("reaped task stop"),
-        "The agent is not running."
-    );
+    // The task ended with its agent: nothing is left to stop, and nothing is asked.
+    assert_eq!(workbench.task_stop("t", "task").await, Ok(()));
     assert!(live.state().task_asks.is_empty());
 }
 

@@ -247,10 +247,10 @@ async fn switching_revokes_old_approvals_and_preserves_context_for_the_next_mess
     )
     .await
     .expect("switch");
-    assert!(
+    assert_eq!(
         s.workbench
-            .approve(&source.id, &request, Decision::Allow, None, None, None)
-            .is_err()
+            .approve(&source.id, &request, Decision::Allow, None, None, None),
+        Ok(())
     );
     assert!(saved(&s, &source.id).seed.expect("handoff").contains("User: tool"));
     s.workbench

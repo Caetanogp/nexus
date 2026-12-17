@@ -1468,7 +1468,7 @@ async fn stops_a_child_by_its_turn() {
     wait_for(&s.workbench, &id, stopped).await;
     assert!(started.elapsed() < Duration::from_secs(10), "stopped by its own end");
     let again = s.workbench.task_stop(&id, &child).await;
-    assert_eq!(again, Err("That task is not running.".into()));
+    assert_eq!(again, Ok(()), "a stopped task has nothing left to stop");
     s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &id).await;
     let _ = std::fs::remove_dir_all(&s.root);

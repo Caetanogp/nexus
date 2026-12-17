@@ -3,6 +3,7 @@
 //! to the agent, queues behind a running turn, stops it, and answers what the agent asks: a question, a plan or a
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
+use super::held_send::{self, Blocker};
 pub(super) use crate::models::code_turns::{EditCall, edit_calls, restored_draft, turn_answer, turn_of};
 pub(super) use crate::ui::fold_rows::tool_icon;
 use crate::ui::format;
@@ -274,16 +275,16 @@ impl Workspace {
             .detach();
             return;
         }
-        if self.code_handoff_blocker().is_some() || (self.is_local() && self.local_code_blocker().is_some()) {
-            return;
-        }
         let submitted = self.draft_submission(cx);
         // Stacked replies go first, each passage quoted over its reply, then the composer's text (`stacked_replies.rs`).
         let prompt = self.compose_code_prompt(&prompt);
         if prompt.is_empty() && self.draft.is_empty() {
             return;
         }
-        if self.composer.state(cx).attaching > 0 {
+        // Signing in, the service still connecting or an attachment still being read: the message waits for it in the
+        // composer, and goes once it clears (`held_send.rs`).
+        if let Some(blocker @ (Blocker::Service | Blocker::Attaching)) = self.send_blocker(cx) {
+            self.hold_send(blocker, queued, cx);
             return;
         }
         // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
@@ -293,11 +294,9 @@ impl Workspace {
         }
         // One send of files in pieces at a time in a session, as the Nexus app's composer (`uploads.rs`). A cloud session
         // still starting queues the message behind its first.
-        if self.uploading() && self.starting_cloud().is_none() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some("Files are still sending. Wait, or cancel them.".into())
-            });
-            cx.notify();
+        // The message waits for them, and goes once they are sent (`held_send.rs`).
+        if self.send_blocker(cx) == Some(Blocker::Uploading) {
+            self.hold_send(Blocker::Uploading, queued, cx);
             return;
         }
         // A new message leaves a failed compaction behind.
@@ -387,11 +386,9 @@ impl Workspace {
             return;
         }
         let new = match &self.view {
+            // The message waits for the session to open, and goes then (`held_send.rs`).
             View::Code(view) if view.pending.is_some() => {
-                self.composer.edit(cx, |composer, _| {
-                    composer.note = Some("The session is still starting.".into())
-                });
-                cx.notify();
+                self.hold_send(Blocker::Starting, queued, cx);
                 return;
             }
             View::Code(view) => {
@@ -3015,5 +3012,86 @@ mod copy_tests {
             cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
             Some("Antigravity could not start (exit 1).\n\nbwrap failed: No such file or directory")
         );
+    }
+}
+
+/// A Code send held until what it waits for clears (`held_send.rs`).
+impl Workspace {
+    /// The place a held send belongs to: the open Code session (or its draft view), or New session.
+    fn held_place(&self) -> Option<String> {
+        match &self.view {
+            View::Code(view) => Some(view.id.clone()),
+            View::NewCode => Some("new".into()),
+            _ => None,
+        }
+    }
+
+    /// What holds a Code send now, if anything does.
+    pub(super) fn send_blocker(&self, cx: &gpui_kit::App) -> Option<Blocker> {
+        if self.code_handoff_blocker().is_some() || (self.is_local() && self.local_code_blocker().is_some()) {
+            return Some(Blocker::Service);
+        }
+        if self.composer.state(cx).attaching > 0 {
+            return Some(Blocker::Attaching);
+        }
+        // A cloud session still starting queues the message behind its first instead (`cloud_view.rs`).
+        if self.uploading() && self.starting_cloud().is_none() {
+            return Some(Blocker::Uploading);
+        }
+        if matches!(&self.view, View::Code(view) if view.pending.is_some()) {
+            return Some(Blocker::Starting);
+        }
+        None
+    }
+
+    /// Send was pressed while `blocker` holds it: the composer keeps the message and says what it waits for.
+    pub(super) fn hold_send(&mut self, blocker: Blocker, queued: bool, cx: &mut Context<Self>) {
+        let Some(place) = self.held_place() else {
+            return;
+        };
+        self.code_state.held_send.hold(place, queued);
+        self.composer
+            .edit(cx, |composer, _| composer.note = Some(held_send::note(blocker).into()));
+        cx.notify();
+    }
+
+    /// An attachment was read. A send held for it goes with it; one that failed keeps the message in the composer
+    /// under the failure's note, for the person to look at first.
+    pub(super) fn held_send_attached(&mut self, failed: bool, cx: &mut Context<Self>) {
+        if failed {
+            self.code_state.held_send.clear();
+        } else {
+            self.held_send_check(cx);
+        }
+    }
+
+    /// Something a held send waited for may have cleared: once nothing blocks, it goes. Deferred, because the send
+    /// updates this workspace.
+    pub(super) fn held_send_check(&mut self, cx: &mut Context<Self>) {
+        if !self.code_state.held_send.is_held() {
+            return;
+        }
+        let place = self.held_place();
+        let blocked = self.send_blocker(cx).is_some();
+        match self.code_state.held_send.step(place.as_deref(), blocked) {
+            held_send::Step::Idle | held_send::Step::Wait | held_send::Step::Drop => {}
+            held_send::Step::Send { queued } => {
+                let window = self.window_handle;
+                let this = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let sent = window.update(cx, |_, window, cx| {
+                        this.update(cx, |workspace, cx| {
+                            workspace.composer.edit(cx, |composer, _| composer.note = None);
+                            if matches!(workspace.view, View::Code(_) | View::NewCode) {
+                                workspace.submit_now(!queued, window, cx);
+                            }
+                        })
+                    });
+                    if !matches!(sent, Ok(Ok(()))) {
+                        eprintln!("nexus-desktop-gpui: held send: the window or workspace closed");
+                    }
+                });
+            }
+        }
     }
 }

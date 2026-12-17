@@ -322,6 +322,8 @@ impl Workspace {
     pub(super) fn refresh_code(&mut self, cx: &mut Context<Self>) {
         let _span = crate::watchdog::span("Workspace::refresh_code");
         self.update_code_blocker();
+        // The service connected, the files went or the session opened: a held send goes (`held_send.rs`).
+        self.held_send_check(cx);
         self.refresh_code_overview(cx);
         self.read_code_transcript(cx);
         super::session_result_body::discard_revoked(self, cx);
@@ -375,6 +377,7 @@ impl Workspace {
                     self.file_section_start(&draft, &id);
                     if self.pending_created(&draft, &id, cx) {
                         self.rename_draft(&draft, &id, cx);
+                        self.code_state.held_send.renamed(&draft, &id);
                     }
                     self.refresh_code(cx);
                 }
