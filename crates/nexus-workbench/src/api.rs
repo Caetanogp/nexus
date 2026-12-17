@@ -219,6 +219,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_code_control",
     "wb_code_control_set",
     "wb_remote_control_answer",
+    "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
     "wb_project_add",
@@ -1018,6 +1019,7 @@ impl Api {
                 let answer: Answer = args_of(name, args)?;
                 json(self.answer_remote_control(answer.accept, answer.signed_in_at).await)
             }
+            "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
             "wb_control_recent" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2847,6 +2849,13 @@ impl Api {
     ) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.answer_remote_control(accept, signed_in_at)).await
+    }
+
+    /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes
+    /// ([`crate::Workbench::sign_out_remote_control`]).
+    pub async fn remote_control_sign_out(&self) -> Result<()> {
+        self.wb.sign_out_remote_control().await;
+        Ok(())
     }
 
     pub async fn approve(

@@ -35,6 +35,7 @@ pub(crate) mod retention;
 #[cfg(test)]
 pub(crate) mod retention_fixtures;
 mod runner_start;
+pub(crate) mod sign_out;
 use retention::{Identity, IdentityEvent, Primary};
 #[cfg(test)]
 pub(crate) use runner_start::test_start;

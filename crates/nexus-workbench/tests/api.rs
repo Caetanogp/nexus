@@ -1263,6 +1263,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_code_control", json!({})),
         ("wb_code_control_set", json!({ "enabled": false })),
         ("wb_remote_control_answer", json!({ "accept": false })),
+        ("wb_remote_control_sign_out", json!({})),
         ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
         ("wb_threads", json!({})),

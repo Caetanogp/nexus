@@ -396,8 +396,9 @@ fn main() {
         // The global shortcuts and the login item (`prefs.rs`).
         prefs::start(cx, shortcut_pressed);
         keep_awake::start(cx, || machines::get().holds());
-        // Sign-out revokes this computer's notification device first, while the token still works.
-        gateway::set_before_sign_out(|url, client| Box::pin(path_notices::sign_out(url, client)));
+        // Sign-out revokes this computer's notification device and withdraws its Remote control yes first, while the
+        // token still works.
+        gateway::set_before_sign_out(|url, client| Box::pin(windows::sign_out::before(url, client)));
         // The OS will-sleep notice: the device link says goodbye to its phones.
         services::will_sleep::start();
         #[cfg(target_os = "macos")]

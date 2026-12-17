@@ -106,6 +106,7 @@ fn finish(started: Started, signed_in: bool, opt_in: &LocalProvidersOptIn, cx: &
     }
     let runner = Rc::new(runner);
     crate::keep_awake::runner(runner.awake_engine());
+    super::sign_out::runner(runner.awake_engine());
     // The new session form asked for these before the runner was here (`open_new_code_form`).
     runner.load_agents();
     runner.load_access();

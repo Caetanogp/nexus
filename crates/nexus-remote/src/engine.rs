@@ -276,6 +276,14 @@ impl Engine {
         }
     }
 
+    /// Before sign-out: Gateway forgets this computer's Remote control yes, and the next sign-in asks again.
+    pub async fn remote_control_sign_out(&self) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_remote_control_sign_out", json!({})).await,
+            None => self.api.remote_control_sign_out().await,
+        }
+    }
+
     /// The commands on the app's own workbench.
     pub fn here(api: Arc<Api>) -> Engine {
         Engine {

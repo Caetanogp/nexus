@@ -51,6 +51,27 @@ async fn only_the_persons_answer_here_sets_the_consent() {
 }
 
 #[tokio::test]
+async fn signing_out_withdraws_the_yes_and_the_next_sign_in_asks_again() {
+    let f = Fixture::new();
+    f.backend.controls.store(true, Ordering::SeqCst);
+    f.backend.gateway_trust.store(true, Ordering::SeqCst);
+    let backend = f.backend.clone() as Arc<dyn Backend>;
+    f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
+    // Gateway hears the yes in the background.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    f.wb.sign_out_remote_control().await;
+    assert_eq!(
+        *f.backend.consents.lock().expect("consents"),
+        [true, false],
+        "Gateway forgets the yes before the token goes"
+    );
+    assert_eq!(f.wb.code_control().expect("settings").consent, None, "asked again");
+    assert!(!f.wb.serves_sessions(backend.as_ref()));
+}
+
+#[tokio::test]
 async fn an_end_to_end_organization_is_not_asked_and_does_not_serve() {
     let f = Fixture::new();
     f.backend.controls.store(true, Ordering::SeqCst);

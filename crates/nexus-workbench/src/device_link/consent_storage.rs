@@ -36,4 +36,15 @@ impl Store {
             .map(|_| ())
             .map_err(sql)
     }
+
+    /// Forgets the person's answer for `identity`: the next sign-in asks again.
+    pub(crate) fn forget_remote_control_consent(&self, identity: &Identity) -> Result<()> {
+        self.db
+            .execute(
+                "delete from remote_control_consent where scope=?1 and owner=?2",
+                params![identity.scope, identity.user],
+            )
+            .map(|_| ())
+            .map_err(sql)
+    }
 }

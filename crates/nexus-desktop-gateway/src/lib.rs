@@ -40,7 +40,7 @@ use nexus_desktop_voice as voice;
 use nexus_desktop_web as web;
 
 /// Runs before sign-out drops the token, while it still works: the app revokes this computer's notification device
-/// there (`path_notices.rs`). The app sets it once at start.
+/// and withdraws its Remote control yes there (`windows/sign_out.rs`). The app sets it once at start.
 pub type BeforeSignOut = for<'a> fn(&'a str, &'a Client) -> futures::future::BoxFuture<'a, ()>;
 
 static BEFORE_SIGN_OUT: std::sync::OnceLock<BeforeSignOut> = std::sync::OnceLock::new();
@@ -2077,9 +2077,9 @@ impl Gateway {
         }
     }
 
-    /// Sign out, as the Nexus app's `sign_out`: first, while the token still works, this computer's notification device
-    /// is revoked (`path_notices.rs`, a few seconds at most, and only when this build runs it); then the keychain
-    /// entry goes.
+    /// Sign out, as the Nexus app's `sign_out`: first, while the token still works, the app's hook runs (a few seconds
+    /// at most): this computer's notification device is revoked, and its Remote control yes is withdrawn. Then the
+    /// keychain entry goes.
     pub fn sign_out(&self) {
         let gateway = self.clone();
         self.inner.runtime.spawn(async move {
