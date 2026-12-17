@@ -136,7 +136,8 @@ export function classifyServerEnd(detail: LinkEndDetail & { error?: string }): {
   return {};
 }
 
-type Watch = { computerId: string; sessionId: string; listeners: Set<ServerWatchListener>; after: number; delivered: number; control?: ServerControl };
+/** `waiting`: Gateway does not hold the session yet; the watch goes again when its row arrives. */
+type Watch = { computerId: string; sessionId: string; listeners: Set<ServerWatchListener>; after: number; delivered: number; control?: ServerControl; waiting?: boolean };
 type Waiter = {
   message: Record<string, unknown>;
   command: boolean;
@@ -232,7 +233,10 @@ export class SessionServerClient {
       }
       if (this.closed) return;
       if (complete) for (const key of [...this.summaries.keys()]) if (!listed.has(key) && !changed.has(key)) this.summaries.delete(key);
-      for (const [key, thread] of listed) if (!changed.has(key)) this.summaries.set(key, thread);
+      for (const [key, thread] of listed) {
+        if (!changed.has(key)) this.summaries.set(key, thread);
+        this.rewatch(key);
+      }
       this.changed();
     })().finally(() => { this.listing = undefined; });
     this.listing = { done, changed };
@@ -530,7 +534,10 @@ export class SessionServerClient {
     this.consentTried = false;
     this.startTick();
     // Every watch asks again from the last event it delivered; every command and request goes again under its id.
-    for (const watch of this.watches.values()) this.sendOn(current, { type: "watch", computerId: watch.computerId, sessionId: watch.sessionId, after: watch.delivered });
+    for (const watch of this.watches.values()) {
+      watch.waiting = false;
+      this.sendOn(current, { type: "watch", computerId: watch.computerId, sessionId: watch.sessionId, after: watch.delivered });
+    }
     for (const waiter of this.waiters.values()) this.sendOn(current, waiter.message);
     this.setState({ kind: "live" });
     // `hello` names computers only: the sessions come from the list, and `thread` messages keep it current.
@@ -621,6 +628,7 @@ export class SessionServerClient {
           return;
         }
         this.summaries.set(key, thread);
+        this.rewatch(key);
         for (const listener of [...(this.watches.get(key)?.listeners ?? [])]) listener.thread?.(thread);
         this.changed();
         return;
@@ -687,8 +695,22 @@ export class SessionServerClient {
     if (!watch) return;
     // Fell behind: the rest is stored, so ask again from the last event delivered.
     if (error.code === WATCH_LAGGED) return this.sendOn(current, { type: "watch", computerId: watch.computerId, sessionId: watch.sessionId, after: watch.delivered });
+    // Not held yet: a session the phone just started has no row until the computer's first upload. The watch waits for
+    // the row (`rewatch`); only a deleted row ends it.
+    if (error.code === SESSION_NOT_FOUND) {
+      watch.waiting = true;
+      return;
+    }
     this.watches.delete(key);
     for (const listener of [...watch.listeners]) listener.error?.(error.code, error.message ?? "");
+  }
+
+  /** Gateway now holds a session a watch waits for: the watch goes again. */
+  private rewatch(key: string) {
+    const watch = this.watches.get(key);
+    if (!watch?.waiting) return;
+    watch.waiting = false;
+    this.send({ type: "watch", computerId: watch.computerId, sessionId: watch.sessionId, after: watch.delivered });
   }
 }
 

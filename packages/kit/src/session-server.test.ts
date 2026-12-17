@@ -223,6 +223,44 @@ describe("the session server client", () => {
     expect(errors).toEqual(["session_not_found"]);
   });
 
+  it("keeps watching a session Gateway does not hold yet, and asks again once its row arrives", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    const errors: string[] = [];
+    const seen: number[] = [];
+    client.watch("mac", "s1", -1, { error: (code) => errors.push(code), events: (fresh) => seen.push(...fresh.map((event) => event.seq)) });
+    // Opened right after the phone started it, before the computer's first upload.
+    last().receive({ type: "error", computerId: "mac", sessionId: "s1", code: "session_not_found" });
+    expect(errors).toEqual([]);
+    expect(last().of("watch")).toHaveLength(1);
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: 0, updatedAt: 5 });
+    expect(last().of("watch")).toEqual([
+      { type: "watch", computerId: "mac", sessionId: "s1", after: -1 },
+      { type: "watch", computerId: "mac", sessionId: "s1", after: -1 },
+    ]);
+    last().receive({ type: "events", computerId: "mac", sessionId: "s1", events: [{ seq: 0 }] });
+    expect(seen).toEqual([0]);
+    // A deleted row still ends it.
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: -1, deleted: true });
+    expect(errors).toEqual(["session_not_found"]);
+  });
+
+  it("asks again for a waiting watch when a listing names its session", async () => {
+    const pages: ServerSessionPage[] = [];
+    const { client, last } = setup({ listSessions: async () => pages.shift() ?? { sessions: [], nextCursor: null } });
+    client.start();
+    await flush();
+    last().accept();
+    await flush();
+    client.watch("mac", "s1", -1, {});
+    last().receive({ type: "error", computerId: "mac", sessionId: "s1", code: "session_not_found" });
+    pages.push({ sessions: [{ computerId: "mac", sessionId: "s1", lastSeq: 0, updatedAt: 5 }], nextCursor: null });
+    await client.refreshSessions();
+    expect(last().of("watch")).toHaveLength(2);
+  });
+
   it("falls back for an end-to-end organization: no retry, and what waits is refused with the reason", async () => {
     const { client, sockets, last } = setup();
     const errors: string[] = [];
