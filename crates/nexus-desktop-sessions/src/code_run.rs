@@ -58,6 +58,11 @@ use nexus_workbench::{
 };
 use serde_json::{Map, Value, json};
 
+mod acp_proposals;
+pub use acp_proposals::{
+    AcpProposalReview, AcpProposalSave, AcpProposalSaveError, AcpProposalSavePreview, AcpProposalSurface,
+};
+
 use crate::app_socket::AppSocket;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
@@ -506,6 +511,7 @@ pub struct CodeRunner {
 
 impl Drop for CodeRunner {
     fn drop(&mut self) {
+        self.clear_acp_proposal_account();
         if let Some(upkeep) = &self.upkeep {
             upkeep.abort();
         }
@@ -756,6 +762,8 @@ impl CodeRunner {
         // On disk, or in memory when the organization keeps nothing here.
         // The one writing open in this build: the runner owns the store.
         let store = nexus_workbench::app_store::open(&data, loops.local_cache)?;
+        let mcp_setup = mcp_setup::Slot::default();
+        let acp_proposals = acp_proposals::Adapter::enabled(&data, store.persistent(), mcp_setup.clone());
         let kept = crate::local_store::keep(&data, &store)?;
         let runtime = runtime();
         let (events, receiver) = unbounded();
@@ -775,8 +783,9 @@ impl CodeRunner {
             titles: Mutex::default(),
             agents: crate::notify::AgentNames::default(),
             app: OnceLock::new(),
-            mcp_setup: Default::default(),
+            mcp_setup,
             sync: Arc::default(),
+            acp_proposals,
         });
         let home = home();
         // The Nexus app's choices for worktrees and plan accounts; Settings changes the folders and prefix later
@@ -976,6 +985,7 @@ impl CodeRunner {
             app: OnceLock::new(),
             mcp_setup: Default::default(),
             sync: Arc::default(),
+            acp_proposals: None,
         });
         let mut local = local(&host)?;
         // Only this service sink can answer a secret request without creating a window-owned file.
@@ -1144,6 +1154,7 @@ impl CodeRunner {
     /// The person signed out: the service stops with its agents, which ran on the sign-in that is gone. The next
     /// sign-in starts it again.
     pub fn signed_out(&self) {
+        self.clear_acp_proposal_account();
         self.host.mcp_setup.clear();
         if self.host.local_providers_opt_in.enabled() {
             if self.host.launch_client().1 {
@@ -1234,11 +1245,13 @@ impl CodeRunner {
 
     /// Settings' Gateway switch: agents use the new Gateway's active sign-in from now on.
     pub fn set_gateway(&self, gateway: &str, client: crate::backend::SessionClient) {
-        *self
+        let mut sign_in = self
             .host
             .sign_in
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = SignIn {
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.clear_acp_proposal_account();
+        *sign_in = SignIn {
             gateway: gateway.to_string(),
             client,
         };
@@ -1384,6 +1397,7 @@ impl CodeRunner {
             self.host
                 .source_generation
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.clear_acp_proposal_account();
             *current = SessionScope::from(scope);
         }
         self.api.workbench().set_scope(scope);
@@ -2274,6 +2288,7 @@ pub struct GpuiHost {
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
     mcp_setup: mcp_setup::Slot,
+    acp_proposals: Option<Arc<acp_proposals::Adapter>>,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
 }
@@ -2500,6 +2515,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {
+        self.acp_proposals.clone().map(|review| review as _)
+    }
+
     fn mcp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::mcp::Store>> {
         self.mcp_setup
             .current()
@@ -3107,6 +3126,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         app: OnceLock::new(),
         mcp_setup: Default::default(),
         sync: Arc::default(),
+        acp_proposals: None,
     }
 }
 

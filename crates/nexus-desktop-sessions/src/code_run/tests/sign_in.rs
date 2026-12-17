@@ -23,6 +23,7 @@ fn host(gateway: &str, client: crate::backend::SessionClient) -> GpuiHost {
         app: OnceLock::new(),
         mcp_setup: Default::default(),
         sync: Arc::default(),
+        acp_proposals: None,
     }
 }
 
