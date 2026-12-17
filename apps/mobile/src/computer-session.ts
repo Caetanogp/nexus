@@ -65,6 +65,10 @@ export interface ComputerState {
   preparing: boolean;
 }
 
+/** Over the session server, an "off" presence is read again at most this often, and by the timer at most OFF_READS times. */
+const OFF_READ_MS = 3000;
+const OFF_READS = 20;
+
 /** Reconnection refreshes descriptors and receipts without replaying actions or replacing uncertain request IDs. */
 export class ComputerSession {
   private state: ComputerState = { draft: "", computers: [], projects: [], agents: [], loaded: false, preparing: false };
@@ -109,10 +113,23 @@ export class ComputerSession {
    * such event; nothing is polled.
    */
   private presenceStale = true;
+  /** Reads of an "off" presence over the session server since it was last on: the fallback timer stops at {@link OFF_READS}. */
+  private offReads = 0;
+  /**
+   * Over Gateway's session server, the held presence says Remote control is off. The computer may have turned it on
+   * since: it publishes a new presence, and the session server gives no hello to say so.
+   */
+  private servedOff() {
+    const held = this.state.computers.find((each) => each.computerId === this.options.computerId);
+    return !!held && this.served() && this.reach(held) === "off";
+  }
   /** Whether the presence must be read before going on: no link, nothing held yet, or held presence out of date. */
   private needsPresence() {
     const held = this.state.computers.find((each) => each.computerId === this.options.computerId);
     if (!this.linked() || !held || (!this.served() && !this.directory.length) || this.presenceStale) return true;
+    // An "off" presence is read again on a change from the session server, and by the fallback timer, at most every
+    // OFF_READ_MS.
+    if (this.servedOff()) return Date.now() - this.checkedAt >= OFF_READ_MS;
     // The computer's hello names its generation: a different one means a new presence on Gateway.
     const hello = this.options.links?.hello(this.options.computerId);
     return !!hello && hello.generation !== held.generation;
@@ -194,6 +211,7 @@ export class ComputerSession {
   }
   setActive(active: boolean) {
     this.active = active;
+    this.offReads = 0;
     clearTimeout(this.timer);
     if (!active) this.poll?.abort();
     this.unlink?.();
@@ -268,7 +286,8 @@ export class ComputerSession {
     // started from here waits for its first history on Gateway, and a mailbox request from before keeps its receipt.
     // A saved settings change is read back a few times over the link (no Gateway request).
     if (this.linked() && !this.state.pending && !(this.state.created && !this.state.created.ready && !this.state.created.stalled)
-      && !(this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) && !this.refreshModel) return;
+      && !(this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) && !this.refreshModel
+      && !(this.servedOff() && this.offReads < OFF_READS)) return;
     let delay = 15_000;
     const computer = this.state.computers.find((each) => each.computerId === this.options.computerId);
     if (!computer || !this.awake(computer) || this.state.error) delay = RECONNECT_MS;
@@ -277,6 +296,7 @@ export class ComputerSession {
     else if (this.state.created && !this.state.created.ready && !this.state.created.stalled) delay = 2000;
     else if (this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) delay = 5000;
     else if (this.refreshModel) delay = Math.max(2000, this.modelReadAfter - Date.now());
+    else if (this.linked() && this.servedOff()) delay = OFF_READ_MS;
     this.timer = setTimeout(() => void this.check(), delay);
   }
   async refresh(signal?: AbortSignal) {
@@ -328,6 +348,7 @@ export class ComputerSession {
     this.serverTime = serverTime;
     this.checkedAt = Date.now();
     this.update({ computers, problem: computers.some((each) => each.computerId === this.options.computerId) ? undefined : problem });
+    this.offReads = this.servedOff() ? this.offReads + 1 : 0;
     const computer = computers.find((each) => each.computerId === this.options.computerId);
     if (!computer || !this.awake(computer)) this.needsDescription = true;
   }
