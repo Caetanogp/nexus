@@ -59,6 +59,51 @@ export function consentAlert(step: Exclude<ConsentStep, "on">, provider: Provide
 }
 
 /**
+ * Shows the prompt for `step`. After "Sign in again" renews the sign-in, the prompt with the storage disclosure shows
+ * next: consent is given only with Enable, never by the sign-in alone.
+ */
+export function promptConsent(step: Exclude<ConsentStep, "on">, signedInAt: string | undefined, deps: {
+  provider: Provider | undefined;
+  methods: Provider[];
+  show(alert: ConsentAlert): void;
+  grant(signedInAt: string | undefined): void;
+  /** Resolves `true` once the sign-in is renewed. */
+  signInAgain(provider: Provider): Promise<boolean>;
+  failed(error: unknown): void;
+  now(): string;
+}): void {
+  deps.show(consentAlert(step, deps.provider, deps.methods, {
+    enable: () => deps.grant(signedInAt),
+    signInAgain: (chosen) => {
+      deps.signInAgain(chosen).then((renewed) => { if (renewed) promptConsent("ask", deps.now(), deps); }, deps.failed);
+    },
+  }));
+}
+
+/**
+ * The prompt on its own, once per launch and organization: done only once Gateway answered. Without an answer
+ * (offline), `run` asks Gateway again on its next call, on the foreground or when the network returns.
+ */
+export function launchPrompt() {
+  let done = false;
+  let busy = false;
+  return {
+    async run(read: () => Promise<ServerConsent | undefined>, decide: (server: ServerConsent) => void) {
+      if (done || busy) return;
+      busy = true;
+      try {
+        const server = await read().catch(() => undefined);
+        if (server === undefined) return;
+        done = true;
+        decide(server);
+      } finally {
+        busy = false;
+      }
+    },
+  };
+}
+
+/**
  * Whether to show the prompt on its own, at launch. Only this phone's own consent counts: Gateway's `acceptedAt` from an
  * earlier sign-in does not turn it on. The prompt waits for Gateway's answer (`server`): an end-to-end account stays
  * sealed and is never asked.
@@ -79,19 +124,33 @@ export async function turnOff(store: Pick<ConsentStore, "decline">, withdraw: ()
  */
 export type KeptConsent = "on" | "declined" | undefined;
 
+/**
+ * Consent is kept per account: a Gateway, an organization and a person (`consentAccount`). Another organization is
+ * another account, so the phone asks again there and never records consent in an organization the person did not
+ * enable it for.
+ */
 export interface ConsentStorage {
-  read(): Promise<KeptConsent>;
-  write(value: "on" | "declined"): Promise<void>;
+  read(account: string): Promise<KeptConsent>;
+  write(account: string, value: "on" | "declined"): Promise<void>;
+  /** Every account's answer: sign-out on this phone. */
   clear(): Promise<void>;
 }
 
-/** The consent as the app reads it: `undefined` until the stored value is read. */
+/** The account a consent belongs to; `undefined` until the sign-in names its organization and its person. */
+export function consentAccount(signIn: { gateway: string; tenant?: string; user?: string } | null | undefined): string | undefined {
+  if (!signIn?.tenant || !signIn.user) return undefined;
+  return JSON.stringify([signIn.gateway.replace(/\/+$/, ""), signIn.tenant, signIn.user]);
+}
+
+/** The signed-in account's consent as the app reads it: `undefined` until the stored value is read. */
 export interface ConsentStore {
   given(): boolean | undefined;
   /** The person said no on this phone: the prompt does not come back on its own. Settings can still turn it on. */
   declined(): boolean;
+  /** The signed-in account (`consentAccount`); `undefined` signed out, or before the account is known. */
+  setAccount(account: string | undefined): void;
   load(): Promise<void>;
-  /** The person tapped Enable. Refused with a sign-in older than {@link FRESH_SIGN_IN_MS}. */
+  /** The person tapped Enable. Refused with a sign-in older than {@link FRESH_SIGN_IN_MS}, or with no account. */
   grant(signedInAt: string | undefined, now: number): Promise<boolean>;
   /** "Not now", or Off in Settings: no consent, and no prompt on launch. */
   decline(): Promise<void>;
@@ -101,15 +160,17 @@ export interface ConsentStore {
 }
 
 export function consentStore(storage: ConsentStorage): ConsentStore {
+  let account: string | undefined;
   let kept: KeptConsent | "unread" = "unread";
   let loading: Promise<void> | undefined;
-  /** Counts the person's choices and sign-out, so a read from before one is dropped. */
+  /** Counts the person's choices, sign-out and account changes, so a read from before one is dropped. */
   let changes = 0;
   const listeners = new Set<() => void>();
+  const notify = () => { for (const listener of listeners) listener(); };
   const set = (value: KeptConsent) => {
     if (kept === value) return;
     kept = value;
-    for (const listener of listeners) listener();
+    notify();
   };
   /** The person's choice: kept now, and no read from before it counts. */
   const choose = async (value: KeptConsent, save: () => Promise<void>) => {
@@ -118,25 +179,44 @@ export function consentStore(storage: ConsentStorage): ConsentStore {
     set(value);
     await save();
   };
+  const load = () => {
+    // A read that fails asks again: the phone never turns Remote control on without the stored consent. A read that
+    // ends after the person's choice, a sign-out or an account change is stale: it changes nothing.
+    if (!account) return Promise.resolve();
+    if (!loading) {
+      const read = changes;
+      loading = storage.read(account).then((value) => { if (read === changes) set(value); }, () => { if (read === changes) set(undefined); });
+    }
+    return loading;
+  };
   return {
     given: () => (kept === "unread" ? undefined : kept === "on"),
     declined: () => kept === "declined",
-    load() {
-      // A read that fails asks again: the phone never turns Remote control on without the stored consent. A read that
-      // ends after the person's choice or a sign-out is stale: it changes nothing.
-      if (!loading) {
-        const read = changes;
-        loading = storage.read().then((value) => { if (read === changes) set(value); }, () => { if (read === changes) set(undefined); });
-      }
-      return loading;
+    setAccount(next) {
+      if (next === account) return;
+      // The answer goes at once, so nothing reads the last account's consent for this one. The app sets the account
+      // while it renders, so the listeners hear it after.
+      account = next;
+      changes++;
+      loading = undefined;
+      kept = "unread";
+      queueMicrotask(notify);
+      void load();
     },
+    load,
     async grant(signedInAt, now) {
-      if (consentStep(false, signedInAt, now) !== "ask") return false;
-      await storage.write("on");
+      const at = account;
+      if (!at || consentStep(false, signedInAt, now) !== "ask") return false;
+      await storage.write(at, "on");
+      // The account changed while it was written: the answer stays with the account it was given for.
+      if (at !== account) return false;
       await choose("on", async () => undefined);
       return true;
     },
-    decline: () => choose("declined", () => storage.write("declined")),
+    async decline() {
+      const at = account;
+      if (at) await choose("declined", () => storage.write(at, "declined"));
+    },
     forget: () => choose(undefined, () => storage.clear()),
     subscribe(listener) {
       listeners.add(listener);

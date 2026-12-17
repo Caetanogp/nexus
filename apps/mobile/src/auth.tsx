@@ -29,6 +29,7 @@ import { useManagedConfig } from "./managed";
 import { needsManagedSwitch } from "./managed-config";
 import { revokePushDevice } from "./push-device";
 import { signInAgain } from "./sign-in-again";
+import { consentAccount } from "./remote-control-consent";
 import { remoteControlConsent } from "./remote-control-consent-store";
 import { withdrawConsent } from "./server-consent";
 import { accountKey, shareInbox } from "./share-inbox-native";
@@ -69,13 +70,15 @@ type SignInStatus = { kind: "idle" } | { kind: "browser" | "finishing"; provider
  * person's id, which binds what they share to Nexus to them (`share-inbox.ts`): "" when Gateway did not say.
  */
 export type Saved = { gateway: string; token: string; ui?: string; org?: string; orgName?: string; name?: string; user?: string; expiresAt?: string;
+  /** The organization's id, which Remote control's consent is kept by (`consentAccount`). */
+  tenant?: string;
   /** When the person signed in on this phone (RFC 3339), for Remote control's consent. An organization switch keeps it. */
   signedInAt?: string;
   /** How the person signed in, so "Sign in again" opens the same sheet. */
   provider?: Provider };
 
 /** Whose the sign-in is, from Gateway's `me()`. */
-const personOf = (me: Parameters<typeof accountOf>[0]) => ({ ...accountOf(me), user: me.user?.id ?? "" });
+const personOf = (me: Parameters<typeof accountOf>[0]) => ({ ...accountOf(me), tenant: me.tenant.id, user: me.user?.id ?? "" });
 
 /** A fetch that reports a 401 on the token (expired, revoked), for every client of one sign-in. */
 const watching = (onUnauthorized?: () => void): typeof fetch | undefined =>
@@ -204,7 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       let signedIn = next;
       if (answer) {
         const { org, orgName } = accountOf(answer);
-        signedIn = { ...next, token: answer.token, org, orgName, expiresAt: answer.expiresAt };
+        signedIn = { ...next, token: answer.token, org, orgName, tenant: answer.tenant.id, expiresAt: answer.expiresAt };
       }
       const me = await withDeadline(connect(signedIn.gateway, signedIn.token).me(), SIGN_IN_PROFILE_MS, NO_ANSWER).catch(() => null);
       // Without `me()` (Gateway did not answer), the effect below asks again once the sign-in is kept.
@@ -218,7 +221,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // A sign-in from before `org`, `name` or `user` was saved, or one without the organization's name (the device grant's
   // tenant doesn't say which is Personal): ask Gateway once which organization the token is for, and whose it is.
   useEffect(() => {
-    if (!saved || (saved.org && saved.orgName !== undefined && saved.name !== undefined && saved.user !== undefined)) return;
+    if (!saved || (saved.org && saved.orgName !== undefined && saved.name !== undefined && saved.user !== undefined && saved.tenant !== undefined)) return;
     let current = true;
     connect(saved.gateway, saved.token, () => {
       if (current) watch.unauthorized(saved.token);
@@ -260,6 +263,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Each devices list this phone reads follows this person's trust pin on this Gateway (`device-trust.ts`). Set here,
   // before any screen reads a list with the new sign-in.
   setDeviceTrustOwner(signedGateway, saved?.user);
+  // Remote control's consent is this organization's: another organization asks again, before anything uses its client.
+  remoteControlConsent.setAccount(consentAccount(saved));
   // The hidden list is this person's (`use-hidden-authors.ts`): it outlives a sign-out, and another account has its own.
   setHiddenOwner(saved?.user);
   const core = useMemo(
@@ -332,6 +337,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           token: granted.access_token,
           ui: uiOrigin(gateway, granted.ui_url),
           org: granted.tenant.slug || granted.tenant.id,
+          tenant: granted.tenant.id,
           // Optional at runtime: `me()` fills it in when the exchange leaves it out.
           user: granted.user?.id,
           expiresAt: granted.expires_at,
@@ -429,6 +435,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           token: answer.token,
           // The new organization's, so every `useStored` key moves to its namespace with the switch.
           org: answer.tenant.slug || answer.tenant.id,
+          tenant: answer.tenant.id,
           orgName: answer.tenant.kind === "personal" ? "Personal" : answer.tenant.name,
           expiresAt: answer.expiresAt,
         });

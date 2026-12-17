@@ -1,17 +1,18 @@
 /**
- * "Enable Remote control on this phone?" (`remote-control-consent.ts`). The prompt shows on its own once, after sign-in,
- * unless the person said "Not now" on this phone or the account is end to end. The Remote control row in Settings
- * shows it again (`useRemoteControlSetting`). With a sign-in older than 18 hours, it asks the person to sign in again
- * first; that renews the sign-in in place (`sign-in-again.ts`), and turns Remote control on. Enable also records the
- * consent on Gateway (`use-session-server.ts`).
+ * "Enable Remote control on this phone?" (`remote-control-consent.ts`). The prompt shows on its own once per
+ * organization, after sign-in, unless the person said "Not now" there or the account is end to end. The Remote control
+ * row in Settings shows it again (`useRemoteControlSetting`). With a sign-in older than 18 hours, it asks the person to
+ * sign in again first; that renews the sign-in in place (`sign-in-again.ts`), then the prompt shows. Enable also
+ * records the consent on Gateway (`use-session-server.ts`).
  */
 import type { CoreClient } from "@nexus/kit";
 import type { ServerConsent } from "@nexus/kit/session-server-protocol";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Alert, Platform } from "react-native";
+import { addNetworkStateListener } from "expo-network";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Alert, AppState, Platform } from "react-native";
 import type { Provider } from "./app-sign-in";
 import { useAuth } from "./auth";
-import { consentAlert, consentStep, shouldAsk, turnOff } from "./remote-control-consent";
+import { consentStep, launchPrompt, promptConsent, shouldAsk, turnOff } from "./remote-control-consent";
 import { remoteControlConsent } from "./remote-control-consent-store";
 import { consentHeaders, withdrawConsent } from "./server-consent";
 import { phoneIdentity } from "./server-identity";
@@ -27,25 +28,38 @@ async function serverConsent(core: CoreClient, gateway: string): Promise<ServerC
 
 const useGiven = () => useSyncExternalStore(remoteControlConsent.subscribe, remoteControlConsent.given, () => undefined);
 
-/** Shows the prompt, or the sign-in again prompt for an old sign-in. "Not now" is kept on this phone. */
+/** Shows the prompt, or the sign-in again prompt for an old sign-in. "Not now" is kept for this account. */
 function useAsk() {
   const { signedInAt, provider, signInAgain } = useAuth();
   return useCallback(() => {
     const step = consentStep(false, signedInAt, Date.now());
     if (step === "on") return;
-    const alert = consentAlert(step, provider, METHODS, {
-      enable: () => void remoteControlConsent.grant(signedInAt, Date.now()).catch(() => undefined),
-      signInAgain: (chosen) => {
-        signInAgain(chosen)
-          // The person asked to turn it on: the renewed sign-in is fresh.
-          .then((renewed) => renewed && remoteControlConsent.grant(new Date().toISOString(), Date.now()))
-          .catch((e: unknown) => Alert.alert("Couldn't sign in again", e instanceof Error ? e.message : String(e)));
+    promptConsent(step, signedInAt, {
+      provider,
+      methods: METHODS,
+      show: (alert) => {
+        const buttons = alert.buttons.map((button) =>
+          button.style === "cancel" ? { ...button, onPress: () => void remoteControlConsent.decline().catch(() => undefined) } : button);
+        Alert.alert(alert.title, alert.body, buttons);
       },
+      grant: (at) => void remoteControlConsent.grant(at, Date.now()).catch(() => undefined),
+      signInAgain: async (chosen) => !!(await signInAgain(chosen)),
+      failed: (e) => Alert.alert("Couldn't sign in again", e instanceof Error ? e.message : String(e)),
+      now: () => new Date().toISOString(),
     });
-    const buttons = alert.buttons.map((button) =>
-      button.style === "cancel" ? { ...button, onPress: () => void remoteControlConsent.decline().catch(() => undefined) } : button);
-    Alert.alert(alert.title, alert.body, buttons);
   }, [signedInAt, provider, signInAgain]);
+}
+
+/** A count that goes up when the app comes to the foreground or the network comes back. */
+function useWakeups() {
+  const [wakeups, setWakeups] = useState(0);
+  useEffect(() => {
+    const again = () => setWakeups((n) => n + 1);
+    const app = AppState.addEventListener("change", (state) => { if (state === "active") again(); });
+    const network = addNetworkStateListener((state) => { if (state.isConnected) again(); });
+    return () => { app.remove(); network.remove(); };
+  }, []);
+  return wakeups;
 }
 
 /** Mounted once: the prompt on its own, after sign-in. */
@@ -53,20 +67,19 @@ export function useRemoteControlConsent() {
   const { core, gateway } = useAuth();
   const given = useGiven();
   const ask = useAsk();
-  // Once per launch, whatever Gateway answers.
-  const asked = useRef(false);
+  const wakeups = useWakeups();
+  // Once per launch and signed-in client (a new organization is a new client), once Gateway answered.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const prompt = useMemo(() => launchPrompt(), [core]);
   useEffect(() => {
     if (core) void remoteControlConsent.load();
   }, [core]);
   useEffect(() => {
-    if (!core || !gateway || given !== false || remoteControlConsent.declined() || asked.current) return;
-    asked.current = true;
-    void serverConsent(core, gateway)
-      .catch(() => undefined)
-      .then((server) => {
-        if (shouldAsk(remoteControlConsent.given(), remoteControlConsent.declined(), server)) ask();
-      });
-  }, [core, gateway, given, ask]);
+    if (!core || !gateway || given !== false || remoteControlConsent.declined()) return;
+    void prompt.run(() => serverConsent(core, gateway), (server) => {
+      if (shouldAsk(remoteControlConsent.given(), remoteControlConsent.declined(), server)) ask();
+    });
+  }, [core, gateway, given, ask, prompt, wakeups]);
 }
 
 /**

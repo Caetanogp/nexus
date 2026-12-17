@@ -268,6 +268,18 @@ describe("the session server client", () => {
     expect(client.state).toEqual({ kind: "stopped", reason: "forbidden" });
   });
 
+  it("falls back when Gateway refuses to record consent for an end-to-end organization", async () => {
+    const recordConsent = vi.fn(async () => { throw Object.assign(new Error("end to end"), { status: 409, code: "end_to_end_org" }); });
+    const { client, sockets, last } = setup({ recordConsent });
+    client.start();
+    await flush();
+    last().refuse(403);
+    await flush();
+    expect(recordConsent).toHaveBeenCalledTimes(1);
+    expect(client.state).toEqual({ kind: "unavailable", reason: "end_to_end_org" });
+    expect(sockets).toHaveLength(1);
+  });
+
   it("moves to a replacement socket after a network change", async () => {
     const { client, sockets, last } = setup();
     client.start();
@@ -323,5 +335,7 @@ describe("the session server's reconnect rules", () => {
     expect(classifyServerEnd({ status: 429 })).toEqual({ retryAfterMs: 30_000 });
     expect(classifyServerEnd({ code: 1012 })).toEqual({});
     expect(classifyServerEnd({ code: 1008 })).toEqual({ stopped: "signed_out" });
+    // Gateway closes an end-to-end organization's socket with 1008 too: its `bye` says which.
+    expect(classifyServerEnd({ code: 1008, bye: "end_to_end_org" })).toEqual({ unavailable: "end_to_end_org" });
   });
 });

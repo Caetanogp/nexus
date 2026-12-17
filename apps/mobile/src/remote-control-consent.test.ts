@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { consentAlert, consentStep, consentStore, FRESH_SIGN_IN_MS, type KeptConsent, shouldAsk, turnOff } from "./remote-control-consent";
+import {
+  consentAccount, type ConsentAlert, consentAlert, consentStep, consentStore, type ConsentStorage, FRESH_SIGN_IN_MS, type KeptConsent,
+  launchPrompt, promptConsent, shouldAsk, turnOff,
+} from "./remote-control-consent";
 
 const now = Date.parse("2026-12-16T12:00:00Z");
 const ago = (ms: number) => new Date(now - ms).toISOString();
@@ -42,26 +45,56 @@ describe("consentAlert", () => {
   });
 });
 
+const ACCOUNT = consentAccount({ gateway: "https://gateway.test/", tenant: "ten_a", user: "usr_1" })!;
+const OTHER_ORG = consentAccount({ gateway: "https://gateway.test", tenant: "ten_b", user: "usr_1" })!;
+
+/** The Keychain item: each account's answer. `stored` is the signed-in account's. */
 function memory(stored: KeptConsent = undefined, failRead = false) {
   const storage = {
-    value: stored,
-    read: vi.fn(async (): Promise<KeptConsent> => { if (failRead) throw new Error("Keychain locked"); return storage.value; }),
-    write: vi.fn(async (value: "on" | "declined") => { storage.value = value; }),
-    clear: vi.fn(async () => { storage.value = undefined; }),
+    values: new Map<string, KeptConsent>(stored ? [[ACCOUNT, stored]] : []),
+    get value() { return storage.values.get(ACCOUNT); },
+    read: vi.fn(async (account: string): Promise<KeptConsent> => { if (failRead) throw new Error("Keychain locked"); return storage.values.get(account); }),
+    write: vi.fn(async (account: string, value: "on" | "declined") => { storage.values.set(account, value); }),
+    clear: vi.fn(async () => { storage.values.clear(); }),
   };
   return storage;
 }
 
+/** A store signed in to {@link ACCOUNT}. */
+function signedIn(storage: ConsentStorage) {
+  const store = consentStore(storage);
+  store.setAccount(ACCOUNT);
+  return store;
+}
+
 describe("consentStore", () => {
   it("is unknown until read, then follows what this phone stored", async () => {
-    const store = consentStore(memory("on"));
+    const store = signedIn(memory("on"));
     expect(store.given()).toBeUndefined();
     await store.load();
     expect(store.given()).toBe(true);
   });
 
+  it("asks again in another organization, and records nothing until signed in to one", async () => {
+    const storage = memory("on");
+    const store = consentStore(storage);
+    expect(await store.grant(ago(60_000), now)).toBe(false);
+    store.setAccount(ACCOUNT);
+    await store.load();
+    expect(store.given()).toBe(true);
+    // The switch drops the answer at once, before the new organization's client exists.
+    store.setAccount(OTHER_ORG);
+    expect(store.given()).toBeUndefined();
+    await store.load();
+    expect(store.given()).toBe(false);
+    expect(store.declined()).toBe(false);
+    await store.decline();
+    expect(storage.values.get(OTHER_ORG)).toBe("declined");
+    expect(storage.values.get(ACCOUNT)).toBe("on");
+  });
+
   it("reads a failed Keychain read as no consent", async () => {
-    const store = consentStore(memory("on", true));
+    const store = signedIn(memory("on", true));
     await store.load();
     expect(store.given()).toBe(false);
     expect(store.declined()).toBe(false);
@@ -69,8 +102,8 @@ describe("consentStore", () => {
 
   it("keeps \"Not now\" across launches, and a later Enable replaces it", async () => {
     const storage = memory();
-    await consentStore(storage).decline();
-    const relaunched = consentStore(storage);
+    await signedIn(storage).decline();
+    const relaunched = signedIn(storage);
     await relaunched.load();
     expect(relaunched.given()).toBe(false);
     expect(relaunched.declined()).toBe(true);
@@ -82,7 +115,7 @@ describe("consentStore", () => {
 
   it("stores the person's Enable only with a fresh sign-in, and tells its listeners", async () => {
     const storage = memory();
-    const store = consentStore(storage);
+    const store = signedIn(storage);
     await store.load();
     const heard = vi.fn();
     store.subscribe(heard);
@@ -101,7 +134,7 @@ describe("consentStore", () => {
     const storage = memory("on");
     let finish: (value: KeptConsent) => void = () => undefined;
     storage.read.mockImplementationOnce(() => new Promise<KeptConsent>((resolve) => { finish = resolve; }));
-    const store = consentStore(storage);
+    const store = signedIn(storage);
     const reading = store.load();
     await store.forget();
     finish("on");
@@ -133,10 +166,48 @@ describe("shouldAsk", () => {
   });
 });
 
+describe("promptConsent", () => {
+  it("shows the storage disclosure after Sign in again, and grants only on Enable", async () => {
+    const shown: ConsentAlert[] = [];
+    const grant = vi.fn();
+    const renewedAt = new Date(now).toISOString();
+    promptConsent("sign_in_again", undefined, {
+      provider: "google",
+      methods: [],
+      show: (alert) => { shown.push(alert); },
+      grant,
+      signInAgain: async () => true,
+      failed: () => undefined,
+      now: () => renewedAt,
+    });
+    shown[0].buttons.find((button) => button.text === "Sign in again")!.onPress!();
+    await vi.waitFor(() => expect(shown).toHaveLength(2));
+    expect(shown[1].title).toBe("Enable Remote control on this phone?");
+    expect(grant).not.toHaveBeenCalled();
+    shown[1].buttons.find((button) => button.text === "Enable")!.onPress!();
+    expect(grant).toHaveBeenCalledWith(renewedAt);
+  });
+});
+
+describe("launchPrompt", () => {
+  it("asks Gateway again after it did not answer, and decides once it did", async () => {
+    const prompt = launchPrompt();
+    const decide = vi.fn();
+    await prompt.run(async () => { throw new Error("offline"); }, decide);
+    await prompt.run(async () => undefined, decide);
+    expect(decide).not.toHaveBeenCalled();
+    const open = { acceptedAt: null, endToEnd: false };
+    await prompt.run(async () => open, decide);
+    await prompt.run(async () => open, decide);
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(decide).toHaveBeenCalledWith(open);
+  });
+});
+
 describe("turnOff", () => {
   it("drops the consent on this phone, then withdraws it on Gateway", async () => {
     const storage = memory("on");
-    const store = consentStore(storage);
+    const store = signedIn(storage);
     await store.load();
     const withdraw = vi.fn(async () => {
       // Gateway hears of it only after this phone stopped using it.

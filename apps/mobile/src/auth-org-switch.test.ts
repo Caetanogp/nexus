@@ -62,7 +62,7 @@ beforeEach(async () => {
   asked = [];
   held = undefined;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  native.stored = JSON.stringify({ gateway: GATEWAY, token: "tok_0", org: "personal_ana", orgName: "Personal", name: "Ana", user: "user_ana" });
+  native.stored = JSON.stringify({ gateway: GATEWAY, token: "tok_0", org: "personal_ana", tenant: "personal_ana", orgName: "Personal", name: "Ana", user: "user_ana" });
   vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
     const path = new URL(String(input)).pathname;
     const token = bearer(init);

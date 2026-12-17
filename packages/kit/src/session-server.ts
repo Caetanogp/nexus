@@ -113,12 +113,14 @@ export function serverBackoffMs(failures: number, random: () => number = Math.ra
 
 /** What an ended socket says: stop, fall back, or try again (after `retryAfterMs` when Gateway asked). */
 export function classifyServerEnd(detail: LinkEndDetail & { error?: string }): { unavailable?: UnavailableReason; stopped?: StoppedReason; retryAfterMs?: number; notEnabled?: boolean } {
-  if (detail.error === END_TO_END_ORG) return { unavailable: "end_to_end_org" };
+  // Gateway's words come before the close code: it closes an end-to-end organization's socket with 1008 too.
+  const said = detail.error ?? detail.bye;
+  if (said === END_TO_END_ORG) return { unavailable: "end_to_end_org" };
   // A refused upgrade shows only its status, so a 403 may be this too.
-  if (detail.error === REMOTE_CONTROL_NOT_ENABLED || detail.status === 403) return { stopped: "forbidden", notEnabled: true };
-  if (detail.error === SESSION_SERVER_UNAVAILABLE) return { unavailable: "disabled" };
-  if (detail.bye === "revoked") return { stopped: "revoked" };
-  if (detail.bye === "signed_out") return { stopped: "signed_out" };
+  if (said === REMOTE_CONTROL_NOT_ENABLED || detail.status === 403) return { stopped: "forbidden", notEnabled: true };
+  if (said === SESSION_SERVER_UNAVAILABLE) return { unavailable: "disabled" };
+  if (said === "revoked") return { stopped: "revoked" };
+  if (said === "signed_out") return { stopped: "signed_out" };
   switch (detail.status) {
     case 401: return { stopped: "signed_out" };
     case 404: return { unavailable: "not_served" };
@@ -542,7 +544,8 @@ export class SessionServerClient {
       this.setState({ kind: "connecting" });
       void record().then(
         () => { if (generation === this.generation) this.connect(); },
-        () => { if (generation === this.generation) this.ended(detail); },
+        // Gateway's refusal of the record says why: 409 `end_to_end_org` falls back to the sealed path.
+        (error: unknown) => { if (generation === this.generation) this.ended(refusalOf(error) ?? detail); },
       );
       return;
     }
@@ -665,6 +668,13 @@ export class SessionServerClient {
     this.watches.delete(key);
     for (const listener of [...watch.listeners]) listener.error?.(error.code, error.message ?? "");
   }
+}
+
+/** An HTTP refusal (`CoreError`: a `status`, and Gateway's `code`) as an ended socket's detail; else `undefined`. */
+function refusalOf(error: unknown): (LinkEndDetail & { error?: string }) | undefined {
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  if (typeof status !== "number") return undefined;
+  return { status, ...(typeof code === "string" ? { error: code } : {}) };
 }
 
 function parse(data: unknown): Record<string, unknown> | undefined {
