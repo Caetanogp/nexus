@@ -191,6 +191,16 @@ impl Shells {
         self.len() == 0
     }
 
+    /// Whether something runs in any open shell: a command, a build or a server in the foreground, or a job in the
+    /// background ([`Pty::busy`]). A shell at its prompt is not busy. A cloud machine stays up while one is.
+    pub fn any_busy(&self) -> bool {
+        let open: Vec<Arc<Pty>> = match self.open.lock() {
+            Ok(open) => open.values().cloned().collect(),
+            Err(_) => return false,
+        };
+        open.iter().any(|pty| pty.busy())
+    }
+
     /// Opens a shell in `folder`; its id.
     pub fn open(&self, folder: PathBuf, args: &OpenArgs) -> Result<String> {
         self.reap();

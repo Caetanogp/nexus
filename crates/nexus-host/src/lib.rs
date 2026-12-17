@@ -30,6 +30,7 @@ pub mod cloud_tools;
 pub mod files;
 pub mod gateway;
 pub mod git_push;
+pub mod keep_awake;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
@@ -440,6 +441,13 @@ pub async fn serve_as(
         None => None,
     };
     configure_secret_files(secret_location, relay.as_deref(), &mut features);
+    // A cloud machine keeps the person's and its agents' holds across a restart or a wake.
+    if on_cloud {
+        api.workbench()
+            .set_machine_awake(Arc::new(nexus_workbench::machine_awake::MachineAwake::load(
+                &paths.keep_awake(),
+            )));
+    }
     let server = Arc::new(Server {
         api,
         hub: hub.clone(),

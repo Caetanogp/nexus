@@ -107,6 +107,50 @@ async fn a_shell_in_the_projects_folder_survives_its_client_dropping() {
     let _ = host.stop.send(true);
 }
 
+/// A build in the person's own shell keeps a cloud machine busy, whatever its idle time, and the machine's idle time
+/// starts when the build ends: the person's typing alone does not keep it up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_in_the_persons_shell_keeps_the_machine_busy_until_it_ends() {
+    let host = start("shell-busy");
+    let mut connection = open(&host.socket).await;
+    let project = call(&mut connection, "wb_project_add", json!({ "path": host.repo })).await;
+    let opened = call(
+        &mut connection,
+        "wb_shell_open",
+        json!({ "projectId": project["id"], "cols": 80, "rows": 24 }),
+    )
+    .await;
+    let id = opened["id"].as_str().unwrap_or_default().to_string();
+    let beat = || host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    assert!(!beat().busy, "a shell at its prompt");
+    type_in(&mut connection, &id, "sleep 300\n").await;
+    let started = Instant::now();
+    while !beat().busy {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the build never made the machine busy"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(beat().agent_idle_since, None);
+    type_in(&mut connection, &id, "\u{3}").await;
+    let started = Instant::now();
+    while beat().busy {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the machine stayed busy after the build ended"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ended = beat().agent_idle_since.unwrap_or_default();
+    assert!(
+        ended >= nexus_workbench::now_ms() - 5_000,
+        "the idle time starts when the build ends"
+    );
+    call(&mut connection, "wb_shell_close", json!({ "id": id })).await;
+    let _ = host.stop.send(true);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_runs_in_the_projects_folder_and_ends_with_its_code() {
     let host = start("shell-cmd");

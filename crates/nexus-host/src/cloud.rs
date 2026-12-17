@@ -264,6 +264,7 @@ pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
         "interactedAt": rfc3339(beat.interacted_at),
         "oomKills": oom_kills,
         "nextRunAt": rfc3339(beat.next_run_at),
+        "heldUntil": rfc3339(beat.held_until),
     })
 }
 
@@ -587,6 +588,7 @@ mod tests {
             agent_idle_since: Some(1_700_000_000_000),
             interacted_at: None,
             next_run_at: None,
+            held_until: None,
         };
         assert_eq!(
             body(&beat, 2),
@@ -596,13 +598,16 @@ mod tests {
                 "interactedAt": null,
                 "oomKills": 2,
                 "nextRunAt": null,
+                "heldUntil": null,
             })
         );
         let scheduled = Heartbeat {
             next_run_at: Some(1_700_000_060_000),
+            held_until: Some(1_700_003_600_000),
             ..beat
         };
         assert_eq!(body(&scheduled, 0)["nextRunAt"], "2023-11-14T22:14:20.000Z");
+        assert_eq!(body(&scheduled, 0)["heldUntil"], "2023-11-14T23:13:20.000Z");
     }
 
     #[test]

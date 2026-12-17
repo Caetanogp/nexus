@@ -580,8 +580,35 @@ async fn host_status_reports_idle_time() {
     assert!(status["idleSince"].is_null(), "{status}");
     let interacted = status["interactedAt"].as_i64().unwrap_or_default();
     assert!(interacted >= started_at && interacted <= unix_ms(), "{status}");
-    // For a cloud machine's sleep, the agent waiting for the person's answer is idle.
-    // The session's status settles just after its approval is stored.
+    // On a cloud machine, the agent waiting for the person's answer keeps the machine up for the answer wait: 60
+    // minutes unless the person chose another. The session's status settles just after its approval is stored.
+    let awake = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    host.api
+        .workbench()
+        .set_machine_awake(std::sync::Arc::new(nexus_workbench::machine_awake::MachineAwake::load(
+            &awake.path().join("keep-awake.json"),
+        )));
+    let mut beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    for _ in 0..50 {
+        if beat.busy && beat.agent_idle_since.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert!(beat.busy && beat.agent_idle_since.is_none(), "{beat:?}");
+    let kept = call(&mut connection, "host_keep_awake", Value::Null, &mut log).await;
+    assert_eq!(kept["asking"][0]["thread"], json!(thread), "{kept}");
+    assert_eq!(kept["asking"][0]["counts"], true, "{kept}");
+    // With no answer wait, the agent waiting for the person's answer is idle.
+    let kept = call(
+        &mut connection,
+        "host_keep_awake_set",
+        json!({ "answerWaitMinutes": 0 }),
+        &mut log,
+    )
+    .await;
+    assert_eq!(kept["asking"][0]["counts"], false, "{kept}");
     let mut beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
     for _ in 0..50 {
         if !beat.busy {

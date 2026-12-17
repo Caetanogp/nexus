@@ -1512,6 +1512,23 @@ async fn capabilities_reach_the_summary_after_init_and_leave_at_the_end() {
 /// A stop of one sub-agent stops it, its foreground sub-agent and its shell, each with its own stopped row, and its
 /// background sub-agent runs on (Claude Code's `stop_task`). Asked again, or about a task the book never saw, the core
 /// does not ask the stand-in (it would answer with an error of its own): nothing runs under that id, so it is Ok.
+/// While a turn runs, its background shell and sub-agents are folded into the turn's hold. A cloud machine's turn
+/// that waits for the person's answer does not keep it up, so the host reads that work apart: it runs.
+#[tokio::test]
+async fn background_work_inside_a_turn_is_running_work_on_its_own() {
+    let (s, id) = team_running("turn-background-work", "team slow", &[]).await;
+    let holds = s.workbench.holds();
+    assert!(
+        holds
+            .iter()
+            .filter(|hold| hold.thread == id)
+            .all(|hold| hold.activity == nexus_workbench::awake::Activity::Turn),
+        "the turn's hold covers its work: {holds:?}"
+    );
+    assert!(s.workbench.agent_work_running(), "the background shell runs");
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn stops_one_sub_agent_and_logs_each_stopped_row() {
     let (s, id) = team_running("task-stop", "team", &[]).await;
@@ -2230,6 +2247,29 @@ async fn idle_setup(name: &str, idle_after: Duration, background_ms: u64, text: 
         .unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
     (s, id)
+}
+
+/// A cloud machine's host reads `agent_work_running` for its heartbeat: an agent's background shell keeps the machine
+/// busy until the shell ends, not until the turn that started it ends.
+#[tokio::test]
+async fn an_agents_background_shell_is_running_work_until_it_ends() {
+    let (s, id) = idle_setup(
+        "background-running-work",
+        Duration::from_secs(60),
+        700,
+        "run it in the background",
+    )
+    .await;
+    assert!(s.workbench.agent_work_running(), "the shell runs past its turn");
+    for _ in 0..200 {
+        if !s.workbench.agent_work_running() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!s.workbench.agent_work_running(), "the shell ended");
+    assert!(s.workbench.is_live(&id));
+    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 #[tokio::test]
