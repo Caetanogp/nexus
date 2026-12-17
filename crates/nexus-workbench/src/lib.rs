@@ -7983,7 +7983,10 @@ impl Workbench {
                     grant.toolsets.crew = false;
                 }
             }
-            Out::Taken { texts } => self.confirm_text_input(thread_id, live, texts)?,
+            Out::Taken { texts } => self.confirm_input(thread_id, live, input_receipts::Receipt::Texts(texts))?,
+            Out::InputConfirmed { origins } => {
+                self.confirm_input(thread_id, live, input_receipts::Receipt::Origins(origins))?;
+            }
             #[cfg(feature = "grok")]
             Out::PlanReply(_) => {}
             Out::RateLimit {
