@@ -1,5 +1,6 @@
 //! A turn that a host restart cut resumes once, by itself ([`Config::resume_cut_turns`](crate::Config)): a cloud
-//! machine that reboots mid-turn would otherwise wait for the person to type "continue".
+//! machine that reboots mid-turn, or a desktop app quit, crashed or updated mid-turn, would otherwise wait for the
+//! person to type "continue".
 //!
 //! A restart ends a cut turn one of two ways. A hard death (OOM, a kernel panic) leaves the session running, and
 //! `recover` ends the turn with [`CLOSED_NOTICE`]. A clean stop (a reboot, the pre-stop hook) ends it with
@@ -19,7 +20,9 @@ pub(crate) const CLOSED_NOTICE: &str = "Nexus closed while this session was work
 /// What a clean stop says on a session it cut mid-turn.
 pub(crate) const QUIT_NOTICE: &str = "Stopped when Nexus quit.";
 /// What the session says when it resumes its turn by itself.
-pub(crate) const RESUME_NOTICE: &str = "The machine restarted; resuming your turn.";
+pub(crate) const RESUME_NOTICE: &str = "Nexus restarted; resuming your turn.";
+/// [`RESUME_NOTICE`] as a cloud machine's host logged it before the desktop app resumed turns too: it still counts.
+const MACHINE_RESUME_NOTICE: &str = "The machine restarted; resuming your turn.";
 
 /// How the notice of a crash that resumes by itself ends ([`crash_notice`]).
 const CRASH_RESUMING: &str = "Resuming your turn.";
@@ -30,8 +33,10 @@ pub(crate) fn crash_notice(agent: &str, exit_code: i32) -> String {
 }
 
 /// A notice that says the session resumed by itself: after a restart, or after a crash.
-fn is_resume_notice(text: &str) -> bool {
-    text == RESUME_NOTICE || (text.contains(" stopped unexpectedly (exit ") && text.ends_with(CRASH_RESUMING))
+pub(crate) fn is_resume_notice(text: &str) -> bool {
+    text == RESUME_NOTICE
+        || text == MACHINE_RESUME_NOTICE
+        || (text.contains(" stopped unexpectedly (exit ") && text.ends_with(CRASH_RESUMING))
 }
 
 /// A turn cut longer ago than this stays cut: a machine stopped mid-turn and woken days later does not go on alone.

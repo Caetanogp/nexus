@@ -809,6 +809,8 @@ impl CodeRunner {
             control_records: nexus_workbench::session_sync::control_records::cli_records(&|name| {
                 std::env::var(name).ok()
             }),
+            // A turn that quitting, a crash or an update cut goes on at the next start, as the service does.
+            resume_cut_turns: true,
             ..Config::default()
         };
         // `new` recovers the sessions the last owner left: it may start tasks, so it runs inside the runtime.

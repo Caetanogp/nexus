@@ -124,7 +124,7 @@ fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
 }
 
 /// What a host that resumes cut turns says on the session.
-const RESUMING: &str = "The machine restarted; resuming your turn.";
+const RESUMING: &str = "Nexus restarted; resuming your turn.";
 
 /// [`create`] on a workbench taken out of its [`Setup`].
 async fn create_on(workbench: &Workbench, project: &str, text: &str) -> String {
@@ -2039,6 +2039,57 @@ async fn update_recovery_continues_the_saved_conversation_once_and_checks_scope(
     assert_eq!(s.host.launches.lock().expect("launches lock").len(), 2);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The person confirmed "Stop agents & restart": the next start resumes the cut turn by itself, and the app's own
+/// continuation of the same session finds it resumed and sends no second Continue.
+#[tokio::test]
+async fn an_update_restart_resumes_the_cut_turn_at_the_next_start_once() {
+    let Setup {
+        host,
+        workbench,
+        project,
+        root,
+    } = setup("update-resume", &[]);
+    let id = create_on(&workbench, &project, "slow").await;
+    wait_for(&workbench, &id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
+    })
+    .await;
+    let saved = workbench.update_restart_sessions().expect("snapshot");
+    workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
+    workbench.shutdown_for_update().await;
+    drop(workbench);
+    let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        worktrees: Some(root.join("worktrees")),
+        shell: nexus_workbench::process::Shell::sh(),
+        resume_cut_turns: true,
+        ..Config::default()
+    };
+    let workbench = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    // The app's continuation can come before the resumed turn's Continue is logged, or after.
+    workbench
+        .resume_after_update(&saved[0])
+        .await
+        .expect("the resumed session needs nothing more");
+    let events = wait_for(&workbench, &id, |events| turn_ends(events).len() == 2).await;
+    workbench
+        .resume_after_update(&saved[0])
+        .await
+        .expect("a later continuation is harmless too");
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+    let continues = workbench
+        .events(&id, 0)
+        .expect("events")
+        .into_iter()
+        .filter(|event| matches!(&event.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+        .count();
+    assert_eq!(continues, 1);
+    assert_eq!(host.launches.lock().expect("launches lock").len(), 2);
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]

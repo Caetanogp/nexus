@@ -302,9 +302,9 @@ pub async fn serve_as(
             .as_ref()
             .map(|_| nexus_workbench::session_sync::control_records::cli_records(&|name| std::env::var(name).ok()))
             .unwrap_or_default(),
-        // A standalone host (a cloud machine) resumes a turn its restart cut, once. The app's service leaves it to the
-        // person's Continue.
-        resume_cut_turns: local.is_none(),
+        // Every host resumes a turn its restart cut, within `restart_resume`'s limits: a cloud machine's reboot, and the
+        // app's service after a quit, a crash or an update. A turn the person stopped never resumes.
+        resume_cut_turns: true,
         ..subsession_config(&mode, subsessions)
     };
     if let Some(cloud) = cloud_file {

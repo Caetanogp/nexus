@@ -647,8 +647,8 @@ pub struct Config {
     /// presence heartbeat, the per-thread leases and the live command stream. On by default for one release, so phones
     /// that speak only the mailbox keep working; `NEXUS_LEGACY_MAILBOX=0` turns it off ([`device_link::legacy_mailbox`]).
     pub legacy_mailbox: bool,
-    /// A turn that a host restart cut resumes once, by itself, at the next start ([`restart_resume`]). Off by default:
-    /// a standalone host (a cloud machine) turns it on.
+    /// A turn that a host restart cut resumes once, by itself, at the next start ([`restart_resume`]). Off by default,
+    /// so a test's reopened store stays as it was: every host and the desktop app turn it on.
     pub resume_cut_turns: bool,
 }
 

@@ -118,6 +118,8 @@ impl Workspace {
             }
         }
         self.refresh_code(cx);
+        // Agents an update stopped with the person's confirmation go on now that this scope's runner is here.
+        self.continue_confirmed_update_agents(cx);
     }
 
     /// Try the store's lock once, and run the Code sessions here when it is taken. With the app shell, the store opens

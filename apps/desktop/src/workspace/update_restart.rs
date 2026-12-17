@@ -124,6 +124,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The agents the person confirmed stopping for the update continue as soon as this launch can run them: the
+    /// "Stop agents & restart" answer already said so, so no second click. One that fails stays on the card to retry.
+    pub(super) fn continue_confirmed_update_agents(&mut self, cx: &mut Context<Self>) {
+        if self.runner.is_none() {
+            return;
+        }
+        let ids: Vec<String> = self
+            .recovery_entries(cx)
+            .into_iter()
+            .filter(|entry| !entry.continuing && entry.error.is_none())
+            .map(|entry| entry.session.id)
+            .collect();
+        if !ids.is_empty() {
+            self.continue_update_agents(ids, cx);
+        }
+    }
+
     fn continue_update_agents(&mut self, selected: Vec<String>, cx: &mut Context<Self>) {
         let (Some(scope), Some(identity), Some(runner)) =
             (self.code_scope.clone(), self.gateway.marker(), self.runner.clone())
