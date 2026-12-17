@@ -4,6 +4,7 @@
 use super::list;
 use super::rows::RowState;
 use super::*;
+use crate::ui::i18n::tr;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 impl SharedTerminals {
@@ -398,7 +399,7 @@ impl SharedTerminals {
                 },
             )
             .child(
-                ui::ghost_button("commands-native-shell", "New shell", palette).when(!self.busy, |button| {
+                ui::ghost_button("commands-native-shell", tr("New shell"), palette).when(!self.busy, |button| {
                     button.on_click(cx.listener(|this, _, _, cx| this.open_shell(cx)))
                 }),
             )
@@ -601,11 +602,11 @@ impl SharedTerminals {
         }
         let state = ui::empty_state(
             Lucide::SquareTerminal,
-            "No commands running",
+            tr("No commands running"),
             if self.read_only {
-                "Commands the agent runs show here."
+                tr("Commands the agent runs show here.")
             } else {
-                "Commands the agent runs show here. Open a shell of your own with New shell."
+                tr("Commands the agent runs show here. Open a shell of your own with New shell.")
             },
             palette,
         );
@@ -614,7 +615,7 @@ impl SharedTerminals {
         }
         state
             .child(
-                ui::button("commands-empty-shell", "New shell", palette).when(!self.busy, |button| {
+                ui::button("commands-empty-shell", tr("New shell"), palette).when(!self.busy, |button| {
                     button.on_click(cx.listener(|this, _, _, cx| this.open_shell(cx)))
                 }),
             )

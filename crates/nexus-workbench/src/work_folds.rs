@@ -243,7 +243,7 @@ impl Group {
         }
     }
 
-    fn phrase(self, n: usize) -> String {
+    fn phrase(self, n: usize, words: &dyn Fn(&'static str) -> String) -> String {
         let (one, many) = match self {
             Group::Explore => ("explored a file", "explored # files"),
             Group::Command => ("ran a command", "ran # commands"),
@@ -256,9 +256,9 @@ impl Group {
             Group::Tool => ("used a tool", "used # tools"),
         };
         if n == 1 {
-            one.into()
+            words(one)
         } else {
-            many.replace('#', &n.to_string())
+            words(many).replace('#', &n.to_string())
         }
     }
 }
@@ -267,6 +267,12 @@ impl Group {
 /// leads, then each other kind in the order it first came. Reads and the searches beside them fold into "explored",
 /// counted by the files read; searches with no read stay "searched 2 times". Thinking alone is "Thought".
 pub fn fold_summary(steps: &[Step]) -> String {
+    fold_summary_in(steps, &|text| text.to_string())
+}
+
+/// [`fold_summary`] in another language: `words` gives each English phrase ("used # tools", `#` the count) and
+/// "Thought" in it, before the count goes in and the phrases join.
+pub fn fold_summary_in(steps: &[Step], words: &dyn Fn(&'static str) -> String) -> String {
     let mut counts: Vec<(Group, usize)> = Vec::new();
     for step in steps {
         let Step::Call { name, .. } = step else {
@@ -279,7 +285,7 @@ pub fn fold_summary(steps: &[Step]) -> String {
         }
     }
     if counts.is_empty() {
-        return "Thought".into();
+        return words("Thought");
     }
     if counts.iter().any(|(group, _)| *group == Group::Explore) {
         counts.retain(|(group, _)| *group != Group::Search);
@@ -288,7 +294,7 @@ pub fn fold_summary(steps: &[Step]) -> String {
     counts.sort_by_key(|(group, _)| *group != Group::Explore);
     let text = counts
         .iter()
-        .map(|(group, n)| group.phrase(*n))
+        .map(|(group, n)| group.phrase(*n, words))
         .collect::<Vec<_>>()
         .join(", ");
     let mut chars = text.chars();

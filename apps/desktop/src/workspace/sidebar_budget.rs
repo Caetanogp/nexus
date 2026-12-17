@@ -6,6 +6,7 @@
 //! them (`GET /v1/spend`). An owner or an admin sees their own month (`GET /v1/people/me/budget`): how much of their
 //! limit is used, with a meter of it, or what they spent without one. A click opens Budgets.
 
+use crate::i18n::tr;
 use crate::ui::format::count;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
@@ -87,11 +88,36 @@ fn budget_text(micros: i64) -> String {
     }
 }
 
-/// "Dec 1": the day an RFC 3339 time falls on, in UTC.
+/// "Dec 1": the day an RFC 3339 time falls on, in UTC, in the interface's language ("1 de dez.").
 fn short_day(at: &str) -> Option<String> {
-    chrono::DateTime::parse_from_rfc3339(at)
-        .ok()
-        .map(|time| time.with_timezone(&chrono::Utc).format("%b %-d").to_string())
+    use chrono::Datelike as _;
+    let time = chrono::DateTime::parse_from_rfc3339(at)
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    let month = match time.month() {
+        1 => tr("Jan"),
+        2 => tr("Feb"),
+        3 => tr("Mar"),
+        4 => tr("Apr"),
+        5 => tr("May"),
+        6 => tr("Jun"),
+        7 => tr("Jul"),
+        8 => tr("Aug"),
+        9 => tr("Sep"),
+        10 => tr("Oct"),
+        11 => tr("Nov"),
+        _ => tr("Dec"),
+    };
+    Some(
+        tr("{month} {day}")
+            .replace("{month}", &month)
+            .replace("{day}", &time.day().to_string()),
+    )
+}
+
+/// " · resets Dec 1", after the caption's name.
+fn resets_on(day: &str) -> String {
+    format!(" · {}", tr("resets {day}").replace("{day}", day))
 }
 
 /// When person limits reset: the 1st of next month, 00:00 UTC.
@@ -117,20 +143,20 @@ pub(super) struct Words {
 pub(super) fn words(card: &Card, now: chrono::DateTime<chrono::Utc>) -> Words {
     match card {
         Card::LeftForYou { left, resets } => {
-            let name = "Your budget";
+            let name = tr("Your budget");
             Words {
                 figure: budget_text(*left),
-                rest: "left for you".into(),
+                rest: tr("left for you").into(),
                 used_share: None,
                 caption: match resets.as_deref().and_then(short_day) {
-                    Some(day) => format!("{name} · resets {day}"),
+                    Some(day) => format!("{name}{}", resets_on(&day)),
                     None => name.into(),
                 },
             }
         }
         Card::Own { limit, spent, left } => {
             let resets = short_day(&next_month_start(now))
-                .map(|day| format!(" · resets {day}"))
+                .map(|day| resets_on(&day))
                 .unwrap_or_default();
             match (limit, left) {
                 (Some(limit), Some(left)) => {
@@ -138,20 +164,20 @@ pub(super) fn words(card: &Card, now: chrono::DateTime<chrono::Utc>) -> Words {
                     let used = (*limit - *left).max(0);
                     Words {
                         figure: cents(used),
-                        rest: format!("used of {}", budget_text(*limit)),
+                        rest: tr("used of {limit}").replace("{limit}", &budget_text(*limit)),
                         used_share: Some(if *limit > 0 {
                             (used as f64 / *limit as f64).clamp(0., 1.) as f32
                         } else {
                             1.
                         }),
-                        caption: format!("Your budget{resets}"),
+                        caption: format!("{}{resets}", tr("Your budget")),
                     }
                 }
                 _ => Words {
                     figure: cents(*spent),
-                    rest: "spent this month".into(),
+                    rest: tr("spent this month").into(),
                     used_share: None,
-                    caption: format!("No limit of your own{resets}"),
+                    caption: format!("{}{resets}", tr("No limit of your own")),
                 },
             }
         }

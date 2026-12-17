@@ -108,6 +108,11 @@ impl CloudView {
 pub const NOT_HERE: &str =
     "Cloud sessions run in the Nexus app while it is open. Quit it, or take over from Code, to run them here.";
 
+/// Why a call to a cloud machine waits: the app has no connection to it yet.
+fn not_connected_yet() -> String {
+    nexus_desktop_ui::i18n::tr("Not connected to this machine yet.").into()
+}
+
 /// How a server's connection is made: over SSH in the app, a stand-in in the tests.
 pub type Links = Arc<dyn Fn(&MachineSetting) -> Arc<dyn Link> + Send + Sync>;
 
@@ -627,9 +632,7 @@ impl Machines {
     pub(crate) fn remote(&self, machine: &str) -> Result<Remote, String> {
         match self.caller(machine)? {
             Caller::Remote(remote) => Ok(remote),
-            Caller::Cloud(cloud, id) => cloud
-                .remote(&id)
-                .ok_or_else(|| "Not connected to this machine yet.".to_string()),
+            Caller::Cloud(cloud, id) => cloud.remote(&id).ok_or_else(not_connected_yet),
             Caller::Away => Err(NOT_HERE.into()),
         }
     }
@@ -1128,7 +1131,7 @@ impl Machines {
                 if !nexus_remote::activity::terminal_wakes(op)
                     && !self.has_feature(machine, nexus_workbench::terminal::FEATURE) =>
             {
-                Err("Not connected to this machine yet.".to_string())
+                Err(not_connected_yet())
             }
             other => other,
         };

@@ -7,8 +7,8 @@ pub(in crate::workspace) fn resume_label(manual: bool, unread: usize) -> Option<
         return None;
     }
     Some(match unread {
-        0 => "Resume following".to_string(),
-        count => format!("Resume following · {count} new"),
+        0 => crate::i18n::tr("Resume following").to_string(),
+        count => crate::i18n::tr("Resume following · {count} new").replace("{count}", &count.to_string()),
     })
 }
 

@@ -3,6 +3,8 @@
 //! repository picker's order, Settings › Cloud's lines, what ending a session says, and the session's Cloud panel
 //! (`cloud-actions.tsx`).
 
+use gpui_kit::SharedString;
+use nexus_desktop_ui::i18n::tr;
 use nexus_remote::machine::Status;
 use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::{SessionAgent, Via};
@@ -119,13 +121,13 @@ pub fn coming(machine: &CloudView, now: i64) -> Option<Coming> {
     let title = if queued {
         queue_line(info.queued_until, now)
     } else if restarting {
-        "Restarting on a bigger machine".into()
+        tr("Restarting on a bigger machine").into()
     } else if asleep {
-        "Waking the machine".into()
+        tr("Waking the machine").into()
     } else if failed {
-        "The machine did not start".into()
+        tr("The machine did not start").into()
     } else {
-        STARTING.into()
+        starting()
     };
     let error = progress
         .and_then(|progress| {
@@ -141,15 +143,15 @@ pub fn coming(machine: &CloudView, now: i64) -> Option<Coming> {
 }
 
 /// How a step reads in the one-line status of a session whose machine comes up: "Starting a machine · Connecting".
-pub fn step_line(step: CloudStep) -> &'static str {
+pub fn step_line(step: CloudStep) -> SharedString {
     match step {
-        CloudStep::Create => "Creating",
-        CloudStep::Start => "Starting",
-        CloudStep::Ssh => "Connecting",
-        CloudStep::Setup => "Preparing",
-        CloudStep::Install => "Installing Nexus",
-        CloudStep::Connect => "Starting Nexus",
-        CloudStep::Ready => "Ready",
+        CloudStep::Create => tr("Creating"),
+        CloudStep::Start => tr("Starting"),
+        CloudStep::Ssh => tr("Connecting"),
+        CloudStep::Setup => tr("Preparing"),
+        CloudStep::Install => tr("Installing Nexus"),
+        CloudStep::Connect => tr("Starting Nexus"),
+        CloudStep::Ready => tr("Ready"),
     }
 }
 
@@ -162,11 +164,22 @@ pub enum StartLine {
     Failed(String),
 }
 
-/// The line while it starts.
+/// The line while it starts, in English; [`starting`] gives it in the interface's language.
 const STARTING: &str = "Starting a machine";
 
-/// The line once the machine runs and Gateway starts the session there.
+/// The line once the machine runs and Gateway starts the session there, in English; [`starting_session`] gives it in
+/// the interface's language.
 const STARTING_SESSION: &str = "Starting the session";
+
+/// The line while it starts.
+fn starting() -> String {
+    tr(STARTING).into()
+}
+
+/// The line once the machine runs and Gateway starts the session there.
+fn starting_session() -> String {
+    tr(STARTING_SESSION).into()
+}
 
 /// The line of a machine on its way (`coming`), in short: the queue's line, a wake or a restart, the step it is at,
 /// or why it failed. None once it runs.
@@ -198,8 +211,8 @@ pub fn start_line(machine: Option<&CloudView>, failed: Option<&str>, now: i64) -
         return StartLine::Failed(failed.to_string());
     }
     match machine {
-        None => StartLine::Busy(STARTING.into()),
-        Some(machine) => machine_line(machine, now).unwrap_or_else(|| StartLine::Busy(STARTING_SESSION.into())),
+        None => StartLine::Busy(starting()),
+        Some(machine) => machine_line(machine, now).unwrap_or_else(|| StartLine::Busy(starting_session())),
     }
 }
 

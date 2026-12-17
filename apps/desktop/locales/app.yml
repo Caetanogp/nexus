@@ -588,6 +588,192 @@ _version: 2
 "Some attachments are unavailable. {errors}":
   es: "Algunos adjuntos no están disponibles. {errors}"
   pt-BR: "Alguns anexos não estão disponíveis. {errors}"
+# A cloud machine on its way (crates/nexus-desktop-sessions/src/cloud/words.rs). A machine is feminine in both.
+"Restarting on a bigger machine":
+  es: "Reiniciando en una máquina más grande"
+  pt-BR: "Reiniciando em uma máquina maior"
+"Waking the machine":
+  es: "Activando la máquina"
+  pt-BR: "Despertando a máquina"
+"The machine did not start":
+  es: "La máquina no se inició"
+  pt-BR: "A máquina não iniciou"
+"Starting a machine":
+  es: "Iniciando una máquina"
+  pt-BR: "Iniciando uma máquina"
+"Starting the session":
+  es: "Iniciando la sesión"
+  pt-BR: "Iniciando a sessão"
+"Creating":
+  es: "Creando"
+  pt-BR: "Criando"
+"Connecting":
+  es: "Conectando"
+  pt-BR: "Conectando"
+"Preparing":
+  es: "Preparando"
+  pt-BR: "Preparando"
+"Installing Nexus":
+  es: "Instalando Nexus"
+  pt-BR: "Instalando o Nexus"
+"Starting Nexus":
+  es: "Iniciando Nexus"
+  pt-BR: "Iniciando o Nexus"
+"Ready":
+  es: "Lista"
+  pt-BR: "Pronta"
+"Not connected to this machine yet.":
+  es: "Todavía no hay conexión con esta máquina."
+  pt-BR: "Ainda não há conexão com esta máquina."
+# The Workbench's Commands tab.
+"No commands running":
+  es: "No hay comandos en ejecución"
+  pt-BR: "Nenhum comando em execução"
+"New shell":
+  es: "Nuevo shell"
+  pt-BR: "Novo shell"
+"Commands the agent runs show here.":
+  es: "Aquí aparecen los comandos que ejecuta el agente."
+  pt-BR: "Os comandos que o agente executa aparecem aqui."
+"Commands the agent runs show here. Open a shell of your own with New shell.":
+  es: "Aquí aparecen los comandos que ejecuta el agente. Abre tu propio shell con Nuevo shell."
+  pt-BR: "Os comandos que o agente executa aparecem aqui. Abra um shell seu com Novo shell."
+"Commands the agent runs show here once the session starts. Open a shell of your own with New shell.":
+  es: "Aquí aparecen los comandos que ejecuta el agente cuando la sesión inicia. Abre tu propio shell con Nuevo shell."
+  pt-BR: "Os comandos que o agente executa aparecem aqui quando a sessão iniciar. Abra um shell seu com Novo shell."
+# A transcript's folded work (nexus_workbench::work_folds::fold_summary_in). The phrases join with ", " and the
+# first letter is capitalized, so each starts lowercase. "#" is the count.
+"explored a file":
+  es: "exploró un archivo"
+  pt-BR: "explorou um arquivo"
+"explored # files":
+  es: "exploró # archivos"
+  pt-BR: "explorou # arquivos"
+"ran a command":
+  es: "ejecutó un comando"
+  pt-BR: "executou um comando"
+"ran # commands":
+  es: "ejecutó # comandos"
+  pt-BR: "executou # comandos"
+"edited a file":
+  es: "editó un archivo"
+  pt-BR: "editou um arquivo"
+"edited # files":
+  es: "editó # archivos"
+  pt-BR: "editou # arquivos"
+"wrote a file":
+  es: "escribió un archivo"
+  pt-BR: "escreveu um arquivo"
+"wrote # files":
+  es: "escribió # archivos"
+  pt-BR: "escreveu # arquivos"
+"searched once":
+  es: "buscó una vez"
+  pt-BR: "buscou uma vez"
+"searched # times":
+  es: "buscó # veces"
+  pt-BR: "buscou # vezes"
+"fetched a page":
+  es: "cargó una página"
+  pt-BR: "carregou uma página"
+"fetched # pages":
+  es: "cargó # páginas"
+  pt-BR: "carregou # páginas"
+"searched the web":
+  es: "buscó en la web"
+  pt-BR: "pesquisou na web"
+"searched the web # times":
+  es: "buscó en la web # veces"
+  pt-BR: "pesquisou na web # vezes"
+"updated the plan":
+  es: "actualizó el plan"
+  pt-BR: "atualizou o plano"
+"updated the plan # times":
+  es: "actualizó el plan # veces"
+  pt-BR: "atualizou o plano # vezes"
+"used a tool":
+  es: "usó una herramienta"
+  pt-BR: "usou uma ferramenta"
+"used # tools":
+  es: "usó # herramientas"
+  pt-BR: "usou # ferramentas"
+"Thought":
+  es: "Pensó"
+  pt-BR: "Pensou"
+"{failed} failed":
+  es: "{failed} con error"
+  pt-BR: "{failed} com erro"
+"Used 1 tool":
+  es: "Usó 1 herramienta"
+  pt-BR: "Usou 1 ferramenta"
+"Used {count} tools":
+  es: "Usó {count} herramientas"
+  pt-BR: "Usou {count} ferramentas"
+# The budget card at the sidebar's foot.
+"Your budget":
+  es: "Tu presupuesto"
+  pt-BR: "Seu orçamento"
+"left for you":
+  es: "disponible para ti"
+  pt-BR: "disponível para você"
+"used of {limit}":
+  es: "usado de {limit}"
+  pt-BR: "usado de {limit}"
+"spent this month":
+  es: "gastado este mes"
+  pt-BR: "gasto este mês"
+"No limit of your own":
+  es: "Sin límite propio"
+  pt-BR: "Sem limite próprio"
+"resets {day}":
+  es: "se renueva el {day}"
+  pt-BR: "renova em {day}"
+"{month} {day}":
+  es: "{day} {month}"
+  pt-BR: "{day} de {month}"
+"Jan":
+  es: "ene"
+  pt-BR: "jan"
+"Feb":
+  es: "feb"
+  pt-BR: "fev"
+"Mar":
+  es: "mar"
+  pt-BR: "mar"
+"Apr":
+  es: "abr"
+  pt-BR: "abr"
+"May":
+  es: "may"
+  pt-BR: "mai"
+"Jun":
+  es: "jun"
+  pt-BR: "jun"
+"Jul":
+  es: "jul"
+  pt-BR: "jul"
+"Aug":
+  es: "ago"
+  pt-BR: "ago"
+"Sep":
+  es: "sep"
+  pt-BR: "set"
+"Oct":
+  es: "oct"
+  pt-BR: "out"
+"Nov":
+  es: "nov"
+  pt-BR: "nov"
+"Dec":
+  es: "dic"
+  pt-BR: "dez"
+# The Workbench head's pill while it does not follow the agent.
+"Resume following":
+  es: "Volver a seguir"
+  pt-BR: "Voltar a acompanhar"
+"Resume following · {count} new":
+  es: "Volver a seguir · {count} nuevas"
+  pt-BR: "Voltar a acompanhar · {count} novas"
 "Retry attachments":
   es: "Reintentar adjuntos"
   pt-BR: "Tentar anexos de novo"
