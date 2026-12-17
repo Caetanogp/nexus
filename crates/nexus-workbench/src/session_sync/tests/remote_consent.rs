@@ -36,8 +36,35 @@ async fn only_the_persons_answer_here_sets_the_consent() {
     assert_eq!((yes.consent, yes.enabled), (Some(true), true));
     assert!(f.wb.serves_sessions(backend.as_ref()));
 
-    // The switch still turns control off, and keeps the answer.
+    // Turning Remote control off takes the yes back, here and in Gateway.
     f.wb.set_code_control(false).expect("off");
     assert!(!f.wb.serves_sessions(backend.as_ref()));
-    assert_eq!(f.wb.code_control().expect("settings").consent, Some(true));
+    assert_eq!(f.wb.code_control().expect("settings").consent, Some(false));
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        *f.backend.consents.lock().expect("consents"),
+        [false, true, false],
+        "Gateway hears each answer: the no, the yes, and the yes taken back"
+    );
+}
+
+#[tokio::test]
+async fn an_end_to_end_organization_is_not_asked_and_does_not_serve() {
+    let f = Fixture::new();
+    f.backend.controls.store(true, Ordering::SeqCst);
+    f.backend.gateway_trust.store(true, Ordering::SeqCst);
+    let backend = f.backend.clone() as Arc<dyn Backend>;
+    let asks = |f: &Fixture| crate::device_link::consent::asks(&f.wb.code_control().expect("settings"));
+    assert!(!asks(&f), "not before Gateway said");
+    let key = crate::device_link::serve::END_TO_END_KEY;
+    f.wb.store().set_link_setting(key, "0").expect("said");
+    assert!(asks(&f));
+    f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
+    assert!(f.wb.serves_sessions(backend.as_ref()));
+    f.wb.store().set_link_setting(key, "1").expect("said");
+    assert!(!f.wb.serves_sessions(backend.as_ref()), "sealed even after a yes");
+    f.wb.set_code_control(false).expect("off");
+    assert!(!asks(&f), "never asked in an end-to-end organization");
 }

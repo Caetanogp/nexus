@@ -941,6 +941,14 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.me_cached().await })
     }
 
+    fn remote_control_consent(&self, accept: bool) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move { self.record_consent(accept).await })
+    }
+
+    fn remote_control_record(&self) -> BoxFuture<'_, Result<super::ConsentRecord>> {
+        Box::pin(async move { self.consent_record().await })
+    }
+
     fn link_phone<'a>(&'a self, device: &'a str, source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
         Box::pin(self.phone_key(device, source))
     }

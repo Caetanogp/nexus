@@ -215,6 +215,15 @@ pub trait Backend: Send + Sync {
     fn link_sign(&self, _message: &[u8]) -> Option<[u8; 64]> {
         None
     }
+    /// Records the person's answer to "Enable Remote control on this computer?" with Gateway (`PUT` or `DELETE
+    /// /v1/computers/consent`), idempotently. Gateway's answer never changes the answer kept here.
+    fn remote_control_consent(&self, _accept: bool) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Err("this backend has no session server".to_string()) })
+    }
+    /// Gateway's record of this device's answer (`GET /v1/computers/consent`).
+    fn remote_control_record(&self) -> BoxFuture<'_, Result<ConsentRecord>> {
+        Box::pin(async { Err("this backend has no session server".to_string()) })
+    }
     /// This device's id, from the cached directory.
     fn link_device(&self) -> BoxFuture<'_, Result<String>> {
         Box::pin(async { Err("device link: this backend has no link".to_string()) })
@@ -269,6 +278,18 @@ pub struct ApprovalDevice {
 pub struct SealedApproval {
     pub keys: Vec<serde_json::Value>,
     pub sent: Vec<(String, u64)>,
+}
+
+/// Gateway's record of this device's Remote control answer, for [`Backend::remote_control_record`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsentRecord {
+    /// When Gateway recorded a yes, in Unix ms. Never an answer here: only the person's answer here is.
+    #[serde(default)]
+    pub accepted_at: Option<i64>,
+    /// The organization keeps end-to-end encrypted sessions: sealed sync only, and the question is not asked.
+    #[serde(default)]
+    pub end_to_end: bool,
 }
 
 /// Who this computer is on the device link, for [`Backend::link_access`].

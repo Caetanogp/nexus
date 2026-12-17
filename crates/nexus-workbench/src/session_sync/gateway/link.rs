@@ -24,16 +24,68 @@ impl GatewayBackend {
         })
     }
 
-    /// Signs the link's two kinds of message: `auth` bytes over a handshake hash, and the Gateway proof text.
+    /// Signs the link's kinds of message: `auth` bytes over a handshake hash, the Gateway proof text, and the session
+    /// server's proof text (`nexus_link::auth::session_server_proof`).
     pub(super) fn sign_link(&self, message: &[u8]) -> Option<[u8; 64]> {
         if message.starts_with(b"nexus-link-auth-v1\n") {
             return self.device.sign_link_auth(message);
         }
         let text = std::str::from_utf8(message).ok()?;
-        text.starts_with("nexus-link-gateway-v1\n")
+        (text.starts_with("nexus-link-gateway-v1\n") || text.starts_with("nexus-session-server-v1\n"))
             .then(|| self.device.sign(text))
     }
 
+    /// Records the person's answer to "Enable Remote control on this computer?" with Gateway:
+    /// `PUT /v1/computers/consent` for a yes, `DELETE` for a no. Both are idempotent. The device proves itself with
+    /// the session server's proof for the role `consent`, with no computer id.
+    pub(super) async fn record_consent(&self, accept: bool) -> std::result::Result<(), String> {
+        let (method, body) = if accept {
+            (nexus_client::Method::PUT, Some(bytes::Bytes::from_static(b"{}")))
+        } else {
+            (nexus_client::Method::DELETE, None)
+        };
+        self.consent_exchange(method, body).await.map(|_| ())
+    }
+
+    /// Gateway's record of this device's answer: `GET /v1/computers/consent`.
+    pub(super) async fn consent_record(&self) -> std::result::Result<crate::session_sync::ConsentRecord, String> {
+        let body = self.consent_exchange(nexus_client::Method::GET, None).await?;
+        serde_json::from_slice(&body).map_err(|_| "Gateway's consent record did not read".to_string())
+    }
+
+    /// One call to [`CONSENT_PATH`] with the device's proof for the role `consent`. The body of a 2xx answer.
+    async fn consent_exchange(
+        &self,
+        method: nexus_client::Method,
+        body: Option<bytes::Bytes>,
+    ) -> std::result::Result<bytes::Bytes, String> {
+        let access = self.access().ok_or("signed out")?;
+        let device = self.me_cached().await?;
+        let issued_at = nexus_link::auth::rfc3339(Backend::control_now(self));
+        let origin = nexus_link::auth::origin(&access.gateway);
+        let proof = nexus_link::auth::session_server_proof("consent", &origin, "", &device, &issued_at);
+        let signature = self.sign_link(proof.as_bytes()).ok_or("this device cannot sign")?;
+        let headers = [
+            ("x-nexus-device-id".to_string(), device),
+            ("x-nexus-link-issued-at".to_string(), issued_at),
+            ("x-nexus-link-proof".to_string(), nexus_link::auth::b64(&signature)),
+        ];
+        let answer = self
+            .client
+            .exchange(method, CONSENT_PATH, &headers, body)
+            .await
+            .map_err(|error| error.to_string())?;
+        match answer.status {
+            200..=299 => Ok(answer.body),
+            status => Err(format!("Gateway answered {status} about the Remote control consent")),
+        }
+    }
+}
+
+/// Where Gateway keeps whether this device agreed to Remote control.
+const CONSENT_PATH: &str = "/v1/computers/consent";
+
+impl GatewayBackend {
     /// The phone's signing key when the directory names it a holder other than this device. A device the cached
     /// directory does not know, dialing from `source`, reads it again (`cache::Cache::may_refresh`); a known phone's
     /// recheck (`source` None) never does.

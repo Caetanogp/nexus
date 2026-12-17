@@ -184,6 +184,14 @@ pub struct Settings {
     /// The person's answer to "Enable Remote control on this computer?" here. None: not asked yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consent: Option<bool>,
+    /// Where the session server's socket stands, after a yes: `up`, `connecting`, `store_full`, `refused:<code>` or
+    /// `down:<reason>` (`device_link/serve.rs`). None before a yes, or while it is not wanted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// Whether the organization keeps end-to-end encrypted sessions, as Gateway said (`GET /v1/computers/consent`).
+    /// None until it answered. Such an organization stays on sealed sync, and the question is not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_to_end: Option<bool>,
 }
 
 /// One of the person's other trusted devices that can send this computer commands.
@@ -368,6 +376,8 @@ impl Workbench {
             pairing,
             controllers,
             link: self.link_dir().map(|_| self.link_state()),
+            server: (consent == Some(true)).then(|| self.session_server_state()).flatten(),
+            end_to_end: self.end_to_end_org(),
             consent,
         })
     }
@@ -540,6 +550,10 @@ impl Workbench {
             return Err(UNAVAILABLE.to_string());
         }
         self.store().set_control_enabled(backend.identity(), enabled)?;
+        if !enabled {
+            // Turning Remote control off takes back a yes to the session server, here and in Gateway.
+            self.withdraw_remote_control(&backend)?;
+        }
         self.code_control()
     }
 

@@ -314,6 +314,16 @@ impl Host {
             stop.clone(),
             nexus_link::gateway::Waits::default(),
         );
+        // The session server's socket (`serve.rs`): it dials only after the person's yes here. Beside it, Gateway's
+        // record of this device's answer, read once a run for the question (`serve::ask_gateway`).
+        let serve = async {
+            let socket = nexus_link::serve::run(
+                Arc::new(super::serve::ServeLeg::new(self.clone())),
+                stop.clone(),
+                nexus_link::gateway::Waits::default(),
+            );
+            futures::join!(socket, super::serve::ask_gateway(self.clone()));
+        };
         let direct = self.clone().direct(stop.clone());
         let hub = self.clone().serve_hub(dir.clone(), stop.clone());
         let drains = async {
@@ -343,6 +353,7 @@ impl Host {
             () = nexus_link::stopped(&stop) => Ended::Stopped,
             () = refresh => Ended::Stopped,
             () = gateway => Ended::Stopped,
+            () = serve => Ended::Stopped,
             () = direct => Ended::Stopped,
             () = hub => Ended::Stopped,
             () = drains => Ended::Stopped,

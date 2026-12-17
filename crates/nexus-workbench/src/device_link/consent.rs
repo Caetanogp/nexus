@@ -3,9 +3,14 @@
 //! here sets it: no Gateway answer reads or writes it, so Gateway can never start this computer's `serve` socket by
 //! itself.
 //!
+//! Gateway records the answer too (`PUT` or `DELETE /v1/computers/consent`): at each answer, and again at each start
+//! while it is yes. Its answer never sets or clears the one here.
+//!
 //! A yes needs a sign-in within the last 18 hours, so a stolen old sign-in cannot agree for the person. It turns
 //! Remote control on; the Remote control switch still turns it off. The `serve` socket opens only while the answer is
 //! yes and Remote control is on ([`Workbench::serves_sessions`]).
+
+use std::sync::Arc;
 
 use crate::session_sync::Backend;
 use crate::session_sync::control::Settings;
@@ -31,10 +36,11 @@ pub fn sign_in_fresh(signed_in_at: Option<i64>, now: i64) -> bool {
     signed_in_at.is_some_and(|at| at <= now.saturating_add(CLOCK_SLACK_MS) && now.saturating_sub(at) < FRESH_SIGN_IN_MS)
 }
 
-/// Whether the app asks the question by itself, after a sign-in or at start: Remote control is available here, and the
-/// person has not answered on this computer. Settings › Devices still changes an answer.
+/// Whether the app asks the question by itself, after a sign-in or at start: Remote control is available here, Gateway
+/// said the organization does not keep end-to-end encrypted sessions, and the person has not answered on this
+/// computer. A no is kept; the Remote control switch changes it.
 pub fn asks(settings: &Settings) -> bool {
-    settings.available && settings.consent.is_none()
+    settings.available && settings.end_to_end == Some(false) && settings.consent.is_none()
 }
 
 impl Workbench {
@@ -44,9 +50,10 @@ impl Workbench {
     }
 
     /// Whether this computer may hold its `serve` socket to Gateway for `backend`'s account: the person said yes here,
-    /// and Remote control is on.
+    /// Remote control is on, and the organization does not keep end-to-end encrypted sessions as far as Gateway said.
     pub fn serves_sessions(&self, backend: &dyn Backend) -> bool {
         self.remote_control_consent(backend) == Some(true)
+            && self.end_to_end_org() != Some(true)
             && self
                 .store()
                 .control_enabled_in(backend.identity(), backend.device_trust())
@@ -70,8 +77,34 @@ impl Workbench {
         if accept {
             self.store().set_control_enabled(identity, true)?;
         }
+        tell_gateway(&backend, accept);
         self.code_control()
     }
+
+    /// Takes back a yes when the person turns Remote control off: the answer here becomes a no, and Gateway forgets
+    /// its record (`DELETE /v1/computers/consent`). Turning it on again asks the question again.
+    pub(crate) fn withdraw_remote_control(&self, backend: &Arc<dyn Backend>) -> Result<()> {
+        if self.remote_control_consent(backend.as_ref()) != Some(true) {
+            return Ok(());
+        }
+        self.store()
+            .set_remote_control_consent(backend.identity(), false, crate::now_ms())?;
+        tell_gateway(backend, false);
+        Ok(())
+    }
+}
+
+/// Gateway learns the answer too, in the background; the one kept here stays whatever it answers.
+fn tell_gateway(backend: &Arc<dyn Backend>, accept: bool) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let backend = backend.clone();
+    runtime.spawn(async move {
+        if let Err(error) = backend.remote_control_consent(accept).await {
+            eprintln!("nexus-workbench: Gateway did not record the Remote control answer: {error}");
+        }
+    });
 }
 
 #[cfg(test)]

@@ -133,7 +133,7 @@ fn valid_stream(id: &str) -> bool {
 }
 
 /// A path segment Gateway's routes take: the ids this computer has.
-fn valid_segment(id: &str) -> bool {
+pub(crate) fn valid_segment(id: &str) -> bool {
     valid_stream(id)
 }
 
@@ -159,17 +159,17 @@ fn fraction() -> f64 {
 }
 
 /// `wait` times a random factor in [0.5, 1.0], so hosts back from a Gateway restart do not dial at once.
-fn jitter(wait: Duration) -> Duration {
+pub(crate) fn jitter(wait: Duration) -> Duration {
     wait.mul_f64(0.5 + fraction() / 2.0)
 }
 
 /// Gateway's `Retry-After`, plus 0–5 s of jitter.
-fn after(retry: Duration) -> Duration {
+pub(crate) fn after(retry: Duration) -> Duration {
     retry + Duration::from_secs(5).mul_f64(fraction())
 }
 
 /// Waits `wait`, or less when `stop` turns true. True when it stopped.
-async fn rest(wait: Duration, stop: &mut watch::Receiver<bool>) -> bool {
+pub(crate) async fn rest(wait: Duration, stop: &mut watch::Receiver<bool>) -> bool {
     tokio::select! {
         _ = tokio::time::sleep(wait) => {},
         () = crate::stopped(stop) => {},

@@ -1,0 +1,442 @@
+//! One `serve` socket against a fake Gateway: the computer's uploads follow Gateway's answers, and a command Gateway
+//! delivers twice runs once.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use nexus_link::serve::Link;
+use nexus_link::serve_message::{Down, Up};
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use crate::computer::Info;
+use crate::device_link::host::State;
+use crate::device_link::run::ThreadRun;
+use crate::event::{Usage, WbEvent};
+use crate::session_sync::control::Action;
+use crate::session_sync::control_loop::Performer;
+use crate::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, LinkAccess, Policy};
+use crate::store::Store;
+use crate::{Config, Emit, Launch, LaunchRequest, ProcessEnd, Result, Workbench};
+
+struct Key;
+
+impl ContentKey for Key {
+    fn epoch(&self) -> u64 {
+        0
+    }
+    fn seal(&self, _: &str, _: u64, plaintext: &[u8]) -> Result<Vec<u8>> {
+        Ok(plaintext.to_vec())
+    }
+}
+
+struct Account(Identity);
+
+impl Backend for Account {
+    fn identity(&self) -> &Identity {
+        &self.0
+    }
+    fn allow_local_cache(&self) -> bool {
+        true
+    }
+    fn policy(&self) -> BoxFuture<'_, Result<Policy>> {
+        Box::pin(async {
+            Ok(Policy {
+                content: ContentPolicy::UserOnly,
+            })
+        })
+    }
+    fn head(&self, _: &str) -> BoxFuture<'_, Result<Option<u64>>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn key(&self, _: &str, _: Option<u64>, _: ContentPolicy) -> BoxFuture<'_, Result<Arc<dyn ContentKey>>> {
+        Box::pin(async { Ok(Arc::new(Key) as Arc<dyn ContentKey>) })
+    }
+    fn append(&self, _: Batch) -> BoxFuture<'_, Result<u64>> {
+        Box::pin(async { Ok(0) })
+    }
+    fn delete(&self, _: &str) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn supports_control(&self) -> bool {
+        true
+    }
+}
+
+struct Signed(Arc<Account>);
+
+impl crate::Host for Signed {
+    fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
+        Box::pin(async { Err("no agent".into()) })
+    }
+    fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
+        Box::pin(async { true })
+    }
+    fn price(&self, _: &str, _: &Usage) -> Option<f64> {
+        None
+    }
+    fn emit(&self, _: Emit) {}
+    fn session_sync(&self) -> Option<Arc<dyn Backend>> {
+        Some(self.0.clone())
+    }
+}
+
+#[derive(Default)]
+struct Agent {
+    performed: AtomicUsize,
+}
+
+impl Performer for Agent {
+    fn ready(&self) -> bool {
+        true
+    }
+    fn perform<'a>(&'a self, _: &'a str, _: Option<i64>, _: Action) -> BoxFuture<'a, Result<()>> {
+        self.performed.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn identity() -> Identity {
+    Identity {
+        scope: "gw|org".into(),
+        user: "person-a".into(),
+    }
+}
+
+/// A fake Gateway's end of one `serve` socket.
+struct Gateway {
+    up: mpsc::Receiver<Up>,
+    down: mpsc::UnboundedSender<Down>,
+}
+
+impl Gateway {
+    /// The computer's next message that `keep` keeps.
+    async fn next(&mut self, keep: impl Fn(&Up) -> bool) -> Up {
+        loop {
+            let up = tokio::time::timeout(Duration::from_secs(10), self.up.recv())
+                .await
+                .expect("in time")
+                .expect("the socket is up");
+            if keep(&up) {
+                return up;
+            }
+        }
+    }
+
+    async fn append(&mut self) -> (String, Vec<i64>) {
+        match self.next(|up| matches!(up, Up::Append { .. })).await {
+            Up::Append { session_id, events } => {
+                assert!(
+                    events.iter().all(|event| event.event.get("seq").is_none()),
+                    "seq goes beside the event"
+                );
+                (session_id, events.iter().map(|event| event.seq).collect())
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// Nothing more uploads for a while.
+    async fn quiet(&mut self) {
+        let waited = tokio::time::timeout(Duration::from_millis(800), async {
+            loop {
+                match self.up.recv().await {
+                    Some(Up::Append { .. }) | None => return,
+                    Some(_) => {}
+                }
+            }
+        })
+        .await;
+        assert!(waited.is_err(), "nothing uploads");
+    }
+
+    fn send(&self, down: Down) {
+        self.down.send(down).expect("the computer listens");
+    }
+}
+
+fn gap(session: &str, expected: i64) -> Down {
+    Down::Error {
+        code: "seq_gap".into(),
+        session_id: Some(session.into()),
+        expected: Some(expected),
+        id: None,
+    }
+}
+
+/// One computer with one synced session of three events, and its socket open to a fake Gateway.
+struct Opened {
+    root: PathBuf,
+    wb: Workbench,
+    record: crate::store::ThreadRecord,
+    sync_id: String,
+    agent: Arc<Agent>,
+    full: Arc<AtomicUsize>,
+    gateway: Gateway,
+    socket: tokio::task::JoinHandle<()>,
+}
+
+impl Opened {
+    /// Hello both ways, with Gateway holding nothing.
+    async fn hello(&mut self) {
+        assert!(matches!(self.gateway.next(|_| true).await, Up::Hello { .. }));
+        self.gateway.send(Down::Hello {
+            server_time: json!(0),
+            sessions: Vec::new(),
+        });
+    }
+
+    fn close(self) {
+        self.socket.abort();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn open() -> Opened {
+    let root = std::env::temp_dir().join(format!("nexus-serve-{}", uuid::Uuid::new_v4()));
+    let account = Arc::new(Account(identity()));
+    let wb = Workbench::new(
+        Store::open(&root.join("test.sqlite3")).expect("store"),
+        Arc::new(Signed(account.clone())),
+        Config {
+            scope: "gw|org".into(),
+            ..Config::default()
+        },
+    )
+    .expect("workbench");
+    let record = crate::store::test_record("local-a", "gw|org");
+    wb.store().insert_thread(&record).expect("thread");
+    wb.store().sync_register("local-a", &identity()).expect("bound");
+    for text in ["one", "two", "three"] {
+        let event = WbEvent::User {
+            text: text.into(),
+            images: vec![],
+            from: None,
+            inbox_ids: vec![],
+        };
+        wb.store().append("local-a", 123, &event).expect("event");
+    }
+    let sync_id = wb
+        .store()
+        .sync_target("local-a")
+        .expect("target")
+        .expect("bound")
+        .sync_id;
+    let agent = Arc::new(Agent::default());
+    let computer = Arc::new(ThreadRun {
+        wb: wb.clone(),
+        performer: agent.clone(),
+        local: "local-a".into(),
+        sync_id: sync_id.clone(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+    });
+    let state = State {
+        backend: account.clone(),
+        access: LinkAccess {
+            gateway: "https://gw.example".into(),
+            tenant_id: "org".into(),
+            person_id: "person-a".into(),
+            token: "token".into(),
+            client: "test".into(),
+        },
+        device: "dev_computer".into(),
+        info: Info {
+            available: true,
+            computer_id: "computer".into(),
+            name: "Test computer".into(),
+            enabled: true,
+            scope: None,
+            runner_device_id: Some("dev_computer".into()),
+            generation: 1,
+        },
+        switch: true,
+        enabled: true,
+        untrusted: false,
+    };
+    let (outbox, up) = mpsc::channel(64);
+    let (down, inbox) = mpsc::unbounded_channel();
+    let full = Arc::new(AtomicUsize::new(0));
+    let told = full.clone();
+    let socket = tokio::spawn(super::run(
+        computer,
+        state,
+        Link { outbox, inbox },
+        Arc::new(move || {
+            told.fetch_add(1, Ordering::SeqCst);
+        }),
+    ));
+    Opened {
+        root,
+        wb,
+        record,
+        sync_id,
+        agent,
+        full,
+        gateway: Gateway { up, down },
+        socket,
+    }
+}
+
+fn command(id: &str, session: &str, action: serde_json::Value, issued_at: i64) -> Down {
+    Down::Command {
+        id: id.into(),
+        session_id: session.into(),
+        action,
+        device: "dev_phone".into(),
+        issued_at: json!(issued_at),
+        expires_at: serde_json::Value::Null,
+    }
+}
+
+/// The command's last state, past `claimed`.
+async fn ended(gateway: &mut Gateway, id: &str) -> (String, Option<String>) {
+    loop {
+        match gateway.next(|up| matches!(up, Up::CommandState { .. })).await {
+            Up::CommandState { id: of, state, reason } if of == id && state != "claimed" => return (state, reason),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_queued_send_runs_when_the_computer_wakes_and_an_old_stop_does_not() {
+    let mut opened = open();
+    let identity = identity();
+    opened
+        .wb
+        .store()
+        .set_control_enabled(&identity, true)
+        .expect("Remote control on");
+    opened.hello().await;
+    let sync_id = opened.sync_id.clone();
+    assert_eq!(opened.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
+    opened.gateway.send(Down::Appended {
+        session_id: sync_id.clone(),
+        last_seq: 2,
+        placeholders: Vec::new(),
+    });
+    let now = crate::now_ms();
+    let (send, stop) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let text = json!({"kind": "send", "text": "while you slept"});
+    opened.gateway.send(command(&send, &sync_id, text, now - 10 * 60_000));
+    assert_eq!(ended(&mut opened.gateway, &send).await, ("completed".into(), None));
+    assert_eq!(opened.agent.performed.load(Ordering::SeqCst), 1, "the send ran once");
+    opened
+        .gateway
+        .send(command(&stop, &sync_id, json!({"kind": "stop"}), now - 2 * 60_000));
+    assert_eq!(
+        ended(&mut opened.gateway, &stop).await,
+        ("rejected".into(), Some("expired".into()))
+    );
+    assert_eq!(opened.agent.performed.load(Ordering::SeqCst), 1, "the stop never ran");
+    opened.close();
+}
+
+#[tokio::test]
+async fn uploads_follow_gateways_answers_and_a_redelivered_command_runs_once() {
+    let mut opened = open();
+    opened.hello().await;
+    let (wb, record, sync_id, agent, full) = (
+        opened.wb.clone(),
+        opened.record.clone(),
+        opened.sync_id.clone(),
+        opened.agent.clone(),
+        opened.full.clone(),
+    );
+    let gateway = &mut opened.gateway;
+
+    // The list row and the whole session from seq 0.
+    match gateway.next(|up| matches!(up, Up::Session { .. })).await {
+        Up::Session {
+            session_id, summary, ..
+        } => {
+            assert_eq!(session_id, sync_id);
+            assert_eq!(summary.title, record.summary.title);
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
+
+    // A gap: Gateway holds only seq 0, so the upload resends from 1.
+    gateway.send(gap(&sync_id, 1));
+    assert_eq!(gateway.append().await, (sync_id.clone(), vec![1, 2]));
+    // Stored, one event as a placeholder: nothing is sent again.
+    gateway.send(Down::Appended {
+        session_id: sync_id.clone(),
+        last_seq: 2,
+        placeholders: vec![1],
+    });
+    gateway.quiet().await;
+
+    // A conflict: the session goes up again, whole, under a new id.
+    gateway.send(Down::Error {
+        code: "seq_conflict".into(),
+        session_id: Some(sync_id.clone()),
+        expected: None,
+        id: None,
+    });
+    let renamed = match gateway.next(|up| matches!(up, Up::Session { .. })).await {
+        Up::Session { session_id, .. } => session_id,
+        _ => unreachable!(),
+    };
+    assert_ne!(renamed, sync_id);
+    assert_eq!(gateway.append().await, (renamed.clone(), vec![0, 1, 2]));
+    gateway.send(Down::Appended {
+        session_id: renamed.clone(),
+        last_seq: 2,
+        placeholders: Vec::new(),
+    });
+
+    // A command Gateway delivers twice: the second answers from the first and runs nothing.
+    let id = uuid::Uuid::new_v4().to_string();
+    let command = command(&id, &renamed, json!({"kind": "stop"}), crate::now_ms());
+    let states = |up: &Up| matches!(up, Up::CommandState { .. });
+    gateway.send(command.clone());
+    let first_end = loop {
+        match gateway.next(states).await {
+            Up::CommandState { state, .. } if state == "claimed" => continue,
+            Up::CommandState { state, .. } => break state,
+            _ => unreachable!(),
+        }
+    };
+    gateway.send(command);
+    match gateway.next(states).await {
+        Up::CommandState {
+            id: again,
+            state,
+            reason,
+        } => {
+            assert_eq!(again, id);
+            assert_ne!(state, "claimed", "never claimed twice");
+            if first_end == "completed" {
+                assert_eq!(state, "completed");
+            } else {
+                assert_eq!((state.as_str(), reason.as_deref()), ("rejected", Some("duplicate")));
+            }
+        }
+        _ => unreachable!(),
+    }
+    assert!(agent.performed.load(Ordering::SeqCst) <= 1, "it ran at most once");
+
+    // A full store stops uploads, and the panel hears of it.
+    gateway.send(Down::Error {
+        code: "session_store_full".into(),
+        session_id: None,
+        expected: None,
+        id: None,
+    });
+    let event = WbEvent::User {
+        text: "four".into(),
+        images: vec![],
+        from: None,
+        inbox_ids: vec![],
+    };
+    wb.store().append("local-a", 124, &event).expect("event");
+    gateway.quiet().await;
+    assert_eq!(full.load(Ordering::SeqCst), 1);
+
+    opened.close();
+}

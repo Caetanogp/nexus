@@ -33,11 +33,13 @@ pub(super) struct Prompt {
     pub error: Option<String>,
 }
 
-/// Whether the question shows: Remote control is available, and the person has not said yes here. It shows by itself
-/// until the first answer; after a no, only when the person turns the switch on (`reopened`).
+/// Whether the question shows: Remote control is available, the organization does not keep end-to-end encrypted
+/// sessions, and the person has not said yes here. It shows by itself until the first answer; after a no, only when
+/// the person turns the switch on (`reopened`).
 pub(super) fn ask(settings: &Settings, reopened: bool, fresh: bool) -> Ask {
     let open = settings.consent.is_none() || reopened;
-    if !settings.available || settings.consent == Some(true) || !open {
+    let end_to_end = settings.end_to_end == Some(true);
+    if !settings.available || end_to_end || settings.consent == Some(true) || !open {
         Ask::Hidden
     } else if fresh {
         Ask::Question
@@ -46,9 +48,32 @@ pub(super) fn ask(settings: &Settings, reopened: bool, fresh: bool) -> Ask {
     }
 }
 
-/// Whether turning the switch on must go through the question first.
+const END_TO_END: &str =
+    "Your organization keeps sessions end-to-end encrypted, so Remote control stays on the encrypted path.";
+
+/// The Remote control panel's line for the session server: why an end-to-end organization stays on the encrypted
+/// path, and after a yes where the sessions are. None while it connects, or when it is down for a moment.
+pub(super) fn server_line(settings: &Settings) -> Option<&'static str> {
+    if settings.end_to_end == Some(true) {
+        return Some(END_TO_END);
+    }
+    if settings.consent != Some(true) {
+        return None;
+    }
+    match settings.server.as_deref()? {
+        "up" => Some("Nexus Gateway holds this computer's sessions for your signed-in devices."),
+        "refused:end_to_end_org" => Some(END_TO_END),
+        "store_full" => Some(
+            "Nexus Gateway's session store is full. New history stays on this computer and does not reach your \
+             other devices.",
+        ),
+        _ => None,
+    }
+}
+
+/// Whether turning the switch on must go through the question first: never in an end-to-end organization.
 pub(super) fn switch_asks(settings: &Settings, enabling: bool) -> bool {
-    enabling && settings.consent != Some(true)
+    enabling && settings.end_to_end != Some(true) && settings.consent != Some(true)
 }
 
 impl DevicesPage {
@@ -90,11 +115,17 @@ impl DevicesPage {
         .detach();
     }
 
-    /// The question's card, when it shows.
+    /// The question's card, when it shows, or the session server's line after a yes.
     pub(super) fn render_remote_consent(&self, cx: &mut Context<Self>) -> Option<Div> {
         let Load::Ready(settings) = &self.phone_control else {
             return None;
         };
+        if let Some(line) = server_line(settings) {
+            let p = palette(cx);
+            let full = settings.server.as_deref() == Some("store_full");
+            let detail = ui::setting_detail(line, p).when(full, |detail| detail.text_color(p.waiting()));
+            return Some(v_flex().child(detail));
+        }
         let shown = ask(settings, self.remote_consent.reopened, self.sign_in_fresh());
         if shown == Ask::Hidden {
             return None;
@@ -138,7 +169,7 @@ impl DevicesPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ask, Settings, ask, switch_asks};
+    use super::{Ask, Settings, ask, server_line, switch_asks};
 
     fn settings(available: bool, consent: Option<bool>) -> Settings {
         Settings {
@@ -150,12 +181,26 @@ mod tests {
             controllers: Vec::new(),
             link: None,
             consent,
+            server: None,
+            end_to_end: Some(false),
+        }
+    }
+
+    fn end_to_end(consent: Option<bool>) -> Settings {
+        Settings {
+            end_to_end: Some(true),
+            ..settings(true, consent)
         }
     }
 
     #[test]
     fn the_question_shows_once_until_the_person_turns_the_switch_on_again() {
         assert_eq!(ask(&settings(false, None), false, true), Ask::Hidden, "unavailable");
+        assert_eq!(
+            ask(&end_to_end(None), true, true),
+            Ask::Hidden,
+            "end-to-end organization"
+        );
         assert_eq!(ask(&settings(true, None), false, true), Ask::Question);
         assert_eq!(ask(&settings(true, None), false, false), Ask::SignInAgain);
         assert_eq!(ask(&settings(true, Some(false)), false, true), Ask::Hidden, "said no");
@@ -173,5 +218,27 @@ mod tests {
         assert!(switch_asks(&settings(true, Some(false)), true));
         assert!(!switch_asks(&settings(true, Some(true)), true));
         assert!(!switch_asks(&settings(true, None), false), "turning it off never asks");
+        assert!(
+            !switch_asks(&end_to_end(None), true),
+            "an end-to-end organization stays sealed"
+        );
+    }
+
+    #[test]
+    fn the_panel_says_why_gateway_keeps_the_encrypted_path() {
+        let with = |server: &str| Settings {
+            server: Some(server.into()),
+            ..settings(true, Some(true))
+        };
+        assert!(server_line(&with("up")).is_some());
+        assert!(server_line(&with("refused:end_to_end_org")).is_some_and(|line| line.contains("end-to-end")));
+        assert!(server_line(&end_to_end(None)).is_some_and(|line| line.contains("end-to-end")));
+        assert!(server_line(&with("store_full")).is_some_and(|line| line.contains("full")));
+        assert_eq!(server_line(&with("down:network")), None, "a short outage says nothing");
+        let said_no = Settings {
+            consent: Some(false),
+            ..with("up")
+        };
+        assert_eq!(server_line(&said_no), None);
     }
 }

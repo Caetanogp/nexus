@@ -28,6 +28,7 @@ pub mod consent;
 mod host;
 mod peer;
 mod run;
+pub(crate) mod serve;
 mod state;
 mod watch;
 

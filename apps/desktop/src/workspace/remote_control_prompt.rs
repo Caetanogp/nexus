@@ -15,6 +15,12 @@ use crate::pages::ui;
 
 const SIGN_IN_AGAIN: &str = "To turn it on, sign in again first. Nexus asks for a sign-in within the last 18 hours.";
 
+/// How many times, and how far apart, the question looks for Gateway's word on end-to-end encryption.
+const GATEWAY_READS: usize = 12;
+const GATEWAY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How often one read looks for the code runner's answer.
+const ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// "Not now" in this run: the app does not ask by itself again until it starts again.
 static DISMISSED: AtomicBool = AtomicBool::new(false);
 
@@ -116,9 +122,29 @@ impl RemoteControlPrompt {
             return;
         };
         let fresh = consent::sign_in_fresh(signed_in_at, nexus_desktop_services::clock::now_ms());
-        let request = projects.code_control();
         cx.spawn(async move |prompt, cx| {
-            let Ok(Ok(settings)) = request.await else {
+            // Gateway's word on end-to-end encryption comes from the link host just after a sign-in: wait for it.
+            let mut settings = None;
+            for _ in 0..GATEWAY_READS {
+                // Polled, not awaited: the runner's thread never wakes this window's task.
+                let mut answer = projects.code_control();
+                let read = loop {
+                    match answer.try_recv() {
+                        Ok(Some(read)) => break read,
+                        Ok(None) => cx.background_executor().timer(ANSWER_POLL).await,
+                        Err(_) => return,
+                    }
+                };
+                let Ok(read) = read else {
+                    return;
+                };
+                if read.end_to_end.is_some() || read.consent.is_some() || !read.available {
+                    settings = Some(read);
+                    break;
+                }
+                cx.background_executor().timer(GATEWAY_WAIT).await;
+            }
+            let Some(settings) = settings else {
                 return;
             };
             let _ = prompt.update(cx, |prompt, cx| {
@@ -129,7 +155,7 @@ impl RemoteControlPrompt {
                     open: true,
                     fresh,
                     signed_in_at,
-                    projects: Some(projects),
+                    projects: Some(projects.clone()),
                     busy: false,
                     problem: None,
                 };
@@ -226,6 +252,8 @@ mod tests {
             controllers: Vec::new(),
             link: None,
             consent,
+            server: None,
+            end_to_end: Some(false),
         }
     }
 
@@ -241,5 +269,15 @@ mod tests {
             ..settings(None)
         };
         assert!(!shows(&unavailable, false), "Remote control cannot run here");
+        for (end_to_end, why) in [
+            (Some(true), "an end-to-end organization stays sealed"),
+            (None, "Gateway not asked yet"),
+        ] {
+            let sealed = Settings {
+                end_to_end,
+                ..settings(None)
+            };
+            assert!(!shows(&sealed, false), "{why}");
+        }
     }
 }

@@ -39,6 +39,8 @@ pub struct DialError {
     pub proxy: bool,
     /// Gateway's `Retry-After` on a 429 or 503.
     pub retry_after: Option<Duration>,
+    /// The error code in Gateway's answer (`code`, or `error.code`), when it sent one.
+    pub code: Option<String>,
 }
 
 impl DialError {
@@ -48,6 +50,7 @@ impl DialError {
             message: error.to_string(),
             proxy: false,
             retry_after: None,
+            code: None,
         }
     }
 
@@ -262,6 +265,15 @@ fn retry_after(response: &tungstenite::http::Response<Option<Vec<u8>>>) -> Optio
     Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
 }
 
+/// The code of Gateway's JSON error answer: `{"code": …}` or `{"error": {"code": …}}`.
+pub(crate) fn error_code(body: &[u8]) -> Option<String> {
+    let answer: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let code = answer
+        .get("code")
+        .or_else(|| answer.get("error").and_then(|error| error.get("code")))?;
+    code.as_str().map(String::from)
+}
+
 /// One WebSocket to `url` with `headers`, through the proxy the environment names, if any.
 pub async fn dial(url: &str, headers: &[(String, String)]) -> Result<Socket, DialError> {
     let env = |name: &str| std::env::var(name).ok();
@@ -309,6 +321,7 @@ pub async fn dial_via(url: &str, headers: &[(String, String)], proxy: Option<&Pr
             Err(tungstenite::Error::Http(response)) => Err(DialError {
                 status: Some(response.status().as_u16()),
                 retry_after: retry_after(&response),
+                code: response.body().as_deref().and_then(error_code),
                 ..DialError::network("")
             }),
             Err(error) => Err(DialError::network(error)),

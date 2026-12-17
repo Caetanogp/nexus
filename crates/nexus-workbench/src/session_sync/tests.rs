@@ -88,6 +88,8 @@ struct FakeBackend {
     /// Approvals: the order each was asked in, and the versions each one that stood carried.
     approval_orders: Mutex<Vec<Vec<String>>>,
     approvals: Mutex<Vec<(String, Versions)>>,
+    /// Each Remote control answer recorded with Gateway, in order.
+    consents: Mutex<Vec<bool>>,
 }
 type Versions = Vec<(String, u64)>;
 impl FakeBackend {
@@ -139,6 +141,7 @@ impl FakeBackend {
             forward_resume: tokio::sync::Notify::new(),
             approval_orders: Mutex::new(Vec::new()),
             approvals: Mutex::new(Vec::new()),
+            consents: Mutex::new(Vec::new()),
         })
     }
     async fn delay(&self) {
@@ -324,6 +327,10 @@ impl Backend for FakeBackend {
         if self.private_failure.swap(false, Ordering::SeqCst) {
             return Box::pin(async { Err("offline private".into()) });
         }
+        Box::pin(async { Ok(()) })
+    }
+    fn remote_control_consent(&self, accept: bool) -> BoxFuture<'_, Result<()>> {
+        self.consents.lock().expect("consents").push(accept);
         Box::pin(async { Ok(()) })
     }
     fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
