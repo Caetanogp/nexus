@@ -31,7 +31,7 @@ impl Host for NoHost {
 }
 
 /// A workbench whose one session has `mode` as its permission mode.
-fn workbench(mode: &str) -> Workbench {
+pub(super) fn workbench(mode: &str) -> Workbench {
     workbench_with_threads(mode, &[THREAD])
 }
 

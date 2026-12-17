@@ -6,8 +6,9 @@ pub(crate) mod leftover;
 #[cfg(feature = "opencode")]
 pub(crate) use api::{lease_write_tools, stages_command_tool};
 mod observe;
+pub(crate) mod output_wait;
 #[cfg(all(test, unix))]
-mod pager_tests;
+pub(crate) mod pager_tests;
 pub(crate) mod process;
 #[cfg(test)]
 mod tests;
