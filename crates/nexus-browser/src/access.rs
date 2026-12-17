@@ -16,8 +16,6 @@ pub const NOTICE: &str = "Allow browser control to continue your website task.";
 pub const DECLINED: &str = "The person declined browser access. Do not use desktop capture as a substitute.";
 pub const RUN_ENDED: &str = "The browser request ended with its agent run.";
 pub const UNANSWERED: &str = "Browser access was not answered within ten minutes. Ask again when the person returns.";
-/// The most requests open at once, so waiting requests leave the socket room for other tools.
-const MAX_OPEN: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,9 +48,6 @@ impl Requests {
         let mut open = self.0.lock().map_err(|_| "Browser requests unavailable.")?;
         if open.values().any(|pending| pending.request.thread_id == thread) {
             return Err("This session already waits for browser access. Finish that request first.".into());
-        }
-        if open.len() >= MAX_OPEN {
-            return Err("Other sessions wait for browser access. Try again after one is answered.".into());
         }
         let request = Request {
             id: format!("browser-{}", uuid::Uuid::new_v4()),
@@ -131,13 +126,13 @@ mod tests {
     }
 
     #[test]
-    fn waiting_requests_leave_socket_capacity_for_other_tools() {
+    fn many_sessions_wait_for_browser_access_at_once() {
         let requests = Requests::default();
-        for index in 0..4 {
+        for index in 0..8 {
             requests
                 .ask(&index.to_string(), "run", "https://example.com", None)
-                .expect("request");
+                .expect("each session may wait");
         }
-        assert!(requests.ask("fifth", "run", "https://example.com", None).is_err());
+        assert_eq!(requests.open().len(), 8);
     }
 }

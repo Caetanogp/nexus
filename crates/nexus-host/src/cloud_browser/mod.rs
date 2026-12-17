@@ -6,7 +6,7 @@
 //! - One browser per session, started on its first browser call ([`launch`]), with an empty profile of its own under
 //!   the host's folder. It closes after [`IDLE`] without a call, and at most [`MAX_BROWSERS`] run at once: the one idle
 //!   longest closes for a new one.
-//! - One action runs on a session's browser at a time; another call hears that it is busy, as in the app.
+//! - One action runs on a session's browser at a time; another call waits for it, up to [`WAIT`], as in the app.
 //! - After each action, the host pushes the session's tabs to the app (`machine::EVENT`), with no image. The app asks
 //!   for a frame (`machine::FRAME_CALL`, [`Browsers::frame`]) only while it shows that session's Browser tab.
 //!
@@ -37,7 +37,9 @@ pub const MAX_BROWSERS: usize = 3;
 /// How often idle browsers are looked for.
 const SWEEP: Duration = Duration::from_secs(60);
 
-const BUSY: &str = "The browser is busy. Wait for the current action.";
+/// How long a call waits for the session's action in progress (`nexus_browser::control::WAIT`).
+pub const WAIT: Duration = Duration::from_secs(30);
+const BUSY: &str = "Another browser action still runs after 30 seconds. Try again when it ends.";
 const FULL: &str =
     "The cloud machine runs as many browsers as it can. Try again when another session's browser is idle.";
 
@@ -107,7 +109,7 @@ impl Browsers {
 
     async fn perform(&self, thread: &str, name: &str, args: &Value) -> Result<Value, String> {
         let slot = self.slot(thread);
-        let Ok(_acting) = slot.acting.try_lock() else {
+        let Ok(_acting) = tokio::time::timeout(WAIT, slot.acting.lock()).await else {
             return Err(BUSY.into());
         };
         *lock(&slot.used) = Some(Instant::now());

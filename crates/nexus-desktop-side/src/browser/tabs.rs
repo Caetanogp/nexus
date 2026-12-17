@@ -65,7 +65,7 @@ impl Tab {
     }
 
     /// The agent's tool `action` starts on this tab: its control epoch, which [`Tab::finish`] checks.
-    pub fn begin(&mut self, action: &str) -> Result<u64, String> {
+    pub fn begin(&mut self, action: &str) -> Result<u64, nexus_browser::control::Refused> {
         nexus_browser::control::may_begin(
             self.agent_allowed,
             self.loading.loading,

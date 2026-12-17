@@ -487,3 +487,23 @@ fn popups_join_the_tabs_and_closed_pages_leave() {
         vec![("t2".to_string(), "https://a.example/".to_string(), String::new(), true)]
     );
 }
+
+#[tokio::test]
+async fn parallel_calls_on_one_session_wait_their_turn_instead_of_failing() {
+    let (browsers, _calls, _hub, dir) = browsers().await;
+    // The first call holds the session while it starts the browser; the others arrive meanwhile.
+    let (opened, tabs, read) = tokio::join!(
+        tool(
+            &browsers,
+            "t1",
+            "browser_open",
+            json!({"url": "https://shop.example.com/"})
+        ),
+        tool(&browsers, "t1", "browser_tabs", json!({})),
+        tool(&browsers, "t1", "browser_read", json!({})),
+    );
+    for result in [&opened, &tabs, &read] {
+        assert_eq!(result["isError"], false, "{result}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

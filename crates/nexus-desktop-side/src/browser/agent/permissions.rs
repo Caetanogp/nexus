@@ -43,9 +43,6 @@ impl Requests {
         if open.values().any(|pending| &pending.owner == owner) {
             return Err("This session already waits for browser access. Finish that request first.".into());
         }
-        if open.len() >= 4 {
-            return Err("Other sessions wait for browser access. Try again after one is answered.".into());
-        }
         let request = Request {
             id: format!("browser-{}", uuid::Uuid::new_v4()),
             thread_id: session.into(),
@@ -168,6 +165,27 @@ mod tests {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
+
+    #[test]
+    fn many_sessions_wait_for_browser_access_at_once() {
+        let requests = Requests::default();
+        let ask = |index: usize| {
+            let owner = super::Owner::Isolated(format!("session-{index}"));
+            let session = format!("session-{index}");
+            requests.ask(
+                &owner,
+                "browser",
+                &session,
+                "https://example.com",
+                None,
+                Arc::new(|| true),
+            )
+        };
+        for index in 0..8 {
+            ask(index).expect("each session may wait");
+        }
+        assert!(ask(0).is_err(), "one waiting request per session");
+    }
 
     #[test]
     fn producer_guards_run_without_the_permission_registry_lock() {
