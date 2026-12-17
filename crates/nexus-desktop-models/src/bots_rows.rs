@@ -112,8 +112,13 @@ pub struct NewBot {
 /// Gateway's code for a model the bot's agent cannot run.
 const AGENT_MODEL_MISMATCH: &str = "agent_model_mismatch";
 
+/// The fields an older Gateway does not take on a bot yet, and what the person calls each. Such a Gateway refuses the
+/// whole save (400, "unknown field"), so nothing changes.
+const NEWER_FIELDS: [(&str, &str); 3] = [("agent", "coding agent"), ("effort", "reasoning"), ("fast", "speed")];
+
 /// The line for a bot save Gateway refused (a model pick, or Create bot). A model the bot's agent cannot run says so
-/// plainly, with the agent's name; any other refusal reads as Gateway said it.
+/// plainly, with the agent's name, and so does a field this Gateway does not take yet; any other refusal reads as
+/// Gateway said it.
 pub fn refusal_line(error: &nexus_client::Error, agent: &str, model: Option<&str>) -> String {
     match error {
         nexus_client::Error::Core(core) if core.code.as_deref() == Some(AGENT_MODEL_MISMATCH) => {
@@ -124,6 +129,13 @@ pub fn refusal_line(error: &nexus_client::Error, agent: &str, model: Option<&str
             };
             format!("{agent} can't run {}.", model.unwrap_or("this model"))
         }
+        nexus_client::Error::Core(core) if core.status == 400 => NEWER_FIELDS
+            .iter()
+            .find(|(field, _)| core.message.contains(&format!("unknown field `{field}`")))
+            .map_or_else(
+                || error.to_string(),
+                |(_, words)| format!("Nexus can't change a bot's {words} yet."),
+            ),
         _ => error.to_string(),
     }
 }

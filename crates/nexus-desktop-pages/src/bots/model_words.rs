@@ -7,9 +7,32 @@ use nexus_desktop_new_session::form::LaunchRow;
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{Effort, SessionAgent, Via};
 
+use crate::bot_new::AGENTS;
+
 /// The agent a bot runs: the registry's `claude-code` or the sessions' `claude`, as the client that made it wrote it.
 pub(crate) fn bot_agent(id: &str) -> Option<SessionAgent> {
     SessionAgent::parse(id.strip_suffix("-code").unwrap_or(id))
+}
+
+/// The agent's key as Gateway names it, for `agent`. None for an agent a bot cannot run.
+pub(crate) fn agent_key(agent: SessionAgent) -> Option<&'static str> {
+    AGENTS
+        .iter()
+        .map(|(key, _)| *key)
+        .find(|key| bot_agent(key) == Some(agent))
+}
+
+/// The agent's name beside each of its models in the panel.
+pub(crate) fn agent_label(agent: SessionAgent) -> Option<&'static str> {
+    AGENTS
+        .iter()
+        .find(|(key, _)| bot_agent(key) == Some(agent))
+        .map(|(_, label)| *label)
+}
+
+/// Every agent a bot can run, in the form's order.
+pub(crate) fn bot_agents() -> impl Iterator<Item = SessionAgent> {
+    AGENTS.iter().filter_map(|(key, _)| bot_agent(key))
 }
 
 /// Who pays for the bot's runs, as the session's fast rules read it (`effort::has_fast`).

@@ -50,6 +50,28 @@ fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut Tes
     assert!(!page.read_with(cx, |page, _| page.models.open), "a pick closes it");
 }
 
+/// The panel lists every agent's models, as New bot's does: a row of another agent saves that agent and its model in
+/// one PATCH, and the bot runs on that agent from then on.
+#[gpui_kit::test]
+fn a_row_of_another_agent_moves_the_bot_to_that_agent(cx: &mut TestAppContext) {
+    let (page, gateway, cx) = linked(cx, bot(None), vec![]);
+    let mut on_codex = bot(None);
+    on_codex["agent"] = json!("codex");
+    on_codex["model"] = json!("gpt-6.3-astra");
+    gateway.set(BOT, on_codex);
+    click(cx, "bot-model-chip");
+    // Claude Code's two models, then Codex's one.
+    click(cx, "launch-row-2");
+    assert_eq!(
+        patches(&gateway),
+        [json!({ "agent": "codex", "model": "gpt-6.3-astra" })]
+    );
+    let agent = page.read_with(cx, |page, cx| {
+        page.bots.read(cx).bot("bot_a").map(|bot| bot.agent.clone())
+    });
+    assert_eq!(agent.as_deref(), Some("codex"), "the chip follows the agent");
+}
+
 /// Who pays sits at the top of the gauge's popover, with the session panel's track; a pick saves it.
 #[gpui_kit::test]
 fn the_gauge_says_who_pays_and_a_pick_saves_it(cx: &mut TestAppContext) {
