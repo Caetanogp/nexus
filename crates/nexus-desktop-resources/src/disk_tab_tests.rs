@@ -136,10 +136,53 @@ fn free_all_asks_then_runs_each_step_and_says_what_it_freed(cx: &mut TestAppCont
         host.asked(),
         vec!["clear /w/idle".to_string(), "remove /w/arch".to_string()]
     );
+    // Board F4: the button became the progress bar, each line is checked, and "Done" holds.
+    for selector in [
+        "resources-free-progress",
+        "resources-free-line-0-done",
+        "resources-free-line-1-done",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
+    }
+    assert!(cx.debug_bounds("resources-free-confirm").is_none());
+    assert!(
+        cx.debug_bounds("resources-free-cancel").is_none(),
+        "nothing to cancel once it runs"
+    );
+    page.read_with(&cx, |page, _| {
+        let freeing = page.freeing.as_ref().expect("the dialog holds");
+        assert!(freeing.done);
+        assert_eq!(freeing.plan.title(freeing.freed, freeing.done), "Freed 1.0 GB");
+    });
+    cx.executor()
+        .advance_clock(nexus_desktop_ui::motion::SLOW + nexus_desktop_ui::motion::UI_EXIT);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("resources-free-dialog").is_none(), "then it closes");
     page.read_with(&cx, |page, _| {
         assert!(page.freeing.is_none());
         // The fake host's clear frees nothing; the removed worktree held 1 GB.
         assert_eq!(page.freed.map(|freed| (freed.bytes, freed.skipped)), Some((GB, 0)));
+    });
+}
+
+#[gpui_kit::test]
+fn under_less_motion_the_run_ends_with_no_fade(cx: &mut TestAppContext) {
+    let host = FakeHost::with(vec![]);
+    let (page, mut cx) = open(host.clone(), Tab::Disk, cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    set_rows(
+        &page,
+        vec![worktree("/w/arch", Some("t_arch"), true, CanGo::Pushed, 0)],
+        &mut cx,
+    );
+    click(&mut cx, "resources-free-all");
+    click(&mut cx, "resources-free-confirm");
+    assert!(cx.debug_bounds("resources-free-line-0-done").is_some());
+    cx.executor().advance_clock(nexus_desktop_ui::motion::SLOW);
+    cx.run_until_parked();
+    page.read_with(&cx, |page, _| {
+        assert!(page.freeing.is_none(), "it closes right after the hold");
+        assert_eq!(page.freed.map(|freed| freed.bytes), Some(GB));
     });
 }
 

@@ -1,6 +1,11 @@
 //! What a "Free disk" confirmation does and says (boards D2 and D3), as plain functions. A plan is the list of steps
 //! the dialog runs, the lines it shows and what it keeps. The safety rules stay `cleanup::can_go`'s: a plan only removes
 //! a worktree the host still agrees can go, and the host checks again before it removes one.
+//!
+//! While it runs (design page "Resources: Free disk progress", boards F1–F4), each step has a [`StepState`] and each
+//! line reads its own [`LineProgress`] from the states of the steps it covers.
+
+use std::ops::Range;
 
 use nexus_desktop_ui::format::disk_size;
 use nexus_workbench::cleanup::Listed;
@@ -50,6 +55,40 @@ pub struct Line {
     pub text: String,
     pub sub: Option<&'static str>,
     pub bytes: u64,
+    /// The plan's steps this line covers.
+    pub steps: Range<usize>,
+}
+
+/// Where one step is while the dialog runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Pending,
+    Running,
+    /// Waiting for a stopped session to let go of its worktree.
+    Waiting,
+    /// Done: the bytes it freed.
+    Done(u64),
+    /// The host refused it, such as a worktree that gained changes meanwhile.
+    Skipped,
+}
+
+impl StepState {
+    fn finished(self) -> bool {
+        matches!(self, StepState::Done(_) | StepState::Skipped)
+    }
+}
+
+/// What a line shows while the dialog runs (boards F1–F4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineProgress {
+    /// Not reached yet: the line as it was asked.
+    Pending,
+    /// One of its steps runs: a turning arc, and which step.
+    Working(String),
+    /// Every step ended and at least one freed something: a check.
+    Done { sub: String, bytes: u64 },
+    /// Every step was skipped.
+    Skipped(String),
 }
 
 /// The dialog's content and its steps.
@@ -70,9 +109,93 @@ impl Plan {
         self.steps.is_empty()
     }
 
-    /// "Free 33.8 GB?"
-    pub fn title(&self) -> String {
-        format!("Free {}?", disk_size(self.bytes()))
+    /// A line and the steps it covers.
+    fn add(&mut self, kind: LineKind, text: String, sub: Option<&'static str>, bytes: u64, steps: Vec<Step>) {
+        let start = self.steps.len();
+        self.steps.extend(steps);
+        self.lines.push(Line {
+            kind,
+            text,
+            sub,
+            bytes,
+            steps: start..self.steps.len(),
+        });
+    }
+
+    /// "Free 33.8 GB?" while it asks, "Freeing 33.8 GB" while it runs, "Freed 31.2 GB" once it ends.
+    pub fn title(&self, freed: Option<u64>, done: bool) -> String {
+        match freed {
+            None => format!("Free {}?", disk_size(self.bytes())),
+            Some(freed) if done => format!("Freed {}", disk_size(freed)),
+            Some(_) => format!("Freeing {}", disk_size(self.bytes())),
+        }
+    }
+
+    /// The progress bar's words: "12.4 GB of 33.8 GB", then "Done".
+    pub fn progress_label(&self, freed: u64, done: bool) -> String {
+        if done {
+            "Done".to_string()
+        } else {
+            format!("{} of {}", disk_size(freed), disk_size(self.bytes()))
+        }
+    }
+
+    /// How much of the bar is filled, 0 to 1.
+    pub fn share(&self, freed: u64, done: bool) -> f32 {
+        let total = self.bytes();
+        if done {
+            1.
+        } else if total == 0 {
+            0.
+        } else {
+            (freed as f64 / total as f64).clamp(0., 1.) as f32
+        }
+    }
+
+    /// What `line` shows, given each step's state.
+    pub fn line_progress(&self, line: &Line, states: &[StepState]) -> LineProgress {
+        let range = line.steps.start.min(states.len())..line.steps.end.min(states.len());
+        let mine = &states[range.clone()];
+        let count = mine.len();
+        let removes = line.kind != LineKind::Clear;
+        let (verb, verbing) = if removes {
+            ("removed", "Removing")
+        } else {
+            ("cleared", "Clearing")
+        };
+        if mine.contains(&StepState::Waiting) {
+            return LineProgress::Working("Waiting for the session to stop…".to_string());
+        }
+        if let Some(at) = mine.iter().position(|state| *state == StepState::Running) {
+            let name = worktree_name(self.steps[range.start + at].path());
+            let ended = mine.iter().filter(|state| state.finished()).count();
+            return LineProgress::Working(if count == 1 {
+                format!("{verbing} {name}")
+            } else {
+                format!("{ended} of {count} {verb} · {name}")
+            });
+        }
+        if count == 0 || !mine.iter().all(|state| state.finished()) {
+            return LineProgress::Pending;
+        }
+        let done = mine.iter().filter(|state| matches!(state, StepState::Done(_))).count();
+        let skipped = count - done;
+        let bytes = mine
+            .iter()
+            .map(|state| match state {
+                StepState::Done(bytes) => *bytes,
+                _ => 0,
+            })
+            .sum();
+        if done == 0 {
+            return LineProgress::Skipped("Skipped: it changed meanwhile".to_string());
+        }
+        let sub = match (count, skipped) {
+            (1, _) => capitalized(verb),
+            (_, 0) => format!("{done} {verb}"),
+            _ => format!("{done} {verb} · {skipped} skipped"),
+        };
+        LineProgress::Done { sub, bytes }
     }
 
     /// The dialog's paragraph: what stays.
@@ -84,13 +207,23 @@ impl Plan {
         }
     }
 
-    /// The primary button: "Free 33.8 GB", then "Freeing… 12.4 GB" while it runs.
-    pub fn button(&self, freed: Option<u64>) -> String {
-        match freed {
-            Some(freed) => format!("Freeing… {}", disk_size(freed)),
-            None => format!("Free {}", disk_size(self.bytes())),
-        }
+    /// The primary button before it runs: "Free 33.8 GB". While it runs, the button is the progress bar.
+    pub fn button(&self) -> String {
+        format!("Free {}", disk_size(self.bytes()))
     }
+}
+
+/// A worktree's folder name, the last part of its path.
+fn worktree_name(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}
+
+fn capitalized(word: &str) -> String {
+    let mut letters = word.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
 }
 
 /// Which of the three "Safe to free now" suggestions a plan runs.
@@ -139,31 +272,31 @@ pub fn suggestions(rows: &[WorktreeRow], safe: &SafeToFree, which: Option<Which>
     let wants = |each: Which| which.is_none_or(|which| which == each);
     let mut plan = Plan::default();
     if wants(Which::IdleOutput) && !safe.idle_output.is_empty() {
-        plan.lines.push(Line {
-            kind: LineKind::Clear,
-            text: format!("Clear build output in {}", worktrees(safe.idle_output.paths.len())),
-            sub: Some("They rebuild on the next build."),
-            bytes: safe.idle_output.bytes,
-        });
-        plan.steps.extend(clear_steps(rows, &safe.idle_output));
+        plan.add(
+            LineKind::Clear,
+            format!("Clear build output in {}", worktrees(safe.idle_output.paths.len())),
+            Some("They rebuild on the next build."),
+            safe.idle_output.bytes,
+            clear_steps(rows, &safe.idle_output),
+        );
     }
     if wants(Which::Archived) && !safe.archived.is_empty() {
-        plan.lines.push(Line {
-            kind: LineKind::Archived,
-            text: format!("Remove {} of archived sessions", worktrees(safe.archived.paths.len())),
-            sub: None,
-            bytes: safe.archived.bytes,
-        });
-        plan.steps.extend(remove_steps(rows, &safe.archived));
+        plan.add(
+            LineKind::Archived,
+            format!("Remove {} of archived sessions", worktrees(safe.archived.paths.len())),
+            None,
+            safe.archived.bytes,
+            remove_steps(rows, &safe.archived),
+        );
     }
     if wants(Which::Orphans) && !safe.orphans.is_empty() {
-        plan.lines.push(Line {
-            kind: LineKind::Orphans,
-            text: format!("Remove {} with no session", worktrees(safe.orphans.paths.len())),
-            sub: None,
-            bytes: safe.orphans.bytes,
-        });
-        plan.steps.extend(remove_steps(rows, &safe.orphans));
+        plan.add(
+            LineKind::Orphans,
+            format!("Remove {} with no session", worktrees(safe.orphans.paths.len())),
+            None,
+            safe.orphans.bytes,
+            remove_steps(rows, &safe.orphans),
+        );
     }
     if which != Some(Which::IdleOutput) {
         plan.kept = safe.kept.line();
@@ -207,6 +340,7 @@ pub fn remove(picked: &[&WorktreeRow], stop: &[String]) -> Plan {
             text,
             sub: Some("The branch stays."),
             bytes: plan.bytes(),
+            steps: 0..count,
         });
     }
     if kept > 0 {
