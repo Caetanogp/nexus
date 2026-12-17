@@ -1051,6 +1051,44 @@ async fn an_approvals_mode_suggestion_never_lifts_a_child_above_its_parent() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// Under a lead in Ask first, the person's "allow for this session" in a child holds for that child: Claude Code gets
+/// the rule, kept for the session only, so the child does not ask again. The lead keeps its mode.
+#[tokio::test]
+async fn the_persons_session_rule_holds_in_a_child_under_an_ask_first_lead() {
+    let s = setup("rule-under-ask", bounded());
+    let lead = root(
+        &s,
+        NewThread {
+            name: None,
+            permission_mode: PermissionMode::Default,
+            ..new_root(&s.project, "Plan the release")
+        },
+    )
+    .await;
+    let started = s
+        .workbench
+        .start_child(&lead.id, child(SessionAgent::Claude, "use a tool"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let request = approval(&s.workbench, &started.id).await;
+    s.workbench
+        .approve(&started.id, &request, Decision::AllowSession, None, Some(0), None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&s.workbench, &started.id, |e| turn_ends(e).len() == 1).await;
+    assert!(
+        events.iter().any(|e| matches!(&e.event,
+            WbEvent::ToolResult { output, is_error: false, .. } if output == "hi (remembered)")),
+        "the rule reached the agent: {events:#?}"
+    );
+    assert_eq!(thread(&s.workbench, &lead.id).permission_mode, PermissionMode::Default);
+    assert_eq!(
+        thread(&s.workbench, &started.id).permission_mode,
+        PermissionMode::Default
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A lead in Full access leaves the ask its agent still sends to the person: its command runs once allowed, and its
 /// children keep their mode.
 #[tokio::test]

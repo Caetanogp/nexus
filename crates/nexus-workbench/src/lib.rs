@@ -8488,20 +8488,21 @@ impl Workbench {
         if decision != Decision::AllowSession {
             remember = None;
         }
-        // A linked session's "allow for this session" never lifts it above the sessions it was started under: the
-        // call is allowed once, and the mode stays. A mode Nexus does not know is never passed on: the agent would
-        // switch to it while Nexus shows the old one.
+        // A linked session's "allow for this session" never switches it to a mode above the sessions it was started
+        // under: the call is allowed once, and the mode stays. A mode Nexus does not know is never passed on: the agent
+        // would switch to it while Nexus shows the old one.
         match remember.as_ref().map(suggested_mode) {
             Some(Suggested::Mode(mode)) if self.check_mode(thread_id, mode).is_err() => remember = None,
             Some(Suggested::UnknownMode) => remember = None,
             _ => {}
         }
+        // A rule the person picked holds for this session, whatever mode its ancestors run in. Only the person answers
+        // an approval, so an agent never lifts itself this way. Ancestors that can't be read: allowed once.
         if let Some(rule) = remember.take() {
-            // Ancestors that can't be read: allowed once.
             remember = self
                 .mode_ceiling_of(thread_id)
                 .ok()
-                .and_then(|ceiling| rule_under_ancestors(rule, ceiling));
+                .map(|ceiling| rule_for_session(rule, ceiling.is_some()));
         }
         let say = match decision {
             // An agent whose answer carries no text got the reason as the person's message (`queue_denial_reason`).
@@ -9668,34 +9669,18 @@ enum Suggested {
     Other,
 }
 
-/// `rule`, Claude Code's `addRules` allow suggestion, as a linked session under ancestors whose highest mode is
-/// `ceiling` may keep it; None when it would let the session run unasked what an ancestor would ask about. A session
-/// with no ancestors (`ceiling` None) keeps any rule as it is. A linked one keeps it for this session only, never in a
-/// settings file, and only when the ancestors run every call unasked (Auto, Full access), or run edits unasked
-/// (Auto-accept edits) and the rule names only file tools.
-fn rule_under_ancestors(mut rule: Value, ceiling: Option<PermissionMode>) -> Option<Value> {
-    let Some(ceiling) = ceiling else {
-        return Some(rule);
-    };
-    if rule.get("type").and_then(Value::as_str) != Some("addRules")
-        || rule.get("behavior").and_then(Value::as_str) != Some("allow")
-    {
-        return Some(rule);
+/// `rule`, an "always allow" suggestion the person picked, as the session keeps it. A session with no ancestors keeps
+/// it as it is. A linked one (`linked`) keeps Claude Code's `addRules` allow for this session only, never in a settings
+/// file: its ancestors and the project's other sessions still ask, as their modes say. The person's choice holds
+/// whatever mode the ancestors run in: the ancestors' ceiling stops an agent from lifting itself, and an agent never
+/// answers an approval.
+fn rule_for_session(mut rule: Value, linked: bool) -> Value {
+    let allow_rule = rule.get("type").and_then(Value::as_str) == Some("addRules")
+        && rule.get("behavior").and_then(Value::as_str) == Some("allow");
+    if linked && allow_rule {
+        rule["destination"] = serde_json::json!("session");
     }
-    let only_file_tools = rule.get("rules").and_then(Value::as_array).is_some_and(|rules| {
-        !rules.is_empty()
-            && rules.iter().all(|one| {
-                one.get("toolName")
-                    .and_then(Value::as_str)
-                    .is_some_and(|tool| changes_source::FILE_TOOLS.contains(&tool))
-            })
-    });
-    let allowed = ceiling.allows_unasked() || (ceiling == PermissionMode::AcceptEdits && only_file_tools);
-    if !allowed {
-        return None;
-    }
-    rule["destination"] = serde_json::json!("session");
-    Some(rule)
+    rule
 }
 
 #[cfg(unix)]
@@ -9738,7 +9723,7 @@ mod test_live;
 
 #[cfg(test)]
 mod tests {
-    use super::{PermissionMode, Suggested, git, rule_under_ancestors, suggested_mode, worktree_repo, worktree_source};
+    use super::{PermissionMode, Suggested, git, rule_for_session, suggested_mode, worktree_repo, worktree_source};
     use serde_json::json;
 
     /// A project that is a folder of repositories: a worktree comes from the one named, or the only one, and a
@@ -9791,29 +9776,20 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_sessions_allow_rule_stays_under_its_ancestors_and_in_the_session() {
+    fn a_linked_sessions_allow_rule_holds_for_that_session_only() {
         let rule = |tool: &str| {
             json!({"type": "addRules", "behavior": "allow", "destination": "projectSettings",
                 "rules": [{"toolName": tool}]})
         };
         // No ancestors: as it is.
-        assert_eq!(rule_under_ancestors(rule("Bash"), None), Some(rule("Bash")));
-        // Under Ask first or Plan only: never.
-        assert_eq!(rule_under_ancestors(rule("Bash"), Some(PermissionMode::Default)), None);
-        assert_eq!(rule_under_ancestors(rule("Edit"), Some(PermissionMode::Plan)), None);
-        // Under Auto-accept edits: file tools only.
-        assert_eq!(
-            rule_under_ancestors(rule("Bash"), Some(PermissionMode::AcceptEdits)),
-            None
-        );
-        let kept = rule_under_ancestors(rule("Edit"), Some(PermissionMode::AcceptEdits));
-        assert_eq!(
-            kept.as_ref().map(|kept| kept["destination"].clone()),
-            Some(json!("session"))
-        );
-        // Under Auto: any rule, for this session only.
-        let kept = rule_under_ancestors(rule("Bash"), Some(PermissionMode::Auto));
-        assert_eq!(kept.map(|kept| kept["destination"].clone()), Some(json!("session")));
+        assert_eq!(rule_for_session(rule("Bash"), false), rule("Bash"));
+        // Linked: kept, for this session only, never in the project's settings file.
+        let kept = rule_for_session(rule("Bash"), true);
+        assert_eq!(kept["destination"], json!("session"));
+        assert_eq!(kept["rules"], rule("Bash")["rules"]);
+        // Anything other than an allow rule stays as it is.
+        let deny = json!({"type": "addRules", "behavior": "deny", "destination": "projectSettings"});
+        assert_eq!(rule_for_session(deny.clone(), true), deny);
     }
 
     /// The output's tail never cuts a character in two: a cut inside one starts at the next.
