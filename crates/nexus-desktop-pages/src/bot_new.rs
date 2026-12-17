@@ -24,6 +24,7 @@ use nexus_desktop_ui::facet::{Look, facet};
 use nexus_desktop_ui::glass::FloatingGround;
 
 use self::choices::{keep_model, limits_line, model_label, model_options, name_taken, owner_help, works_in_label};
+pub use self::select::DIALOG_PRIORITY;
 pub(crate) use self::select::field_frame;
 use self::select::{Choice, Select};
 use super::{palette, ui};

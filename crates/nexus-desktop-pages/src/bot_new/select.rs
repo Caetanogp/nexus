@@ -72,6 +72,7 @@ impl NewBotForm {
         let field = ui::focusable(
             div()
                 .id(SharedString::from(format!("new-bot-{}", which.key())))
+                .debug_selector(move || format!("new-bot-{}", which.key()))
                 .cursor_pointer()
                 .child(field),
             palette,
@@ -106,6 +107,7 @@ impl NewBotForm {
                 choice.picked,
                 palette,
             )
+            .debug_selector(move || format!("new-bot-{}-{at}", which.key()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 pick(this, cx);
                 if !multi {
@@ -131,7 +133,14 @@ impl NewBotForm {
     }
 }
 
+/// The layer the window draws the New bot dialog on (`Workspace::render_new_bot`).
+pub const DIALOG_PRIORITY: usize = 3;
+
 /// A menu under its field, over everything, kept inside the window.
+///
+/// GPUI paints every deferred layer in one priority order, nested ones too, so a menu must not sit below the dialog's
+/// own layer: at the usual menu priority (1) it was drawn under the dialog, and its rows took no clicks. On the
+/// dialog's layer it comes after the dialog, which defers it while it draws, so it is drawn and hit on top.
 pub(super) fn drop_layer(menu: impl IntoElement) -> impl IntoElement {
     div().absolute().bottom_0().left_0().child(
         deferred(
@@ -141,6 +150,6 @@ pub(super) fn drop_layer(menu: impl IntoElement) -> impl IntoElement {
                 .snap_to_window_with_margin(px(12.))
                 .child(v_flex().child(menu)),
         )
-        .with_priority(1),
+        .with_priority(DIALOG_PRIORITY),
     )
 }

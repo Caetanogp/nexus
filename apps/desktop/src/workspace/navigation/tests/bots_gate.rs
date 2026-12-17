@@ -225,6 +225,58 @@ fn a_click_on_the_bots_head_folds_the_group_and_another_opens_it(cx: &mut TestAp
     });
 }
 
+/// The New bot dialog draws on a deferred layer of its own; its menus open over it, and their rows take the click.
+#[gpui_kit::test]
+fn new_bot_selects_and_add_menu_open_over_the_dialog(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    use crate::workspace::overlay::OverlaySlot;
+    let backend = BackendProbe::new();
+    backend.answers.lock().expect("fixture answers").push((
+        crate::gateway::Verb::Get,
+        nexus_client::bots::BOTS.into(),
+        json!({"bots": []}),
+    ));
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.bots = Some(cx.new(|_| Bots::default()));
+        workspace.org_scope.put_account(Some(account_with_bots(true)), cx);
+    });
+    cx.run_until_parked();
+    let form = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_sidebar_event(&SidebarEvent::NewBot, window, cx);
+        workspace.overlay.new_bot().expect("the dialog opened").entity.clone()
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    draw(cx);
+
+    // Coding agent: the menu opens, and a press on Codex picks it and closes the menu.
+    click(cx, "new-bot-agent");
+    draw(cx);
+    assert!(form.read_with(cx, |form, _| form.panel_open()), "the select opened");
+    assert!(cx.debug_bounds("new-bot-agent-1").is_some(), "its menu is drawn");
+    click(cx, "new-bot-agent-1");
+    draw(cx);
+    form.read_with(cx, |form, cx| {
+        assert_eq!(form.draft(cx).agent, "codex");
+        assert!(!form.panel_open(), "a pick closes it");
+    });
+
+    // Add: its menu opens, and a press on Slack channel opens that trigger's form.
+    click(cx, "new-bot-add-trigger");
+    draw(cx);
+    assert!(form.read_with(cx, |form, _| form.panel_open()), "the Add menu opened");
+    click(cx, "new-bot-add-Slack channel");
+    draw(cx);
+    assert!(
+        cx.debug_bounds("new-bot-add-Slack channel").is_none(),
+        "the menu closed"
+    );
+    form.read_with(cx, |form, _| assert!(form.panel_open(), "the trigger form is open"));
+}
+
 #[gpui_kit::test]
 fn new_bot_checks_the_form_makes_the_bot_and_opens_it(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);

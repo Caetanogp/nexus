@@ -384,7 +384,12 @@ impl Workspace {
     /// The New bot dialog over the window, while it is open.
     pub(super) fn render_new_bot(&self) -> Option<AnyElement> {
         let open = self.overlay.new_bot()?;
-        Some(deferred(open.entity.clone()).with_priority(3).into_any_element())
+        // The form's menus draw on this layer too, after the dialog (`bot_new::select::drop_layer`).
+        Some(
+            deferred(open.entity.clone())
+                .with_priority(crate::pages::bot_new::DIALOG_PRIORITY)
+                .into_any_element(),
+        )
     }
 
     /// While New bot is open it takes every key, so no window shortcut fires under it, and Escape goes to the form:

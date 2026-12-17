@@ -31,6 +31,7 @@ impl NewBotForm {
         let add = ui::focusable(
             h_flex()
                 .id("new-bot-add-trigger")
+                .debug_selector(|| "new-bot-add-trigger".into())
                 .flex_none()
                 .h(px(ui::CONTROL_HEIGHT))
                 .px(px(8.))
@@ -121,6 +122,7 @@ impl NewBotForm {
         let rows = AddKind::ALL.into_iter().map(|kind| {
             h_flex()
                 .id(SharedString::from(format!("new-bot-add-{}", kind.label())))
+                .debug_selector(move || format!("new-bot-add-{}", kind.label()))
                 .h(px(tokens::ROW_HEIGHT))
                 .px(px(10.))
                 .gap(px(8.))
