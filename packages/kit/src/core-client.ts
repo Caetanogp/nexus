@@ -241,6 +241,7 @@ import type {
 } from "./api";
 import { Etags, needsIfMatch, readPathOf } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
+import type { ServerEventPage, ServerSessionPage } from "./session-server-protocol";
 
 export type Fetch = (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -985,6 +986,27 @@ export function createCoreClient(options: CoreClientOptions) {
       return open(`${base.replace(/^http/, "ws")}/v1/computers/${encodeURIComponent(computerId)}/link/connect`, headers);
     },
     /**
+     * The session server's viewer socket (`GET /v1/computers/live`, a WebSocket): every session of every computer of
+     * the person on one connection (`session-server.ts`). `proof` is the device's signed headers
+     * (`sessionServerLiveHeaders`). `open` makes the platform's WebSocket from the address and the headers.
+     */
+    computersLiveConnect: <T>(proof: Record<string, string>, open: (url: string, headers: Record<string, string>) => T): T => {
+      if (!/^https?:\/\//.test(base)) throw new Error("The session server needs the Gateway's full address.");
+      const headers: Record<string, string> = { ...options.headers, ...proof };
+      if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
+      if (options.client) headers["x-nexus-client"] = options.client;
+      return open(`${base.replace(/^http/, "ws")}/v1/computers/live`, headers);
+    },
+    /** The session server: the person's sessions on every computer, newest first. Pass `nextCursor` as `cursor`. */
+    serverSessions: (proof: Record<string, string>, query: { cursor?: string; limit?: number } = {}, signal?: AbortSignal) =>
+      call<ServerSessionPage>("GET", `/v1/computers/sessions${search({ ...query })}`, undefined, undefined, signal, proof),
+    /** The session server: a page of a session's events, after `after` or ending before `before` (at most 100). */
+    serverSessionEvents: (proof: Record<string, string>, computerId: string, sessionId: string, query: { after?: number; before?: number; limit?: number } = {}, signal?: AbortSignal) =>
+      call<ServerEventPage>("GET", `${serverSessionPath(computerId, sessionId)}/events${search({ ...query })}`, undefined, undefined, signal, proof),
+    /** The session server: deletes a session and its events. */
+    deleteServerSession: (proof: Record<string, string>, computerId: string, sessionId: string) =>
+      call<Record<string, never>>("DELETE", serverSessionPath(computerId, sessionId), undefined, undefined, undefined, proof),
+    /**
      * Takes an offline computer off the person's list. Its device stays trusted and keeps syncing; its next presence
      * lists it again. An online one: 409 `computer_online`. Not listed: 404 `computer_not_found`. An older Gateway
      * has no such route: 404 with another code.
@@ -1488,6 +1510,7 @@ export function createCoreClient(options: CoreClientOptions) {
 export type CoreClient = ReturnType<typeof createCoreClient>;
 
 const cloudMachinePath = (id: string) => `/v1/cloud/machines/${encodeURIComponent(id)}`;
+const serverSessionPath = (computerId: string, sessionId: string) => `/v1/computers/${encodeURIComponent(computerId)}/sessions/${encodeURIComponent(sessionId)}`;
 export type { SearchGroup, SearchQuery, SearchResponse, SearchResult, SearchSnippet, SearchType } from "./search";
 
 /**

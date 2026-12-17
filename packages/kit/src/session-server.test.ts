@@ -1,0 +1,264 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LinkError, LinkReplyError } from "./link/device-link";
+import { classifyServerEnd, serverBackoffMs, SessionServerClient, type ServerSocket } from "./session-server";
+
+class FakeSocket implements ServerSocket {
+  readyState = 0;
+  onopen: ((event: never) => void) | null = null;
+  onerror: ((event: never) => void) | null = null;
+  onclose: ((event: never) => void) | null = null;
+  onmessage: ((event: never) => void) | null = null;
+  sent: Record<string, unknown>[] = [];
+  closedWith?: number;
+  send(data: string) { this.sent.push(JSON.parse(data) as Record<string, unknown>); }
+  close(code = 1000) {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.closedWith = code;
+    this.onclose?.({ code } as never);
+  }
+  accept(hello: Record<string, unknown> = {}) {
+    this.readyState = 1;
+    this.onopen?.(undefined as never);
+    this.receive({ type: "hello", serverTime: 1_000_000, features: [], computers: [{ computerId: "mac", name: "MacBook", online: true }], ...hello });
+  }
+  receive(message: Record<string, unknown>) { this.onmessage?.({ data: JSON.stringify(message) } as never); }
+  refuse(status: number, retryAfter?: number) { this.onerror?.({ message: `bad response code ${status}`, ...(retryAfter ? { retryAfter } : {}) } as never); }
+  drop(code = 1006) {
+    this.readyState = 3;
+    this.onclose?.({ code } as never);
+  }
+  of(type: string) { return this.sent.filter((message) => message.type === type); }
+}
+
+function setup(options: { requestMs?: number } = {}) {
+  const sockets: FakeSocket[] = [];
+  const client = new SessionServerClient({
+    open: () => {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    },
+    random: () => 0,
+    ...options,
+  });
+  return { client, sockets, last: () => sockets.at(-1)! };
+}
+
+const flush = () => vi.advanceTimersByTimeAsync(0);
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+describe("the session server client", () => {
+  it("serves once Gateway says hello, with the person's computers and their changes", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    expect(client.serves).toBe(false);
+    last().accept();
+    expect(client.state.kind).toBe("live");
+    expect(client.serves).toBe(true);
+    expect(client.computer("mac")).toMatchObject({ name: "MacBook", online: true });
+    last().receive({ type: "computer", computerId: "mac", online: false });
+    expect(client.computer("mac")).toMatchObject({ name: "MacBook", online: false });
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: 3, title: "Fix tests", updatedAt: 5 });
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s2", lastSeq: -1, updatedAt: 9 });
+    expect(client.threads().map((thread) => thread.sessionId)).toEqual(["s2", "s1"]);
+    expect(client.computerOf("s1")).toBe("mac");
+  });
+
+  it("resumes every watch after a drop from the last event it delivered, and keeps serving meanwhile", async () => {
+    const { client, sockets, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    const seen: number[] = [];
+    client.watch("mac", "s1", -1, { events: (events) => seen.push(...events.map((event) => event.seq)) });
+    expect(last().of("watch")).toEqual([{ type: "watch", computerId: "mac", sessionId: "s1", after: -1 }]);
+    last().receive({ type: "events", computerId: "mac", sessionId: "s1", events: [{ seq: 0 }, { seq: 1 }, { seq: 2 }] });
+    last().drop();
+    expect(client.state).toEqual({ kind: "retrying", inMs: 500 });
+    expect(client.serves).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sockets).toHaveLength(2);
+    last().accept();
+    expect(last().of("watch")).toEqual([{ type: "watch", computerId: "mac", sessionId: "s1", after: 2 }]);
+    last().receive({ type: "events", computerId: "mac", sessionId: "s1", events: [{ seq: 3 }] });
+    expect(seen).toEqual([0, 1, 2, 3]);
+  });
+
+  it("asks again from its last event when Gateway says the watch lagged", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    const errors: string[] = [];
+    client.watch("mac", "s1", 4, { error: (code) => errors.push(code) });
+    last().receive({ type: "events", computerId: "mac", sessionId: "s1", events: [{ seq: 5 }, { seq: 6 }] });
+    last().receive({ type: "error", computerId: "mac", sessionId: "s1", code: "watch_lagged" });
+    expect(last().of("watch").at(-1)).toEqual({ type: "watch", computerId: "mac", sessionId: "s1", after: 6 });
+    expect(errors).toEqual([]);
+    // Another code ends the watch: it is not asked for again on the next socket.
+    last().receive({ type: "error", computerId: "mac", sessionId: "s1", code: "unknown_session" });
+    expect(errors).toEqual(["unknown_session"]);
+  });
+
+  it("sends a command again under the same id after a drop, and settles it once", async () => {
+    const { client, sockets, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    const states: string[] = [];
+    const { id, done } = client.command({ computerId: "mac", sessionId: "s1", action: { kind: "send", text: "hi" } }, (state) => states.push(state));
+    last().receive({ type: "command.state", id, state: "queued" });
+    last().drop();
+    await vi.advanceTimersByTimeAsync(500);
+    last().accept();
+    const sent = sockets.flatMap((socket) => socket.of("command"));
+    expect(sent).toHaveLength(2);
+    expect(new Set(sent.map((message) => message.id))).toEqual(new Set([id]));
+    // Gateway answers the resend with the stored state; a second final state changes nothing.
+    last().receive({ type: "command.state", id, state: "claimed" });
+    last().receive({ type: "command.state", id, state: "completed" });
+    last().receive({ type: "command.state", id, state: "rejected", reason: "late" });
+    await expect(done).resolves.toEqual({ state: "completed" });
+    expect(states).toEqual(["queued", "claimed", "completed"]);
+    // The same id while one waits is refused here, so it is never tracked twice.
+    const again = client.command({ id: "same", computerId: "mac", sessionId: "s1", action: {} });
+    await expect(client.command({ id: "same", computerId: "mac", sessionId: "s1", action: {} }).done).rejects.toThrow(/already waiting/);
+    client.forget(again.id);
+  });
+
+  it("answers a request with the computer's reply or its refusal", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    const answered = client.request("mac", { kind: "describeProjects" }, { id: "r1" });
+    const refused = client.request("mac", { kind: "describeProjects" }, { id: "r2" });
+    expect(last().of("request").map((message) => message.computerId)).toEqual(["mac", "mac"]);
+    last().receive({ type: "reply", id: "r1", reply: { ok: true } });
+    last().receive({ type: "error", id: "r2", code: "refused", message: "No." });
+    await expect(answered).resolves.toEqual({ ok: true });
+    await expect(refused).rejects.toBeInstanceOf(LinkReplyError);
+  });
+
+  it("falls back for an end-to-end organization: no retry, and what waits is refused with the reason", async () => {
+    const { client, sockets, last } = setup();
+    const errors: string[] = [];
+    client.watch("mac", "s1", -1, { error: (code) => errors.push(code) });
+    const waiting = client.request("mac", { kind: "describeProjects" });
+    waiting.catch(() => undefined);
+    client.start();
+    await flush();
+    last().refuse(409);
+    await flush();
+    expect(client.state).toEqual({ kind: "unavailable", reason: "end_to_end_org" });
+    expect(client.serves).toBe(false);
+    expect(errors).toEqual(["end_to_end_org"]);
+    await expect(waiting).rejects.toMatchObject({ code: "end_to_end_org" });
+    await expect(client.request("mac", {})).rejects.toBeInstanceOf(LinkError);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sockets).toHaveLength(1);
+    // The foreground tries again: the organization may have changed its setting.
+    client.setForeground(false);
+    client.setForeground(true);
+    await flush();
+    expect(sockets).toHaveLength(2);
+  });
+
+  it("falls back when the switch is off, and waits out a full Gateway", async () => {
+    const off = setup();
+    off.client.start();
+    await flush();
+    off.last().refuse(503);
+    await flush();
+    expect(off.client.state).toEqual({ kind: "unavailable", reason: "disabled" });
+
+    const told = setup();
+    told.client.start();
+    await flush();
+    told.last().accept();
+    told.last().receive({ type: "error", code: "session_server_disabled" });
+    expect(told.client.state).toEqual({ kind: "unavailable", reason: "disabled" });
+    expect(told.client.serves).toBe(false);
+
+    const full = setup();
+    full.client.start();
+    await flush();
+    full.last().refuse(503, 20);
+    await flush();
+    expect(full.client.state).toEqual({ kind: "retrying", inMs: 20_000 });
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(full.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(full.sockets).toHaveLength(2);
+  });
+
+  it("stops when the phone's access ended", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    last().receive({ type: "bye", reason: "revoked" });
+    last().drop(1008);
+    expect(client.state).toEqual({ kind: "stopped", reason: "revoked" });
+  });
+
+  it("moves to a replacement socket after a network change", async () => {
+    const { client, sockets, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    client.watch("mac", "s1", 7, {});
+    const old = last();
+    client.networkChanged();
+    expect(old.of("ping")).toHaveLength(1);
+    await flush();
+    expect(sockets).toHaveLength(2);
+    last().accept();
+    expect(old.closedWith).toBe(1000);
+    expect(client.state.kind).toBe("live");
+    expect(last().of("watch")).toEqual([{ type: "watch", computerId: "mac", sessionId: "s1", after: 7 }]);
+  });
+
+  it("closes a socket that stays quiet, and opens another", async () => {
+    const { client, sockets, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(last().of("ping")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(sockets[0]!.closedWith).toBe(4000);
+    expect(client.state.kind).toBe("retrying");
+  });
+
+  it("answers Gateway's ping", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    last().receive({ type: "ping", t: 42 });
+    expect(last().of("pong")).toEqual([{ type: "pong", t: 42 }]);
+  });
+});
+
+describe("the session server's reconnect rules", () => {
+  it("doubles from 1 s to 30 s with jitter", () => {
+    expect(serverBackoffMs(0, () => 1)).toBe(1000);
+    expect(serverBackoffMs(0, () => 0)).toBe(500);
+    expect(serverBackoffMs(3, () => 1)).toBe(8000);
+    expect(serverBackoffMs(20, () => 1)).toBe(30_000);
+  });
+
+  it("reads each refusal", () => {
+    expect(classifyServerEnd({ status: 401 })).toEqual({ stopped: "signed_out" });
+    expect(classifyServerEnd({ status: 403 })).toEqual({ stopped: "forbidden" });
+    expect(classifyServerEnd({ status: 404 })).toEqual({ unavailable: "not_served" });
+    expect(classifyServerEnd({ status: 429 })).toEqual({ retryAfterMs: 30_000 });
+    expect(classifyServerEnd({ code: 1012 })).toEqual({});
+    expect(classifyServerEnd({ code: 1008 })).toEqual({ stopped: "signed_out" });
+  });
+});
