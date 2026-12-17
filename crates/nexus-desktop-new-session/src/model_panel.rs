@@ -1,7 +1,7 @@
 //! The model panel's frame: the search and the list on the left with the keys under them, the picked row's detail on
 //! the right, frosted over the screen's art. While the agents and models are read it is one line instead
 //! (`render_model_status`). The window builds the list, the search field and the detail, and closes the panel on a
-//! click outside it ([`NewSessionHost::dismiss_model_panel`]).
+//! click outside it ([`ModelPanelHost::dismiss_model_panel`]).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -11,7 +11,7 @@ use nexus_desktop_ui::art_glass::frost;
 use nexus_desktop_ui::menu::bottom_fade;
 use nexus_desktop_ui::palette::Palette;
 
-use crate::host::NewSessionHost;
+use crate::host::ModelPanelHost;
 use crate::menus::LAUNCH_BODY;
 use crate::missing_agents::MissingRow;
 
@@ -72,7 +72,7 @@ pub struct PanelParts {
 }
 
 /// The panel. Its caller draws it through `motion::presence`, which plays the entrance and the exit.
-pub fn render_model_panel<H: NewSessionHost>(parts: PanelParts, palette: Palette, cx: &mut Context<H>) -> AnyElement {
+pub fn render_model_panel<H: ModelPanelHost>(parts: PanelParts, palette: Palette, cx: &mut Context<H>) -> AnyElement {
     v_flex()
         .id("launch-model-menu")
         .debug_selector(|| "launch-model-menu".into())
@@ -141,7 +141,7 @@ pub fn render_model_panel<H: NewSessionHost>(parts: PanelParts, palette: Palette
 }
 
 /// The panel while the agents and models are read, or why they can't be: one line, `width` wide.
-pub fn render_model_status<H: NewSessionHost>(
+pub fn render_model_status<H: ModelPanelHost>(
     width: f32,
     line: SharedString,
     palette: Palette,
@@ -160,7 +160,7 @@ pub fn render_model_status<H: NewSessionHost>(
         .into_any_element()
 }
 
-fn dismiss<H: NewSessionHost>(cx: &mut Context<H>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+fn dismiss<H: ModelPanelHost>(cx: &mut Context<H>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
     cx.listener(|this: &mut H, _: &MouseDownEvent, window, cx| this.dismiss_model_panel(window, cx))
 }
 
