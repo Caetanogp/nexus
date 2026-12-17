@@ -10,7 +10,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::super::glyph;
+use super::super::{glyph, status_glyph};
 use super::view::{
     actions, avatar, body, empty_box, failure, info_line, lead, list, list_row, note, or_list, primary_small, side_box,
     skeleton_list, small_button,
@@ -326,7 +326,7 @@ impl ProjectPage {
                         .gap(px(4.))
                         .text_size(px(12.))
                         .text_color(palette.muted)
-                        .child(glyph(Lucide::LoaderCircle, palette.muted).size(px(12.)))
+                        .child(status_glyph("saving", Lucide::LoaderCircle, palette.muted, px(12.)))
                         .child("Saving"),
                 )
                 .into_any_element();

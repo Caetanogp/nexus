@@ -106,6 +106,24 @@ pub fn glyph(name: impl Into<Icon>, color: Hsla) -> Icon {
     Icon::new(name).size(px(14.)).text_color(color)
 }
 
+/// A state's mark at `size`: `glyph`, except the loader turns, since a still one reads as stuck. `id` keeps the turn
+/// across frames; it is local to the nearest parent with an id.
+pub fn status_glyph(id: impl Into<ElementId>, name: Lucide, color: Hsla, size: Pixels) -> AnyElement {
+    let spins = matches!(name, Lucide::LoaderCircle);
+    let icon = glyph(name, color).size(size);
+    if !spins {
+        return icon.into_any_element();
+    }
+    icon.with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(1000))
+            .repeat()
+            .with_max_fps(crate::motion::LOOP_FPS),
+        |icon, turn| icon.transform(Transformation::rotate(percentage(turn))),
+    )
+    .into_any_element()
+}
+
 /// The chevron of a group that folds: pointing right while closed, turning down as it opens (Zeron's `COLLAPSE`).
 /// `id` keeps its turn across frames; it is local to the row it sits in.
 pub fn disclosure(id: impl Into<ElementId>, open: bool, color: Hsla) -> impl IntoElement {

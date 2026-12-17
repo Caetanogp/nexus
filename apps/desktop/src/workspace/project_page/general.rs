@@ -11,7 +11,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::super::glyph;
+use super::super::{glyph, status_glyph};
 use super::view::{failure, info_line, list, small_button};
 use super::{Dialog, Menu, ProjectPage, Target};
 use crate::models::project_create::Subject;
@@ -91,7 +91,7 @@ pub(super) fn card_row(
         .py(px(8.))
         .gap(px(10.))
         .text_size(px(13.))
-        .child(glyph(icon, palette.icon).size(px(16.)))
+        .child(status_glyph("mark", icon, palette.icon, px(16.)))
         .child(
             v_flex()
                 .flex_1()

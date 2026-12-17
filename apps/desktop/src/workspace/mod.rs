@@ -3583,7 +3583,7 @@ impl Workspace {
     }
 }
 
-pub(crate) use crate::ui::buttons::{disclosure, glyph};
+pub(crate) use crate::ui::buttons::{disclosure, glyph, status_glyph};
 
 /// Back or forward: faint, and inert, when there is nowhere to go.
 fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {

@@ -14,12 +14,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_dock::menu_box;
-use super::glyph;
 use super::new_project::Load;
 use super::new_project_view::{checkbox, dialog_shell, line, title_row};
 use super::project_dialog::view::project_button;
 use super::project_import_run::{ImportSheet, Phase};
 use super::sidebar::{ROW_TEXT, menu_row, menu_row_still, small_button};
+use super::{glyph, status_glyph};
 use crate::i18n::tr;
 use crate::models::project_create::Owner;
 use crate::models::project_import::Outcome;
@@ -367,9 +367,7 @@ impl ImportSheet {
                 Some(StepState::Done) => glyph(Lucide::Check, palette.status_running)
                     .size(px(16.))
                     .into_any_element(),
-                Some(StepState::Running) => glyph(Lucide::LoaderCircle, palette.muted)
-                    .size(px(16.))
-                    .into_any_element(),
+                Some(StepState::Running) => status_glyph("mark", Lucide::LoaderCircle, palette.muted, px(16.)),
                 Some(StepState::Waiting) => div()
                     .size(px(16.))
                     .flex()
@@ -694,7 +692,11 @@ impl ImportSheet {
                             .min_w(px(0.))
                             .gap(px(8.))
                             .items_start()
-                            .child(div().pt(px(2.5)).child(glyph(icon, palette.icon).size(px(12.))))
+                            .child(
+                                div()
+                                    .pt(px(2.5))
+                                    .child(status_glyph("mark", icon, palette.icon, px(12.))),
+                            )
                             .child(div().flex_1().min_w(px(0.)).child(text))
                     })),
             );

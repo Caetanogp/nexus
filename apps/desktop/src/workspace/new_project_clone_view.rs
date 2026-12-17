@@ -7,10 +7,10 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::glyph;
 use super::new_project::NewProjectDialog;
 use super::new_project_view::line;
 use super::project_dialog::view::project_button;
+use super::status_glyph;
 use crate::models::local_clone::{CloneState, LocalClones};
 use crate::palette::Palette;
 
@@ -122,7 +122,11 @@ impl NewProjectDialog {
                     .text_size(px(12.))
                     .line_height(px(17.))
                     .text_color(palette.faint)
-                    .child(div().pt(px(2.5)).child(glyph(icon, palette.icon).size(px(12.))))
+                    .child(
+                        div()
+                            .pt(px(2.5))
+                            .child(status_glyph("mark", icon, palette.icon, px(12.))),
+                    )
                     .child(div().flex_1().min_w(px(0.)).child(note)),
             )
             .child(buttons.justify_end().gap(px(8.)))

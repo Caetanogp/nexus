@@ -12,9 +12,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::Workspace;
-use super::glyph;
 use super::new_project_view::{dialog_reveal, dialog_shell, line, title_row};
 use super::project_dialog::view::project_button;
+use super::status_glyph;
 use crate::code::CodeProject;
 use crate::models::gateway_project_delete::{Deleting, Left};
 use crate::palette::Palette;
@@ -323,6 +323,6 @@ fn danger_button(
                 .hover(|style| style.bg(palette.destructive.opacity(0.18)))
         })
         .when_some(icon, |button, icon| {
-            button.child(glyph(icon, palette.faint).size(px(12.)))
+            button.child(status_glyph("mark", icon, palette.faint, px(12.)))
         })
 }

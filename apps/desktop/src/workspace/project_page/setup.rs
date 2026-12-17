@@ -12,8 +12,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::super::glyph;
 use super::super::projects_mode::{GITHUB_CONNECTION_WHERE, GITHUB_CONNECTION_WHY};
+use super::super::status_glyph;
 use super::general::{section, section_head};
 use super::setup_parts::{DEFAULT_SCRIPT, folder_of, one_line, tip, which_runs, which_script, why, write_prompt};
 use super::view::{
@@ -445,7 +445,7 @@ fn status_lead(icon: Lucide, color: Hsla, bold: &str, text: &str, palette: Palet
         .debug_selector(|| "project-setup-status".into())
         .gap(px(12.))
         .mb(px(12.))
-        .child(glyph(icon, color).size(px(16.)))
+        .child(status_glyph("project-setup-status-mark", icon, color, px(16.)))
         .child(
             div()
                 .flex_1()
@@ -512,7 +512,12 @@ fn versions(read: &SetupRead, name_of: impl Fn(&str) -> String, palette: Palette
             .when(current, |row| row.bg(palette.selected))
             .text_size(px(13.))
             .child(match icon {
-                Some(icon) => glyph(icon, color).size(px(14.)).into_any_element(),
+                Some(icon) => status_glyph(
+                    SharedString::from(format!("project-setup-version-mark-{}", version.version)),
+                    icon,
+                    color,
+                    px(14.),
+                ),
                 None => div().w(px(14.)).into_any_element(),
             })
             .child(format!("Version {}", version.version))

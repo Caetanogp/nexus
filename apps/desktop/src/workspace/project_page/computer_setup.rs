@@ -14,8 +14,8 @@ use nexus_workbench::default_setup::{LocalSetup, PROJECT_ROOT, SCRIPT};
 use nexus_workbench::folder_setup::FolderRun;
 
 use super::super::folder_setup_run::{run_and_keep, setup_runner, status_word};
-use super::super::glyph;
 use super::super::project_clone_here_setup::log_box;
+use super::super::{glyph, status_glyph};
 use super::general::{section, section_head};
 use super::setup_parts::{folder_of, tip, why};
 use super::view::{note, primary_small, small_button};
@@ -401,7 +401,7 @@ impl ProjectPage {
                 h_flex()
                     .debug_selector(|| "project-here-setup-last-run".into())
                     .gap(px(8.))
-                    .child(glyph(icon, color).size(px(14.)))
+                    .child(status_glyph("project-here-setup-mark", icon, color, px(14.)))
                     .child(div().flex_1().text_size(px(12.5)).text_color(palette.muted).child(line))
                     .children(view),
             )
