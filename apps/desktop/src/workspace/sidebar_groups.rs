@@ -540,10 +540,15 @@ impl Workspace {
             self.org_scope.projects_mode.clone(),
             self.projects_gateway(),
         );
-        let dialog = cx.new(|cx| NewProjectDialog::new(who, seen, mode, gateway, window, cx));
+        let dialog = cx.new(|cx| {
+            let mut dialog = NewProjectDialog::new(who, seen, mode, gateway, window, cx);
+            dialog.github_waiting = self.cloud_ui.github_wait.is_some();
+            dialog
+        });
         let subscription = cx.subscribe_in(&dialog, window, |this, dialog, event: &DialogEvent, window, cx| {
             match event {
                 DialogEvent::Closed => this.groups.new_project = None,
+                DialogEvent::ConnectGithub => this.open_github_connection(window, cx),
                 DialogEvent::MakeHere(folder) => this.make_project_here(dialog, folder, window, cx),
                 DialogEvent::OpenProject(id) => {
                     this.groups.new_project = None;

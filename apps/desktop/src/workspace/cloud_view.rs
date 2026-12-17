@@ -83,6 +83,8 @@ pub(super) struct CloudUi {
     pub scope: super::project_menu::Scope,
     /// The project menu shows every GitHub repository, not only the latest pushed ("Show all").
     pub github_all: bool,
+    /// All Connect buttons in this window share the active attempt and its cancellation handle.
+    pub github_wait: Option<(CloudRevision, Task<()>)>,
     /// The person's cloud setup on this computer (`cloud_account`).
     pub account: Option<Result<CloudAccount, SharedString>>,
     /// The cloud approval a held start waits for (`cloud_start_account.rs`).
@@ -183,6 +185,7 @@ impl CloudUi {
     fn reset_repos(&mut self) {
         self.account_revision = CloudRevision::next();
         self.repos_revision = CloudRevision::next();
+        self.github_wait = None;
         self.account = None;
         self.missing = None;
         self.project = None;
@@ -222,6 +225,7 @@ impl CloudUi {
             list_scroll: ScrollHandle::new(),
             scope: Default::default(),
             github_all: false,
+            github_wait: None,
             account: None,
             approval: None,
             questions: Questions::default(),
@@ -600,10 +604,11 @@ impl Workspace {
     /// `CloudSetupCard`: what is missing, and the way there.
     fn render_setup_card(&self, missing: &[Check], palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let names: Vec<&str> = missing.iter().map(|check| check.name()).collect();
-        // A Claude account signs in under Agents and plans; GitHub connects under Cloud.
         let (open, page) = match missing {
-            [Check::Claude] => ("Add a Claude account", PageId::Agents),
-            _ => ("Open Cloud settings", PageId::Cloud),
+            [Check::Github] if self.cloud_ui.github_wait.is_some() => ("Waiting for GitHub…", None),
+            [Check::Github] => ("Connect GitHub", None),
+            [Check::Claude] => ("Add a Claude account", Some(PageId::Agents)),
+            _ => ("Open Cloud settings", Some(PageId::Cloud)),
         };
         card(palette)
             .child(
@@ -634,9 +639,12 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.leave_cloud(cx))),
                     )
                     .child(
-                        ui::primary_button("cloud-open-settings", open, palette).on_click(cx.listener(
-                            move |this, _, window, cx| this.open_settings(SettingsSection::Page(page), window, cx),
-                        )),
+                        ui::primary_button("cloud-open-settings", open, palette)
+                            .debug_selector(|| "cloud-setup-action".into())
+                            .on_click(cx.listener(move |this, _, window, cx| match page {
+                                Some(page) => this.open_settings(SettingsSection::Page(page), window, cx),
+                                None => this.open_github_connection(window, cx),
+                            })),
                     ),
             )
     }

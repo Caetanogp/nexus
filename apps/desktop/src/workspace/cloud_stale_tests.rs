@@ -1,6 +1,8 @@
 //! A cloud sign-in saved in Settings › Cloud reaches the new session's card without a restart. The card draws the
 //! step from the account the person last read, the Settings page publishes the account it just saved, and the card
 //! drops the step. Removals show the step again, through the same announcement. Drawn against a scripted Backend.
+#[path = "github_connect_tests.rs"]
+mod github_connect;
 #[path = "team_sessions/test_backend.rs"]
 mod test_backend;
 
@@ -56,17 +58,26 @@ fn folder() -> CodeProject {
 /// New session on Cloud, signed in, as if this build ran the cloud machines, with the account the person read last:
 /// `read`.
 fn new_session(read: CloudAccount, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    session_with_backend(read, BackendFixture::new(), cx)
+}
+
+fn session_with_backend(
+    read: CloudAccount,
+    backend: std::sync::Arc<BackendFixture>,
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     // A fixed agent catalog: New session reads none from the code thread.
     let _agents = crate::code_run::fixture_agents(Vec::new());
     set_cloud_for_test(true);
-    let backend = BackendFixture::new();
     let (_, events) = mpsc::unbounded();
     let (_, arrivals) = mpsc::unbounded();
     let (workspace, cx) = cx.add_window_view(move |window, cx| {
         let mut workspace =
             Workspace::with_machine_source(backend, events, arrivals, false, MachineSource::isolated(), window, cx);
         workspace._code_poll = Task::ready(());
+        // The OAuth clock also advances the unrelated inbox timers. This backend serves no inbox.
+        workspace._inbox_polls = [Task::ready(()), Task::ready(())];
         workspace.auth = Auth::SignedIn;
         workspace.org_scope.put_account(Some(identity("acme", "ada")), cx);
         workspace.projects = vec![folder()];

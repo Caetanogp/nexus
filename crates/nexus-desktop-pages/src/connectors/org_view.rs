@@ -4,7 +4,7 @@
 use super::*;
 
 impl ConnectorsPage {
-    pub(super) fn render_org_page(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_org_page(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let org = self.org_words();
         let mut page = v_flex().w_full().child(ui::lead(
             format!("Who in {org} can use each connector, whose account it uses, and what agents may change."),

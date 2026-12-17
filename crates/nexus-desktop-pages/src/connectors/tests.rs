@@ -477,4 +477,20 @@ fn a_setup_line_waits_for_a_usable_account_and_its_oauth_page() {
     );
     assert!(authorize_url(Ok(json!({}))).is_err());
     assert_eq!(row_anchor("linear"), Some("connector-linear"));
+    assert_eq!(row_anchor("github"), Some("connector-github"));
+}
+
+#[test]
+fn the_requested_card_stays_visible_after_the_first_draw() {
+    let mut open = Vec::new();
+    let title = Shelf::Shared.title();
+    assert!(!view::group_open(&mut open, title, false));
+    assert!(view::group_open(&mut open, title, true));
+    assert!(
+        view::group_open(&mut open, title, false),
+        "the anchor request was consumed"
+    );
+    assert!(view::group_open(&mut open, title, true));
+    assert_eq!(open, [title], "one press on Hide must suffice");
+    assert!(!view::group_open(&mut open, Shelf::Preview.title(), false));
 }

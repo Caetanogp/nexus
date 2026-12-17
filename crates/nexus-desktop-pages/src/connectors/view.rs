@@ -1,5 +1,16 @@
 use super::*;
 
+/// Drawing the target consumes the request. Keep the group open until the person chooses Hide.
+pub(super) fn group_open(unfolded: &mut Vec<&'static str>, title: &'static str, requested: bool) -> bool {
+    if unfolded.contains(&title) {
+        return true;
+    }
+    if requested {
+        unfolded.push(title);
+    }
+    requested
+}
+
 impl ConnectorsPage {
     // -------------------------------------------------------------- Drawing, shared by both sides
 
@@ -64,7 +75,7 @@ impl ConnectorsPage {
     /// One group of rows: its heading, then its card and footnote unless it is folded.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_group(
-        &self,
+        &mut self,
         page: Div,
         title: &'static str,
         footnote: &'static str,
@@ -81,7 +92,7 @@ impl ConnectorsPage {
         let asked_for = cards
             .iter()
             .any(|card| pending.is_some() && super::row_anchor(&card.connector.name) == pending);
-        let folded = folds && !filtering && !asked_for && !self.unfolded.contains(&title);
+        let folded = folds && !group_open(&mut self.unfolded, title, asked_for) && !filtering;
         let page = page.child(self.render_group_head(title, cards.len(), folds, folded, palette, cx));
         if folded {
             return page;

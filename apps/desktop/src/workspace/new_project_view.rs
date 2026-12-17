@@ -10,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::glyph;
-use super::new_project::{Load, NewProjectDialog, Picker};
+use super::new_project::{DialogEvent, Load, NewProjectDialog, Picker};
 use super::project_dialog::view::project_button;
 use crate::models::local_clone::CloneState;
 use crate::models::project_create::{Access, LinkedRepo, Owner, Step, listed_in};
@@ -622,20 +622,26 @@ impl NewProjectDialog {
                         "new-project-github-unknown",
                         Lucide::Info,
                         palette.icon,
-                        "Connect GitHub to see which ones you can read.",
+                        if self.github_waiting {
+                            "Waiting for GitHub in your browser…"
+                        } else {
+                            "Connect GitHub to see which ones you can read."
+                        },
                         palette,
                     )
                     .debug_selector(|| "new-project-github-unknown".into())
                     .px(px(8.))
                     .pb(px(4.))
-                    .child(
-                        div()
-                            .id("new-project-github-connect")
-                            .text_color(palette.foreground)
-                            .cursor_pointer()
-                            .child("Connect")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(PageId::Cloud, window, cx))),
-                    )
+                    .when(!self.github_waiting, |row| {
+                        row.child(
+                            div()
+                                .id("new-project-github-connect")
+                                .text_color(palette.foreground)
+                                .cursor_pointer()
+                                .child("Connect")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::ConnectGithub))),
+                        )
+                    })
                     .into_any_element(),
                 );
             }

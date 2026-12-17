@@ -1,5 +1,10 @@
 //! The project menu's GitHub section when it has no repositories to list: still reading them, GitHub not connected
-//! (a quiet row that opens the GitHub step in Settings › Cloud), or a real failure (the red ✕ and Try again).
+//! (Connect starts personal OAuth), or a real failure (the red ✕ and Try again).
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use futures::future::{Either, select};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
@@ -7,7 +12,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Workspace, glyph};
-use crate::pages::PageId;
+use crate::gateway::Verb;
+use crate::gateway::account::AccountGateway;
+use crate::pages::{CloudRevision, PageId};
 use crate::palette::Palette;
 use crate::setup::{Fix, SetupLine, Tone};
 use crate::workspace::overlay::OverlaySlot;
@@ -30,13 +37,141 @@ pub(super) fn github_note(read: Option<Result<(), SharedString>>, cloud: bool) -
     }
 }
 
+const GITHUB: &str = "github";
+const EVERY: Duration = Duration::from_secs(3);
+const LIMIT: Duration = Duration::from_secs(300);
+
+enum Outcome {
+    Stopped,
+    ShowCard,
+    Connected,
+}
+
+/// A missing or malformed list is not an empty baseline. The normal list parser skips non-object rows.
+async fn personal_ids(gateway: &AccountGateway) -> Option<BTreeSet<String>> {
+    let answer = gateway
+        .request(Verb::Get, nexus_client::connectors::CONNECTIONS.into(), None)
+        .await
+        .ok()?;
+    let rows = answer.get("connections")?.as_array()?;
+    let connections: nexus_client::connectors::Connections = nexus_client::connectors::read(&answer);
+    (connections.connections.len() == rows.len())
+        .then(|| nexus_cloud::desktop::gateway::own_github_account_ids(&connections))
+}
+
+async fn sign_in(
+    gateway: &AccountGateway,
+    live: impl Fn(&AsyncWindowContext) -> bool,
+    cx: &mut AsyncWindowContext,
+) -> Outcome {
+    if !live(cx) {
+        return Outcome::Stopped;
+    }
+    let Some(before) = personal_ids(gateway).await else {
+        return Outcome::Stopped;
+    };
+    if !live(cx) {
+        return Outcome::Stopped;
+    }
+    let start = crate::pages::oauth_request(gateway, GITHUB, "user").await;
+    let Ok(url) = crate::pages::authorize_url(start) else {
+        return Outcome::ShowCard;
+    };
+    if crate::external_link::checked(&url, &["https"]).is_err() {
+        return Outcome::ShowCard;
+    }
+    if !live(cx) || cx.update(|_, cx| crate::external_link::open(&url, cx)).is_err() {
+        return Outcome::Stopped;
+    }
+    loop {
+        cx.background_executor().timer(crate::wakeups::pace(EVERY, cx)).await;
+        if !live(cx) {
+            return Outcome::Stopped;
+        }
+        if let Some(ids) = personal_ids(gateway).await
+            && !ids.is_subset(&before)
+        {
+            return Outcome::Connected;
+        }
+    }
+}
+
 impl Workspace {
-    /// Settings › Cloud at its GitHub step: Nexus's own GitHub connection, which a project's setup check clones with.
-    /// It closes the project page and the project menu first, so Settings shows.
+    /// All Connect actions share one browser and one wait. Dropping the task cancels outstanding requests.
     pub(super) fn open_github_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud_ui.github_wait.is_some() {
+            return;
+        }
+        let (Some(gateway), Some(owner)) = (self.account_gateway(), self.cloud_identity(cx)) else {
+            return;
+        };
+        let revision = CloudRevision::next();
+        let dialog = self.groups.new_project.as_ref().map(|(dialog, _)| dialog.entity_id());
+        let deadline = cx.background_executor().timer(LIMIT);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let active = |w: &Workspace| w.cloud_ui.github_wait.as_ref().is_some_and(|(id, _)| *id == revision);
+            let current = |w: &Workspace, cx: &App| gateway.current() && w.cloud_identity(cx).as_ref() == Some(&owner);
+            let outcome = {
+                let live =
+                    |cx: &AsyncWindowContext| this.read_with(cx, |w, cx| active(w) && current(w, cx)).unwrap_or(false);
+                let attempt = sign_in(&gateway, live, cx);
+                // Include slow requests and unfocused windows in the same elapsed time limit.
+                match select(deadline, Box::pin(attempt)).await {
+                    Either::Left(_) => Outcome::Stopped,
+                    Either::Right((result, _)) => result,
+                }
+            };
+            let _ = this.update_in(cx, |w, window, cx| {
+                if !active(w) {
+                    return;
+                }
+                w.cloud_ui.github_wait = None;
+                w.github_wait_changed(cx);
+                if !current(w, cx) {
+                    return;
+                }
+                match outcome {
+                    Outcome::Connected => {
+                        w.load_cloud_repos(window, cx);
+                        w.load_cloud_account(window, cx);
+                    }
+                    Outcome::ShowCard => w.open_github_card(dialog, window, cx),
+                    Outcome::Stopped => {}
+                }
+            });
+        });
+        self.cloud_ui.github_wait = Some((revision, task));
+        self.github_wait_changed(cx);
+    }
+
+    fn github_wait_changed(&self, cx: &mut Context<Self>) {
+        if let Some((dialog, _)) = &self.groups.new_project {
+            dialog.update(cx, |dialog, cx| {
+                dialog.github_waiting = self.cloud_ui.github_wait.is_some();
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    /// A refusal opens the connector card, never behind a modal or at the expense of a different project.
+    fn open_github_card(&mut self, from: Option<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.groups.new_project.as_ref().map(|(dialog, _)| dialog.entity_id()) != from {
+            return;
+        }
+        if let Some((dialog, _)) = &self.groups.new_project {
+            if !dialog.update(cx, |dialog, cx| dialog.let_go(window, cx)) {
+                return;
+            }
+            self.groups.new_project = None;
+            self.agent_create_step(window, cx);
+        }
         self.overlay.close_project_menu();
         self.close_project_page(cx);
-        let fix = Fix::open_at(PageId::Cloud, crate::pages::CLOUD_GITHUB_ANCHOR);
+        let fix = match crate::pages::row_anchor(GITHUB) {
+            Some(anchor) => Fix::open_at(PageId::Connectors, anchor),
+            None => Fix::open(PageId::Connectors),
+        };
         self.run_setup_fix("project:setup-github".into(), fix, window, cx);
     }
 
@@ -74,11 +209,8 @@ impl Workspace {
         }
     }
 
-    /// "GitHub isn't connected" and Connect ›, which opens the GitHub step in Settings › Cloud. The menu reads the
-    /// repositories again when it next opens.
     fn github_connect_row(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let fixer = self.fixer(cx);
-        let fix = Fix::open_at(PageId::Cloud, crate::pages::CLOUD_GITHUB_ANCHOR);
+        let waiting = self.cloud_ui.github_wait.is_some();
         h_flex()
             .id("launch-github-connect")
             .w_full()
@@ -86,8 +218,10 @@ impl Workspace {
             .px(px(10.))
             .gap(px(10.))
             .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|style| super::menu_item_hover(style, palette))
+            .when(!waiting, |row| {
+                row.cursor_pointer()
+                    .hover(|style| super::menu_item_hover(style, palette))
+            })
             .child(glyph(Lucide::Github, palette.icon).size(px(15.)).flex_none())
             .child(
                 div()
@@ -96,19 +230,24 @@ impl Workspace {
                     .truncate()
                     .text_size(px(13.5))
                     .text_color(palette.muted)
-                    .child("GitHub isn't connected"),
+                    .child(if waiting {
+                        "Waiting for GitHub in your browser…"
+                    } else {
+                        "GitHub isn't connected"
+                    }),
             )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(2.))
-                    .text_size(px(12.5))
-                    .text_color(palette.muted)
-                    .child("Connect")
-                    .child(glyph(Lucide::ChevronRight, palette.icon).size(px(13.))),
-            )
-            // Not a listener: the fix updates the workspace itself.
-            .on_click(move |_, window, cx| fixer.run("project:github".into(), fix.clone(), window, cx))
+            .when(!waiting, |row| {
+                row.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(2.))
+                        .text_size(px(12.5))
+                        .text_color(palette.muted)
+                        .child("Connect")
+                        .child(glyph(Lucide::ChevronRight, palette.icon).size(px(13.))),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_github_connection(window, cx)))
+            })
             .into_any_element()
     }
 }
