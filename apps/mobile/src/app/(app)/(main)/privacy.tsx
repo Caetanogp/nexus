@@ -7,6 +7,7 @@ import { keptDictationConsent } from "@/dictation";
 import { Page, Row, Section } from "@/list";
 import { errorReportsOn, setErrorReports } from "@/reporting";
 import { useHiddenAuthors } from "@/use-hidden-authors";
+import { useRemoteControlSetting } from "@/use-remote-control-consent";
 import { keptVoiceConsent, voiceAvailable } from "@/voice-mode";
 
 /** A permission Privacy withdraws: `withdraw` is false when the change was not saved. */
@@ -30,7 +31,7 @@ const withdrawing = (kept: Kept, body: string, unsaved: string, done: () => void
 /**
  * Privacy, under You (the desktop's Privacy row): the permissions to send chats to AI providers and the voice to
  * speech providers, to withdraw (App Review 5.1.1(ii)), the people and content you hid (`hidden-content.tsx`, App
- * Review 1.2), and the switch for error and crash reports. Moved here from
+ * Review 1.2), Remote control on this phone, and the switch for error and crash reports. Moved here from
  * Settings' foot.
  */
 export default function Privacy() {
@@ -39,6 +40,7 @@ export default function Privacy() {
   const [dictationAllowed, setDictationAllowed] = useState(false);
   const [voiceAllowed, setVoiceAllowed] = useState(false);
   const { hidden } = useHiddenAuthors();
+  const remoteControl = useRemoteControlSetting();
   const reload = useCallback(() => {
     setAiAllowed(!!keptConsent.load()?.length);
     setDictationAllowed(!!keptDictationConsent.load()?.length);
@@ -110,6 +112,16 @@ export default function Privacy() {
           />
         ) : null}
       </Section>
+      {remoteControl.endToEnd ? null : (
+        <Section footer="Show and control your computers' sessions from this phone. Off stays signed in.">
+          <Row
+            icon="computer"
+            bareIcon
+            label="Remote control"
+            accessory={<Switch value={remoteControl.on} onValueChange={remoteControl.set} accessibilityLabel="Remote control" />}
+          />
+        </Section>
+      )}
       <Section footer="People and content you hid on this phone. Unhide them there.">
         <Row
           icon="shield"

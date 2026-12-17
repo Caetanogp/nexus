@@ -28,6 +28,7 @@ import {
   type ServerControl,
   type ServerHello,
   type ServerThread,
+  REMOTE_CONTROL_NOT_ENABLED,
   SESSION_SERVER_UNAVAILABLE,
   WATCH_LAGGED,
 } from "./session-server-protocol";
@@ -65,6 +66,11 @@ export interface ServerWatchListener {
 export interface SessionServerOptions {
   /** Opens a new socket with fresh proof headers (`sessionServerLiveHeaders`), not open yet or open. */
   open: () => ServerSocket | Promise<ServerSocket>;
+  /**
+   * Records this device's consent on Gateway (`PUT /v1/computers/consent`). Called once when Gateway refuses the socket
+   * with 403 or `remote_control_not_enabled`; the socket is then tried once more. Without it, a 403 stops the client.
+   */
+  recordConsent?: () => Promise<void>;
   /** How long a request waits for its reply. */
   requestMs?: number;
   /** Tests: time, randomness and timers. */
@@ -97,14 +103,15 @@ export function serverBackoffMs(failures: number, random: () => number = Math.ra
 }
 
 /** What an ended socket says: stop, fall back, or try again (after `retryAfterMs` when Gateway asked). */
-export function classifyServerEnd(detail: LinkEndDetail & { error?: string }): { unavailable?: UnavailableReason; stopped?: StoppedReason; retryAfterMs?: number } {
+export function classifyServerEnd(detail: LinkEndDetail & { error?: string }): { unavailable?: UnavailableReason; stopped?: StoppedReason; retryAfterMs?: number; notEnabled?: boolean } {
   if (detail.error === END_TO_END_ORG) return { unavailable: "end_to_end_org" };
+  // A refused upgrade shows only its status, so a 403 may be this too.
+  if (detail.error === REMOTE_CONTROL_NOT_ENABLED || detail.status === 403) return { stopped: "forbidden", notEnabled: true };
   if (detail.error === SESSION_SERVER_UNAVAILABLE) return { unavailable: "disabled" };
   if (detail.bye === "revoked") return { stopped: "revoked" };
   if (detail.bye === "signed_out") return { stopped: "signed_out" };
   switch (detail.status) {
     case 401: return { stopped: "signed_out" };
-    case 403: return { stopped: "forbidden" };
     case 404: return { unavailable: "not_served" };
     case 409: return { unavailable: "end_to_end_org" };
     case 429: return { retryAfterMs: detail.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS };
@@ -135,6 +142,8 @@ export class SessionServerClient {
   private foreground = true;
   private closed = false;
   private failures = 0;
+  /** Gateway's consent refusal was answered once (`recordConsent`) since the last `hello`. */
+  private consentTried = false;
   private since = 0;
   private generation = 0;
   private retryTimer?: ReturnType<typeof setTimeout>;
@@ -464,6 +473,7 @@ export class SessionServerClient {
     for (const computer of hello.computers) this.presence.set(computer.computerId, computer);
     this.since = at;
     this.everLive = true;
+    this.consentTried = false;
     this.startTick();
     // Every watch asks again from the last event it delivered; every command and request goes again under its id.
     for (const watch of this.watches.values()) this.sendOn(current, { type: "watch", computerId: watch.computerId, sessionId: watch.sessionId, after: watch.delivered });
@@ -473,6 +483,18 @@ export class SessionServerClient {
 
   private ended(detail: LinkEndDetail & { error?: string }, stable = false) {
     const verdict = classifyServerEnd(detail);
+    const record = this.options.recordConsent;
+    if (verdict.notEnabled && record && !this.consentTried && !this.closed) {
+      // Gateway has no record of this device's consent, which the person gave on it: record it, and try once more.
+      this.consentTried = true;
+      const generation = this.generation;
+      this.setState({ kind: "connecting" });
+      void record().then(
+        () => { if (generation === this.generation) this.connect(); },
+        () => { if (generation === this.generation) this.ended(detail); },
+      );
+      return;
+    }
     if (verdict.unavailable || verdict.stopped) {
       const code = verdict.unavailable ?? verdict.stopped!;
       this.everLive = false;
@@ -577,7 +599,7 @@ export class SessionServerClient {
   private error(current: NonNullable<SessionServerClient["current"]>, message: Record<string, unknown>) {
     const error = readServerError(message);
     if (error.id && this.waiters.has(error.id)) return this.finish(error.id, { error: new LinkReplyError(error.code, error.message ?? "") });
-    if (error.code === END_TO_END_ORG || error.code === SESSION_SERVER_UNAVAILABLE) {
+    if (error.code === END_TO_END_ORG || error.code === SESSION_SERVER_UNAVAILABLE || error.code === REMOTE_CONTROL_NOT_ENABLED) {
       current.detail.error = error.code;
       current.socket.close(1000);
       return;

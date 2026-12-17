@@ -9,6 +9,7 @@ import { useComputerLinksOwner } from "@/use-computer-links";
 import { useShareInboxPrompt } from "@/use-share-inbox";
 import { useSystemActions } from "@/use-system-actions";
 import { usePush } from "@/use-push";
+import { useRemoteControlConsent } from "@/use-remote-control-consent";
 
 export const unstable_settings = { anchor: "(drawer)" };
 
@@ -31,6 +32,7 @@ export default function AppLayout() {
   useSystemActions();
   useGatewayDevice(useAuth().core);
   useComputerLinksOwner();
+  useRemoteControlConsent();
   usePush();
   return (
     <Stack screenOptions={{ statusBarStyle: dark ? "light" : "dark", headerShown: false, contentStyle: { backgroundColor: theme.screen } }}>

@@ -19,6 +19,7 @@ import { useAuth } from "./auth";
 import type { LinkCarrier } from "./computer-links";
 import { openServerSocket } from "./link-socket";
 import { gatewayNow } from "./remote-cache";
+import { consentHeaders } from "./server-consent";
 import { phoneIdentity, type ServerIdentity } from "./server-identity";
 import { serverCarrier } from "./session-server-carrier";
 import { remoteControlConsent, remoteControlOn } from "./remote-control-consent-store";
@@ -46,11 +47,26 @@ export function sessionServer(core: CoreClient, gateway: string): SessionServer 
     const { deviceId, holder } = identity;
     return sessionServerLiveHeaders({ gatewayOrigin: origin, deviceId, now: gatewayNow(core), sign: (message) => sign(holder, message) });
   };
+  const recordConsent = async () => {
+    identity ??= await phoneIdentity(core);
+    await core.recordServerConsent(await consentHeaders(core, gateway, identity));
+  };
   const connection = new SessionServerClient({
     open: async () => core.computersLiveConnect(await proof(), openServerSocket),
+    // Gateway has no record of the consent this phone keeps: record it, and try once more.
+    recordConsent,
   });
+  // Gateway's record follows this phone's consent: sent again once per sign-in while it is yes (it is idempotent).
+  let recorded = false;
   // The socket is open only in the foreground, and only once the person enabled Remote control on this phone.
-  const follow = () => connection.setForeground(remoteControlOn() && AppState.currentState === "active");
+  const follow = () => {
+    const on = remoteControlOn();
+    if (on && !recorded) {
+      recorded = true;
+      void recordConsent().catch(() => { recorded = false; });
+    }
+    connection.setForeground(on && AppState.currentState === "active");
+  };
   const foreground = AppState.addEventListener("change", follow);
   const consent = remoteControlConsent.subscribe(follow);
   void remoteControlConsent.load();

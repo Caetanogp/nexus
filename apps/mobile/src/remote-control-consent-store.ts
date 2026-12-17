@@ -7,8 +7,11 @@ const KEY = `nexus.remote-control-consent.v1${DEVELOPMENT_NAMESPACE}`;
 const STORE = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 
 export const remoteControlConsent = consentStore({
-  read: async () => (await SecureStore.getItemAsync(KEY, STORE)) === "on",
-  write: () => SecureStore.setItemAsync(KEY, "on", STORE),
+  read: async () => {
+    const value = await SecureStore.getItemAsync(KEY, STORE);
+    return value === "on" || value === "declined" ? value : undefined;
+  },
+  write: (value) => SecureStore.setItemAsync(KEY, value, STORE),
   clear: () => SecureStore.deleteItemAsync(KEY, STORE),
 });
 

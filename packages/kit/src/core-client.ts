@@ -241,7 +241,7 @@ import type {
 } from "./api";
 import { Etags, needsIfMatch, readPathOf } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
-import type { ServerEventPage, ServerSessionPage } from "./session-server-protocol";
+import { readServerConsent, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
 
 export type Fetch = (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -1003,6 +1003,21 @@ export function createCoreClient(options: CoreClientOptions) {
     /** The session server: a page of a session's events, after `after` or ending before `before` (at most 100). */
     serverSessionEvents: (proof: Record<string, string>, computerId: string, sessionId: string, query: { after?: number; before?: number; limit?: number } = {}, signal?: AbortSignal) =>
       call<ServerEventPage>("GET", `${serverSessionPath(computerId, sessionId)}/events${search({ ...query })}`, undefined, undefined, signal, proof),
+    /**
+     * The session server: records that the person enabled Remote control on this device, with a `consent` proof
+     * (`sessionServerHeaders`). Idempotent: the phone sends it again on each start while its own consent is yes.
+     */
+    /**
+     * The session server: what Gateway keeps of this device's consent, with a `consent` proof. `undefined` for an
+     * answer that is not one.
+     */
+    readServerConsent: async (proof: Record<string, string>): Promise<ServerConsent | undefined> =>
+      readServerConsent(await call<unknown>("GET", "/v1/computers/consent", undefined, undefined, undefined, proof)),
+    recordServerConsent: (proof: Record<string, string>) =>
+      call<unknown>("PUT", "/v1/computers/consent", undefined, undefined, undefined, proof),
+    /** The session server: the person withdrew Remote control on this device. */
+    withdrawServerConsent: (proof: Record<string, string>) =>
+      call<unknown>("DELETE", "/v1/computers/consent", undefined, undefined, undefined, proof),
     /** The session server: deletes a session and its events. */
     deleteServerSession: (proof: Record<string, string>, computerId: string, sessionId: string) =>
       call<Record<string, never>>("DELETE", serverSessionPath(computerId, sessionId), undefined, undefined, undefined, proof),

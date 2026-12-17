@@ -31,7 +31,7 @@ class FakeSocket implements ServerSocket {
   of(type: string) { return this.sent.filter((message) => message.type === type); }
 }
 
-function setup(options: { requestMs?: number } = {}) {
+function setup(options: { requestMs?: number; recordConsent?: () => Promise<void> } = {}) {
   const sockets: FakeSocket[] = [];
   const client = new SessionServerClient({
     open: () => {
@@ -206,6 +206,27 @@ describe("the session server client", () => {
     expect(client.state).toEqual({ kind: "stopped", reason: "revoked" });
   });
 
+  it("records the device's consent once when Gateway has none, then tries again", async () => {
+    const recordConsent = vi.fn(async () => undefined);
+    const { client, sockets, last } = setup({ recordConsent });
+    client.start();
+    await flush();
+    last().refuse(403);
+    await flush();
+    expect(recordConsent).toHaveBeenCalledTimes(1);
+    expect(sockets).toHaveLength(2);
+    // After a hello, a later refusal (here as a message) gets its one try again; two refusals in a row stop the client.
+    last().accept();
+    last().receive({ type: "error", code: "remote_control_not_enabled" });
+    await flush();
+    expect(recordConsent).toHaveBeenCalledTimes(2);
+    expect(sockets).toHaveLength(3);
+    last().refuse(403);
+    await flush();
+    expect(recordConsent).toHaveBeenCalledTimes(2);
+    expect(client.state).toEqual({ kind: "stopped", reason: "forbidden" });
+  });
+
   it("moves to a replacement socket after a network change", async () => {
     const { client, sockets, last } = setup();
     client.start();
@@ -255,7 +276,8 @@ describe("the session server's reconnect rules", () => {
 
   it("reads each refusal", () => {
     expect(classifyServerEnd({ status: 401 })).toEqual({ stopped: "signed_out" });
-    expect(classifyServerEnd({ status: 403 })).toEqual({ stopped: "forbidden" });
+    // A refused upgrade shows only its status: a 403 may mean Gateway has no record of the device's consent.
+    expect(classifyServerEnd({ status: 403 })).toEqual({ stopped: "forbidden", notEnabled: true });
     expect(classifyServerEnd({ status: 404 })).toEqual({ unavailable: "not_served" });
     expect(classifyServerEnd({ status: 429 })).toEqual({ retryAfterMs: 30_000 });
     expect(classifyServerEnd({ code: 1012 })).toEqual({});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { gatewayOrigin } from "./link/protocol";
-import { omittedBytes, omittedText, readServerHello, readServerThread, sessionServerLiveHeaders, sessionServerProofMessage } from "./session-server-protocol";
+import { omittedBytes, omittedText, readServerConsent, readServerHello, readServerThread, sessionServerLiveHeaders, sessionServerProofMessage } from "./session-server-protocol";
 
 describe("the session server's proof", () => {
   it("signs the live role over the normalized origin, with no computer", async () => {
@@ -20,6 +20,16 @@ describe("the session server's proof", () => {
 
   it("names the computer only for the serve role", () => {
     expect(sessionServerProofMessage({ role: "serve", gatewayOrigin: "https://gw.example", computerId: "mac", deviceId: "d", issuedAt: "t" })).toBe("nexus-session-server-v1\nserve\nhttps://gw.example\nmac\nd\nt");
+  });
+});
+
+describe("readServerConsent", () => {
+  it("reads Gateway's record, and nothing from an answer without endToEnd", () => {
+    expect(readServerConsent({ acceptedAt: 1_700_000_000_000, endToEnd: false })).toEqual({ acceptedAt: 1_700_000_000_000, endToEnd: false });
+    expect(readServerConsent({ acceptedAt: null, endToEnd: true })).toEqual({ acceptedAt: null, endToEnd: true });
+    // An unknown end-to-end state must not let the phone ask: the account may be sealed.
+    expect(readServerConsent({ acceptedAt: null })).toBeUndefined();
+    expect(readServerConsent({ acceptedAt: "soon", endToEnd: false })).toBeUndefined();
   });
 });
 
