@@ -571,6 +571,7 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         };
         let guard = crate::CreationGuard {
             identity: fault.identity().clone(),

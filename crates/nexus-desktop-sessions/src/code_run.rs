@@ -1997,6 +1997,7 @@ impl CodeRunner {
                         }),
                         orchestration: None,
                         name: None,
+                        fast: None,
                     },
                     prefix,
                     guarded.then_some(&source),

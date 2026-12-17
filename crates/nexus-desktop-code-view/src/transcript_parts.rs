@@ -98,6 +98,30 @@ pub fn render_receipt(
         .into_any_element()
 }
 
+/// The receipt under a message Nexus holds that the agent does not have yet, such as one on its way to a cloud machine
+/// that is starting: one check, as a sent message's, with what it waits for beside it. The words always show: the
+/// message has no hover footer while it waits, and they say why it has not been read.
+pub fn render_waiting_receipt(
+    id: impl Into<ElementId>,
+    words: SharedString,
+    tip: SharedString,
+    palette: Palette,
+) -> AnyElement {
+    h_flex()
+        .id(id)
+        .debug_selector(|| "waiting-receipt".into())
+        .flex_none()
+        .h(px(24.))
+        .pl(px(4.))
+        .gap(px(4.))
+        .text_size(px(12.))
+        .text_color(palette.faint)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(div().whitespace_nowrap().child(words))
+        .child(Icon::new(Lucide::Check).size(px(12.)).text_color(palette.faint))
+        .into_any_element()
+}
+
 /// Rewind's confirmation under a message (`user-message.tsx`'s popover): what it does and what it leaves, then
 /// Cancel and Rewind.
 pub fn render_rewind_confirm(

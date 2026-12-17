@@ -340,6 +340,8 @@ impl Workspace {
             self.settings.copied = None;
             self.settings.shell.status.clear();
             self.settings.scroll.set_offset(point(px(0.), px(0.)));
+            // A theme picked on web since the app last read it.
+            self.load_colour_theme();
             if shown.contains(&SettingsSection::Notifications) {
                 self.settings.this_computer.load();
                 self.refresh_channels(cx);

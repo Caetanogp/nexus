@@ -241,7 +241,7 @@ import type {
 } from "./api";
 import { Etags, needsIfMatch, readPathOf } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
-import { readServerConsent, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
+import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
 
 export type Fetch = (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -992,7 +992,7 @@ export function createCoreClient(options: CoreClientOptions) {
      */
     computersLiveConnect: <T>(proof: Record<string, string>, open: (url: string, headers: Record<string, string>) => T): T => {
       if (!/^https?:\/\//.test(base)) throw new Error("The session server needs the Gateway's full address.");
-      const headers: Record<string, string> = { ...options.headers, ...proof };
+      const headers: Record<string, string> = { ...options.headers, ...proof, ...SESSION_SERVER_VIEWER };
       if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
       if (options.client) headers["x-nexus-client"] = options.client;
       return open(`${base.replace(/^http/, "ws")}/v1/computers/live`, headers);
@@ -1014,7 +1014,7 @@ export function createCoreClient(options: CoreClientOptions) {
     readServerConsent: async (proof: Record<string, string>): Promise<ServerConsent | undefined> =>
       readServerConsent(await call<unknown>("GET", "/v1/computers/consent", undefined, undefined, undefined, proof)),
     recordServerConsent: (proof: Record<string, string>) =>
-      call<unknown>("PUT", "/v1/computers/consent", undefined, undefined, undefined, proof),
+      call<unknown>("PUT", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
     /** The session server: the person withdrew Remote control on this device. */
     withdrawServerConsent: (proof: Record<string, string>) =>
       call<unknown>("DELETE", "/v1/computers/consent", undefined, undefined, undefined, proof),
