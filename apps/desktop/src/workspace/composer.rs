@@ -342,23 +342,6 @@ impl Workspace {
                     ))
                     // Passages of answers with their replies, sent ahead of the text (`stacked_replies.rs`).
                     .child(section("composer-replies", replies))
-                    .child({
-                        // The note's words stay while it closes. Dictation's note may end with a link (`mic.rs`).
-                        let shown = note.is_some();
-                        let link = self
-                            .render_mic_note_link(palette, cx)
-                            .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx))
-                            .or_else(|| self.render_github_setup_link(note.as_ref(), palette, cx));
-                        let note = motion::presence_of("composer-note", note, cx).map(|(_, note)| {
-                            // Let long refusal text use the whole line. A setup link goes below it.
-                            let refusal = self.is_start_refusal(&note);
-                            composer_note_line(note, link, palette)
-                                .when(refusal, |line| line.flex_col().items_stretch())
-                                .debug_selector(|| "composer-note-line".into())
-                                .into_any_element()
-                        });
-                        motion::reveal("composer-note", shown, note)
-                    })
                     // Classic: a chat's follow-ups queued behind its answer (`chat_queue.rs`), and a Code session's
                     // messages the agent has not read yet (`code_dock.rs`), at the box's top as the Nexus app's.
                     .child(section("composer-chat-queue", classic_chat_queue))
@@ -745,11 +728,37 @@ impl Workspace {
             ))
             .w_full()
             .child(motion::reveal("composer-tray", tray_shown, Some(tray)));
+        // Over the box and its tray, outside its ring: the note (a refused send, a lost machine, dictation's line), as a
+        // chat app shows a send error over its field. Its words stay while it closes; it opens and closes in height
+        // under the conversation's own id, as the box's rows. Dictation's note may end with a link (`mic.rs`).
+        let note = {
+            let shown = note.is_some();
+            let link = self
+                .render_mic_note_link(palette, cx)
+                .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx))
+                .or_else(|| self.render_github_setup_link(note.as_ref(), palette, cx));
+            let note = motion::presence_of("composer-note", note, cx).map(|(_, note)| {
+                // Let long refusal text use the whole line. A setup link goes below it.
+                let refusal = self.is_start_refusal(&note);
+                composer_note_line(note, link, palette)
+                    .when(refusal, |line| line.flex_col().items_stretch())
+                    .debug_selector(|| "composer-note-line".into())
+                    .into_any_element()
+            });
+            div()
+                .id(ElementId::NamedInteger(
+                    "composer-note-slot".into(),
+                    self.composer.state(cx).owner,
+                ))
+                .w_full()
+                .child(motion::reveal("composer-note", shown, note))
+        };
         self.move_launch_composer(
             v_flex()
                 .debug_selector(|| "composer-stack".into())
                 .w_full()
                 .child(motion::reveal("composer-pay", pay.is_some(), pay))
+                .child(note)
                 .child(tray)
                 .child(composer)
                 .children(strip),
@@ -1514,9 +1523,10 @@ mod note_tests {
         });
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.simulate_mouse_down(point(px(17.), px(18.)), MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(point(px(380.), px(18.)), Some(MouseButton::Left), Modifiers::none());
-        cx.simulate_mouse_up(point(px(380.), px(18.)), MouseButton::Left, Modifiers::none());
+        // The note's first line: the line has no padding over it.
+        cx.simulate_mouse_down(point(px(17.), px(8.)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(px(380.), px(8.)), Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(point(px(380.), px(8.)), MouseButton::Left, Modifiers::none());
         let selected = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             gpui_kit::base::TextSelection::selected_text(window, cx)

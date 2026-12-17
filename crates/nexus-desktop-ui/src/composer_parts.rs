@@ -461,13 +461,17 @@ pub fn stop_ring(
         )
 }
 
-/// The note under the composer's field (a failed send, a budget, a bad attachment), with the link that may end it
-/// (dictation's). A person can select and copy the note, to paste into a report or a search.
+/// The note over the composer's box (a failed send, a budget, a bad attachment), with the link that may end it
+/// (dictation's). It sits outside the box's ring, at the transcript's foot, as a chat app shows a send error: the box
+/// holds only what the person writes. It is as wide as the box, and its text starts where the box's text starts.
+/// A person can select and copy the note, to paste into a report or a search.
 pub fn composer_note_line(note: SharedString, link: Option<impl IntoElement>, palette: Palette) -> Div {
     h_flex()
+        .w_full()
+        .min_w_0()
         .flex_wrap()
         .gap(px(6.))
-        .pt(px(10.))
+        .pb(px(8.))
         .px(px(16.))
         .text_size(px(13.5))
         .text_color(palette.muted)

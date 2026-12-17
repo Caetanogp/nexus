@@ -124,7 +124,7 @@ fn the_message_that_starts_the_turn_shows_in_the_transcript_with_one_check(cx: &
 }
 
 #[gpui_kit::test]
-fn a_message_for_a_session_its_machine_lost_comes_back_in_words_inside_the_composer(cx: &mut TestAppContext) {
+fn a_message_for_a_session_its_machine_lost_comes_back_in_words_above_the_composer(cx: &mut TestAppContext) {
     let (workspace, cx) = starting_machine(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(760.), gpui_kit::px(700.)));
@@ -145,5 +145,15 @@ fn a_message_for_a_session_its_machine_lost_comes_back_in_words_inside_the_compo
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let line = cx.debug_bounds("composer-note-line").expect("the note");
     let text = cx.debug_bounds("composer-note-text").expect("its words");
+    let surface = cx.debug_bounds("composer-surface").expect("the composer's box");
+    // The note stays out of the box's ring, and its words wrap within the box's width.
+    assert!(
+        line.bottom() <= surface.top(),
+        "over the box: {line:?} over {surface:?}"
+    );
+    assert!(
+        text.left() >= surface.left() && text.right() <= surface.right(),
+        "as wide as the box at most: {text:?} in {surface:?}"
+    );
     assert!(text.right() <= line.right(), "{text:?} in {line:?}");
 }

@@ -5,6 +5,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Enter, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::Bot;
@@ -254,14 +255,15 @@ impl BotPage {
         };
         let shell = composer_shell(false, palette)
             .debug_selector(|| "bot-chat-box".into())
-            .child(motion::reveal(
-                "bot-composer-note",
-                note.is_some(),
-                note.map(|note| composer_note_line(note, None::<AnyElement>, palette).into_any_element()),
-            ))
             .children(composer_body(minimal, body));
+        // The note sits over the box, outside its ring, as the session's (`composer_note_line`).
+        let note = motion::reveal(
+            "bot-composer-note",
+            note.is_some(),
+            note.map(|note| composer_note_line(note, None::<AnyElement>, palette).into_any_element()),
+        );
         let focused = input.focus_handle(cx).contains_focused(window, cx);
-        composer_frame(shell, focused, palette)
+        let frame = composer_frame(shell, focused, palette)
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.recall_sent(false, window, cx) {
                     cx.stop_propagation();
@@ -280,8 +282,8 @@ impl BotPage {
                 {
                     cx.stop_propagation();
                 }
-            }))
-            .into_any_element()
+            }));
+        v_flex().w_full().child(note).child(frame).into_any_element()
     }
 }
 
