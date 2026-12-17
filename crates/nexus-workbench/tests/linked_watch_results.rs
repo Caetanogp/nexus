@@ -443,8 +443,8 @@ async fn a_kept_running_watched_command_does_not_hold_the_child() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A subsession never gets the person's message, so its parent's message gives it its wake-ups again. Without it, a
-/// child woken ten times sleeps through every later exit. Over the limit, `terminal_run` says the watch is refused,
+/// With a limit of 10: a subsession never gets the person's message, so its parent's message gives it its wake-ups
+/// again. Without it, a child woken ten times sleeps through every later exit. Over the limit, `terminal_run` says the watch is refused,
 /// and the parent is not told the child waits for a notice.
 #[tokio::test]
 async fn a_parent_message_gives_a_child_its_wake_ups_again() {
@@ -458,6 +458,7 @@ async fn a_parent_message_gives_a_child_its_wake_ups_again() {
         |config| Config {
             terminal: true,
             shell: nexus_workbench::process::Shell::sh(),
+            watch_notice_limit: WatchNoticeLimit::try_from(Some(10)).unwrap_or_else(|e| panic!("{e}")),
             ..config
         },
     );

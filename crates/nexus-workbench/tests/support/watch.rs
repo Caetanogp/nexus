@@ -128,9 +128,15 @@ pub async fn mcp_call(at: &Endpoint, id: u64, name: &str, args: Value) -> (Value
 }
 
 pub fn setup_terminal(name: &str) -> Setup {
+    setup_terminal_with(name, nexus_workbench::WatchNoticeLimit::default())
+}
+
+/// A terminal setup where the person set a wake-up limit for watched commands.
+pub fn setup_terminal_with(name: &str, limit: nexus_workbench::WatchNoticeLimit) -> Setup {
     let s = setup_with(name, bounded(), false, |config| Config {
         terminal: true,
         shell: nexus_workbench::process::Shell::sh(),
+        watch_notice_limit: limit,
         ..config
     });
     record_launches(&s);

@@ -1,9 +1,10 @@
 //! Exit notices for watched `terminal_run` commands.
 //!
 //! A watched command delivers at most one Nexus notice through [`Workbench::steer_notice`] when its process exits,
-//! unless an agent `terminal_read` is waiting or already read the ended status. The person's wake-up limit applies
-//! to each session until the person types a message, or the session's parent sends it one. `terminal_run` refuses a
-//! watch when the limit leaves no room, and says so in its result.
+//! unless an agent `terminal_read` is waiting or already read the ended status. There is no wake-up limit unless the
+//! person sets one ([`WatchNoticeLimit`]). A set limit applies to each session until the person types a message, or
+//! the session's parent sends it one. `terminal_run` refuses a watch when the limit leaves no room, and says so in its
+//! result.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};

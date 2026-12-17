@@ -192,16 +192,13 @@ pub struct Settings {
         deserialize_with = "lenient_limits"
     )]
     pub orchestration: Option<OrchestrationLimits>,
-    /// How many watched commands can wake one session. A null value means Unlimited.
+    /// How many watched commands can wake one session. Unlimited when absent or null; a number the person set stays.
     #[serde(
         default,
         skip_serializing_if = "default_watch_notice_limit",
         deserialize_with = "read_watch_notice_limit"
     )]
     pub watch_notice_limit: WatchNoticeLimit,
-    /// The person accepted the warning for Unlimited watched command wake-ups on this computer.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub watch_notice_unlimited_confirmed: bool,
     /// Whether new sessions, schedules' runs and starts from another device get subsessions: their agent may start
     /// other sessions through `nexus_app`. A session's own switch changes one session. Default true
     /// ([`Settings::subsessions_on`]).
@@ -1462,16 +1459,23 @@ mod tests {
         use serde_json::json;
 
         for (input, cap, saved) in [
-            (json!({}), Some(10), json!({})),
+            (json!({}), None, json!({})),
+            (
+                json!({"watchNoticeLimit": 10}),
+                Some(10),
+                json!({"watchNoticeLimit": 10}),
+            ),
             (
                 json!({"watchNoticeLimit": 25}),
                 Some(25),
                 json!({"watchNoticeLimit": 25}),
             ),
+            (json!({"watchNoticeLimit": null}), None, json!({})),
+            // The confirmation an older app saved for Unlimited reads and is dropped.
             (
-                json!({"watchNoticeLimit": null}),
+                json!({"watchNoticeLimit": null, "watchNoticeUnlimitedConfirmed": true}),
                 None,
-                json!({"watchNoticeLimit": null}),
+                json!({}),
             ),
         ] {
             let settings: Settings = serde_json::from_value(input).expect("read settings");
@@ -1483,29 +1487,8 @@ mod tests {
             let settings: Settings = serde_json::from_value(json!({"org": "acme", "watchNoticeLimit": invalid}))
                 .expect("read other settings");
             assert_eq!(settings.org.as_deref(), Some("acme"));
-            assert_eq!(settings.watch_notice_limit.cap(), Some(10));
+            assert_eq!(settings.watch_notice_limit.cap(), None);
         }
-    }
-
-    #[test]
-    fn watch_notice_confirmation_persists_across_settings_reloads() {
-        let dir = std::env::temp_dir().join(format!("watch-notice-settings-{}", uuid::Uuid::new_v4()));
-        let file = path(&dir);
-        let mut settings = Settings {
-            watch_notice_limit: WatchNoticeLimit::UNLIMITED,
-            watch_notice_unlimited_confirmed: true,
-            ..Settings::default()
-        };
-        save(&file, &settings).expect("save confirmation");
-        assert!(load(&file).watch_notice_unlimited_confirmed);
-        assert_eq!(load(&file).watch_notice_limit, WatchNoticeLimit::UNLIMITED);
-
-        settings.watch_notice_limit = WatchNoticeLimit::default();
-        save(&file, &settings).expect("save finite limit");
-        let restored = load(&file);
-        assert!(restored.watch_notice_unlimited_confirmed);
-        assert_eq!(restored.watch_notice_limit.cap(), Some(10));
-        std::fs::remove_dir_all(dir).expect("remove fixture");
     }
 
     /// Subsessions are on in a file written before the switch, and only a choice the person made is written.

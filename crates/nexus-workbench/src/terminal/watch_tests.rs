@@ -125,9 +125,9 @@ fn the_notice_takes_the_name_the_agent_may_see() {
 }
 
 #[test]
-fn budget_caps_at_ten_refunds_matching_epoch_and_resets() {
+fn budget_caps_at_a_set_number_refunds_matching_epoch_and_resets() {
     let mut budget = Budget::default();
-    let limit = WatchNoticeLimit::default();
+    let limit = WatchNoticeLimit::try_from(Some(10)).expect("valid cap");
     let mut last_epoch = 0;
     for _ in 0..10 {
         let Slot::Taken(epoch) = budget.try_take("t", limit) else {
@@ -162,6 +162,19 @@ fn a_drop_at_a_different_cap_is_noted_again() {
     assert!(matches!(budget.try_take("t", cap(3)), Slot::Taken(_)));
     assert_eq!(budget.try_take("t", cap(2)), Slot::FirstDrop);
     assert_eq!(budget.try_take("t", cap(2)), Slot::Dropped);
+}
+
+/// No limit unless the person sets one: an agent that ends its turn to wait for a command is always woken by its exit.
+#[test]
+fn the_default_budget_has_no_cap() {
+    assert_eq!(WatchNoticeLimit::default(), WatchNoticeLimit::UNLIMITED);
+    let mut budget = Budget::default();
+    for _ in 0..=WatchNoticeLimit::MAX {
+        assert!(matches!(
+            budget.try_take("t", WatchNoticeLimit::default()),
+            Slot::Taken(_)
+        ));
+    }
 }
 
 #[test]

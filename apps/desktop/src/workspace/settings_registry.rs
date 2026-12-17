@@ -851,7 +851,7 @@ impl Dest {
                     ),
                     field(
                         "Wake-ups from finished commands",
-                        "Set how many watched commands can wake a session before you send a message.",
+                        "Unlimited by default. Set a number to limit how many watched commands can wake a session before you send a message.",
                         "watch-notice-limit",
                         &["watch", "wake", "notices"],
                         S::Page(PageId::Subsessions),

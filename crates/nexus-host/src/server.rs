@@ -1291,7 +1291,7 @@ mod tests {
                 .subsessions()
         });
         let workbench = server.api.workbench();
-        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        assert_eq!(workbench.watch_notice_limit().cap(), None);
         let reply = server
             .answer(
                 Request {

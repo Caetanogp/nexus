@@ -692,14 +692,15 @@ async fn steering_counts_against_auto_turns_and_paused_tree_refuses() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A parent's message and its steer give the child its watch notices again, as the person's message does: a
-/// subsession never gets the person's message, so without them it would sleep through every later exit.
+/// With a limit of 10, a parent's message and its steer give the child its watch notices again, as the person's message
+/// does: a subsession never gets the person's message, so without them it would sleep through every later exit.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_parents_message_and_steer_reset_the_watch_notice_budget() {
     let s = setup_with("steer-watch-budget", Limits::default(), true, |config| Config {
         terminal: true,
         shell: nexus_workbench::process::Shell::sh(),
+        watch_notice_limit: nexus_workbench::WatchNoticeLimit::try_from(Some(10)).expect("valid limit"),
         ..config
     });
     let wb = &s.workbench;

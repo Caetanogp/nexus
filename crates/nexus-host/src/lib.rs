@@ -885,7 +885,7 @@ mod tests {
             serde_json::from_str(r#"{"subsessionAgents":{"antigravity":false,"codex":false}}"#)
                 .expect("saved subsession switches");
         let set = nexus_workbench::Subsessions {
-            watch_notice_limit: nexus_workbench::WatchNoticeLimit::UNLIMITED,
+            watch_notice_limit: nexus_workbench::WatchNoticeLimit::try_from(Some(25)).expect("valid cap"),
             limits: nexus_workbench::Limits {
                 max_starts: Some(3),
                 ..Default::default()
@@ -902,7 +902,7 @@ mod tests {
         let server = subsession_config(&Mode::Server, Some(set));
         assert!(server.subsessions);
         assert_eq!(server.orchestration, SERVER_LIMITS);
-        assert_eq!(server.watch_notice_limit.cap(), Some(10));
+        assert_eq!(server.watch_notice_limit, nexus_workbench::WatchNoticeLimit::UNLIMITED);
         assert_eq!(server.subsession_agents, nexus_workbench::SubsessionAgents::default());
     }
 }

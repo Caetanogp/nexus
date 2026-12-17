@@ -4094,7 +4094,11 @@ pub mod tests {
             .expect("the store opens")
             .expect("free, so taken");
         let workbench = runner.api.workbench();
-        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        assert_eq!(
+            workbench.watch_notice_limit().cap(),
+            None,
+            "unlimited unless the person sets a number"
+        );
         let settings = Settings {
             watch_notice_limit: nexus_workbench::WatchNoticeLimit::try_from(Some(25)).expect("valid cap"),
             ..Settings::default()

@@ -89,7 +89,7 @@ pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
             json!({
                 "type": "boolean",
                 "default": false,
-                "description": "Notify this session once when the command exits. The notice names the command and gives its ID and exit code, and no output. Read the output with terminal_read. Nexus skips the notice if terminal_read is waiting or already read the exit, or if the person declines the command. A session may have a notice limit. Any limit applies between messages from the person or the parent session. Over the limit, the command still runs, and the result says \"watch\":\"refused\": read the command with terminal_read."
+                "description": "Notify this session once when the command exits. The notice names the command and gives its ID and exit code, and no output. Read the output with terminal_read. Nexus skips the notice if terminal_read is waiting or already read the exit, or if the person declines the command. There is no notice limit unless the person set one, and a set limit applies between messages from the person or the parent session. Over the limit, the command still runs, and the result says \"watch\":\"refused\": read the command with terminal_read."
             }),
         );
     }
@@ -139,15 +139,15 @@ mod tests {
     }
 
     #[test]
-    fn watch_description_explains_the_optional_session_limit() {
+    fn watch_description_says_there_is_no_limit_unless_the_person_set_one() {
         let watched = run(true);
         let description = watched["inputSchema"]["properties"]["watch"]["description"]
             .as_str()
             .expect("watch description");
         assert!(
             description.contains(
-                "A session may have a notice limit. Any limit applies between messages from the person or the parent \
-                 session."
+                "There is no notice limit unless the person set one, and a set limit applies between messages from \
+                 the person or the parent session."
             ),
             "{description}"
         );
