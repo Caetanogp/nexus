@@ -2119,6 +2119,7 @@ mod tests {
                 detail: None,
                 error: Some(error.into()),
                 code: None,
+                wake: false,
             }),
             read: false,
         };

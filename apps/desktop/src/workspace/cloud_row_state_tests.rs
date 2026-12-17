@@ -23,6 +23,7 @@ fn at_step(mut machine: CloudView, step: CloudStep, error: Option<&str>) -> Clou
         detail: None,
         error: error.map(str::to_string),
         code: None,
+        wake: false,
     });
     machine
 }

@@ -268,6 +268,25 @@ fn now() -> i64 {
     1_793_534_400_000
 }
 
+/// A cloud machine in `state`, with a session, as the words tests read it.
+fn machine_info(state: CloudState) -> CloudInfo {
+    CloudInfo {
+        provider: "boat".into(),
+        size: "default".into(),
+        vcpu: None,
+        memory_gb: None,
+        state,
+        error: None,
+        sleeping_since: None,
+        session_id: Some("t_1".into()),
+        title: Some("Fix the login".into()),
+        queued_until: None,
+        stop_reason: None,
+        repo: None,
+        thread_id: None,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cloud_session_starts_through_gateway_on_a_machine_of_its_own_and_runs_there() {
     let dir = Scratch::new("start");
@@ -1053,6 +1072,7 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         detail: None,
         error: None,
         code: None,
+        wake: false,
     };
     let view = |info: CloudInfo, progress: Option<CloudProgress>| CloudView {
         id: "cm_1".into(),
@@ -1128,12 +1148,52 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         None
     );
     // A wake (the person typed or sent) shows its own title with the step.
-    let waking = view(info(CloudState::Sleeping), Some(progress));
+    let waking = view(info(CloudState::Sleeping), Some(progress.clone()));
     assert_eq!(
         words::machine_line(&waking, now()),
         Some(busy("Waking the machine · Connecting"))
     );
     assert_eq!(words::step_line(CloudStep::Connect), "Starting Nexus");
+}
+
+/// The reported bug: a session whose machine ran read "Starting a machine" after a reconnect or a wake.
+#[test]
+fn a_running_or_waking_machine_never_reads_as_a_new_one() {
+    let step = |wake| CloudProgress {
+        machine: "cm_1".into(),
+        step: CloudStep::Ssh,
+        detail: None,
+        error: None,
+        code: None,
+        wake,
+    };
+    let view = |state, status: Status, progress| CloudView {
+        id: "cm_1".into(),
+        info: machine_info(state),
+        status,
+        progress,
+        read: false,
+    };
+    let connected = Status::Connected {
+        host: nexus_workbench::api::HostInfo {
+            version: "1.0.0".into(),
+            protocol: PROTOCOL,
+            machine: "cloud".into(),
+            org: None,
+            features: Vec::new(),
+        },
+        update: None,
+    };
+    // A wake's later steps: the provider says Starting now, and the title stays the wake's.
+    let waking = view(CloudState::Starting, Status::Closed, Some(step(true)));
+    assert_eq!(
+        words::machine_line(&waking, now()),
+        Some(StartLine::Busy("Waking the machine · Connecting".into()))
+    );
+    // A connected link is the truth: a step still kept, or Gateway's late "starting", shows nothing.
+    let live = view(CloudState::Starting, connected.clone(), Some(step(false)));
+    assert_eq!(words::machine_line(&live, now()), None);
+    assert_eq!(words::cloud_view(&live.info, &connected, now()).label, "Ready");
 }
 
 #[test]

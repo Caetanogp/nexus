@@ -121,6 +121,10 @@ fn reserved_port(port: u16) -> bool {
 /// one; sending a message does.
 pub const ASLEEP: &str = "Asleep";
 
+/// The step a wake says while the provider boots the machine again (`cloud:progress`'s detail): the app titles it as a
+/// wake, not as a new machine.
+pub const WAKING: &str = "Waking the machine";
+
 /// What [`Cloud::repos`] answers without a GitHub sign-in to list them with: the app shows the GitHub step for it,
 /// not an error.
 pub const GITHUB_NOT_CONNECTED: &str = "Connect GitHub in Settings › Cloud to pick a repository.";
@@ -402,6 +406,10 @@ pub struct CloudProgress {
     /// Gateway's code when Gateway refused the step (`cloud_trial_limit`), so the app words it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// A step of a wake: the machine ran before, and its provider boots it again. The app titles it "Waking the
+    /// machine", not "Starting a machine", although the provider says it starts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wake: bool,
 }
 
 /// Why a step failed: its words, and Gateway's code when Gateway refused it.
@@ -553,6 +561,8 @@ struct Live {
     wake: AtomicBool,
     /// When this app last put it to sleep (or deleted it).
     slept: Mutex<Option<Instant>>,
+    /// When the last wake was asked for: a Gateway list asked before it may still say "sleeping".
+    woke: Mutex<Option<Instant>>,
     /// How the last connect reached it, for the SSH commands.
     target: Mutex<Option<Target>>,
     /// The step the last connect reached.
@@ -592,6 +602,11 @@ impl Live {
         if let Ok(mut slept) = self.slept.lock() {
             *slept = at;
         }
+    }
+
+    /// Whether a wake was asked for after `asked`: what Gateway said then about its sleep is out of date.
+    fn woke_after(&self, asked: Instant) -> bool {
+        self.woke.lock().ok().and_then(|w| *w).is_some_and(|at| at > asked)
     }
 
     fn failed(&self) -> Option<String> {
@@ -698,6 +713,40 @@ pub struct Cloud {
 
 fn millis(wait: Duration) -> u64 {
     u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Which steps a connect says on `cloud:progress` ([`Inner::steps`]), in rising order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Steps {
+    /// A reconnect to a running machine: only its link's status shows ("Reconnecting…"), never "Starting a machine".
+    Quiet,
+    /// A machine that comes up: a create, or one the provider has not said runs.
+    Start,
+    /// A wake of a machine that ran before: its steps are marked [`CloudProgress::wake`].
+    Wake,
+}
+
+/// What a call does to reach a machine whose relay is not connected ([`connect_by`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectBy {
+    /// Wake it: it sleeps, or the provider does not say it runs.
+    Wake,
+    /// Try the link again now, as it was: the machine runs.
+    Reconnect,
+    /// The link connects on its own.
+    Wait,
+}
+
+/// How a call reaches a machine with no connected relay. A wake resets how the machine is reached and says the start
+/// steps, so it goes only to a machine that sleeps (`parked`) or that the provider does not say runs. A running
+/// machine whose link failed is reconnected as it was.
+fn connect_by(parked: bool, state: CloudState, status: &Status) -> ConnectBy {
+    match (parked, status) {
+        (true, _) => ConnectBy::Wake,
+        (false, Status::Unreachable { .. }) if state == CloudState::Ready => ConnectBy::Reconnect,
+        (false, Status::Unreachable { .. }) => ConnectBy::Wake,
+        _ => ConnectBy::Wait,
+    }
 }
 
 fn now_ms() -> i64 {
@@ -1462,10 +1511,17 @@ impl Cloud {
             return Ok(live);
         }
         let parked = live.asleep.load(Ordering::SeqCst) || live.remote().is_none_or(|r| r.is_held());
-        if parked || matches!(inner.status(id), Status::Unreachable { .. }) {
-            inner
+        let state = inner.cloud_setting(id).map(|c| c.state).unwrap_or(CloudState::Ready);
+        match connect_by(parked, state, &inner.status(id)) {
+            ConnectBy::Wake => inner
                 .while_owner(owner, || inner.wake(owner, id))
-                .ok_or_else(|| CHANGED.to_string())??;
+                .ok_or_else(|| CHANGED.to_string())??,
+            ConnectBy::Reconnect => {
+                if let Some(remote) = live.remote() {
+                    remote.reconnect();
+                }
+            }
+            ConnectBy::Wait => {}
         }
         let started = Instant::now();
         loop {
@@ -2231,6 +2287,9 @@ impl Inner {
         live.set_failed(None);
         live.set_slept(None);
         live.wake.store(true, Ordering::SeqCst);
+        if let Ok(mut woke) = live.woke.lock() {
+            *woke = Some(Instant::now());
+        }
         live.asleep.store(false, Ordering::SeqCst);
         // A woken machine boots again: its host may come online at Gateway this time.
         live.set_way(Way::Undecided);
@@ -2340,8 +2399,9 @@ impl Inner {
     /// changes no machine, and so does a failed call. A list that arrives after the sign-in changed changes nothing.
     async fn sync(self: &Arc<Self>) -> Result<(), String> {
         let _sync = self.sync_lock.lock().await;
+        let asked = Instant::now();
         if let Ok(mut synced) = self.synced.lock() {
-            *synced = Some(Instant::now());
+            *synced = Some(asked);
         }
         // A changed sign-in ends the previous one's machines here, before anything is asked.
         let Ok(owner) = self.owner() else {
@@ -2359,13 +2419,13 @@ impl Inner {
                 return Err(error.to_string());
             }
         };
-        self.while_owner(owner, || self.apply_list(owner, &listed))
+        self.while_owner(owner, || self.apply_list(owner, &listed, asked))
             .ok_or_else(|| CHANGED.to_string())
     }
 
     /// The machines Gateway listed for `owner`, under [`Inner::while_owner`]: see [`Inner::sync`]. An organization
     /// that can start no new machine still has its list.
-    fn apply_list(&self, owner: Owner, listed: &MachineList) {
+    fn apply_list(&self, owner: Owner, listed: &MachineList, asked: Instant) {
         self.set_unavailable(listed.unavailable);
         let listed = &listed.machines;
         let ids: HashSet<&str> = listed.iter().map(|m| m.id.as_str()).collect();
@@ -2388,7 +2448,7 @@ impl Inner {
             if self.setting(&machine.id).is_some() {
                 let creating = self.live_get(&machine.id).is_some_and(|live| live.creating());
                 if !creating {
-                    self.apply_gateway(owner, machine);
+                    self.apply_gateway(owner, machine, asked);
                 }
                 continue;
             }
@@ -2443,6 +2503,7 @@ impl Inner {
             detail: detail.map(String::from),
             error: error.map(String::from),
             code: None,
+            wake: false,
         });
     }
 
@@ -2473,6 +2534,7 @@ impl Inner {
             detail: None,
             error: Some(message.clone()),
             code,
+            wake: false,
         });
         if let Some(live) = self.live_get(id) {
             live.set_failed(Some(message.clone()));
@@ -2571,6 +2633,7 @@ impl Inner {
         }
         // Nexus has no room yet: Gateway makes it when there is. No deadline here; the session shows the wait.
         loop {
+            let asked = Instant::now();
             let machine = match provider.machine(id).await {
                 Ok(machine) => machine,
                 Err(error) if error.is_retryable() => {
@@ -2584,7 +2647,7 @@ impl Inner {
                 }
             };
             if self
-                .while_owner(owner, || self.apply_gateway(owner, &machine))
+                .while_owner(owner, || self.apply_gateway(owner, &machine, asked))
                 .is_none()
             {
                 return;
@@ -2723,8 +2786,38 @@ impl Inner {
         }
     }
 
-    /// Says a wake's [`Progress`] for machine `id` while `owner` is the sign-in.
-    fn progress_of(&self, owner: Owner, id: &str) -> Arc<dyn Fn(Progress) + Send + Sync> {
+    /// Which steps a connect to machine `id` says, read once when it begins ([`Steps`]): the wake flag drops midway.
+    fn steps(&self, id: &str, live: &Live) -> Steps {
+        if live.wake.load(Ordering::SeqCst) {
+            // [`Inner::wake`] notes when; a create raises the flag without it.
+            return match live.woke.lock().is_ok_and(|woke| woke.is_some()) {
+                true => Steps::Wake,
+                false => Steps::Start,
+            };
+        }
+        match self.cloud_setting(id).is_ok_and(|c| c.state != CloudState::Ready) {
+            true => Steps::Start,
+            false => Steps::Quiet,
+        }
+    }
+
+    /// Says a step of a connect, unless the connect is a reconnect to a running machine ([`Steps::Quiet`]).
+    fn step(&self, steps: Steps, id: &str, step: CloudStep, detail: &str) {
+        if steps != Steps::Quiet {
+            self.say(CloudProgress {
+                machine: id.to_string(),
+                step,
+                detail: Some(detail.to_string()),
+                error: None,
+                code: None,
+                wake: steps == Steps::Wake,
+            });
+        }
+    }
+
+    /// Says a wake's [`Progress`] for machine `id` while `owner` is the sign-in. The SSH key step stays quiet on a
+    /// reconnect to a running machine: every reconnect over SSH registers the key again.
+    fn progress_of(&self, owner: Owner, id: &str, steps: Steps) -> Arc<dyn Fn(Progress) + Send + Sync> {
         let weak = self.me.clone();
         let machine_id = id.to_string();
         Arc::new(move |progress| {
@@ -2733,19 +2826,17 @@ impl Inner {
             };
             match progress {
                 Progress::Waking => {
-                    inner.progress(&machine_id, CloudStep::Start, Some("Waking the machine"), None);
+                    inner.step(Steps::Wake, &machine_id, CloudStep::Start, WAKING);
                     inner.set_state(&machine_id, CloudState::Starting, None, None);
                 }
                 Progress::Starting => {
-                    inner.progress(&machine_id, CloudStep::Start, Some("Starting the machine"), None);
+                    let steps = steps.max(Steps::Start);
+                    inner.step(steps, &machine_id, CloudStep::Start, "Starting the machine");
                     inner.set_state(&machine_id, CloudState::Starting, None, None);
                 }
-                Progress::Preparing => inner.progress(
-                    &machine_id,
-                    CloudStep::Ssh,
-                    Some("Letting this computer in over SSH"),
-                    None,
-                ),
+                Progress::Preparing => {
+                    inner.step(steps, &machine_id, CloudStep::Ssh, "Letting this computer in over SSH")
+                }
             }
         })
     }
@@ -2766,6 +2857,7 @@ impl Inner {
             live.park();
             return Err(ASLEEP.to_string().into());
         }
+        let steps = self.steps(id, live);
         let provider = self
             .provider(owner)
             .map_err(|e| self.fail_as(owner, id, CloudStep::Start, e))?;
@@ -2780,14 +2872,14 @@ impl Inner {
         self.check_state(owner, id, live, &machine.machine())?;
         let mut online = machine.host_online == Some(true) && machine.state == "ready";
         if machine.state != "ready" {
-            let progress = self.progress_of(owner, id);
+            let progress = self.progress_of(owner, id, steps);
             wake_up(&*provider, id, WAKE_DEADLINE, &*progress).await.map_err(|e| {
                 self.refused(owner, &e);
                 self.stop(owner, id, CloudStep::Start, e)
             })?;
         }
         if !online {
-            self.progress(id, CloudStep::Start, Some("Waiting for Nexus on the machine"), None);
+            self.step(steps, id, CloudStep::Start, "Waiting for Nexus on the machine");
             let wait = Duration::from_millis(self.host_wait.load(Ordering::SeqCst));
             let started = Instant::now();
             while !online && started.elapsed() < wait {
@@ -2818,7 +2910,7 @@ impl Inner {
             self.set_state(id, CloudState::Ready, None, None);
         })
         .ok_or_else(|| CHANGED.to_string())?;
-        self.progress(id, CloudStep::Connect, Some("Connecting through Nexus"), None);
+        self.step(steps, id, CloudStep::Connect, "Connecting through Nexus");
         // A person's own server is not a cloud machine: the person's credentials and the cloud
         // instructions stay off it.
         let setup = match machine.provider.as_str() {
@@ -2886,6 +2978,7 @@ impl Inner {
             live.park();
             return Err(ASLEEP.to_string().into());
         }
+        let steps = self.steps(id, &live);
         let cloud = self.cloud_setting(id)?;
         let provider = self
             .provider(owner)
@@ -2904,7 +2997,7 @@ impl Inner {
             .map_err(|e| self.stop(owner, id, CloudStep::Ssh, e))?;
         self.still(owner)?;
         let mut link = self.cloud_link(provider.clone(), id, key, &cloud);
-        link.progress = self.progress_of(owner, id);
+        link.progress = self.progress_of(owner, id, steps);
         let target = match link.reach().await {
             Ok(target) => target,
             Err(error) => {
@@ -2934,7 +3027,7 @@ impl Inner {
             }
         })
         .ok_or_else(|| CHANGED.to_string())?;
-        self.progress(id, CloudStep::Setup, Some("Preparing the machine"), None);
+        self.step(steps, id, CloudStep::Setup, "Preparing the machine");
         let prepare = self.provision_for(owner, id).await?;
         self.still(owner)?;
         let fields = self
@@ -2953,30 +3046,30 @@ impl Inner {
             self.still(owner)?;
         }
         if fields.get("github").map(String::as_str) == Some("failed") {
-            self.progress(
+            self.step(
+                steps,
                 id,
                 CloudStep::Setup,
-                Some("GitHub did not take the saved sign-in on the machine; connect GitHub again in Settings"),
-                None,
+                "GitHub did not take the saved sign-in on the machine; connect GitHub again in Settings",
             );
         }
         if fields.get("ghCredential").map(String::as_str) == Some("failed") {
-            self.progress(
+            self.step(
+                steps,
                 id,
                 CloudStep::Setup,
-                Some("GitHub CLI could not use the machine credential"),
-                None,
+                "GitHub CLI could not use the machine credential",
             );
         }
         if fields.get("playwright").map(String::as_str) == Some("failed") {
-            self.progress(
+            self.step(
+                steps,
                 id,
                 CloudStep::Setup,
-                Some("The browser for the agents did not install; sessions start without it"),
-                None,
+                "The browser for the agents did not install; sessions start without it",
             );
         }
-        self.progress(id, CloudStep::Install, Some("Installing and starting nexus-host"), None);
+        self.step(steps, id, CloudStep::Install, "Installing and starting nexus-host");
         let opened = self
             .env
             .open_host(Installer {
@@ -2988,7 +3081,7 @@ impl Inner {
             .map_err(|e| self.fail_as(owner, id, CloudStep::Install, e))?;
         // A stream opened for a sign-in the person left is dropped here, unused.
         self.still(owner)?;
-        self.progress(id, CloudStep::Connect, Some("Connecting"), None);
+        self.step(steps, id, CloudStep::Connect, "Connecting");
         Ok(opened)
     }
 
@@ -3071,8 +3164,9 @@ impl Inner {
     /// sign-in changed.
     async fn refresh(&self, owner: Owner, id: &str) -> Option<CloudState> {
         self.cloud_setting(id).ok()?;
+        let asked = Instant::now();
         match self.provider(owner).ok()?.machine(id).await {
-            Ok(machine) => self.while_owner(owner, || self.apply_gateway(owner, &machine)),
+            Ok(machine) => self.while_owner(owner, || self.apply_gateway(owner, &machine, asked)),
             Err(CloudError::NotFound) => {
                 let gone = Machine {
                     id: id.to_string(),
@@ -3084,7 +3178,7 @@ impl Inner {
                     stopped_at: None,
                     data_expired_at: None,
                 };
-                self.while_owner(owner, || self.apply(owner, id, &gone))
+                self.while_owner(owner, || self.apply(owner, id, &gone, asked))
             }
             Err(error) => {
                 self.refused(owner, &error);
@@ -3095,7 +3189,7 @@ impl Inner {
 
     /// [`Inner::apply`] with what only Gateway says: the session's title, the queue, why it stopped. Under
     /// [`Inner::while_owner`].
-    fn apply_gateway(&self, owner: Owner, machine: &GatewayMachine) -> CloudState {
+    fn apply_gateway(&self, owner: Owner, machine: &GatewayMachine, asked: Instant) -> CloudState {
         let queued = machine.state == "queued";
         let mut changed = false;
         let after = self.update_cloud(&machine.id, |cloud| {
@@ -3131,15 +3225,17 @@ impl Inner {
         if queued {
             return CloudState::Queued;
         }
-        self.apply(owner, &machine.id, &machine.machine())
+        self.apply(owner, &machine.id, &machine.machine(), asked)
     }
 
     /// Records the machine's state as Gateway says it. A machine that fell asleep by itself has its relay held, a
     /// gone one too. Under [`Inner::while_owner`].
-    fn apply(&self, owner: Owner, id: &str, machine: &Machine) -> CloudState {
+    fn apply(&self, owner: Owner, id: &str, machine: &Machine, asked: Instant) -> CloudState {
         let live = self.live_of(id);
         let (state, error) = from_provider(&machine.state);
-        let waking = live.wake.load(Ordering::SeqCst);
+        // A list asked before the last wake (the 30-second poll on its way) still says "sleeping": it parks nothing,
+        // or it would hold the relay the wake just connected.
+        let waking = live.wake.load(Ordering::SeqCst) || live.woke_after(asked);
         match state {
             CloudState::Sleeping | CloudState::Stopping if !waking => {
                 if !live.asleep.swap(true, Ordering::SeqCst) {
@@ -3340,5 +3436,7 @@ impl Sink for CloudSink {
 mod github_tests;
 #[cfg(test)]
 mod handover_tests;
+#[cfg(test)]
+mod reconnect_tests;
 #[cfg(test)]
 mod tests;

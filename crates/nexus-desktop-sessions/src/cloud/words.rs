@@ -9,7 +9,7 @@ use nexus_remote::machine::Status;
 use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::{SessionAgent, Via};
 
-use super::{CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep};
+use super::{CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, WAKING};
 use crate::machine_view::{Action, StatusView, Tone, status_view};
 use crate::machines::CloudView;
 
@@ -33,6 +33,12 @@ pub fn cloud_view(info: &CloudInfo, status: &Status, now: i64) -> StatusView {
         );
     }
     match info.state {
+        // A connected link is the truth: Gateway's 30-second list can still say it starts.
+        CloudState::Queued | CloudState::Creating | CloudState::Starting
+            if matches!(status, Status::Connected { update: None, .. }) =>
+        {
+            view("Ready", Tone::Ok, None, None)
+        }
         CloudState::Queued => view(
             "Waiting for a machine",
             Tone::Busy,
@@ -113,17 +119,23 @@ pub fn coming(machine: &CloudView, now: i64) -> Option<Coming> {
     let queued = info.state == CloudState::Queued;
     let restarting = resizing(info);
     let asleep = is_asleep(info);
+    // A machine whose link is connected runs: a step or a state still on its way is history.
+    if matches!(machine.status, Status::Connected { .. }) {
+        return None;
+    }
     let failed = progress.is_some_and(|progress| progress.error.is_some()) || info.state == CloudState::Failed;
     // A sleeping machine is not on its way until something wakes it: its wake's steps show then.
     if !queued && !restarting && !failed && !shows_steps(progress) {
         return None;
     }
+    // A wake reads as one through all its steps: the provider's state says Starting then, not Sleeping.
+    let waking = asleep || progress.is_some_and(|progress| progress.wake);
     let title = if queued {
         queue_line(info.queued_until, now)
     } else if restarting {
         tr("Restarting on a bigger machine").into()
-    } else if asleep {
-        tr("Waking the machine").into()
+    } else if waking {
+        tr(WAKING).into()
     } else if failed {
         tr("The machine did not start").into()
     } else {
