@@ -58,20 +58,10 @@ pub(super) use nexus_desktop_code_view::dock_parts::{
 pub(super) use nexus_desktop_code_view::dock_parts::{mode_chip_names, mode_tip_with_shift_tab, unavailable_mode_hint};
 pub(super) use nexus_desktop_composer::marks::chip;
 
-/// What a queue row says while its message waits for the session's machine.
-fn waits_for_machine(palette: Palette) -> Div {
-    div()
-        .text_size(px(12.))
-        .text_color(palette.muted)
-        .whitespace_nowrap()
-        .child(tr("Waiting for the machine"))
-}
-
+/// A queue row's tooltip while its message waits for the session's machine. The row itself reads as any "On queue"
+/// row: the message waits behind another, which is what the person needs to see.
 fn waits_tooltip(window: &mut Window, cx: &mut App) -> AnyView {
-    gpui_kit::component::tooltip::Tooltip::new(tr(
-        "The machine is starting. The message goes to the session once it is up.",
-    ))
-    .build(window, cx)
+    gpui_kit::component::tooltip::Tooltip::new(tr(super::cloud_outgoing::NOT_READ_YET)).build(window, cx)
 }
 
 /// The dock for an opened session: its fields, and what the window does when they change.
@@ -838,10 +828,13 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        // Messages on their way to the session's machine while it is asleep, starting or reconnecting
-        // (`cloud_outgoing.rs`): first, as the oldest of what waits.
+        // Messages on their way to the session's machine while it is asleep, starting or reconnecting, that wait behind
+        // a turn or another message (`cloud_outgoing.rs`): first, as the oldest of what waits. The one that starts the
+        // next turn is in the transcript instead.
         let outgoing: Vec<&str> = if self.cloud_delivering(&view.id) {
-            self.cloud_ui.outgoing.unseen(&view.id, &view.blocks)
+            self.cloud_ui
+                .outgoing
+                .unseen_at(&view.id, &view.blocks, super::cloud_outgoing::Place::Queue)
         } else {
             Vec::new()
         };
@@ -865,7 +858,6 @@ impl Workspace {
                     palette,
                 )
                 .debug_selector(move || format!("on-queue-outgoing-{ix}"))
-                .child(queue_actions(ON_QUEUE_LINE).child(waits_for_machine(palette)))
                 .tooltip(waits_tooltip)
                 .into_any_element()
             })
@@ -1108,7 +1100,6 @@ impl Workspace {
             .debug_selector(move || format!("on-queue-waiting-{id}"))
             .child(
                 queue_actions(ON_QUEUE_LINE)
-                    .child(waits_for_machine(palette))
                     .when(message.queued, |actions| {
                         actions.child(
                             text_button(("waiting-send-now", id), tr("Send now"), false, palette)
