@@ -427,7 +427,51 @@ impl Store {
         ).optional().map_err(sql)?.ok_or_else(|| "This custom run is no longer active.".into())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_custom_with_events(
+        &self,
+        scope: &HistoryScope,
+        id: &str,
+        token: Uuid,
+        end: RunEnd,
+        at: i64,
+        events: &[WbEvent],
+    ) -> Result<Vec<i64>> {
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(sql)?;
+        // Match the original claim before touching its events. The transaction releases the
+        // claim and saves the interruption together, even when the Desktop account changed.
+        end_custom_run(&tx, scope, id, token, end)?;
+        let mut sequences = Vec::with_capacity(events.len());
+        for event in events {
+            if !matches!(
+                event,
+                WbEvent::Text { .. }
+                    | WbEvent::Thinking { .. }
+                    | WbEvent::Error { .. }
+                    | WbEvent::ApprovalResolved {
+                        decision: crate::event::Decision::Expired,
+                        ..
+                    }
+                    | WbEvent::TurnEnd {
+                        status: crate::event::TurnStatus::Interrupted,
+                        cost_usd: None,
+                        ..
+                    }
+            ) {
+                return Err("Invalid local ACP shutdown event.".into());
+            }
+            sequences.push(insert_custom_event(&tx, id, at, event)?);
+        }
+        tx.commit().map_err(sql)?;
+        Ok(sequences)
+    }
+
     pub(crate) fn end_custom_run(&self, scope: &HistoryScope, id: &str, token: Uuid, end: RunEnd) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        return self
+            .finish_custom_with_events(scope, id, token, end, 0, &[])
+            .map(|_| ());
+        #[cfg(not(target_os = "linux"))]
         end_custom_run(&self.db, scope, id, token, end)
     }
 

@@ -378,6 +378,24 @@ fn independent_store_connections_compete_for_one_resume_claim() -> Result<()> {
             .is_err()
     );
     store.bind_custom_native(&row.scope, &row.id, winner, "same")?;
+    #[cfg(target_os = "linux")]
+    {
+        let events = [text("late cleanup")];
+        assert!(
+            store
+                .finish_custom_with_events(&row.scope, &row.id, Uuid::nil(), RunEnd::ProcessExited, 2, &events,)
+                .is_err()
+        );
+        unchanged(&store, &row)?;
+        let invalid = [text("rolled back"), WbEvent::TurnStart { turn_id: "late".into() }];
+        assert!(
+            store
+                .finish_custom_with_events(&row.scope, &row.id, winner, RunEnd::ProcessExited, 2, &invalid,)
+                .is_err()
+        );
+        unchanged(&store, &row)?;
+        store.append_custom(&row.scope, &row.id, winner, 2, &text("winning run"), ThreadStatus::Idle)?;
+    }
     store.end_custom_run(&row.scope, &row.id, winner, RunEnd::ProcessExited)
 }
 
@@ -415,4 +433,39 @@ fn built_in_zero_cost_survives_reopen_alongside_custom_history() -> Result<()> {
         }
     ));
     unchanged(&reopened, &saved)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shutdown_commits_ordered_events_and_releases_the_claim() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(sql)?;
+    let path = dir.path().join("history.db");
+    let store = Store::open(&path)?;
+    let row = thread(history("org", 1, 1)?, "profile", "Saved", ThreadStatus::Running);
+    insert(&store, &row)?;
+    let events = [
+        text("final text"),
+        WbEvent::TurnEnd {
+            turn_id: "t".into(),
+            status: crate::event::TurnStatus::Interrupted,
+            cost_usd: None,
+            duration_ms: 1,
+            error: None,
+            cursor: None,
+        },
+    ];
+    let seq = store.finish_custom_with_events(&row.scope, &row.id, Uuid::nil(), RunEnd::ProcessExited, 2, &events)?;
+    assert_eq!(seq, [2, 3]);
+    drop(store);
+
+    let reopened = Store::open(&path)?;
+    let saved = reopened.custom_thread(&row.scope, &row.id)?;
+    assert_eq!(saved.status, CustomThreadStatus::Known(ThreadStatus::Interrupted));
+    let history = reopened.custom_events(&row.scope, &row.id)?;
+    assert_eq!(history.len(), 3);
+    for ((entry, expected), sequence) in history[1..].iter().zip(events).zip(seq) {
+        assert_eq!((entry.seq, entry.at), (Some(sequence), Some(2)));
+        assert_eq!(entry.body, CustomEventBody::Event(Box::new(expected)));
+    }
+    reopened.claim_custom_resume(&row.scope, &row.id, Uuid::new_v4(), |_| Ok(()))
 }
