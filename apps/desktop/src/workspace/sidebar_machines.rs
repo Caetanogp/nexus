@@ -713,7 +713,15 @@ impl Workspace {
             })
             .child(cloud_glyph(palette))
             .child(div().flex_1().min_w(px(0.)).truncate().child(project.name))
-            .child(super::sidebar::hint(project.sessions.len().to_string(), palette));
+            .child(super::sidebar::hint(
+                project
+                    .sessions
+                    .iter()
+                    .filter(|session| !sb.row_exits.leaving(&session.id))
+                    .count()
+                    .to_string(),
+                palette,
+            ));
         let expansion = sb
             .project_fold_motion
             .get(&id)

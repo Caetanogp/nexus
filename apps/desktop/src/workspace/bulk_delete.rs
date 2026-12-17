@@ -32,12 +32,15 @@ pub(super) struct Deleted {
     pub answer: Result<Option<String>, String>,
 }
 
-/// The confirmation's lines under its title: what goes, then how many worktrees go with it (None: no worktree).
-pub(super) fn confirm_lines(count: usize, worktrees: usize) -> (String, Option<String>) {
-    let what = if count == 1 {
-        "The session and its history go away for everyone."
-    } else {
-        "The sessions and their history go away for everyone."
+/// The confirmation's lines under its title: what goes, with the cloud machines of `machines` sessions, then how many
+/// worktrees go with it (None: no worktree).
+pub(super) fn confirm_lines(count: usize, worktrees: usize, machines: usize) -> (String, Option<String>) {
+    let what = match (count, machines) {
+        (1, 0) => "The session and its history go away for everyone.".to_string(),
+        (1, _) => "The session, its history and its cloud machine go away for everyone.".to_string(),
+        (_, 0) => "The sessions and their history go away for everyone.".to_string(),
+        (_, 1) => "The sessions, their history and 1 cloud machine go away for everyone.".to_string(),
+        (_, n) => format!("The sessions, their history and {n} cloud machines go away for everyone."),
     };
     let worktrees = match worktrees {
         0 => None,

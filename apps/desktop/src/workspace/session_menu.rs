@@ -67,9 +67,17 @@ pub(super) enum MenuPage {
     MoveMachine,
 }
 
-/// The delete confirmation's heading and its line under it (canon `session_menu` delete dialog).
-const DELETE_BODY: &str =
-    "The session and its history go away for everyone. Its branch and pull request stay on GitHub.";
+/// The delete confirmation's line under its heading (canon `session_menu` delete dialog). A cloud session goes with its
+/// machine (`cloud_view.rs`).
+fn delete_body(cloud: bool) -> SharedString {
+    if cloud {
+        tr(
+            "The session, its history and its cloud machine go away for everyone. Its branch and pull request stay on GitHub.",
+        )
+    } else {
+        "The session and its history go away for everyone. Its branch and pull request stay on GitHub.".into()
+    }
+}
 
 fn delete_title(title: &str) -> String {
     format!("Delete \u{201c}{title}\u{201d}?")
@@ -1723,7 +1731,13 @@ impl Workspace {
                             .text_color(palette.foreground)
                             .child(delete_title(&session.title)),
                     )
-                    .child(div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(DELETE_BODY))
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .pb(px(6.))
+                            .text_color(palette.muted)
+                            .child(delete_body(self.cloud_machine_for(&id).is_some())),
+                    )
                     .child(
                         h_flex()
                             .px(px(4.))
@@ -1961,8 +1975,7 @@ impl Workspace {
         }
         for deleted in done.iter().filter(|deleted| deleted.answer.is_ok()) {
             if let Some(machine) = &deleted.machine {
-                Ending::gone(self, machine);
-                self.cloud_session_gone(&deleted.id, window, cx);
+                Ending::gone(self, machine, &deleted.id, window, cx);
                 cloud_gone = true;
             } else if matches!(&self.view, View::Code(open) if open.id == deleted.id) {
                 self.open_new_code(window, cx);
@@ -2163,7 +2176,7 @@ pub(super) fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut s
 
 #[cfg(test)]
 mod tests {
-    use super::{DELETE_BODY, checks_failed, delete_title, with_separators};
+    use super::{checks_failed, delete_body, delete_title, with_separators};
 
     #[test]
     fn a_line_parts_groups_with_rows_and_no_group_leaves_two_lines() {
@@ -2224,7 +2237,7 @@ mod tests {
     #[test]
     fn the_delete_dialog_names_the_session_and_what_stays() {
         assert_eq!(delete_title("Fix flake"), "Delete \u{201c}Fix flake\u{201d}?");
-        assert!(DELETE_BODY.starts_with("The session and its history go away for everyone."));
-        assert!(DELETE_BODY.ends_with("stay on GitHub."));
+        assert!(!delete_body(false).contains("machine"));
+        assert!(delete_body(true).contains("its cloud machine"));
     }
 }

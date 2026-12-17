@@ -140,6 +140,9 @@ _version: 2
 "No matches":
   es: "Sin resultados"
   pt-BR: "Nenhum resultado"
+"The session, its history and its cloud machine go away for everyone. Its branch and pull request stay on GitHub.":
+  es: "La sesión, su historial y su máquina en la nube desaparecen para todos. Su rama y su pull request se quedan en GitHub."
+  pt-BR: "A sessão, o histórico e a máquina na nuvem somem para todos. O branch e o pull request ficam no GitHub."
 "No sessions yet":
   es: "Todavía no hay sesiones"
   pt-BR: "Ainda não há sessões"

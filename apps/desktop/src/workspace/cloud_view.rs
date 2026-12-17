@@ -6,7 +6,7 @@
 //! commits that are on no remote. The lifecycle itself is `crate::cloud`'s.
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
@@ -187,6 +187,18 @@ impl CloudUi {
     /// The message sent to `session` came back: it is not on its way.
     pub fn unsent(&mut self, session: &str) {
         self.sending.remove(session);
+    }
+
+    /// `machine` is gone with its sessions `ids`: no message is on its way there, and no question waits.
+    pub(super) fn forget(&mut self, machine: &str, ids: &HashSet<String>) {
+        self.questions.answered(machine);
+        // A deleted session no longer waits for its machine to answer after a sleep (`cloud_asleep.rs`).
+        self.slept = self.slept.take().filter(|id| !ids.contains(id));
+        self.sending
+            .retain(|id, sent| sent.machine != machine && !ids.contains(id));
+        for id in ids {
+            self.outgoing.forget(id);
+        }
     }
 
     /// Forget the old owner's setup, repository choices and starts. Invalidate outstanding reads, even on re-entry.
@@ -1623,8 +1635,7 @@ impl Workspace {
     ) {
         match ended {
             Ok(crate::cloud::Ended::Gone) => {
-                Ending::gone(self, &machine);
-                self.cloud_session_gone(session, window, cx);
+                Ending::gone(self, &machine, session, window, cx);
                 // A deleted row just leaves, as a session on this computer does.
                 if end == End::Archive {
                     self.show_notice(words::ended_text(title, end), None, row_exit::DELETED_STAY, cx);
@@ -1649,6 +1660,7 @@ impl Workspace {
 
     /// Cloud session `session` and its machine are gone. Ended while it started: its waiting messages go, and so does
     /// its start. On screen, New session takes its place.
+    /// [`Ending::gone`] forgets the rest.
     pub(super) fn cloud_session_gone(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
         let ours = |start: &CloudStart| start.is_session(session);
         if let Some(ended) = self.cloud_ui.starts.take_session(session) {

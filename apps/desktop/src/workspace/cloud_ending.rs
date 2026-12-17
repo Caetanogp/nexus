@@ -7,7 +7,7 @@
 //! The wake also reads the machine, and its row then goes by another id (`t_…` for `cs_…`). [`Ending::follow`] keeps
 //! the new row folded, on the same clock.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, Window};
@@ -20,6 +20,8 @@ use crate::cloud::words::End;
 struct Asked {
     leave: Leave,
     since: Instant,
+    /// Every id its rows had: the machine can leave the list before the answer arrives.
+    rows: HashSet<String>,
 }
 
 /// The machines that are ending, by id.
@@ -52,6 +54,7 @@ impl Ending {
         let asked = Asked {
             leave,
             since: Instant::now(),
+            rows: HashSet::new(),
         };
         workspace.cloud_ui.ending.0.insert(machine.to_string(), asked);
         Self::follow(workspace, cx);
@@ -66,20 +69,21 @@ impl Ending {
 
     /// The machines or the session list changed: every row of an ending machine is leaving, under any id it has now.
     pub(super) fn follow(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-        let rows: Vec<(String, Leave, Instant)> = workspace
-            .cloud_ui
-            .ending
-            .0
-            .iter()
-            .flat_map(|(machine, asked)| {
-                workspace
-                    .machine_rows(machine)
-                    .into_iter()
-                    .map(|row| (row, asked.leave, asked.since))
-            })
-            .collect();
+        let mut named = Vec::new();
+        let mut rows: Vec<(String, Leave, Instant)> = Vec::new();
+        for (machine, asked) in &workspace.cloud_ui.ending.0 {
+            for row in workspace.machine_rows(machine) {
+                named.push((machine.clone(), row.clone()));
+                rows.push((row, asked.leave, asked.since));
+            }
+        }
         if rows.is_empty() {
             return;
+        }
+        for (machine, row) in named {
+            if let Some(asked) = workspace.cloud_ui.ending.0.get_mut(&machine) {
+                asked.rows.insert(row);
+            }
         }
         workspace.sidebar.edit(cx, |sidebar, cx| {
             for (row, leave, since) in &rows {
@@ -89,9 +93,28 @@ impl Ending {
         });
     }
 
-    /// `machine` is gone. Its rows stay folded until the list drops them.
-    pub(super) fn gone(workspace: &mut Workspace, machine: &str) {
-        workspace.cloud_ui.ending.0.remove(machine);
+    /// `machine` is gone with `session`, and with every local record of its sessions: their rows, start, messages on
+    /// their way and drafts. The lists drop them now, and a read that began before the end brings none back.
+    pub(super) fn gone(
+        workspace: &mut Workspace,
+        machine: &str,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let mut ids: HashSet<String> = workspace.machine_rows(machine).into_iter().collect();
+        if let Some(asked) = workspace.cloud_ui.ending.0.remove(machine) {
+            ids.extend(asked.rows);
+        }
+        ids.insert(session.to_string());
+        for id in &ids {
+            workspace.cloud_session_gone(id, window, cx);
+        }
+        workspace.cloud_ui.forget(machine, &ids);
+        workspace.forget_drafts(&ids, cx);
+        workspace.cloud_machines.retain(|known| known.id != machine);
+        workspace.code_state.gateway_tree.ended(ids);
+        workspace.code_state.gateway_tree.nest(&mut workspace.projects);
     }
 
     /// `machine` stays: its rows come back.

@@ -684,7 +684,12 @@ impl Workspace {
             Some(BulkMenu::Delete) => Some({
                 // Confirming deletes them all, worktrees and uncommitted changes too: nothing asks again.
                 let worktrees = picked.iter().filter(|session| session.has_worktree).count();
-                let (what, worktrees) = super::bulk_delete::confirm_lines(count, worktrees);
+                let machines = picked
+                    .iter()
+                    .filter_map(|session| self.cloud_machine_for(&session.id))
+                    .collect::<std::collections::HashSet<_>>()
+                    .len();
+                let (what, worktrees) = super::bulk_delete::confirm_lines(count, worktrees, machines);
                 let line = |text: String| div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(text);
                 bulk_menu_box(BulkMenu::Delete, palette)
                     .child(
