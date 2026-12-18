@@ -484,6 +484,7 @@ async fn the_link_lets_in_only_a_device_allowed_here_and_a_browser_only_while_th
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
+        leasing: Default::default(),
     }));
     let me = identity();
     wb.store().set_control_enabled(&me, true).expect("on");
