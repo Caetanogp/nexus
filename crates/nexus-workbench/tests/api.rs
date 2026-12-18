@@ -872,7 +872,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
+            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -1532,6 +1532,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_process_stop", json!({ "threadId": t, "pid": 1 })),
         ("wb_idle_holds", json!({})),
         ("wb_connection", json!({ "threadId": t })),
+        (
+            "wb_code_skills",
+            json!({ "target": "project", "projectId": p, "agent": "claude", "via": "subscription" }),
+        ),
+        ("wb_code_skills", json!({ "target": "session", "threadId": t })),
         ("wb_compact", json!({ "threadId": t, "instructions": null })),
         ("wb_stop", json!({ "threadId": t })),
         ("wb_setup_stop", json!({ "threadId": t })),
