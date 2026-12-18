@@ -4,7 +4,8 @@
 //! unless an agent `terminal_read` is waiting or already read the ended status. There is no wake-up limit unless the
 //! person sets one ([`WatchNoticeLimit`]). A set limit applies to each session until the person types a message, or
 //! the session's parent sends it one. `terminal_run` refuses a watch when the limit leaves no room, and says so in its
-//! result.
+//! result. When the session's agent stopped meanwhile, the notice starts it again as a turn Nexus logs in its own
+//! name, unless the session is halted or archived.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -635,6 +636,9 @@ impl Workbench {
                 return;
             }
         };
+        if self.live(thread_id).is_none() && self.wake_for_watch(exit, epoch) {
+            return;
+        }
         let Err(error) = self.deliver_notice(
             thread_id,
             &format_notice(exit),
@@ -642,6 +646,48 @@ impl Workbench {
         ) else {
             return;
         };
+        self.not_told(exit, epoch, &error.to_string());
+    }
+
+    /// The agent stopped while its watched command ran: the notice starts it again, as the watch promised. A halted,
+    /// archived or closing session is not woken. False when it was not woken.
+    fn wake_for_watch(&self, exit: &WatchExit, epoch: u64) -> bool {
+        let Ok(Some(record)) = self.reader().thread(&exit.thread) else {
+            return false;
+        };
+        let wakes = !self.shutting_down()
+            && !record.summary.archived
+            && crate::linked::Halt::of(&record).is_none()
+            && self.in_scope(&record.scope);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return false;
+        };
+        if !wakes {
+            return false;
+        }
+        let (this, exit) = (self.clone(), exit.clone());
+        runtime.spawn(async move {
+            // The agent and the person read the same notice: no row in the person's name.
+            let notice = format_notice(&exit);
+            let context = crate::SendContext {
+                by_nexus: Some(crate::ByNexus::Notice(notice.clone())),
+                ..crate::SendContext::default()
+            };
+            if let Err(error) = this
+                .send_with(&exit.thread, &notice, vec![], None, false, context)
+                .await
+            {
+                this.not_told(&exit, epoch, &error.to_string());
+            }
+            this.watch_settled(&exit.thread);
+        });
+        true
+    }
+
+    /// The notice reached no agent: its wake-up goes back to the budget, and the transcript says the agent was not told.
+    fn not_told(&self, exit: &WatchExit, epoch: u64, error: &str) {
+        let terminals = &self.inner.terminals;
+        let thread_id = &exit.thread;
         terminals.watch_budget(|budget| budget.refund(thread_id, epoch));
         terminals.missed(&exit.id, NoNotice::Undelivered);
         eprintln!(

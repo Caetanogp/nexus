@@ -115,14 +115,21 @@ async fn a_subsession_is_started_to_hear_that_its_watched_command_ended_with_nex
 
     let reopened = restart(&s);
     let events = wait_for(&reopened, &child.id, |e| {
-        let told = e.iter().position(|row| {
-            matches!(&row.event, WbEvent::User { text, .. } if text.contains(RESTARTED) && text.contains(&command))
-        });
+        let told = e.iter().position(
+            |row| matches!(&row.event, WbEvent::Notice { text } if text.contains(RESTARTED) && text.contains(&command)),
+        );
         told.is_some_and(|at| e[at..].iter().any(|row| matches!(row.event, WbEvent::TurnEnd { .. })))
     })
     .await;
     assert!(turn_ends(&events).len() > ends, "the child ran a turn on the notice");
-    assert_eq!(restart_rows(&events), 0, "the child's own message says it");
+    assert_eq!(restart_rows(&events), 1, "one notice says it");
+    // Nexus started the turn: no row in anyone's name says it, so the transcript shows no message nobody wrote.
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(&e.event, WbEvent::User { text, .. } if text.contains(RESTARTED))),
+        "{events:#?}"
+    );
     reopened.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
