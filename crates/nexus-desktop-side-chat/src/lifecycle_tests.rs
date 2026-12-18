@@ -881,4 +881,5 @@ fn side_chat_reopened_approval_keeps_normal_answers_but_never_secret_fields(cx: 
 
 mod menu_tests;
 mod partial_tests;
+mod push_read_tests;
 mod send_tests;

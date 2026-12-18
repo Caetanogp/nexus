@@ -351,6 +351,10 @@ impl Workspace {
         self.held_send_check(cx);
         self.refresh_code_overview(cx);
         self.read_code_transcript(cx);
+        // The open side chat reads its own store too, rather than waiting for its two-second read.
+        if let Some(chat) = self.open_side_chat() {
+            chat.read(cx).store_changed();
+        }
         super::session_result_body::discard_revoked(self, cx);
         if self.stream_changed(cx) {
             cx.notify();
