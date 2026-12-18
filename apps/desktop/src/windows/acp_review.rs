@@ -3,7 +3,7 @@
 use std::{rc::Rc, sync::Arc};
 
 use futures::{StreamExt as _, channel::mpsc, stream};
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, EntityId, Global, Task, WindowId};
+use gpui_kit::{App, AppContext as _, Entity, EntityId, Global, Task, WindowId};
 use uuid::Uuid;
 
 use super::{Shell, retention::Identity};
@@ -22,21 +22,26 @@ use lifecycle::{AccountRead, Change, Event, Owner, transition};
 pub(crate) use state::Decision;
 use state::Pending;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Placement {
-    Dock,
-    Window,
-}
-
 struct Presentation {
     window: WindowId,
-    placement: Placement,
     entity: Entity<ReviewCard>,
 }
 
 enum Message {
     Changed,
     Answer(Uuid, Decision),
+}
+
+impl Message {
+    fn answer_for(self, current: Uuid) -> Option<Decision> {
+        if let Self::Answer(id, decision) = self
+            && id == current
+        {
+            Some(decision)
+        } else {
+            None
+        }
+    }
 }
 
 struct ReviewHost {
@@ -96,9 +101,6 @@ pub(crate) fn account_read(
     sign_in: AccountGateway,
     cx: &mut App,
 ) {
-    if cx.global::<Shell>().windows.is_empty() {
-        return;
-    }
     let gateway = sign_in.url().to_owned();
     let Some(identity) = sign_in
         .marker()
@@ -193,11 +195,13 @@ fn listen(
         while let Some(event) = events.next().await {
             pending = match event {
                 Message::Changed => Pending::load(&*surface).await,
-                Message::Answer(answer_id, decision) if answer_id == request_id => match pending.take() {
-                    Some(review) => review.answer(&*surface, decision).await,
-                    None => continue,
-                },
-                Message::Answer(..) => continue,
+                answer => {
+                    let Some(decision) = answer.answer_for(request_id) else {
+                        continue;
+                    };
+                    let Some(review) = pending.take() else { continue };
+                    review.answer(&*surface, decision).await
+                }
             };
             request_id = Uuid::new_v4();
             cx.update(|cx| {
@@ -233,9 +237,7 @@ fn route(cx: &mut App) {
         return;
     };
     let target = target_window(&host.identity, content.origin.as_deref(), cx);
-    if host.presentation.as_ref().map(|shown| (shown.window, shown.placement))
-        == target.map(|(window, placement)| (window.window_id(), placement))
-    {
+    if host.presentation.as_ref().map(|shown| shown.window) == target.as_ref().map(|open| open.0) {
         return;
     }
     let id = *id;
@@ -243,22 +245,19 @@ fn route(cx: &mut App) {
     if let Some(shown) = cx.global_mut::<ReviewHost>().presentation.take() {
         refresh(shown.window, cx);
     }
-    if let Some((target, placement)) = target
-        && let Ok(entity) = target.update(cx, |_, window, cx| {
-            cx.new(|cx| ReviewCard::new(id, content, window, cx))
-        })
-    {
-        let window = target.window_id();
-        cx.global_mut::<ReviewHost>().presentation = Some(Presentation {
-            window,
-            placement,
-            entity,
-        });
+    if let Some((window, workspace)) = target {
+        let input = view::input(workspace.read(cx));
+        let entity = cx.new(|cx| ReviewCard::new(id, content, input, cx));
+        cx.global_mut::<ReviewHost>().presentation = Some(Presentation { window, entity });
         refresh(window, cx);
     }
 }
 
-fn target_window(identity: &Identity, origin: Option<&str>, cx: &App) -> Option<(AnyWindowHandle, Placement)> {
+fn target_window(
+    identity: &Identity,
+    origin: Option<&str>,
+    cx: &App,
+) -> Option<(WindowId, Entity<crate::workspace::Workspace>)> {
     let shell = cx.global::<Shell>();
     let open = |id| shell.windows.iter().find(|open| open.window.window_id() == id);
     let id = shell.order.target_matching(
@@ -269,13 +268,7 @@ fn target_window(identity: &Identity, origin: Option<&str>, cx: &App) -> Option<
         },
         |id| open(id).is_some_and(|open| view::identity(open.workspace.read(cx), cx).as_ref() == Some(identity)),
     )?;
-    let open = open(id)?;
-    let placement = if view::session(open.workspace.read(cx)).is_some() {
-        Placement::Dock
-    } else {
-        Placement::Window
-    };
-    Some((open.window, placement))
+    Some((id, open(id)?.workspace.clone()))
 }
 
 fn refresh(window: WindowId, cx: &mut App) {
@@ -290,20 +283,25 @@ fn refresh(window: WindowId, cx: &mut App) {
     }
 }
 
-pub(crate) fn card(window: WindowId, placement: Placement, cx: &App) -> Option<Entity<ReviewCard>> {
+pub(crate) fn card(window: WindowId, cx: &App) -> Option<(Entity<ReviewCard>, &CardContent)> {
     let host = cx.try_global::<ReviewHost>().filter(|host| host.account.current())?;
     let shown = host.presentation.as_ref()?;
-    (shown.window == window && shown.placement == placement).then(|| shown.entity.clone())
+    let (_, content) = host.pending.as_ref()?;
+    (shown.window == window).then(|| (shown.entity.clone(), content))
+}
+
+fn matches_presentation<W: Eq, E: Eq>(current: (Uuid, W, E), sent: (Uuid, W, E)) -> bool {
+    current == sent
 }
 
 pub(crate) fn answer(id: Uuid, entity: EntityId, window: WindowId, decision: Decision, cx: &App) -> bool {
-    cx.try_global::<ReviewHost>().is_some_and(|host| {
-        host.account.current()
-            && host
-                .presentation
-                .as_ref()
-                .is_some_and(|shown| shown.window == window && shown.entity.entity_id() == entity)
-            && host.pending.as_ref().is_some_and(|(current, _)| *current == id)
-            && host.answers.unbounded_send(Message::Answer(id, decision)).is_ok()
-    })
+    let Some(host) = cx.try_global::<ReviewHost>().filter(|host| host.account.current()) else {
+        return false;
+    };
+    let Some((current, _)) = &host.pending else {
+        return false;
+    };
+    let Some(shown) = &host.presentation else { return false };
+    matches_presentation((*current, shown.window, shown.entity.entity_id()), (id, window, entity))
+        && host.answers.unbounded_send(Message::Answer(id, decision)).is_ok()
 }
