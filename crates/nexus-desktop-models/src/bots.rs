@@ -20,8 +20,8 @@
 //! - Bot page, Overview's When it runs: [`Bots::triggers`] after [`Bots::load_triggers`]; [`Bots::set_trigger_enabled`],
 //!   [`Bots::save_trigger`] and [`Bots::delete_trigger`], with [`Bots::trigger_write`] for their state
 //!   (`bots_trigger_store.rs`).
-//! - The trigger form's Slack channels: [`Bots::slack_channels`] after [`Bots::load_slack_channels`]
-//!   (`bots_connector_reads.rs`).
+//! - The trigger form's Slack channels and Linear teams: [`Bots::slack_channels`] after [`Bots::load_slack_channels`],
+//!   [`Bots::linear_teams`] after [`Bots::load_linear_teams`] (`bots_connector_reads.rs`).
 //! - Bot page, Chat's model chip: [`Bots::pick_model`], [`Bots::picking`] for a refusal, and [`Bots::model_marks`]
 //!   for where the chat marks a change (`bots_model_pick.rs`).
 //! - Bot page, memory timeline: [`Bots::memory`] after [`Bots::load_memory`].
@@ -147,7 +147,7 @@ pub enum BotsEvent {
     /// Bot `id`'s triggers were read, or one was saved, turned on or off, or deleted, or that failed
     /// ([`Bots::triggers`], [`Bots::trigger_write`]).
     Triggers(String),
-    /// A read through a connector finished, or failed ([`Bots::slack_channels`]).
+    /// A read through a connector finished, or failed ([`Bots::slack_channels`], [`Bots::linear_teams`]).
     Connectors,
 }
 
@@ -177,6 +177,7 @@ enum Call {
     Triggers(String),
     TriggerWrite(String),
     SlackChannels,
+    LinearTeams,
 }
 
 /// One window's bots for one organization.
@@ -209,6 +210,8 @@ pub struct Bots {
     upgraded: std::collections::HashSet<String>,
     /// The Slack channels Nexus's Slack connector sees, for the Slack trigger (`bots_connector_reads.rs`).
     slack_channels: Load<Vec<nexus_client::connector_reads::SlackChannel>>,
+    /// The Linear teams Nexus's Linear connector sees, for the Linear trigger (`bots_connector_reads.rs`).
+    linear_teams: Load<Vec<nexus_client::connector_reads::LinearTeam>>,
     calls: HashMap<Call, Task<()>>,
 }
 

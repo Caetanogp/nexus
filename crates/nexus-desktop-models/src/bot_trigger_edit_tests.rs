@@ -144,6 +144,39 @@ fn a_slack_row_reads_its_channel_id_and_mode_and_an_old_name_opens_with_none_pic
 }
 
 #[test]
+fn a_linear_row_reads_its_event_and_team_and_another_shape_does_not_open() {
+    let teams = [LinearTeam {
+        id: "team_1".into(),
+        name: "Engineering".into(),
+        ..Default::default()
+    }];
+    let known = Known {
+        teams: &teams,
+        ..Default::default()
+    };
+    let linear = |filter| trigger("l", TriggerKind::Linear, Some(filter));
+    assert_eq!(
+        draft_of(
+            &[linear(
+                json!({ "kind": "issue", "action": "update", "teamId": "team_1" })
+            )],
+            known
+        ),
+        Some(TriggerDraft::Linear {
+            event: bot_linear::LinearEvent::IssueChanged,
+            team: "team_1".into(),
+            team_name: "Engineering".into(),
+            prompt: "Look".into()
+        })
+    );
+    assert_eq!(
+        draft_of(&[linear(json!({ "kind": "issue", "action": "remove" }))], known),
+        None,
+        "a shape the form never writes"
+    );
+}
+
+#[test]
 fn saving_a_github_row_replaces_kept_repositories_adds_new_ones_and_deletes_dropped_ones() {
     let mut web = github("a", "acme/web");
     web.notify = Some(TriggerNotify::OnChange);
