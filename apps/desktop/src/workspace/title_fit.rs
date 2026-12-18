@@ -129,7 +129,13 @@ pub(in crate::workspace) fn measure(cell: &Rc<Cell<f32>>, cx: &mut Context<Works
 }
 
 /// A text's width in the window's font, at `size`, in `family` when given.
-fn text_width(window: &mut Window, text: &str, size: f32, family: Option<&'static str>, weight: FontWeight) -> f32 {
+pub(in crate::workspace) fn text_width(
+    window: &mut Window,
+    text: &str,
+    size: f32,
+    family: Option<&'static str>,
+    weight: FontWeight,
+) -> f32 {
     if text.is_empty() {
         return 0.;
     }

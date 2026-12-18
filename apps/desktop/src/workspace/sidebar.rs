@@ -1364,8 +1364,19 @@ impl Workspace {
                 std::time::Instant::now(),
                 cx.reduce_motion(),
             ) - sb.hold.shortfall(&project.id, moment);
-            let height = if empty {
-                ROW
+            let empty_hint = empty.then(|| super::session_hints::empty_project_hint(has_plus));
+            let height = if let Some(hint) = &empty_hint {
+                // The sidebar's real width and the hint shaped in the window's font, so a wide sidebar leaves no gap
+                // and a narrow one leaves room for every line.
+                let shaped = super::code_title::title_fit::text_width(
+                    window,
+                    hint,
+                    super::session_hints::HINT_SIZE,
+                    None,
+                    FontWeight::NORMAL,
+                );
+                let room = super::session_hints::empty_project_hint_room(self.sidebar_width());
+                super::session_hints::empty_project_hint_height(shaped, room, ROW)
             } else {
                 (filed.len() + unread.unnamed_rows() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
             };
@@ -1375,13 +1386,7 @@ impl Workspace {
                 .children(show_more)
                 .children(waiting)
                 .children(chats)
-                .when(empty, |column| {
-                    column.child(
-                        div()
-                            .pl(px(SESSION_INDENT - 8.))
-                            .child(note(super::session_hints::empty_project_hint(has_plus), palette.faint)),
-                    )
-                });
+                .children(empty_hint.map(|hint| div().pl(px(SESSION_INDENT - 8.)).child(note(hint, palette.faint))));
             let foot = self.drop_zone(
                 sb,
                 foot.into_any_element(),
