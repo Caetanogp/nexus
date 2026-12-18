@@ -1537,7 +1537,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             json!({ "target": "project", "projectId": p, "agent": "claude", "via": "subscription" }),
         ),
         ("wb_code_skills", json!({ "target": "session", "threadId": t })),
-        ("wb_code_skills", json!({ "target": "session", "threadId": t, "source": "mcp" })),
+        (
+            "wb_code_skills",
+            json!({ "target": "session", "threadId": t, "source": "mcp" }),
+        ),
         ("wb_compact", json!({ "threadId": t, "instructions": null })),
         ("wb_stop", json!({ "threadId": t })),
         ("wb_setup_stop", json!({ "threadId": t })),
