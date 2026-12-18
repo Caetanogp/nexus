@@ -1,6 +1,7 @@
 //! A plan launch on a cloud machine before the app delivered the person's sign-in. Gateway starts the session as soon
 //! as the machine's own setup is ready, and the app may write `agent.env` seconds later.
 
+use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;

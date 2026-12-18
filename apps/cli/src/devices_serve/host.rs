@@ -11,7 +11,7 @@ use futures::future::BoxFuture;
 use nexus_client::Client;
 use nexus_client::agents;
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
-use nexus_workbench::agent_launch::{AutoContext, Catalog, load_catalog, model_key};
+use nexus_workbench::agent_launch::{AutoContext, Catalog, refresh_catalog, session_end};
 use nexus_workbench::api::{AgentInfo, Machine};
 use nexus_workbench::computer::settings::{AccountProfiles, NativeChoices, native_choices_by_account};
 use nexus_workbench::driver::label;
@@ -20,7 +20,6 @@ use nexus_workbench::event::{SessionAgent, Usage};
 use nexus_workbench::process::Spawn;
 use nexus_workbench::session_sync::{Backend, GatewayBackend};
 use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config, nexus_runtime};
-use serde_json::json;
 
 /// The agents' environment: this process's, with the `PATH` the person's login shell gives, so a service started at
 /// login finds the agents a terminal finds.
@@ -38,19 +37,6 @@ pub fn agent_env(env: &HashMap<String, String>) -> HashMap<String, String> {
 
 fn now_ms() -> i64 {
     nexus_workbench::now_ms()
-}
-
-/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
-fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
-    let input_tokens =
-        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
-    (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
-}
-
-/// Gateway refused an end for good (an unknown session, say). Anything else is worth asking again.
-fn end_refused(error: &nexus_client::Error) -> bool {
-    matches!(error, nexus_client::Error::Core(core)
-        if (400..500).contains(&core.status) && !matches!(core.status, 401 | 403 | 408 | 429))
 }
 
 /// Where an agent starts: Gateway, or in tests a stand-in started as it is.
@@ -200,14 +186,7 @@ impl Host for ServeHost {
 
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client.clone(), self.prices.clone());
-        Box::pin(async move {
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut held) = known.write()
-            {
-                *held = catalog;
-            }
-        })
+        Box::pin(async move { refresh_catalog(&client, &known).await })
     }
 
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
@@ -336,40 +315,19 @@ impl Host for ServeHost {
     fn ended(&self, nexus_session: String, end: ProcessEnd) -> BoxFuture<'static, bool> {
         let client = self.client.clone();
         Box::pin(async move {
-            let path = format!("/v1/agents/sessions/{}/end", nexus_client::url::enc(&nexus_session));
-            let exit_code = if (0..=255).contains(&end.exit_code) {
-                end.exit_code
-            } else {
-                1
-            };
-            let body = json!({ "exitCode": exit_code, "durationMs": end.duration_ms, "signal": end.signal });
-            match client.post(&path, body).await {
-                Ok(_) => true,
-                Err(error) => end_refused(&error),
+            match session_end::end(&client, &nexus_session, &end).await {
+                Ok(()) => true,
+                Err(error) => session_end::refused_for_good(&error),
             }
         })
     }
 
     fn price(&self, model: &str, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        let key = model_key(model);
-        let (input, output) = prices.get(&key).copied().or_else(|| {
-            prices
-                .iter()
-                .filter(|(id, _)| key.starts_with(id.as_str()))
-                .max_by_key(|(id, _)| id.len())
-                .map(|(_, price)| *price)
-        })?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.price(model, usage)
     }
 
     fn top_price(&self, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
-        let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.top_price(usage)
     }
 
     fn emit(&self, _: Emit) {}

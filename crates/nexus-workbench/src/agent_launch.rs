@@ -1,6 +1,7 @@
 //! Shared coding-agent lookup and Gateway model selection for desktop hosts.
 
 pub mod gateway;
+pub mod session_end;
 
 use crate::driver::label;
 use crate::event::{SessionAgent, SessionKind, Via};
@@ -45,6 +46,35 @@ impl Catalog {
     pub fn id(&self, model: &str) -> Option<CatalogModelId> {
         self.ids.get(&model_key(model)).cloned()
     }
+
+    /// One call's list price in USD on `model`: its own prices, else those of the longest catalog id it starts with
+    /// (a dated release of a priced model). None when no price matches.
+    pub fn price(&self, model: &str, usage: &crate::event::Usage) -> Option<f64> {
+        let key = model_key(model);
+        let (input, output) = self.prices.get(&key).copied().or_else(|| {
+            self.prices
+                .iter()
+                .filter(|(id, _)| key.starts_with(id.as_str()))
+                .max_by_key(|(id, _)| id.len())
+                .map(|(_, price)| *price)
+        })?;
+        Some(list_price(input, output, usage))
+    }
+
+    /// One call's price at the highest input and the highest output price of any model: never below what the call
+    /// cost. None with an empty catalog.
+    pub fn top_price(&self, usage: &crate::event::Usage) -> Option<f64> {
+        let input = self.prices.values().map(|(input, _)| *input).reduce(f64::max)?;
+        let output = self.prices.values().map(|(_, output)| *output).reduce(f64::max)?;
+        Some(list_price(input, output, usage))
+    }
+}
+
+/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
+fn list_price(input: f64, output: f64, usage: &crate::event::Usage) -> f64 {
+    let input_tokens =
+        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
+    (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
 }
 
 /// Loads the catalog's priced models from Gateway. A model with no list price is left out, as Auto does not offer it.
@@ -52,6 +82,16 @@ pub async fn load_catalog(client: &Client) -> Catalog {
     match client.get("/v1/models?status=all").await {
         Ok(models) => catalog_of(&models),
         Err(_) => Catalog::default(),
+    }
+}
+
+/// Replaces `known` with Gateway's catalog now. A failed or empty answer keeps the prices already known.
+pub async fn refresh_catalog(client: &Client, known: &RwLock<Catalog>) {
+    let catalog = load_catalog(client).await;
+    if !catalog.is_empty()
+        && let Ok(mut held) = known.write()
+    {
+        *held = catalog;
     }
 }
 
@@ -740,8 +780,12 @@ pub async fn open_session(
         Ok(key) => key,
         Err(error) => {
             // The agent never starts: the session closes, as one that could not start does.
-            let end = format!("/v1/agents/sessions/{}/end", nexus_client::url::enc(&session_id));
-            let _ = client.post(&end, json!({ "exitCode": 1, "durationMs": 0 })).await;
+            let _ = client
+                .post(
+                    &session_end::path(&session_id),
+                    json!({ "exitCode": 1, "durationMs": 0 }),
+                )
+                .await;
             return Err(error);
         }
     };
@@ -910,6 +954,10 @@ pub async fn launch(
 #[cfg(all(test, unix))]
 #[path = "agent_launch/tools_key_tests.rs"]
 mod tools_key_tests;
+
+#[cfg(test)]
+#[path = "agent_launch/price_tests.rs"]
+mod price_tests;
 
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
