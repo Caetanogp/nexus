@@ -211,14 +211,16 @@ mod tests {
         assert_eq!(of(Agent::Opencode), (None, None));
     }
 
-    /// Claude Code, Codex, Antigravity and OpenCode keep a session log: their transcripts have readers (agy's is its
-    /// conversation database, and OpenCode's is its server).
+    /// Every agent keeps a session log: its transcript has a reader (agy's is its conversation database, OpenCode's is
+    /// its server, and Grok's is its updates file). Grok is listed only with nexus-workbench's `grok` feature.
     #[test]
     fn session_logs_follow_the_transcript_readers() {
-        assert_eq!(
-            agent_ids(|capabilities| capabilities.session_log, "|"),
+        let expected = if cfg!(feature = "grok") {
+            "claude|codex|antigravity|opencode|grok"
+        } else {
             "claude|codex|antigravity|opencode"
-        );
+        };
+        assert_eq!(agent_ids(|capabilities| capabilities.session_log, "|"), expected);
     }
 
     /// These launchers accept the prompt that Review hands off.

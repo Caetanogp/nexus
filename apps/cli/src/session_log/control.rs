@@ -38,14 +38,23 @@ pub type Claude = crate::claude_remote::control::Control;
 #[cfg(not(unix))]
 pub type Claude = std::convert::Infallible;
 
+/// How a `nexus grok` run joins its leader (`grok_remote`). None elsewhere than on Unix.
+#[cfg(unix)]
+pub type Grok = crate::grok_remote::Client;
+#[cfg(not(unix))]
+pub type Grok = std::convert::Infallible;
+
 /// The run's performer. With a Codex app-server socket, the CLI's client of that server (`codex_remote::client`): it
 /// attaches to the conversation once the log knows it, and its live events go to the run's thread. With Claude Code's
 /// phone control, that control (`claude_remote::control`), whose approvals go to the run's thread. Otherwise, or when
 /// the server is not reachable, the run is read-only from the phone. With OpenCode's server, the CLI's control of it
-/// (`opencode_remote::control`), which follows the conversation once the log knows it.
+/// (`opencode_remote::control`), which follows the conversation once the log knows it. With Grok's leader, the CLI's
+/// ACP client of it (`grok_remote::control`), which joins the conversation once the log knows it.
+#[allow(clippy::too_many_arguments)]
 pub async fn performer(
     socket: Option<&std::path::Path>,
     claude: Option<Claude>,
+    grok: Option<Grok>,
     opencode: Option<crate::opencode_remote::Api>,
     workbench: &Workbench,
     thread: watch::Receiver<Option<String>>,
@@ -67,6 +76,14 @@ pub async fn performer(
         return Arc::new(claude);
     }
     #[cfg(unix)]
+    if let Some(grok) = grok {
+        let (events, live) = tokio::sync::mpsc::unbounded_channel();
+        let control = crate::grok_remote::control::Control::new(grok.cwd(), events);
+        tokio::spawn(log_live(workbench.clone(), thread, live));
+        tokio::spawn(control.clone().run(move || grok.connect(), conversation, stop));
+        return control;
+    }
+    #[cfg(unix)]
     if let Some(socket) = socket {
         let (events, live) = tokio::sync::mpsc::unbounded_channel();
         if let Ok(client) = crate::codex_remote::client::Client::connect(socket, events).await {
@@ -76,7 +93,7 @@ pub async fn performer(
         }
     }
     #[cfg(not(unix))]
-    let _ = (socket, claude, workbench, thread, conversation, stop);
+    let _ = (socket, claude, grok, workbench, thread, conversation, stop);
     Arc::new(ReadOnly)
 }
 

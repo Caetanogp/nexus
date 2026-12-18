@@ -1,11 +1,11 @@
-//! `nexus claude`, `nexus codex`, `nexus agy` and `nexus opencode` sessions in Nexus UI: a numbered session log of the
-//! agent's events, synced end-to-end encrypted with the desktop app's own client core.
+//! `nexus claude`, `nexus codex`, `nexus agy`, `nexus opencode` and `nexus grok` sessions in Nexus UI: a numbered
+//! session log of the agent's events, synced end-to-end encrypted with the desktop app's own client core.
 //!
 //! The log is `nexus-workbench`'s store and its session-sync engine (`session_sync.rs`, `GatewayBackend`), opened by
 //! this process in the CLI's config folder (`session-log.sqlite3`, `session-sync-keys.sqlite3`). The desktop app keeps
 //! its own, so the two never write one SQLite file from two processes. The agent runs in the terminal unchanged, so the
-//! events come from its own transcript (`readers.rs`, Antigravity's database in `antigravity.rs`, or OpenCode's server
-//! in `opencode.rs`), read while it runs and once more when it exits.
+//! events come from its own transcript (`readers.rs`, Grok's updates in `grok.rs`, Antigravity's database in
+//! `antigravity.rs`, or OpenCode's server in `opencode.rs`), read while it runs and once more when it exits.
 //!
 //! On by default, as in the desktop app. `NEXUS_SESSION_SYNC=0` turns it off. It also needs this computer's device key
 //! and the managed `AllowLocalCache` (`allow_local_cache`). Signing in makes the key when Gateway trusts the person's
@@ -18,6 +18,8 @@
 
 mod antigravity;
 mod control;
+#[cfg(feature = "grok")]
+mod grok;
 mod opencode;
 mod readers;
 
@@ -44,6 +46,8 @@ use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Wor
 use serde_json::Value;
 use tokio::sync::watch;
 
+/// A tool's input, unless it is too large to sync.
+pub(crate) use readers::input as sync_input;
 pub use readers::{Claude, Codex, Prices, Reader};
 
 type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>;
@@ -100,7 +104,7 @@ pub fn log_path(ctx: &Context) -> PathBuf {
     dir(ctx).join(LOG_FILE)
 }
 
-/// The workbench's agent for a client agent: whose transcript `readers.rs` or `antigravity.rs` reads, or OpenCode,
+/// The workbench's agent for a client agent: whose transcript `readers.rs`, `grok.rs` or `antigravity.rs` reads, or OpenCode,
 /// whose conversation the run's server serves. `None` for an agent that keeps no transcript
 /// (`LocalAgentT::keeps_transcript`). Its runs keep no session log.
 pub fn workbench_agent(agent: Agent) -> Option<SessionAgent> {
@@ -182,6 +186,9 @@ pub struct Start {
     /// The run's Claude Code phone control (`claude_remote.rs`): the phone can then direct the run. None: read-only.
     #[cfg(unix)]
     pub claude: Option<crate::claude_remote::control::Control>,
+    /// How the CLI joins the Grok run's leader (`grok_remote.rs`): the phone can then direct the run. None: read-only.
+    #[cfg(unix)]
+    pub grok: Option<crate::grok_remote::Client>,
 }
 
 /// How the run ended, for a turn the agent left open.
@@ -444,12 +451,13 @@ async fn run(
         tokio::spawn(async move { workbench.run_session_uploads(stopped).await })
     };
     #[cfg(unix)]
-    let claude = start.claude.clone();
+    let (claude, grok) = (start.claude.clone(), start.grok.clone());
     #[cfg(not(unix))]
-    let claude = None;
+    let (claude, grok) = (None, None);
     let performer = control::performer(
         start.codex.as_deref(),
         claude,
+        grok,
         start.opencode.clone().filter(|_| start.opencode_control),
         &workbench,
         thread_id.clone(),
@@ -503,10 +511,8 @@ async fn run(
                                 .opencode
                                 .clone()
                                 .map(|api| Source::Messages(Opencode::new(api, id.clone()))),
-                            SessionAgent::Nexus => None,
-                            // nexus-workbench's `grok` feature adds a variant that keeps no transcript yet. This crate
-                            // turns it on with its own `grok` feature.
-                            #[allow(unreachable_patterns)]
+                            #[cfg(feature = "grok")]
+                            SessionAgent::Grok => Some(Source::Lines(Box::new(grok::Grok::new()))),
                             _ => None,
                         };
                         match (logged, reader) {

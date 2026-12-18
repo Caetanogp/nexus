@@ -43,6 +43,8 @@ pub mod devices;
 pub mod devices_serve;
 pub mod error;
 pub mod exports;
+#[cfg(unix)]
+pub mod grok_remote;
 pub mod host_redaction;
 pub mod images;
 pub mod instructions;

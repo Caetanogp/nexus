@@ -1218,11 +1218,25 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         }
         None => (launch_args, launch_env),
     };
+    // With Phone control on, Grok's TUI hosts its session in a leader on a socket the run owns, so the phone can direct
+    // the run through it (`grok_remote.rs`). Otherwise Grok runs without a leader, as before.
+    #[cfg(unix)]
+    let grok_leader = if agent == Agent::Grok && log_start.is_some() {
+        crate::grok_remote::for_run(ctx, &core, &config.url, &bin, &launch_args, &launch_env, &cwd)
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let launch_args = match &grok_leader {
+        Some(leader) => crate::grok_remote::tui_args(leader.socket(), &launch_args),
+        None => launch_args,
+    };
     if let Some(start) = log_start.as_mut() {
         start.codex = codex_socket;
         #[cfg(unix)]
         {
             start.claude = claude_host.as_ref().map(|host| host.control());
+            start.grok = grok_leader.as_ref().map(crate::grok_remote::Leader::client);
         }
         if let Some(server) = &opencode_server {
             start.opencode = Some(server.api());
@@ -1285,6 +1299,8 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     drop(codex_server);
     #[cfg(unix)]
     drop(claude_host);
+    #[cfg(unix)]
+    drop(grok_leader);
     activity.stop();
     beating.stop();
     let (result, launch_error) = match ran {
@@ -1639,6 +1655,8 @@ fn session_log_start(
         opencode_control: false,
         #[cfg(unix)]
         claude: None,
+        #[cfg(unix)]
+        grok: None,
     })
 }
 

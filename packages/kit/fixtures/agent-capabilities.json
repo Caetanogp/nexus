@@ -182,7 +182,7 @@
       "capabilities": {
         "gateway": null,
         "usageReporting": null,
-        "sessionLog": false,
+        "sessionLog": true,
         "promptArgument": true
       }
     }

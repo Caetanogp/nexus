@@ -134,17 +134,54 @@ impl LocalAgentT for Grok {
         crate::native_memory::unsupported()
     }
 
+    /// Grok writes each session's updates to `<profile>/sessions/<folder>/<id>/updates.jsonl` ([`grok_sessions`]).
     fn keeps_transcript(&self) -> bool {
-        false
+        true
     }
 
-    fn newest_conversation(&self, _home: &Path, _cwd: &Path, _since: SystemTime) -> Option<String> {
-        None
+    /// The one session in this folder whose updates changed since `since`. None when none or more than one did: a
+    /// wrong id would sync someone else's session.
+    fn newest_conversation(&self, home: &Path, cwd: &Path, since: SystemTime) -> Option<String> {
+        let since = since.checked_sub(super::FILE_CLOCK_SLACK).unwrap_or(since);
+        let mut ids = std::fs::read_dir(grok_sessions(home, cwd))
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let id = entry.file_name().into_string().ok().filter(|id| is_uuid(id))?;
+                let modified = std::fs::metadata(entry.path().join(UPDATES)).ok()?.modified().ok()?;
+                (modified >= since).then_some(id)
+            });
+        let id = ids.next()?;
+        ids.next().is_none().then_some(id)
     }
 
-    fn transcript(&self, _home: &Path, _cwd: &Path, _id: &str) -> Option<PathBuf> {
-        None
+    fn transcript(&self, home: &Path, cwd: &Path, id: &str) -> Option<PathBuf> {
+        let path = grok_sessions(home, cwd).join(id).join(UPDATES);
+        (is_uuid(id) && path.is_file()).then_some(path)
     }
+}
+
+/// The file in a Grok session's folder that holds its updates, one JSON-RPC notification a line.
+const UPDATES: &str = "updates.jsonl";
+
+/// The folder where Grok keeps the sessions of `cwd`: `<profile>/sessions/` and the folder's canonical path,
+/// percent-encoded except for the unreserved characters of RFC 3986.
+fn grok_sessions(profile: &Path, cwd: &Path) -> PathBuf {
+    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let mut name = String::new();
+    for byte in cwd.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            name.push(byte as char);
+        } else {
+            name.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    profile.join("sessions").join(name)
+}
+
+/// A UUID in its hyphenated form only, as Grok names its sessions.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36 && uuid::Uuid::try_parse(text).is_ok()
 }
 
 #[cfg(test)]
@@ -210,6 +247,46 @@ mod tests {
         }
         assert_eq!(crate::settled_login(Agent::Grok, None), None);
         assert_eq!(crate::settled_login(Agent::Grok, Some("")), None);
+    }
+
+    #[test]
+    fn a_session_is_found_under_its_encoded_folder_once_it_writes_updates() -> std::io::Result<()> {
+        use crate::agents::{FILE_CLOCK_SLACK, local};
+        let folder = Folder::new(None);
+        let profile = folder.profile();
+        let cwd = folder.0.join("my repo-1");
+        std::fs::create_dir_all(&cwd)?;
+        let grok = local(Agent::Grok);
+        let canonical = std::fs::canonicalize(&cwd)?.display().to_string();
+        let encoded = canonical.replace('/', "%2F").replace(' ', "%20");
+        let sessions = profile.join("sessions").join(encoded);
+        let write = |id: &str| {
+            std::fs::create_dir_all(sessions.join(id))?;
+            std::fs::write(sessions.join(id).join(UPDATES), b"{}\n")
+        };
+        let older = "11111111-1111-4111-8111-111111111111";
+        write(older)?;
+        std::thread::sleep(FILE_CLOCK_SLACK * 2);
+        let since = SystemTime::now();
+        assert_eq!(grok.newest_conversation(&profile, &cwd, since), None);
+        let id = "0b9c8a1e-6f4d-4b2a-9c3e-1d2f3a4b5c6d";
+        // A session folder with no updates yet, and a folder that is not a session, do not count.
+        std::fs::create_dir_all(sessions.join(id))?;
+        std::fs::create_dir_all(sessions.join("notes"))?;
+        std::fs::write(sessions.join("notes").join(UPDATES), b"{}\n")?;
+        assert_eq!(grok.newest_conversation(&profile, &cwd, since), None);
+        assert_eq!(grok.transcript(&profile, &cwd, id), None);
+        write(id)?;
+        assert_eq!(grok.newest_conversation(&profile, &cwd, since).as_deref(), Some(id));
+        assert_eq!(
+            grok.transcript(&profile, &cwd, id),
+            Some(sessions.join(id).join(UPDATES))
+        );
+        assert_eq!(grok.transcript(&profile, &cwd, "notes"), None);
+        // Another Grok in this folder writes meanwhile: the two cannot be told apart.
+        write(older)?;
+        assert_eq!(grok.newest_conversation(&profile, &cwd, since), None);
+        Ok(())
     }
 
     #[test]
