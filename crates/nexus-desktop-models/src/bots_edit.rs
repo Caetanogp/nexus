@@ -118,6 +118,8 @@ impl Bots {
         self.chats.remove(id);
         self.toggling.remove(id);
         self.saving.remove(id);
+        self.picking.remove(id);
+        self.model_marks.remove(id);
         self.sending.remove(id);
         self.renaming.remove(id);
         self.deleting.remove(id);

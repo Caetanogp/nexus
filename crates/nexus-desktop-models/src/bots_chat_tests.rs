@@ -11,7 +11,7 @@ const SESSIONS: &str = "/v1/bots/bot_a/sessions";
 const SESSION: &str = "/v1/bots/bot_a/sessions/bss_1";
 const MESSAGES: &str = "/v1/bots/bot_a/sessions/bss_1/messages";
 
-fn card(id: &str, status: &str, text: &str) -> Value {
+pub(super) fn card(id: &str, status: &str, text: &str) -> Value {
     json!({
         "id": id, "botId": "bot_a", "status": status, "queuedAt": "2026-12-12T12:00:00Z",
         "message": text, "botSessionId": "bss_1", "sessions": []
@@ -19,7 +19,7 @@ fn card(id: &str, status: &str, text: &str) -> Value {
 }
 
 /// Enter `acme` with its list read, then open bot_a's chat with `cards`.
-fn opened(cx: &mut TestAppContext, cards: Vec<Value>) -> Fixture {
+pub(super) fn opened(cx: &mut TestAppContext, cards: Vec<Value>) -> Fixture {
     let f = fixture(cx);
     f.enter("acme", cx);
     f.gateway.answer("/v1/bots", Ok(listed()));

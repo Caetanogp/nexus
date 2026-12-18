@@ -1,0 +1,96 @@
+//! A bot's model pick from its chat. Shares `bots_tests.rs`'s fake Gateway and `bots_chat_tests.rs`'s chat.
+
+use gpui_kit::TestAppContext;
+use nexus_client::bots::BotEffort;
+use serde_json::json;
+
+use super::chat::opened;
+use super::*;
+use crate::bots::model_pick::{ModelChange, ModelMark};
+
+const BOT: &str = "/v1/bots/bot_a";
+
+fn model_of(f: &Fixture, cx: &mut TestAppContext) -> (String, Option<String>, Option<BotEffort>) {
+    f.bots.read_with(cx, |bots, _| {
+        let bot = bots.bot("bot_a").expect("listed");
+        (bot.agent.clone(), bot.model.clone(), bot.effort)
+    })
+}
+
+#[gpui_kit::test]
+fn a_pick_shows_at_once_and_sends_only_its_fields(cx: &mut TestAppContext) {
+    let f = opened(cx, vec![super::chat::card("r1", "done", "fix it")]);
+    let change = ModelChange::Model {
+        agent: Some("codex".into()),
+        model: Some("gpt-5.5".into()),
+    };
+    f.bots.update(cx, |bots, cx| bots.pick_model("bot_a", change, cx));
+    assert_eq!(model_of(&f, cx), ("codex".into(), Some("gpt-5.5".into()), None));
+    let sent = f.gateway.sent.borrow().last().cloned().expect("a call");
+    assert_eq!((sent.0, sent.1.as_str()), (Verb::Patch, BOT));
+    assert_eq!(sent.2, Some(json!({"agent": "codex", "model": "gpt-5.5"})));
+
+    let mut answered = bot("bot_a", "custom", "Alpha");
+    answered["agent"] = json!("codex");
+    answered["model"] = json!("gpt-5.5");
+    f.gateway.answer(BOT, Ok(answered));
+    cx.run_until_parked();
+    f.bots.read_with(cx, |bots, _| {
+        assert_eq!(bots.picking("bot_a"), &WriteState::Idle);
+        // At rest, nothing in the chat marks the change.
+        assert!(bots.model_marks("bot_a").is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn a_refused_pick_puts_the_bot_back_and_says_why(cx: &mut TestAppContext) {
+    let f = opened(cx, vec![super::chat::card("r1", "running", "fix it")]);
+    let before = model_of(&f, cx);
+    f.bots.update(cx, |bots, cx| {
+        bots.pick_model("bot_a", ModelChange::Effort(Some(BotEffort::High)), cx)
+    });
+    assert_eq!(model_of(&f, cx).2, Some(BotEffort::High));
+    f.bots
+        .read_with(cx, |bots, _| assert_eq!(bots.model_marks("bot_a").len(), 1));
+
+    f.gateway.answer(BOT, offline());
+    cx.run_until_parked();
+    assert_eq!(model_of(&f, cx), before);
+    f.bots.read_with(cx, |bots, _| {
+        assert!(matches!(bots.picking("bot_a"), WriteState::Failed(_)));
+        assert!(bots.model_marks("bot_a").is_empty());
+    });
+    f.bots.update(cx, |bots, cx| bots.clear_picking("bot_a", cx));
+    f.bots
+        .read_with(cx, |bots, _| assert_eq!(bots.picking("bot_a"), &WriteState::Idle));
+}
+
+#[gpui_kit::test]
+fn picks_during_one_run_leave_one_mark_with_the_newest_settings(cx: &mut TestAppContext) {
+    let f = opened(
+        cx,
+        vec![
+            super::chat::card("r2", "running", "then this"),
+            super::chat::card("r1", "done", "fix it"),
+        ],
+    );
+    let model = ModelChange::Model {
+        agent: None,
+        model: Some("sonnet".into()),
+    };
+    f.bots.update(cx, |bots, cx| {
+        bots.pick_model("bot_a", model, cx);
+        bots.pick_model("bot_a", ModelChange::Fast(true), cx);
+    });
+    f.bots.read_with(cx, |bots, _| {
+        assert_eq!(
+            bots.model_marks("bot_a"),
+            [ModelMark {
+                after: "r2".into(),
+                model: Some("sonnet".into()),
+                effort: None,
+                fast: true,
+            }]
+        );
+    });
+}
