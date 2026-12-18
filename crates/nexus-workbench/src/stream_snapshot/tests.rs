@@ -21,6 +21,7 @@ struct Owner {
     ended: Mutex<Vec<String>>,
     emitted: Mutex<Vec<Emit>>,
     locked_delta_producer: OnceLock<Weak<Live>>,
+    delta_registry: OnceLock<Weak<crate::Inner>>,
 }
 impl Host for Owner {
     fn session_choice_identity(&self) -> Option<String> {
@@ -43,6 +44,14 @@ impl Host for Owner {
             assert!(
                 matches!(live.state.try_lock(), Err(TryLockError::WouldBlock)),
                 "a timer delta must reach the host while the live state is locked"
+            );
+        }
+        if matches!(emit, Emit::Delta(_))
+            && let Some(inner) = self.delta_registry.get().and_then(Weak::upgrade)
+        {
+            assert!(
+                inner.live.try_lock().is_ok(),
+                "the host can access the registry on emission"
             );
         }
         self.emitted.lock().expect("fixture emissions").push(emit);
@@ -108,6 +117,14 @@ fn fixture_for(agent: SessionAgent) -> (Workbench, Arc<Owner>, Arc<Live>) {
         .insert("side".into(), live.clone());
     (wb, owner, live)
 }
+impl Workbench {
+    fn partial_delta(&self, thread: &str, live: &Live, id: &str, parent: Option<&str>, text: &str) {
+        self.reply_delta(thread, live, (id.into(), parent.map(str::to_owned)), text);
+    }
+}
+
+mod producer;
+
 fn text(id: &str) -> WbEvent {
     WbEvent::Text {
         id: id.into(),
