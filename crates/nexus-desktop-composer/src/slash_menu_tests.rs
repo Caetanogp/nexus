@@ -1,4 +1,4 @@
-use super::{SlashState, discovery::SourceState, foot, menu_rows, settle};
+use super::{Chrome, SlashState, discovery::SourceState, foot, menu_rows, settle};
 use crate::menu::RowKind;
 use nexus_desktop_models::slash::{Action, SlashCommand};
 use nexus_workbench::code_skills::Source;
@@ -63,14 +63,14 @@ fn the_highlight_follows_its_name_when_rows_land_above_it_and_a_press_waits_for_
     let mut state = SlashState::default();
     let rows = |list: &[&str]| list.iter().map(|name| agent(name)).collect::<Vec<_>>();
     let before = rows(&["review", "fix-review"]);
-    state.remember("re", &before);
+    state.remember("re", &before, Chrome::default());
     assert!(state.settled(), "the first draw is not a move");
     state.step("re".into(), &before, true);
     assert_eq!(state.active_for("re", &before), 1);
 
     let after = rows(&["re-run", "review", "fix-review"]);
     assert_eq!(state.active_for("re", &after), 2, "still fix-review");
-    state.remember("re", &after);
+    state.remember("re", &after, Chrome::default());
     assert!(!state.settled(), "rows just moved under the pointer");
 
     // Another query starts at the top and sorts afresh; so does a menu opened again.
@@ -155,4 +155,20 @@ fn mcp_prompts_follow_skills_under_their_own_group_named_by_prompt_with_the_serv
     );
     let saved = menu_rows(&rows, false, true);
     assert_eq!(saved[2].group, "MCP · from your last session");
+}
+
+#[test]
+fn the_foot_line_or_placeholders_coming_or_going_hold_a_press_like_a_landed_row() {
+    let state = SlashState::default();
+    let rows = vec![agent("review")];
+    let loading = Chrome {
+        foot: true,
+        placeholders: true,
+    };
+    state.remember("", &rows, loading);
+    assert!(state.settled(), "the first draw is not a move");
+    state.remember("", &rows, loading);
+    assert!(state.settled(), "nothing changed");
+    state.remember("", &rows, Chrome::default());
+    assert!(!state.settled(), "the foot line left: the rows shifted");
 }

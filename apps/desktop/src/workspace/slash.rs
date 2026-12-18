@@ -24,6 +24,7 @@ use super::settings_view::SettingsSection;
 use super::side_pane::Tool;
 use super::{View, Workspace};
 use crate::palette::Palette;
+use nexus_desktop_composer::slash_menu::Chrome;
 use nexus_desktop_composer::slash_menu::discovery::SourceState;
 use nexus_desktop_composer::slash_menu::foot as slash_foot;
 pub(super) use nexus_desktop_composer::slash_menu::{SlashState, menu_rows};
@@ -610,7 +611,6 @@ impl Workspace {
             Some((query, rows)) => {
                 // Rows already in order: `order` only marks the ones that just landed, before `remember` takes them in.
                 let marked = self.slash.order(query, rows.clone());
-                self.slash.remember(query, rows);
                 let agent = context.as_ref().map(|context| context.agent);
                 let foot = agent.and_then(|agent| {
                     let skills = matches!(harness(agent).session_features().skill_probe, Some(SkillProbe::Codex));
@@ -621,6 +621,11 @@ impl Workspace {
                     )
                 });
                 let placeholders = self.slash.discovery.first_read(context.as_ref(), Source::Harness);
+                let chrome = Chrome {
+                    foot: foot.is_some(),
+                    placeholders,
+                };
+                self.slash.remember(query, rows, chrome);
                 let mcp_saved = self
                     .slash
                     .discovery
