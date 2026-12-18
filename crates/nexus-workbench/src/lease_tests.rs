@@ -106,7 +106,8 @@ fn a_turn_waiting_for_an_approval_holds_the_machine() {
     let refused = wb
         .reserve(Reserve::Sleep)
         .expect_err("a stop would expire the approval");
-    assert_eq!(refused.0, lease);
+    // The same claims. The refusal reads the clock again, so its `now` may be a millisecond later.
+    assert_eq!(refused.0.claims(), lease.claims());
     assert_eq!(refused.to_string(), "busy: Work still holds this machine (approval).");
     assert_eq!(wb.idle_holds().get("t"), Some(&idle_hold::Hold::Working));
     // The app's keep-awake reads it as its session's turn, as before.
