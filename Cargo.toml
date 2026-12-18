@@ -81,6 +81,8 @@ gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 # GPUI's Windows platform: its D3D11 renderer draws a D3D11 texture made outside it as a surface (vendor/README.md).
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+# gpui-kit's text views: Markdown bold draws semibold (600), not bold (700) (vendor/README.md).
+gpui-base = { path = "vendor/gpui-base" }
 
 # The default release profile, without LTO across crates: the fastest optimized build. `dist` below adds thin LTO
 # for a shipped build.

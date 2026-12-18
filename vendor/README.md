@@ -9,9 +9,13 @@ that sleep while nothing changes. And a zoom for the whole window (`apps/desktop
 glass) on Linux, Windows and macOS. And a mouse wheel's notch that glides as in Chromium. And the app's tooltip timing.
 Linux notifications also share one D-Bus connection.
 
+`gpui-base/` is a copy of gpui-kit's `gpui-base` 0.9.0. It draws Markdown bold at semibold (600), not bold (700).
+
 The copies omit upstream examples, benches, tests, and their manifest entries.
 Nexus adds Linux notification regression tests. Every other change has a comment that starts with "Nexus":
 
+- `gpui-base/src/text/node.rs`: `mark_highlight` draws a bold mark at `FontWeight::SEMIBOLD`. Bold (700) against
+  400 body text read too heavy in replies.
 - `gpui-pre/src/app.rs`: a write counter lets delayed Copy actions detect newer clipboard writes from the app.
 - `gpui-pre/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
 - `gpui-pre/src/svg_renderer.rs`: `SvgSize::Contain` centers artwork in a device-pixel box and preserves its aspect ratio.
