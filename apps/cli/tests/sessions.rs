@@ -575,19 +575,6 @@ fn a_session_send_carries_a_key_that_a_retry_repeats() {
         let sent = run_with(&dir, &socket, words, "", &agent);
         assert_eq!(sent.code, 0, "{}", sent.err);
     }
-    let before = seen.lock().expect("seen").calls.len();
-    let person = run(&dir, &socket, &["sessions", "send", "t_1", "hi", "--key", "k1"], "");
-    assert_eq!(person.code, 2, "{}", person.err);
-    assert!(
-        person.err.contains("--key is for a session's message"),
-        "{}",
-        person.err
-    );
-    assert_eq!(
-        seen.lock().expect("seen").calls.len(),
-        before,
-        "nothing reached the app"
-    );
     let calls = seen.lock().expect("seen").calls.clone();
     let keys: Vec<&str> = calls
         .iter()
@@ -598,6 +585,18 @@ fn a_session_send_carries_a_key_that_a_retry_repeats() {
     assert_eq!(keys[0], keys[1], "a retry repeats the key");
     assert_ne!(keys[0], keys[2], "another text has another key");
     assert_eq!(keys[3], "k1");
+    let person = run(&dir, &socket, &["sessions", "send", "t_1", "hi", "--key", "k1"], "");
+    assert_eq!(person.code, 2, "{}", person.err);
+    assert!(
+        person.err.contains("--key is for a session's message"),
+        "{}",
+        person.err
+    );
+    assert_eq!(
+        seen.lock().expect("seen").calls.len(),
+        calls.len(),
+        "nothing reached the app"
+    );
 }
 
 /// In a Nexus session the CLI never reuses the person's saved grant: it asks for access as a client of its own. A start
