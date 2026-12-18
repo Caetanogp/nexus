@@ -99,6 +99,13 @@ pub const KEYS: &[Key] = &[
         custom: &[],
     },
     Key {
+        id: "found-setting",
+        summary: "How a setting picked in Search settings shows where it is: a line traced around it, its edge, a fill, the rest of the page stepping back, its name rising, or no mark.",
+        scope: Scope::Device,
+        kind: Kind::Choice(&["trace", "edge", "fill", "step-back", "rise", "off"]),
+        custom: &[],
+    },
+    Key {
         id: "agent-logos",
         summary: "Show each session's agent as its logo in the sidebar.",
         scope: Scope::Device,
