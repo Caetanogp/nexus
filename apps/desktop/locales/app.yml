@@ -1384,24 +1384,3 @@ _version: 2
 "The machine is asleep. Wake it to open a terminal.":
   es: "La máquina está dormida. Despiértala para abrir una terminal."
   pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."
-"Nexus servers store your remote control sessions, encrypted at rest. Organizations that keep end-to-end encryption are not affected.":
-  es: "Los servidores de Nexus guardan tus sesiones de control remoto, cifradas en reposo. Las organizaciones que mantienen el cifrado de extremo a extremo no se ven afectadas."
-  pt-BR: "Os servidores do Nexus armazenam suas sessões de controle remoto, criptografadas em repouso. As organizações que mantêm a criptografia de ponta a ponta não são afetadas."
-"From {date}, Nexus servers will store your organization's remote control sessions, encrypted at rest. This lets you read and steer sessions from any device, even when the computer is asleep. Organizations that keep end-to-end encryption are not affected: Nexus servers store none of their sessions.":
-  es: "A partir del {date}, los servidores de Nexus guardarán las sesiones de control remoto de tu organización, cifradas en reposo. Así puedes leer y dirigir sesiones desde cualquier dispositivo, incluso cuando la computadora está suspendida. Las organizaciones que mantienen el cifrado de extremo a extremo no se ven afectadas: los servidores de Nexus no guardan ninguna de sus sesiones."
-  pt-BR: "A partir de {date}, os servidores do Nexus vão armazenar as sessões de controle remoto da sua organização, criptografadas em repouso. Assim você pode ler e conduzir sessões de qualquer dispositivo, mesmo com o computador em repouso. As organizações que mantêm a criptografia de ponta a ponta não são afetadas: os servidores do Nexus não armazenam nenhuma das sessões delas."
-"Soon Nexus servers will store your organization's remote control sessions, encrypted at rest. This lets you read and steer sessions from any device, even when the computer is asleep. Organizations that keep end-to-end encryption are not affected: Nexus servers store none of their sessions.":
-  es: "Pronto los servidores de Nexus guardarán las sesiones de control remoto de tu organización, cifradas en reposo. Así puedes leer y dirigir sesiones desde cualquier dispositivo, incluso cuando la computadora está suspendida. Las organizaciones que mantienen el cifrado de extremo a extremo no se ven afectadas: los servidores de Nexus no guardan ninguna de sus sesiones."
-  pt-BR: "Em breve os servidores do Nexus vão armazenar as sessões de controle remoto da sua organização, criptografadas em repouso. Assim você pode ler e conduzir sessões de qualquer dispositivo, mesmo com o computador em repouso. As organizações que mantêm a criptografia de ponta a ponta não são afetadas: os servidores do Nexus não armazenam nenhuma das sessões delas."
-"Keep end-to-end encryption":
-  es: "Mantener el cifrado de extremo a extremo"
-  pt-BR: "Manter a criptografia de ponta a ponta"
-"Start now":
-  es: "Empezar ahora"
-  pt-BR: "Começar agora"
-"Read more in our privacy policy.":
-  es: "Lee más en nuestra política de privacidad."
-  pt-BR: "Leia mais na nossa política de privacidade."
-"Nexus did not save your choice. Try again.":
-  es: "Nexus no guardó tu elección. Inténtalo de nuevo."
-  pt-BR: "O Nexus não salvou sua escolha. Tente de novo."
