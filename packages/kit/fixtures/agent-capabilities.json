@@ -108,7 +108,7 @@
       "capabilities": {
         "gateway": null,
         "usageReporting": "conversation_db",
-        "sessionLog": false,
+        "sessionLog": true,
         "promptArgument": false
       }
     },

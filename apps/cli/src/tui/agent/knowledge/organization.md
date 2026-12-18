@@ -27,7 +27,7 @@ Returning to Agents refreshes its mounted list from the saved cache. Responses f
 
 ## Phone control of terminal sessions
 
-A trusted computer syncs `nexus claude` and `nexus codex` sessions unless `NEXUS_SESSION_SYNC=0`.
+A trusted computer syncs `nexus claude`, `codex` and `agy` sessions unless `NEXUS_SESSION_SYNC=0`.
 Under Gateway's device trust, signing in trusts it and Phone control is on. Under approvals, run `nexus devices pair`; Phone control is off.
 `nexus devices control on|off` changes it.
 

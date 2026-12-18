@@ -18,7 +18,7 @@ use nexus_client::agents::{
     replace_model, route_supported, route_variable, search_allowed,
 };
 use nexus_client::commit_trailer::{self, Surface};
-use nexus_client::local_agents::agents::{CLAUDE_NO_CONVERSATION, FILE_CLOCK_SLACK, codex_conversation, local};
+use nexus_client::local_agents::agents::{CLAUDE_NO_CONVERSATION, antigravity_conversation, codex_conversation, local};
 use nexus_client::local_agents::{LocalAgent, Login, command as agent_command, login_with};
 
 use crate::Context;
@@ -1892,41 +1892,6 @@ pub fn continues_latest(args: &[String]) -> bool {
         .any(|arg| arg == "--continue")
 }
 
-/// The Antigravity conversation this run used: `agy` keeps each one as `<profile>/conversations/<id>.db` (with SQLite's
-/// `-wal` and `-journal` files beside it). A new run's is the one database created since `since`, so an `agy` open in
-/// another terminal is not taken for it. A run that `continued` an older one, or a file system without creation times,
-/// counts the conversations whose files changed since then. None when no conversation or more than one qualifies: a
-/// wrong id would resume someone else's conversation.
-pub fn antigravity_conversation(profile: &Path, since: std::time::SystemTime, continued: bool) -> Option<String> {
-    let since = since.checked_sub(FILE_CLOCK_SLACK).unwrap_or(since);
-    let ids: std::collections::BTreeSet<String> = std::fs::read_dir(profile.join("conversations"))
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let (id, database) = ["", "-wal", "-journal"].iter().find_map(|suffix| {
-                let id = name.strip_suffix(suffix)?.strip_suffix(".db")?;
-                Some((id.to_string(), suffix.is_empty()))
-            })?;
-            let meta = entry.metadata().ok()?;
-            let at = match (continued, meta.created()) {
-                // SQLite makes a `-wal` file anew each time a conversation opens, so for a new one only its database
-                // counts.
-                (false, Ok(created)) if database => created,
-                (false, Ok(_)) => return None,
-                _ => meta.modified().ok()?,
-            };
-            if !is_uuid(&id) {
-                return None;
-            }
-            (meta.is_file() && at >= since).then_some(id)
-        })
-        .collect();
-    let mut ids = ids.into_iter();
-    let id = ids.next()?;
-    ids.next().is_none().then_some(id)
-}
-
 /// The agent's configuration folder as this run sees it: its variable when set, else its folder under the home folder.
 fn agent_profile(ctx: &Context, agent: Agent) -> Option<PathBuf> {
     let entry = agent.entry();
@@ -2480,44 +2445,6 @@ mod tests {
         );
         assert!(continues_latest(&v(&["--continue", "-p", "hi"])));
         assert!(!continues_latest(&v(&["-p", "--", "--continue"])));
-    }
-
-    #[test]
-    fn antigravity_conversation_is_the_one_file_changed_since_the_run_began() -> std::io::Result<()> {
-        let profile = std::env::temp_dir().join(format!("nexus-agy-conversations-{}", uuid::Uuid::new_v4()));
-        let folder = profile.join("conversations");
-        assert_eq!(
-            antigravity_conversation(&profile, std::time::SystemTime::now(), false),
-            None
-        );
-        std::fs::create_dir_all(&folder)?;
-        let older = "11111111-1111-4111-8111-111111111111";
-        std::fs::write(folder.join(format!("{older}.db")), b"")?;
-        // Written before `since` by more than the clock slack, so it is never this run's.
-        std::thread::sleep(FILE_CLOCK_SLACK * 2);
-        let since = std::time::SystemTime::now();
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert_eq!(antigravity_conversation(&profile, since, false), None);
-        let id = "0b9c8a1e-6f4d-4b2a-9c3e-1d2f3a4b5c6d";
-        std::fs::write(folder.join(format!("{id}.db")), b"")?;
-        // Its SQLite files are the same conversation; a name that is not a conversation id is none.
-        std::fs::write(folder.join(format!("{id}.db-wal")), b"")?;
-        std::fs::write(folder.join("notes.db"), b"")?;
-        // An `agy` in another terminal writes to an older conversation meanwhile.
-        std::fs::write(folder.join(format!("{older}.db-wal")), b"")?;
-        let created = antigravity_conversation(&profile, since, false);
-        let changed = antigravity_conversation(&profile, since, true);
-        // A file system without creation times counts changes, and then the two cannot be told apart.
-        if std::fs::metadata(folder.join(format!("{id}.db")))?.created().is_ok() {
-            assert_eq!(created.as_deref(), Some(id));
-        } else {
-            assert_eq!(created, None);
-        }
-        assert_eq!(changed, None);
-        std::fs::write(folder.join("7f2c1d9e-3b4a-4c5d-8e6f-0a1b2c3d4e5f.db"), b"")?;
-        assert_eq!(antigravity_conversation(&profile, since, false), None);
-        let _ = std::fs::remove_dir_all(&profile);
-        Ok(())
     }
 
     #[test]
