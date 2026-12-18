@@ -38,6 +38,12 @@ pub(super) fn need(local: Option<&LocalAgent>, plan_route: bool) -> Option<Need>
     }
 }
 
+/// The fixer that runs the row's Install or Sign in: the account's, else the window's own, so a signed-out page
+/// (Continue without an account) keeps Install.
+fn window_fixer(account: Option<&setup::Fixer>, device: Option<&setup::Fixer>) -> Option<setup::Fixer> {
+    account.or(device).cloned()
+}
+
 impl AgentsPage {
     /// The row's setup line, drawn with this page's fixer. `can_sign_in`: the plan is open and Nexus is not signing in.
     pub(super) fn computer_setup(
@@ -49,8 +55,10 @@ impl AgentsPage {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // The window's fixer comes with the account context, so a signed-out page has no line.
-        let account = self.account.as_ref()?;
+        let base = window_fixer(
+            self.account.as_ref().map(|account| &account.fixer),
+            self.ctx.device_fixer.as_ref(),
+        )?;
         let agent = SessionAgent::parse(&entry.agent)?;
         let key = format!("agents:{}", entry.agent);
         let line = match need {
@@ -80,7 +88,7 @@ impl AgentsPage {
             }
         };
         let page = cx.entity().downgrade();
-        let fixer = account.fixer.before(move |key, fix, _, cx| {
+        let fixer = base.before(move |key, fix, _, cx| {
             if !matches!(fix, Fix::RunInTerminal(_)) {
                 return;
             }
@@ -111,6 +119,17 @@ mod tests {
             login,
             plan: None,
         }
+    }
+
+    #[test]
+    fn a_signed_out_page_keeps_the_windows_install_action() {
+        let window = setup::Fixer::inert();
+        assert!(window_fixer(None, None).is_none(), "no window to run it: no line");
+        assert!(
+            window_fixer(None, Some(&window)).is_some(),
+            "signed out: the window's own"
+        );
+        assert!(window_fixer(Some(&window), None).is_some(), "signed in: the account's");
     }
 
     #[test]

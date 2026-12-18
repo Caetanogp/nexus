@@ -188,6 +188,9 @@ pub struct DeviceCtx {
     pub code: Rc<dyn Fn(&App) -> CodeAccess>,
     /// The Overview first step opens Code with the current sign-in.
     pub new_code_session: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Runs a setup line's fix in this window with no account, so Install works signed out (`agents/computer_setup.rs`).
+    /// A signed-in page uses [`Ctx::fixer`].
+    pub device_fixer: Option<crate::setup::Fixer>,
 }
 
 /// A page that uses the signed-in account.
