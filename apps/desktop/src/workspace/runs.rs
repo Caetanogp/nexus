@@ -460,6 +460,7 @@ impl Workspace {
                 CodeEvent::Cloned(cloned) => self.cloned(cloned, window, cx),
                 CodeEvent::Agents(agents) => {
                     self.code_agents = agents;
+                    self.default_to_installed_agent();
                     self.refresh_auto_route(cx);
                 }
                 // Read with the sign-in it names: another organization's answer, landing after a switch, is dropped.
