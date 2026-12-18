@@ -9,18 +9,18 @@
 //! with the list of cases that failed.
 //!
 //! ```sh
-//! NEXUS_SYNC_E2E_GATEWAY=/path/to/open/gateway \
-//!   NEXUS_SESSION_SERVER_E2E_REFUSING_GATEWAY=/path/to/shipped/gateway \
+//! NEXUS_SYNC_E2E_GATEWAY=/path/to/gateway \
 //!   TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres \
 //!   NEXUS_SESSION_SERVER_E2E_PREPARE=/path/to/prepare \
 //!   NEXUS_SESSION_SERVER_E2E_PROBE=/path/to/probe \
 //!   cargo test --locked -p nexus-workbench --lib session_server_contract -- --nocapture
 //! ```
 //!
-//! The open Gateway is built with its `session-server-open` feature; the shipped one without it refuses every
-//! organization for now (`refusal`). `PREPARE` and `PROBE` come with Gateway: they set up and read its own tables
-//! (`harness::Setup`). Build the stand-in
-//! agent first (`cargo build -p nexus-workbench --bins`) and run `npm ci` at the repository root.
+//! Gateway is built as it ships. It answers a desktop without `x-nexus-serve: viewers-v1` as an end-to-end
+//! organization (`legacy`), and tells a desktop that sends it whether every phone reads the session server
+//! (`viewersReady`). `PREPARE` and `PROBE` come with Gateway: they set up and read its own tables
+//! (`harness::Setup`). Build the stand-in agent first (`cargo build -p nexus-workbench --bins`) and run `npm ci` at the
+//! repository root.
 
 #[path = "session_server/consent.rs"]
 mod consent;
@@ -28,10 +28,10 @@ mod consent;
 mod end_to_end;
 #[path = "session_server/harness.rs"]
 mod harness;
+#[path = "session_server/legacy.rs"]
+mod legacy;
 #[path = "session_server/offline.rs"]
 mod offline;
-#[path = "session_server/refusal.rs"]
-mod refusal;
 #[path = "session_server/requests.rs"]
 mod requests;
 #[path = "session_server/world.rs"]
@@ -43,11 +43,11 @@ async fn session_server_contract_holds_from_the_phone_to_the_desktop() {
         return;
     };
     let mut w = world::World::open(setup).await;
-    refusal::shipped_gateway_refuses(&mut w).await;
+    legacy::desktop_refused(&w).await;
     consent::phone_enables(&w).await;
     consent::desktop_serves(&w).await;
     consent::phone_lists(&w).await;
-    consent::deleted_copy_seals_again(&w).await;
+    consent::old_phone_joins(&w).await;
     requests::new_session(&w).await;
     requests::commands(&w).await;
     offline::computer_away(&w).await;

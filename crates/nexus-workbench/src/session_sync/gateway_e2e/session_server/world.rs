@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 use super::super::computer::AgentMachine;
 use super::super::control::{ControlHost, control_wait};
 use super::super::*;
-use super::harness::{Findings, Phone, Router, Setup, copies, free_port, signed, within};
+use super::harness::{Findings, Phone, Router, Setup, copies, free_port, outcome, proof, signed, within};
 use crate::api::Api;
 use crate::event::{PermissionMode, SessionAgent, StoredEvent, Via};
 
@@ -294,18 +294,52 @@ impl World {
         }
     }
 
-    /// What a desktop from before sealed copies stayed did once Gateway held a session: it deleted the sealed copy
-    /// and kept that it is gone.
-    pub(super) async fn delete_sealed_copy(&self, sync_id: &str) {
-        self.direct
-            .delete(&format!("/v1/threads/{sync_id}"))
-            .await
-            .expect("delete the sealed copy");
-        self.desktop()
-            .wb
-            .store()
-            .mark_sealed_deleted(self.host.backend.identity(), sync_id)
-            .expect("kept as deleted");
+    /// Gateway's record as the desktop reads it, with `x-nexus-serve: viewers-v1`: `{acceptedAt, endToEnd,
+    /// viewersReady}`.
+    pub(super) async fn desktop_record(&self) -> Option<Value> {
+        let mut headers = proof(&self.public, "consent", "", &self.desktop_device, &self.desktop_key);
+        let (name, value) = nexus_link::serve::CONTRACT_HEADER;
+        headers.push((name.to_string(), value.to_string()));
+        Client::new(ClientOptions {
+            api_key: Some(self.api_key.clone()),
+            headers,
+            retry: false,
+            ..ClientOptions::new(&self.public)
+        })
+        .get("/v1/computers/consent")
+        .await
+        .ok()
+    }
+
+    /// The desktop's `serve` request as a desktop from before the contract sends it: no `x-nexus-serve`.
+    pub(super) async fn legacy_serve(&self) -> (u16, String) {
+        let headers = proof(
+            &self.public,
+            "serve",
+            &self.computer,
+            &self.desktop_device,
+            &self.desktop_key,
+        );
+        let client = Client::new(ClientOptions {
+            api_key: Some(self.api_key.clone()),
+            headers,
+            retry: false,
+            ..ClientOptions::new(&self.public)
+        });
+        outcome(&client.get(&format!("/v1/computers/{}/serve", self.computer)).await)
+    }
+
+    /// Another device of the person, approved by the desktop as pairing approves a phone. Its id.
+    pub(super) async fn approved_device(&self, name: &str) -> String {
+        let key = DeviceKey::generate();
+        let id = register(&self.direct, &key, name).await;
+        approve_listed(&self.direct, (&self.desktop_device, &self.desktop_key), &id).await;
+        id
+    }
+
+    /// The desktop's own last word from Gateway on whether every phone reads the session server.
+    pub(super) fn desktop_viewers_ready(&self) -> bool {
+        self.desktop().wb.viewers_ready(self.host.backend.identity())
     }
 
     /// The desktop's client for `role`, with its device proof.

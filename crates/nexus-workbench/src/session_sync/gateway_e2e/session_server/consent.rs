@@ -38,6 +38,17 @@ pub(super) async fn phone_enables(w: &World) {
         "consent: nothing is stored before the desktop's yes",
         format!("{stored:?}"),
     );
+    // The phone sent `x-nexus-viewer: served-v1` on its yes and on `/live`: its person's only viewer reads the
+    // session server now.
+    let ready = within(30, || async {
+        w.desktop_record().await.filter(|record| record["viewersReady"] == true)
+    })
+    .await;
+    w.found.check(
+        ready.is_some(),
+        "viewers: viewersReady turns true once the phone says yes and opens /live",
+        format!("{:?}", w.desktop_record().await),
+    );
 }
 
 /// The desktop's yes is recorded, and the desktop serves its sessions. The sealed copy goes only once Gateway holds
@@ -103,19 +114,20 @@ async fn serves(w: &World) {
         "serve: Gateway holds every event of a session sealed before",
         format!("not all of {} after 90 s", w.sealed_last),
     );
-    // Sealed sync goes on beside the session server: phones that read only sealed copies still see every session.
-    let mut sealed = (0, String::new());
-    for _ in 0..10 {
-        sealed = outcome(&w.direct.get(&format!("/v1/threads/{sync_id}")).await);
-        if sealed.0 != 200 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
+    // Every phone reads the session server, so no one needs the sealed copy of a session Gateway holds whole.
+    let gone = within(60, || async {
+        let sealed = outcome(&w.direct.get(&format!("/v1/threads/{sync_id}")).await);
+        matches!(sealed.0, 404 | 410).then_some(())
+    })
+    .await;
     w.found.check(
-        sealed.0 == 200,
-        "migration: the sealed copy stays once served",
-        format!("{sealed:?} within 10 s of Gateway holding it"),
+        gone.is_some() && w.desktop_viewers_ready(),
+        "migration: once every phone reads the session server, the served session's sealed copy goes",
+        format!(
+            "sealed copy gone {}, the desktop's viewersReady {}",
+            gone.is_some(),
+            w.desktop_viewers_ready()
+        ),
     );
     let events = w.events(sync_id).await;
     w.found.check(
@@ -127,17 +139,30 @@ async fn serves(w: &World) {
     );
 }
 
-/// A session whose sealed copy a desktop from before deleted seals again, whole, under a new id, while the session
-/// server keeps it under its own id.
-pub(super) async fn deleted_copy_seals_again(w: &World) {
+/// A second phone that reads only sealed sync joins: Gateway takes its word back, and the session whose sealed copy
+/// went seals again, whole, under a new id, while the session server keeps it under its own id.
+pub(super) async fn old_phone_joins(w: &World) {
     let old = w.desktop().sync_id(&w.hello).expect("synced");
-    w.delete_sealed_copy(&old).await;
+    w.approved_device("Old phone").await;
+    let record = w.desktop_record().await;
+    w.found.check(
+        record.as_ref().is_some_and(|record| record["viewersReady"] == false),
+        "viewers: a second phone that never sent x-nexus-viewer turns viewersReady false",
+        format!("{record:?}"),
+    );
+    // Gateway reads it again at each ping (20 s) and tells the serve socket.
+    let told = within(60, || async { (!w.desktop_viewers_ready()).then_some(()) }).await;
+    w.found.check(
+        told.is_some(),
+        "viewers: the serve socket tells the desktop that viewers are not ready",
+        "the desktop still says ready after 60 s",
+    );
     // Sealed sync passes (as its loop does) until the session's sealed copy holds every event again.
     let sealed = w.desktop().sealed(&w.direct, &w.hello).await;
     let new = w.desktop().sync_id(&w.hello);
     w.found.check(
         sealed.is_some() && new.as_ref().is_some_and(|new| *new != old),
-        "migration: a session whose sealed copy went seals again, whole, under a new id",
+        "migration: once viewers are not ready, a session whose sealed copy went seals again, whole, under a new id",
         format!("was {old}, now {new:?}, sealed to {sealed:?}"),
     );
     let still = w

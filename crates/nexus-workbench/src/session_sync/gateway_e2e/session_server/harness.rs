@@ -2,7 +2,7 @@
 //! process, the hooks that prepare and read Gateway's own tables, and signed reads as one of the person's devices.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,8 +17,6 @@ use super::super::Gateway;
 /// What the test needs from the machine it runs on; `None` (the test skips) when one is missing.
 pub(super) struct Setup {
     pub(super) gateway: String,
-    /// Gateway as it ships for now, refusing every organization; `None` records its case as not run.
-    pub(super) refusing: Option<String>,
     pub(super) database: String,
     /// Prepares Gateway's own tables for a schema: run once the first copy migrated its own.
     pub(super) prepare: String,
@@ -43,7 +41,6 @@ impl Setup {
         };
         Some(Setup {
             gateway,
-            refusing: read("NEXUS_SESSION_SERVER_E2E_REFUSING_GATEWAY"),
             database,
             prepare,
             probe,
@@ -94,7 +91,7 @@ pub(super) async fn free_port() -> u16 {
 }
 
 /// A Gateway copy of `bin` on `schema` at `port`, naming the router's address as its own. Not started.
-pub(super) fn copy(bin: &str, setup: &Setup, schema: &str, public: &str, port: u16) -> Gateway {
+fn copy(bin: &str, setup: &Setup, schema: &str, public: &str, port: u16) -> Gateway {
     Gateway {
         bin: bin.to_string(),
         database: setup.database.clone(),
@@ -126,10 +123,6 @@ pub(super) struct Router {
     serve_links: Arc<Mutex<Vec<JoinHandle<()>>>>,
     /// `serve` sockets open now.
     serving: Arc<AtomicUsize>,
-    /// Another copy's port that takes every request, or 0.
-    everything_to: Arc<AtomicU16>,
-    /// The other open connections. A client keeps one alive between requests, and the copy is picked per connection.
-    others: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl Router {
@@ -141,16 +134,12 @@ impl Router {
             serve_down: Arc::default(),
             serve_links: Arc::default(),
             serving: Arc::default(),
-            everything_to: Arc::default(),
-            others: Arc::default(),
         };
         let routes = Routes {
             copies: (a, b),
             down: router.serve_down.clone(),
             links: router.serve_links.clone(),
             serving: router.serving.clone(),
-            everything_to: router.everything_to.clone(),
-            others: router.others.clone(),
         };
         tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
@@ -159,19 +148,6 @@ impl Router {
             }
         });
         router
-    }
-
-    /// Sends every request to the copy at `port` (`None`: back to copies A and B). Every open connection is cut, so
-    /// each client connects again to the copy that takes it.
-    pub(super) fn send_everything_to(&self, port: Option<u16>) {
-        self.everything_to.store(port.unwrap_or(0), Ordering::SeqCst);
-        for link in self.serve_links.lock().expect("links").drain(..) {
-            link.abort();
-        }
-        for link in self.others.lock().expect("links").drain(..) {
-            link.abort();
-        }
-        self.serving.store(0, Ordering::SeqCst);
     }
 
     pub(super) fn url(&self) -> String {
@@ -200,8 +176,6 @@ struct Routes {
     down: Arc<AtomicBool>,
     links: Arc<Mutex<Vec<JoinHandle<()>>>>,
     serving: Arc<AtomicUsize>,
-    everything_to: Arc<AtomicU16>,
-    others: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 async fn route(mut client: TcpStream, routes: Routes) {
@@ -210,8 +184,6 @@ async fn route(mut client: TcpStream, routes: Routes) {
         down,
         links,
         serving,
-        everything_to,
-        others,
     } = routes;
     // The request line decides the copy: it comes in the first segment.
     let mut head = [0u8; 2048];
@@ -229,21 +201,11 @@ async fn route(mut client: TcpStream, routes: Routes) {
     if serve && down.load(Ordering::SeqCst) {
         return;
     }
-    let to = match everything_to.load(Ordering::SeqCst) {
-        0 if serve => a,
-        0 => b,
-        other => other,
-    };
-    let Ok(mut server) = TcpStream::connect(("127.0.0.1", to)).await else {
+    let Ok(mut server) = TcpStream::connect(("127.0.0.1", if serve { a } else { b })).await else {
         return;
     };
     if !serve {
-        let link = tokio::spawn(async move {
-            let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
-        });
-        let mut others = others.lock().expect("links");
-        others.retain(|link| !link.is_finished());
-        others.push(link);
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
         return;
     }
     serving.fetch_add(1, Ordering::SeqCst);
