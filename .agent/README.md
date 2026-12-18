@@ -29,3 +29,5 @@ Rules, commands and guides are not here. They are in the docs that people read t
   design page and a change proposal.
 - [desktop-sandbox](skills/desktop-sandbox/SKILL.md): run and screenshot a desktop build in a headless sandbox.
 - [gpui-dev](skills/gpui-dev/SKILL.md): the dev build of the desktop app, `origin/main` plus an include list.
+- [gpui-ui-loop](skills/gpui-ui-loop/SKILL.md): see a widget in each state in the gallery, take shots, diff them,
+  and inspect elements. Holds GPUI's traps and test advice.
