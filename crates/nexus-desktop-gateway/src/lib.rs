@@ -1870,7 +1870,7 @@ impl Gateway {
                 Err(CodeFailed::Slow) => return failed(SLOW_CODE.into()),
                 Err(CodeFailed::Answered(error)) => {
                     nexus_desktop_core::signals::sign_in_failed(&LoginError::Failed(error.clone()));
-                    return failed(friendly(&error));
+                    return failed(friendly_at(&error, &gateway.inner.url));
                 }
             };
             gateway.send(Event::SignInCode {
@@ -1900,7 +1900,7 @@ impl Gateway {
                 Err(LoginError::Cancelled) => gateway.clear_device_attempt(&cancelled),
                 Err(LoginError::Denied) => failed("Sign-in was denied. Try again for a new code.".into()),
                 Err(LoginError::Expired) => failed("The code expired. Try again for a new one.".into()),
-                Err(LoginError::Failed(error)) => failed(friendly(&error)),
+                Err(LoginError::Failed(error)) => failed(friendly_at(&error, &gateway.inner.url)),
             }
         });
     }
@@ -2061,7 +2061,7 @@ impl Gateway {
                 Err(nexus_client::Error::Core(error)) if matches!(error.status, 401 | 403) => gateway.send(
                     Event::SignInFailed("That key didn't work. Check it and try again.".into()),
                 ),
-                Err(error) => gateway.send(Event::SignInFailed(friendly(&error))),
+                Err(error) => gateway.send(Event::SignInFailed(friendly_at(&error, &gateway.inner.url))),
             }
         });
     }
@@ -2682,7 +2682,7 @@ async fn switch_org_token(client: &Client, id: String) -> Option<Result<String, 
         client
             .post(nexus_client::account::SWITCH_ORG, json!({ "org": id }))
             .await
-            .map_err(|error| friendly(&error))
+            .map_err(|error| friendly_at(&error, &client.options().base_url))
             .and_then(|answer| {
                 answer
                     .get("token")
@@ -3842,11 +3842,17 @@ fn log_sign_in(token: &Option<String>) {
 }
 
 /// A failed call in the sign-in's words: an unreachable Gateway says so, a paused sign-in says how long to wait
-/// (`nexus-client`'s wording), anything else as Gateway said it.
-fn friendly(error: &nexus_client::Error) -> String {
+/// (`nexus-client`'s wording), anything else as Gateway said it. At an address the person set, a wrong address is
+/// likelier than a dead connection, so the text names it first (the sign-in screen's own field label).
+fn friendly_at(error: &nexus_client::Error, gateway_url: &str) -> String {
     match error {
-        nexus_client::Error::Transport(_) => {
+        nexus_client::Error::Transport(_)
+            if gateway_url.trim_end_matches('/') == nexus_desktop_core::settings::DEFAULT_GATEWAY =>
+        {
             "Nexus could not be reached. Check your internet connection, then try again.".into()
+        }
+        nexus_client::Error::Transport(_) => {
+            "Nexus could not be reached. Check the Gateway address and your internet connection, then try again.".into()
         }
         other => other.to_string(),
     }
@@ -3874,7 +3880,7 @@ mod friendly_tests {
             nexus_client::error::Transport::Unreachable("connection refused".into()),
             nexus_client::error::Transport::Timeout,
         ] {
-            let text = friendly(&transport.into());
+            let text = friendly_at(&transport.into(), nexus_desktop_core::settings::DEFAULT_GATEWAY);
             assert_eq!(
                 text,
                 "Nexus could not be reached. Check your internet connection, then try again."
@@ -3884,12 +3890,33 @@ mod friendly_tests {
     }
 
     #[test]
+    fn at_an_address_the_person_set_the_text_names_the_address_too() {
+        let error: nexus_client::Error = nexus_client::error::Transport::Unreachable("dns".into()).into();
+        let text = friendly_at(&error, "https://gateway.example.test/");
+        assert_eq!(
+            text,
+            "Nexus could not be reached. Check the Gateway address and your internet connection, then try again."
+        );
+        // The default address with its slash is still the default.
+        assert!(!friendly_at(&error, "https://api.nexus.inc/").contains("address"));
+    }
+
+    #[test]
     fn a_paused_sign_in_says_how_long_to_wait() {
         assert_eq!(
-            friendly(&refused(503, "cutover_paused", Some(600.0))),
+            friendly_at(
+                &refused(503, "cutover_paused", Some(600.0)),
+                nexus_desktop_core::settings::DEFAULT_GATEWAY
+            ),
             "Sign-in is paused for maintenance; try again in 10 minutes."
         );
-        assert_eq!(friendly(&refused(503, "draining", Some(5.0))), "as Gateway said it");
+        assert_eq!(
+            friendly_at(
+                &refused(503, "draining", Some(5.0)),
+                nexus_desktop_core::settings::DEFAULT_GATEWAY
+            ),
+            "as Gateway said it"
+        );
     }
 }
 
