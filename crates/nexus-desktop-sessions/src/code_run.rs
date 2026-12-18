@@ -2462,7 +2462,7 @@ async fn launch_local(
         format!(
             "{} is not installed on this computer. Install it with `{}`, then try again.",
             label(agent),
-            coding.local_install_command(),
+            coding.copy_install_command(),
         )
     })?;
     let env = agent_env();
@@ -2802,7 +2802,7 @@ impl Host for GpuiHost {
             let Some(program) = find(request.agent) else {
                 return Err(format!(
                     "{agent} is not installed on this computer. Install it with `{}`, then try again.",
-                    client_agent.local_install_command()
+                    client_agent.copy_install_command()
                 ));
             };
             // An agent that takes its Settings servers through ACP gets them through the launcher.
