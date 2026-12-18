@@ -223,7 +223,7 @@ fn send_key(from: &str, target: &str, text: &str) -> String {
         hash.update(part.as_bytes());
         hash.update([0]);
     }
-    format!("{:x}", hash.finalize())
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Where the tokens the app granted are kept: beside the CLI's config.

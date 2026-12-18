@@ -59,7 +59,7 @@ async fn a_result_message_is_a_note_read_with_its_row() {
 }
 
 /// A subscribed result and the row that carries it are written together. When the note's write fails, as a crash
-/// between the two would leave it, no row is logged either: the result goes out once, after the next start.
+/// between the two would leave it, no row is logged either: the result goes out once, on the next pass.
 #[tokio::test]
 async fn a_subscribed_result_and_its_row_are_written_together() {
     let s = setup("notes-subscription-atomic", nexus_workbench::Limits::default());
@@ -105,19 +105,20 @@ async fn a_subscribed_result_and_its_row_are_written_together() {
 
     db.execute_batch("drop trigger crash_note").expect("writes work again");
     drop(db);
-    s.workbench.shutdown().await;
-    let reopened = reopen(&s, nexus_workbench::Limits::default());
-    wait_for(&reopened, &watcher.id, |events| carried(events) == 1).await;
+    // The watcher's next turn end is the next pass: it sends the waiting result once.
+    s.workbench.send(&watcher.id, "Next").await.expect("a turn");
+    wait_for(&s.workbench, &watcher.id, |events| carried(events) == 1).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(carried(&reopened.events(&watcher.id, 0).expect("events")), 1);
-    let notes = reopened
+    assert_eq!(carried(&s.workbench.events(&watcher.id, 0).expect("events")), 1);
+    let notes = s
+        .workbench
         .inbox_notes(&watcher.id, InboxKind::Subscription)
         .expect("notes");
     assert_eq!(
         notes.iter().map(|note| note.state).collect::<Vec<_>>(),
         [InboxStatus::Delivered]
     );
-    reopened.shutdown().await;
+    s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
 

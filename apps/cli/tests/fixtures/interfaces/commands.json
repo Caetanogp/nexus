@@ -4199,9 +4199,15 @@
         },
         {
           "name": "sessions send",
-          "usage": "nexus sessions send <id|name|title> \"<message>\"",
+          "usage": "nexus sessions send <id|name|title> \"<message>\" [--key K]",
           "description": "Message a session; a busy one gets it after its current turn (- reads stdin). Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
-          "flags": [],
+          "flags": [
+            {
+              "name": "--key",
+              "value": "<K>",
+              "description": "In a session: the same key again within 24 hours sends nothing again; default: a key from the sender, target and text"
+            }
+          ],
           "examples": []
         },
         {
