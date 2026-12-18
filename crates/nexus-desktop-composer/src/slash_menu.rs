@@ -31,6 +31,16 @@ struct Shown {
     moved: Option<Instant>,
     /// Rows that landed under the same query, and when: each fades in for its arrival's length.
     landed: Vec<(String, Instant)>,
+    chrome: Chrome,
+}
+
+/// What the open menu draws besides its rows. Either one coming or going moves the rows, like a row landing does.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Chrome {
+    /// The foot line (what still loads, or what failed).
+    pub foot: bool,
+    /// The still placeholder rows of a first read.
+    pub placeholders: bool,
 }
 
 /// The menu's state between frames.
@@ -111,13 +121,16 @@ impl SlashState {
             .collect()
     }
 
-    /// The menu drew `rows` for `query`. Rows that landed or left under the same query start the press guard.
-    pub fn remember(&self, query: &str, rows: &[SlashCommand]) {
+    /// The menu drew `rows` for `query`, with `chrome`. Rows that landed or left under the same query, or the foot line
+    /// or placeholders coming or going, start the press guard: each shifts the rows the pointer is over.
+    pub fn remember(&self, query: &str, rows: &[SlashCommand], chrome: Chrome) {
         let mut shown = self.shown.borrow_mut();
         let same = shown.query.as_deref() == Some(query);
-        if same && shown.names.iter().eq(rows.iter().map(|row| &row.name)) {
+        let same_rows = shown.names.iter().eq(rows.iter().map(|row| &row.name));
+        if same && same_rows && shown.chrome == chrome {
             return;
         }
+        shown.chrome = chrome;
         if same {
             let now = Instant::now();
             shown.moved = Some(now);
