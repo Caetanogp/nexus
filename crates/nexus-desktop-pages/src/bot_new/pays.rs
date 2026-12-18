@@ -74,14 +74,20 @@ impl NewBotForm {
         })
     }
 
-    /// Pins the login picked for bot `id`, once Gateway made it. Nothing to save while it follows new sessions.
-    pub(super) fn save_account(&self, id: &str) {
-        let Some(login) = self.pays.account.clone() else {
+    /// The login picked, to pin for the new bot. None while it follows new sessions, and when Create bot sends the
+    /// budget (picked, a company bot, or an agent with no plan): that bot never runs on a login.
+    fn account_to_save(&self, cx: &App) -> Option<String> {
+        if matches!(self.draft_pays(cx), Some(BotPays::Credits)) {
+            return None;
+        }
+        self.pays.account.clone()
+    }
+
+    /// Pins the login picked for bot `id`, once Gateway made it.
+    pub(super) fn save_account(&self, id: &str, cx: &App) {
+        let Some(login) = self.account_to_save(cx) else {
             return;
         };
-        if self.pays.payer == Some(Payer::Budget) {
-            return;
-        }
         let Some(cloud) = nexus_desktop_sessions::cloud::get() else {
             return;
         };

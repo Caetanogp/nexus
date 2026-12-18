@@ -161,7 +161,7 @@ impl NewBotForm {
         let watch = cx.subscribe(&bots, |this: &mut Self, _, event: &BotsEvent, cx| match event {
             BotsEvent::Created(id) if this.sent => {
                 this.sent = false;
-                this.save_account(id);
+                this.save_account(id, cx);
                 cx.emit(NewBotEvent::Made(id.clone()));
             }
             _ => cx.notify(),
