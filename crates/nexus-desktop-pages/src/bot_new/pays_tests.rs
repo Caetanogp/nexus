@@ -108,3 +108,26 @@ fn a_company_bot_runs_on_the_budget(cx: &mut TestAppContext) {
     click(cx, "new-bot-pay-gauge");
     assert!(cx.debug_bounds("new-bot-pays-plan").is_none(), "no choice");
 }
+
+/// A login picked before the bot runs on the budget is not saved for it: ticking company after the pick sends the
+/// budget, so the new bot keeps no login.
+#[gpui_kit::test]
+fn a_login_picked_then_company_is_not_saved(cx: &mut TestAppContext) {
+    let (form, cx) = open(cx);
+    click(cx, "new-bot-pay-gauge");
+    click(cx, "new-bot-account-1");
+    let saved =
+        |form: &Entity<NewBotForm>, cx: &mut VisualTestContext| form.read_with(cx, |form, cx| form.account_to_save(cx));
+    assert_eq!(
+        saved(&form, cx).as_deref(),
+        Some("c_2"),
+        "the plan keeps the login picked"
+    );
+    form.update(cx, |form, cx| {
+        form.company = true;
+        cx.notify();
+    });
+    draw(cx);
+    assert_eq!(pays(&form, cx), Some(BotPays::Credits));
+    assert_eq!(saved(&form, cx), None, "the budget saves no login");
+}

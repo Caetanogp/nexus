@@ -74,15 +74,24 @@ impl NewBotForm {
         })
     }
 
-    /// Saves the login picked for bot `id`, once Gateway made it. Nothing to save for the default login.
-    pub(super) fn save_account(&self, id: &str) {
-        if self.pays.account.is_empty() || self.pays.payer == Some(Payer::Budget) {
-            return;
+    /// The login picked, to save for the new bot. None for the default login, and when Create bot sends the budget
+    /// (picked, a company bot, or an agent with no plan): that bot never runs on a login.
+    fn account_to_save(&self, cx: &App) -> Option<String> {
+        if self.pays.account.is_empty() || matches!(self.draft_pays(cx), Some(BotPays::Credits)) {
+            return None;
         }
+        Some(self.pays.account.clone())
+    }
+
+    /// Saves the login picked for bot `id`, once Gateway made it.
+    pub(super) fn save_account(&self, id: &str, cx: &App) {
+        let Some(account) = self.account_to_save(cx) else {
+            return;
+        };
         let Some(cloud) = nexus_desktop_sessions::cloud::get() else {
             return;
         };
-        let (bot, account) = (id.to_string(), self.pays.account.clone());
+        let bot = id.to_string();
         nexus_desktop_sessions::code_run::runtime().spawn_blocking(move || {
             if let Err(error) = cloud.set_bot_account(&bot, &account) {
                 eprintln!("nexus-desktop: new bot account: {error}");
