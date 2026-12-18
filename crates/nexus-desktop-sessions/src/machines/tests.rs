@@ -201,12 +201,10 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             if let Some(thread) = args["threadId"].as_str()
                 && args["beforeSeq"].is_null()
                 && let Some(draft) = host.reply_drafts.get(thread)
+                && !host.withhold_reply_drafts
+                && let Some(client) = &host.client
             {
-                if !host.withhold_reply_drafts
-                    && let Some(client) = &host.client
-                {
-                    let _ = client.send(json!({ "event": "wb:delta", "payload": draft }));
-                }
+                let _ = client.send(json!({ "event": "wb:delta", "payload": draft }));
             }
             if args["beforeSeq"].is_null()
                 && let Some(thread) = args["threadId"].as_str()
