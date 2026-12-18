@@ -101,6 +101,6 @@ impl OverService {
     /// A command on the service that answers nothing the watch needs.
     fn relay(&self, call: &'static str, args: Value) -> Changed {
         let remote = self.remote.clone();
-        Box::pin(async move { remote.call(call, args).await.map(drop) })
+        Box::pin(async move { Ok(remote.call(call, args).await.map(drop)?) })
     }
 }

@@ -71,7 +71,7 @@ fn notices(s: &Setup, id: &str) -> Vec<String> {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|e| match e.event {
-            WbEvent::Notice { text } => Some(text),
+            WbEvent::Notice { text, .. } => Some(text),
             _ => None,
         })
         .collect()

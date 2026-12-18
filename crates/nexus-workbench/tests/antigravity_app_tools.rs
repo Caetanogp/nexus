@@ -126,7 +126,7 @@ async fn antigravity_lists_its_toolsets_and_keeps_its_native_shell() {
         assert!(
             !events
                 .iter()
-                .any(|event| matches!(&event.event, WbEvent::Notice { text } if
+                .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if
                     text.contains("has not connected") || text.starts_with(nexus_workbench::terminal::BYPASS_NOTICE)
                 ))
         );
@@ -152,13 +152,11 @@ async fn antigravity_notices_distinguish_an_old_build_from_a_missing_connection(
         assert!(
             events
                 .iter()
-                .any(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains(expected)))
+                .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains(expected)))
         );
-        assert!(
-            !events.iter().any(
-                |event| matches!(&event.event, WbEvent::Notice { text } if text.contains("disabled for this run"))
-            )
-        );
+        assert!(!events.iter().any(
+            |event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains("disabled for this run"))
+        ));
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(s.root);
     }
@@ -354,7 +352,7 @@ async fn missing_live_version_drops_the_app_grant() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains("Update Antigravity")))
+            .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains("Update Antigravity")))
     );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);

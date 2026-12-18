@@ -22,6 +22,9 @@ pub const SWITCH_ORG: &str = "/v1/orgs/switch";
 pub const LOGOUT: &str = "/v1/auth/logout";
 /// `GET`: this person's sign-in tokens. `POST`: make one (`label`).
 pub const TOKENS: &str = "/v1/auth/tokens";
+/// `GET`: the person's colour theme, `{ selected, imported, version }`, the same copy web keeps. `PUT`: save
+/// `{ selected, imported }`, with `If-Match` (`etag.rs`).
+pub const THEME: &str = "/v1/theme";
 /// `GET`: the modules the organization has turned on.
 pub const MODULES: &str = "/v1/modules";
 /// `GET`: this person's referrals.

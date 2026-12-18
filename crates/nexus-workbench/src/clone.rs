@@ -58,9 +58,6 @@ pub const SAVED_SETUP_NAME: &str = "The project's setup script";
 /// What a run names the Nexus default script by, when the project has no saved script.
 pub const DEFAULT_SETUP_NAME: &str = "The Nexus default setup script";
 
-/// How long the setup script may run: the cap on a run on the machine.
-const SETUP_LIMIT: Duration = Duration::from_secs(540);
-
 /// A repository's per-person hook, run on every boot and wake of a cloud machine once the person's credentials are in
 /// place, when it is executable. The hook for steps that need the person (a login, a token-backed fetch);
 /// the setup script never sees their credentials.
@@ -795,9 +792,9 @@ fn refresh(
 }
 
 /// On a cloud machine: runs the setup script written at `dest`'s [`SAVED_SETUP`] once, in the project's folder
-/// ([`project_folder`]), for at most [`SETUP_LIMIT`], with what it printed in [`SETUP_LOG`]. `name` is what the
+/// ([`project_folder`]), until it is silent for [`crate::setup::SILENCE`], with what it printed in [`SETUP_LOG`]. `name` is what the
 /// stage and a failure call the script ([`SAVED_SETUP_NAME`] or [`DEFAULT_SETUP_NAME`]). Ok when it finished well. A
-/// failure (a non-zero exit, a run stopped at the limit or that could not start, git config it planted) answers why,
+/// failure (a non-zero exit, a run stopped for its silence or that could not start, git config it planted) answers why,
 /// for the person: the clone stands either way. `others` are the project's other repositories beside `dest`: the
 /// setup's user gets them too, and they are checked alike. `secrets` are the project's ([`crate::project_env`]): only
 /// the script's environment gets them, and its log and failure never show one.
@@ -817,7 +814,7 @@ pub fn project_setup(
     }
     let run = Run {
         name,
-        limit: SETUP_LIMIT,
+        silence: crate::setup::SILENCE,
         separate: true,
     };
     run_setup(dest, others, home, path, &run, secrets, progress, failure_report)
@@ -830,12 +827,12 @@ pub(crate) fn run_project_setup(
     others: &[PathBuf],
     home: &Path,
     path: &str,
-    limit: Duration,
+    silence: Duration,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
     let run = Run {
         name: SAVED_SETUP_NAME,
-        limit,
+        silence,
         separate: false,
     };
     run_setup(dest, others, home, path, &run, &Secrets::default(), progress, &mut None)
@@ -847,13 +844,13 @@ pub(crate) fn run_project_setup_with(
     dest: &Path,
     home: &Path,
     path: &str,
-    limit: Duration,
+    silence: Duration,
     secrets: &Secrets,
 ) -> (Result<(), String>, Option<crate::cloud_setup::FailureReport>) {
     let mut report = None;
     let run = Run {
         name: SAVED_SETUP_NAME,
-        limit,
+        silence,
         separate: false,
     };
     let result = run_setup(dest, &[], home, path, &run, secrets, &|_| {}, &mut report);
@@ -867,21 +864,22 @@ pub(crate) fn run_project_setup_as_user(
     others: &[PathBuf],
     home: &Path,
     path: &str,
-    limit: Duration,
+    silence: Duration,
     secrets: &Secrets,
 ) -> Result<(), String> {
     let run = Run {
         name: SAVED_SETUP_NAME,
-        limit,
+        silence,
         separate: true,
     };
     run_setup(dest, others, home, path, &run, secrets, &|_| {}, &mut None)
 }
 
-/// How one setup run goes: what it calls its script, how long it may take, and whether it runs as its own OS user.
+/// How one setup run goes: what it calls its script, how long it may print nothing, and whether it runs as its own OS
+/// user.
 struct Run<'a> {
     name: &'a str,
-    limit: Duration,
+    silence: Duration,
     separate: bool,
 }
 
@@ -899,7 +897,11 @@ fn run_setup(
     progress: &dyn Fn(Progress),
     failure_report: &mut Option<crate::cloud_setup::FailureReport>,
 ) -> Result<(), String> {
-    let Run { name, limit, separate } = *run;
+    let Run {
+        name,
+        silence,
+        separate,
+    } = *run;
     let script = dest.join(SAVED_SETUP);
     if !executable(&script) {
         return Err(format!("{name} was not written to {}.", script.display()));
@@ -953,7 +955,7 @@ fn run_setup(
     }
     let ran = if separate {
         #[cfg(target_os = "linux")]
-        let ran = crate::setup_user::run(&script, folder.path(), path, SETUP_RUN_VAR, &run_id, limit, secrets);
+        let ran = crate::setup_user::run(&script, folder.path(), path, SETUP_RUN_VAR, &run_id, silence, secrets);
         #[cfg(not(target_os = "linux"))]
         let ran = Err(std::io::Error::other("a separate setup user needs Linux"));
         ran
@@ -969,7 +971,7 @@ fn run_setup(
             .env("HOME", home)
             .env("LANG", "C.UTF-8")
             .env(SETUP_RUN_VAR, &run_id);
-        git::output_ending_all(command, limit)
+        git::output_ending_all_until_silent(command, None, silence, &|| {})
     };
     let (said, why) = match ran {
         Ok(Some(out)) => {
@@ -997,10 +999,10 @@ fn run_setup(
             (said, why)
         }
         Ok(None) => (
-            format!("stopped after {}", git::seconds(limit)),
+            format!("stopped after {} with no output", git::seconds(silence)),
             Some(format!(
-                "{name} did not finish within {} and was stopped",
-                git::seconds(limit)
+                "{name} printed nothing for {} and was stopped",
+                git::seconds(silence)
             )),
         ),
         Err(error) => (
@@ -2440,11 +2442,17 @@ mod tests {
         );
         let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
         assert!(log.starts_with("failed") && log.contains("npm broke"), "{log}");
+        // One that keeps printing is never stopped for its time: 2 s against a 1 s limit.
+        write("i=0; while [ $i -lt 20 ]; do echo working; sleep 0.1; i=$((i+1)); done\n");
+        assert_eq!(
+            run_project_setup(&repo, &[], &home, &path, Duration::from_secs(1), &progress),
+            Ok(())
+        );
         write("sleep 5\n");
         let why = run_project_setup(&repo, &[], &home, &path, Duration::from_millis(300), &progress)
             .err()
             .unwrap_or_default();
-        assert!(why.contains("did not finish"), "{why}");
+        assert!(why.contains("printed nothing for 0.3 seconds"), "{why}");
         let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
         assert!(log.starts_with("stopped"), "{log}");
 

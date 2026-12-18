@@ -12,10 +12,10 @@ pub(crate) const STOP_NOTICE: &str = "Nexus interrupted the automatic turn becau
 
 /// Restore the explanation when the process ended before a later prompt reached the agent.
 pub(crate) fn notice_pending(events: &[crate::event::StoredEvent]) -> bool {
-    use crate::event::WbEvent;
+    use crate::event::{NoticeKind, WbEvent};
     let Some(index) = events
         .iter()
-        .rposition(|row| matches!(&row.event, WbEvent::Notice { text } if text == STOP_NOTICE))
+        .rposition(|row| row.event.notice_kind() == Some(NoticeKind::SpendStop))
     else {
         return false;
     };

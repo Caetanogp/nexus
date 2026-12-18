@@ -187,7 +187,7 @@ async fn opencode_gets_the_app_server_with_each_hosts_tool_limits() {
         assert!(
             !events
                 .iter()
-                .any(|event| matches!(&event.event, WbEvent::Notice { text } if text ==
+                .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text ==
             "This agent does not receive Nexus tools on cloud machines."))
         );
         let entry = std::fs::read_to_string(s.host.memory.join("mcp_servers")).expect("ACP server list");
@@ -207,7 +207,7 @@ async fn opencode_gets_the_app_server_with_each_hosts_tool_limits() {
             let notices: Vec<_> = events
                 .iter()
                 .filter_map(|event| match &event.event {
-                    WbEvent::Notice { text } => Some(text),
+                    WbEvent::Notice { text, .. } => Some(text),
                     _ => None,
                 })
                 .collect();
@@ -298,7 +298,7 @@ async fn opencode_keeps_bash_when_it_cannot_use_nexus_app() {
         assert!(
             events
                 .iter()
-                .any(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains(notice)))
+                .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains(notice)))
         );
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);
@@ -559,7 +559,7 @@ async fn opencode_subsessions_explain_the_read_only_opt_in() {
         assert_eq!(
             events
                 .iter()
-                .any(|event| matches!(&event.event, WbEvent::Notice { text }
+                .any(|event| matches!(&event.event, WbEvent::Notice { text, .. }
             if text.contains("Reports and waits in this OpenCode subsession")
                 && text.contains("Settings > Agents > OpenCode"))),
             !allow_reads
@@ -623,7 +623,7 @@ async fn opencode_loads_the_projects_own_config_only_after_the_person_trusts_the
     assert!(
         events.iter().any(|stored| matches!(
             &stored.event,
-            WbEvent::Notice { text } if text.starts_with("This project's own OpenCode config is off")
+            WbEvent::Notice { text, .. } if text.starts_with("This project's own OpenCode config is off")
                 && text.contains("1 MCP server, 1 plugin or custom tool")
         )),
         "{events:?}"

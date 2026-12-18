@@ -11,6 +11,7 @@ use crate::code::cloud_children::tests;
 use crate::code::{CodeProject, CodeSession, Status};
 use crate::code_run::{CodeEvent, NewSession};
 use crate::machines::CloudView;
+use crate::session_model::Event;
 use crate::workspace::cloud_starts::Starting;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::{Auth, View, Workspace};
@@ -95,7 +96,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
         workspace.projects = vec![here()];
-        workspace.cloud_machines = vec![cloud_machine(CloudState::Sleeping, Link::Closed)];
+        workspace.set_cloud_machines(vec![cloud_machine(CloudState::Sleeping, Link::Closed)]);
         let mut view = crate::workspace::code_view::new_code_view("cs_1".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
@@ -140,17 +141,13 @@ fn mark(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Status, b
 
 fn set_machine(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, machine: CloudView) {
     workspace.update(cx, |workspace, cx| {
-        workspace.cloud_machines = vec![machine];
-        workspace.settle_wakes();
-        cx.notify();
+        workspace.cloud_event(Event::Machines(vec![machine]), cx)
     });
 }
 
+/// What `submit_code` tells the model when a message goes to the open session.
 fn send(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    workspace.update(cx, |workspace, cx| {
-        workspace.sending_to_cloud("cs_1");
-        cx.notify();
-    });
+    workspace.update(cx, |workspace, cx| workspace.sending_to_cloud("cs_1", cx));
 }
 
 fn tell(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, event: CodeEvent) {
@@ -160,12 +157,11 @@ fn tell(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, event: CodeEv
     cx.run_until_parked();
 }
 
-/// The machine answers, and the list has its project with `sessions`.
+/// The machine answers, and the list read has its project with `sessions`: the read lands as the overview's does.
 fn list(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, sessions: Vec<CodeSession>) {
     workspace.update(cx, |workspace, cx| {
         workspace.projects = vec![here(), project("cloud-web", Some("cm_1"), sessions)];
-        workspace.settle_sent();
-        cx.notify();
+        workspace.cloud_listed(cx);
     });
 }
 
@@ -225,13 +221,89 @@ fn the_row_works_in_one_place_from_the_send_until_its_own_state_follows(cx: &mut
     assert_eq!(the_row(cx).origin, start.origin, "its own row takes the same place");
     assert_eq!(mark(&workspace, cx), (Status::Running, true));
     // The machine took it, and the turn runs, then ends: the session's own state, as on this computer.
-    workspace.update(cx, |workspace, _| workspace.cloud_ui.sent("cs_1"));
+    let sent = CodeEvent::Sent {
+        thread_id: "cs_1".into(),
+        message_id: "m_1".into(),
+    };
+    tell(&workspace, cx, sent);
     list(&workspace, cx, vec![running()]);
     assert_eq!(mark(&workspace, cx), (Status::Running, true));
     assert!(workspace.read_with(cx, |workspace, _| !workspace.cloud_delivering("cs_1")));
     list(&workspace, cx, vec![idle()]);
     assert_eq!(mark(&workspace, cx), (Status::Idle, true));
     assert_eq!(the_row(cx).origin, start.origin);
+}
+
+/// A session started on another device opened by Gateway's id. Its history was asked for by that id ("Its messages
+/// show here once you send one"), its machine's page too once it woke ("Nothing in this session yet"), and the send
+/// went by it ("session not found: cs_…"), though the machine listed the session by its own id.
+#[gpui_kit::test]
+fn a_session_opened_by_gateways_id_reads_and_sends_only_by_its_own(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let reading = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.read_code_transcript(cx);
+            matches!(&workspace.view, View::Code(view) if view.reading.is_some())
+        })
+    };
+    let routed = |workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.session_key(id).route().is_some())
+    };
+    assert!(!routed(&workspace, "cs_1", cx));
+    assert!(!reading(&workspace, cx), "nothing is read by Gateway's id");
+
+    // The machine lists the session: the list read alone moves the open view to its own id, which reads and sends.
+    list(&workspace, cx, vec![idle()]);
+    let open = workspace.read_with(cx, |workspace, _| match &workspace.view {
+        View::Code(view) => view.id.clone(),
+        _ => String::new(),
+    });
+    assert_eq!(open, "t_1");
+    assert!(routed(&workspace, "t_1", cx));
+}
+
+/// A rename by Gateway's id went to the machine as `cs_…`, which has no such session, before the machine listed it.
+#[gpui_kit::test]
+fn a_change_waits_until_a_machine_routes_the_session(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let seen = calls.clone();
+    let runs = crate::workspace::runs::Runs::deferred(
+        "cm_1",
+        std::sync::Arc::new(move |_, args| {
+            // Only the rename: the list read also reads the machine's sessions.
+            if args.get("title").is_some() {
+                seen.lock().expect("calls").push(args);
+            }
+            let (answer, answered) = futures::channel::oneshot::channel();
+            drop(answer.send(Ok(serde_json::Value::Null)));
+            answered
+        }),
+    );
+    let rename = |workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let args = nexus_workbench::api::UpdateArgs {
+                thread_id: id.into(),
+                title: Some("Fix the login redirect".into()),
+                ..Default::default()
+            };
+            workspace.change_session(args, cx);
+        });
+        cx.run_until_parked();
+    };
+    workspace.update(cx, |workspace, _| {
+        for id in ["cs_1", "t_1"] {
+            workspace.code_state.run_fixtures.insert(id.into(), runs.clone());
+        }
+    });
+    rename(&workspace, "cs_1", cx);
+    assert!(calls.lock().expect("calls").is_empty(), "no session is named cs_1");
+    // The machine lists it, and the row goes by its own id: the change goes there.
+    list(&workspace, cx, vec![idle()]);
+    rename(&workspace, "t_1", cx);
+    let sent = calls.lock().expect("calls").clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["threadId"], "t_1");
 }
 
 #[gpui_kit::test]
@@ -244,6 +316,7 @@ fn a_send_that_fails_puts_the_row_back_to_what_is_true(cx: &mut TestAppContext) 
         cx,
         CodeEvent::Unsent {
             thread_id: "cs_1".into(),
+            message_id: Some("m_1".into()),
             text: "hi".into(),
             attachments: Default::default(),
             error: "No answer.".into(),
@@ -263,7 +336,7 @@ fn a_send_that_fails_puts_the_row_back_to_what_is_true(cx: &mut TestAppContext) 
 fn a_new_cloud_session_has_its_row_before_gateway_made_its_machine(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     let draft = workspace.update_in(cx, |workspace, window, cx| {
-        workspace.cloud_machines.clear();
+        workspace.set_cloud_machines(Vec::new());
         let new = NewSession {
             review: None,
             base: None,
@@ -308,9 +381,9 @@ fn a_new_cloud_session_has_its_row_before_gateway_made_its_machine(cx: &mut Test
     workspace.update(cx, |workspace, cx| {
         let mut machine = cloud_machine(CloudState::Ready, connected());
         machine.info.thread_id = Some("t_1".into());
-        workspace.cloud_machines = vec![machine];
+        workspace.set_cloud_machines(vec![machine]);
         workspace.cloud_ui.starts.take(&draft);
-        workspace.started_in_cloud("t_1");
+        workspace.started_in_cloud("t_1", cx);
         assert!(workspace.pending_created(&draft, "t_1", cx));
     });
     list(&workspace, cx, Vec::new());

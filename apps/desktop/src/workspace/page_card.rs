@@ -6,7 +6,6 @@
 use crate::workspace::MenuTrigger;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -15,6 +14,7 @@ use super::share_ui::{share_face, share_tip};
 use super::{Workspace, glyph, status_glyph};
 use crate::library::{Action, Lists, Row};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// What More leaves out of the Library's menu: what the card already has (Open, Share), and what ends access (Stop
 /// sharing, Delete), which stays in the Library.
@@ -178,7 +178,7 @@ impl Workspace {
         };
         let button = card_button(id, palette)
             .when(open || opening, |button| button.bg(palette.selected))
-            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx));
+            .tip_icon(tip);
         if opening {
             let arc = self.side.side_chat_arc.clone();
             return button
@@ -204,14 +204,17 @@ impl Workspace {
     fn card_share_button(&self, id: ElementId, page_id: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let share = self.card_share(page_id, cx);
         let (icon, tip) = share.face();
-        let button = card_button(id, palette).tooltip(move |window, cx| Tooltip::new(tip).build(window, cx));
+        let button = card_button(id, palette);
         if share == CardShare::NotYours {
             return button
+                .aria_label("Share")
+                .tip_disabled(tip)
                 .child(glyph(icon, palette.icon).size(px(16.)).opacity(0.4))
                 .into_any_element();
         }
         let page_id = page_id.to_string();
         button
+            .tip_icon(tip)
             .child(glyph(icon, palette.icon).size(px(16.)))
             .cursor_pointer()
             .hover(|style| style.bg(palette.selected))
@@ -240,9 +243,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|style| style.bg(palette.selected))
             .active(|style| style.opacity(0.8))
-            .when(!open, |button| {
-                button.tooltip(|window, cx| Tooltip::new("More actions").build(window, cx))
-            })
+            .when(!open, |button| button.tip_icon("More actions"))
             .menu_trigger(
                 open,
                 cx,

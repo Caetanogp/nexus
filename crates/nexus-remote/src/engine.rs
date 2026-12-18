@@ -134,17 +134,22 @@ impl Engine {
         thread_id: String,
         request_id: String,
         action: nexus_workbench::session_sync::control::Action,
+        computer_id: Option<String>,
     ) -> Result<serde_json::Value, String> {
         match &self.service {
             Some(remote) => {
-                Self::relay(
-                    remote,
-                    "wb_synced_command",
-                    json!({"threadId":thread_id,"requestId":request_id,"action":action}),
-                )
-                .await
+                let mut args = json!({"threadId":thread_id,"requestId":request_id,"action":action});
+                // Only when known: a service from before the device link reads no `computerId`.
+                if let Some(computer_id) = computer_id {
+                    args["computerId"] = json!(computer_id);
+                }
+                Self::relay(remote, "wb_synced_command", args).await
             }
-            None => self.api.synced_command(thread_id, request_id, action).await,
+            None => {
+                self.api
+                    .synced_command(thread_id, request_id, action, computer_id)
+                    .await
+            }
         }
     }
     pub async fn synced_command_get(&self, thread_id: String, request_id: String) -> Result<serde_json::Value, String> {
@@ -342,7 +347,7 @@ impl Engine {
         let answer = remote
             .call_if_current(call, args, || !revoked())
             .await
-            .map_err(|error| error.replace("this machine", "the background service"))?;
+            .map_err(|error| error.message().replace("this machine", "the background service"))?;
         serde_json::from_value(answer).map_err(|error| format!("The background service's answer to {call}: {error}"))
     }
 

@@ -35,6 +35,7 @@ impl Host for Quiet {
             crate::app_actions::WindowCommand::SidePane { open } => {
                 json!({"open": open.unwrap_or(true), "changed": true})
             }
+            crate::app_actions::WindowCommand::ThemeLayout { on } => json!({"on": on, "changed": true}),
             // As a managed policy that holds Open at login; every other setting was "system" before.
             crate::app_actions::WindowCommand::SetSetting { key, .. } if key == "open-at-login" => {
                 return Err(crate::linked::OrchError::new(
@@ -252,7 +253,7 @@ impl Bench {
             .expect("events")
             .into_iter()
             .filter_map(|row| match row.event {
-                crate::event::WbEvent::Notice { text } => Some(text),
+                crate::event::WbEvent::Notice { text, .. } => Some(text),
                 _ => None,
             })
             .collect()
@@ -581,6 +582,24 @@ async fn window_changes_undo_through_the_window_and_views_have_no_undo() {
     assert_eq!(
         last.command,
         crate::app_actions::WindowCommand::SidePane { open: Some(false) }
+    );
+
+    // The palette's Reset layout to default runs with no arguments, and its undo puts the theme's layout back.
+    let (_, answer) = bench.call("lead", DO, json!({"id": "layout.theme"})).await;
+    assert_eq!(answer["result"], json!({"on": false, "changed": true}));
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::ThemeLayout { on: true }
     );
 
     let notices = bench.host.notices.lock().expect("notices").len();

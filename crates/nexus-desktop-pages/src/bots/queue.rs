@@ -3,7 +3,6 @@
 //! it. Gateway starts them in order, so a row has no grip and no "Send now".
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bot_sessions::RunCard;
@@ -12,6 +11,7 @@ use nexus_desktop_models::bots_run_state::{Place, hold_line};
 use nexus_desktop_ui::buttons::small_icon_button;
 use nexus_desktop_ui::composer_parts::composer_tray;
 use nexus_desktop_ui::dock_pieces::{QUEUE_OPEN_EXTRA, queue_actions, queue_line, queue_opens};
+use nexus_desktop_ui::tooltip::Tip as _;
 
 use super::BotPage;
 use crate::motion;
@@ -87,7 +87,7 @@ impl BotPage {
             let run = id.clone();
             small_icon_button(SharedString::from(selector.clone()), icon, palette)
                 .debug_selector(move || selector.clone())
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .tip_icon(tip)
                 .when(!busy, |button| {
                     button.on_click(cx.listener(move |this, _, _, cx| {
                         let id = this.id.clone();

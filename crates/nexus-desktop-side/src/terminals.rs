@@ -20,13 +20,13 @@ use std::path::PathBuf;
 pub use commands::render_empty as render_empty_commands;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::INSET;
 use super::terminal::{RetainedTerminal, ServerTarget, Terminal};
+use crate::ui::tooltip::Tip as _;
 
 /// Shells in one split, as the Nexus app's (`MAX_SPLIT`).
 pub const MAX_SPLIT: usize = 4;
@@ -670,7 +670,7 @@ impl TerminalSet {
                                 .group_hover(hover_group.clone(), |style| style.visible())
                         })
                         .hover(|style| style.bg(if chosen { palette.hover } else { palette.selected }))
-                        .tooltip(|window, cx| Tooltip::new("Close the terminal").build(window, cx))
+                        .aria_label("Close the terminal")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_group(ix, window, cx);
@@ -800,11 +800,11 @@ impl Render for TerminalSet {
     }
 }
 
-/// A small button over a shell's top right corner, shown under the pointer.
+/// A small button over a shell's top right corner, shown under the pointer. `name` is its accessible name.
 fn shell_control(
     id: impl Into<ElementId>,
     icon: Lucide,
-    tip: &'static str,
+    name: &'static str,
     palette: crate::palette::Palette,
 ) -> Stateful<Div> {
     div()
@@ -817,7 +817,7 @@ fn shell_control(
         .bg(palette.sidebar)
         .hover(|style| style.bg(palette.hover))
         .cursor_pointer()
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .aria_label(name)
         .child(Icon::new(icon).size(px(11.)).text_color(palette.faint))
 }
 
@@ -832,11 +832,13 @@ fn shell_button(
         SplitAxis::Side => ("terminal-shell-split-right", Lucide::Columns2),
         SplitAxis::Stacked => ("terminal-shell-split-down", Lucide::Rows2),
     };
-    shell_control((id, ix), icon, axis.label(), palette).on_click(cx.listener(move |this, _, window, cx| {
-        cx.stop_propagation();
-        let active = this.active;
-        this.split_group(active, Some(ix), axis, window, cx);
-    }))
+    shell_control((id, ix), icon, axis.label(), palette)
+        .tip_icon(axis.label())
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            let active = this.active;
+            this.split_group(active, Some(ix), axis, window, cx);
+        }))
 }
 
 /// `shares` (each shell's part of a `width` px well, summing to 1) with the divider after shell `divider` moved to

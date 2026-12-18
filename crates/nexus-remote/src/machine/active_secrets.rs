@@ -80,7 +80,7 @@ pub(super) fn refresh_secrets(inner: &Arc<Inner>, connection: &Arc<Connection>) 
             .await;
             let rows: Option<Vec<secret_files::Active>> = result
                 .ok()
-                .and_then(Result::ok)
+                .and_then(|answer| answer.ok())
                 .and_then(|value| serde_json::from_value(value).ok());
             let (rows, next) = match rows {
                 Some(rows) => {

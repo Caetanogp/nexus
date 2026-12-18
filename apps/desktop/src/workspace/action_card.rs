@@ -64,6 +64,9 @@ pub(super) fn render_action_card(
                     .child(format!("This session's agent asks to run {}.", request.action)),
             )
         })
+        .when(action.missed(), |card| {
+            card.child(super::session_start::missed_line(palette))
+        })
         .child(
             h_flex()
                 .gap(px(8.))

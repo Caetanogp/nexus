@@ -327,7 +327,8 @@ fn send_reply(me: &std::sync::Weak<Machines>, tools: &ServerTools, machine: &str
     let answered = match remote {
         Ok(remote) => tools
             .runtime
-            .block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args)),
+            .block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args))
+            .map_err(String::from),
         Err(error) => Err(error),
     };
     if let Err(error) = answered {

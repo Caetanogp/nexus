@@ -210,7 +210,7 @@ impl Workbench {
                 return Ok(());
             }
         };
-        self.append(thread, WbEvent::Notice { text }).map(|_| ())
+        self.append(thread, WbEvent::notice(text)).map(|_| ())
     }
 }
 

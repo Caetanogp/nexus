@@ -149,8 +149,8 @@ const SUBAGENT_HOOK: &str = "nexus_subagent_terminal";
 
 /// What a sub-agent is told when the session removed Bash for the shared terminal tools.
 const SUBAGENT_TERMINAL: &str = "This session has no Bash tool. To run a command, call mcp__nexus_app__terminal_run \
-with a `command` and a unique `request_id`. Then call mcp__nexus_app__terminal_read with the returned ID to read its \
-output and exit status. Never try another executor.";
+with a `command` and a unique `request_id`. It returns the output and exit status of a command that ends within \
+its wait. For one still running, call mcp__nexus_app__terminal_read with the returned ID. Never try another executor.";
 
 fn text_of(value: Option<&Value>) -> String {
     value.and_then(Value::as_str).unwrap_or_default().to_string()
@@ -446,9 +446,9 @@ impl Translator {
             }
             "compact_boundary" => {
                 self.compact_boundary = true;
-                vec![Out::Event(WbEvent::Notice {
-                    text: crate::context_breakdown::CLAUDE_COMPACTION_NOTICE.into(),
-                })]
+                vec![Out::Event(
+                    crate::event::NoticeKind::Compacted.notice(crate::context_breakdown::CLAUDE_COMPACTION_NOTICE),
+                )]
             }
             _ => vec![],
         }

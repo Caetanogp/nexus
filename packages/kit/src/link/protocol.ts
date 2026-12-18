@@ -30,7 +30,10 @@ export function base64(bytes: Uint8Array): string {
 /** The bytes of standard base64 with padding (unpadded is read too), or `undefined` for any other text. */
 export function fromBase64(text: string): Uint8Array | undefined {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const body = text.replace(/=+$/, "");
+  // Count the trailing `=` by index, stopping at three: a regex here is slow on a long run of `=`.
+  let end = text.length;
+  while (end > 0 && text.length - end < 3 && text.charCodeAt(end - 1) === 61) end--;
+  const body = text.slice(0, end);
   if (text.length - body.length > 2 || body.length % 4 === 1) return undefined;
   const out = new Uint8Array(Math.floor((body.length * 3) / 4));
   let bits = 0;

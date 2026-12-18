@@ -69,6 +69,7 @@ pub fn reason_text(reason: &str) -> &'static str {
         "gateway_restart" => "Nexus Gateway is restarting",
         "remote_control_off" => "Remote control is off",
         "policy" => "your organization keeps session content on this computer",
+        "device_approval_required" => "approve this device from one of your trusted devices",
         _ => "Nexus Gateway can't be reached",
     }
 }

@@ -396,7 +396,10 @@ async fn a_saved_video_reaches_the_app_in_pieces() {
     )
     .await
     .expect_err("a file outside the session's folder stays on the server");
-    assert!(outside.contains("outside the project"), "{outside}");
+    assert!(
+        matches!(&outside, nexus_remote::CallError::Refused(error) if error.contains("outside the project")),
+        "{outside}"
+    );
 
     let _ = call("wb_stop", json!({ "threadId": thread })).await;
     remote.close();
@@ -852,7 +855,9 @@ async fn a_host_of_another_protocol_needs_an_update() {
     let refused = remote.call("wb_overview", json!({})).await;
     assert_eq!(
         refused,
-        Err("This machine runs an older Nexus host: update it first.".into())
+        Err(nexus_remote::CallError::NotSent(
+            "This machine runs an older Nexus host: update it first.".into()
+        ))
     );
     // It waits for "Update now" instead of knocking again and again.
     tokio::time::sleep(Duration::from_millis(400)).await;

@@ -2,11 +2,41 @@
 
 use std::collections::VecDeque;
 
+use crate::driver::InputOrigin;
 use crate::event::WbEvent;
 use crate::{Live, LiveState, Result, SteerSource, Workbench, steered_notices};
 
+pub(super) enum Receipt {
+    Texts(Vec<String>),
+    Origins(Vec<InputOrigin>),
+}
+
+impl Receipt {
+    fn split(self, unread: &mut VecDeque<(i64, String)>) -> (Vec<i64>, Vec<String>) {
+        match self {
+            Self::Texts(texts) => split_text_receipt(unread, texts),
+            Self::Origins(origins) => {
+                let mut reads = Vec::new();
+                let mut notices = Vec::new();
+                for origin in origins {
+                    match origin {
+                        InputOrigin::Message(seq) => {
+                            if let Some(index) = unread.iter().position(|(pending, _)| *pending == seq) {
+                                unread.remove(index);
+                                reads.push(seq);
+                            }
+                        }
+                        InputOrigin::Notice(text) => notices.push(text),
+                    }
+                }
+                (reads, notices)
+            }
+        }
+    }
+}
+
 impl Workbench {
-    pub(super) fn confirm_text_input(&self, thread_id: &str, live: &Live, texts: Vec<String>) -> Result<()> {
+    pub(super) fn confirm_input(&self, thread_id: &str, live: &Live, receipt: Receipt) -> Result<()> {
         let (read, person_steered) = {
             let mut state = live.state();
             let LiveState {
@@ -20,7 +50,7 @@ impl Workbench {
                 ..
             } = &mut *state;
             let turn = if *paused { None } else { turns.front_mut() };
-            let (reads, notices) = split_text_receipt(unread, texts);
+            let (reads, notices) = receipt.split(unread);
             let watch_turn = steered_notices.taken(&notices, turn.as_deref());
             let mut person_steered = false;
             let read = reads

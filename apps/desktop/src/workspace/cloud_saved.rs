@@ -72,6 +72,10 @@ struct SavedStart {
 struct SavedMessage {
     id: u64,
     queued: bool,
+    /// Its id to the host ([`nexus_desktop_sessions::send_once`]): a send after a restart that the host logged before
+    /// is not logged twice. Empty in files kept before it.
+    #[serde(default)]
+    send_id: String,
 }
 
 /// One start's folder. Its saves land in order: an older one never replaces a newer one, and none comes back after
@@ -227,6 +231,7 @@ fn of(one: &Starting, began: i64, open: bool) -> (SavedStart, Vec<(String, Parke
             .map(|message| SavedMessage {
                 id: message.id,
                 queued: message.queued,
+                send_id: message.send_id.clone(),
             })
             .collect(),
         out: waiting.out,
@@ -244,6 +249,7 @@ fn back(saved: SavedStart, mut messages: Vec<ParkedDraft>, draft: String) -> Sta
         .zip(&mut messages)
         .map(|(message, draft)| Message {
             id: message.id,
+            send_id: message.send_id.clone(),
             queued: message.queued,
             attachments: attached(draft),
             text: std::mem::take(&mut draft.text),

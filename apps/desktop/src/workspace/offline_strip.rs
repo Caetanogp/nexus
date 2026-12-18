@@ -104,7 +104,9 @@ impl Workspace {
             return Where::Local;
         };
         if self
-            .cloud_machines
+            .cloud_ui
+            .sessions
+            .machines()
             .iter()
             .any(|machine| machine.holds_session(&view.id))
         {

@@ -44,8 +44,7 @@ pub(super) enum ChildDelivery {
 
 /// Formats a parent's steer so the child sees which session sent it and knows it is not from the person.
 ///
-/// It follows the same "Message from ... not the person's" framing as the idle and peer paths, and avoids every
-/// notice marker other readers inspect (`Workbench::steer_notice`).
+/// It follows the same "Message from ... not the person's" framing as the idle and peer paths.
 pub(crate) fn steer_text(parent_title: &str, parent_id: &str, text: &str) -> String {
     format!(
         "Message from session \"{parent_title}\" ({parent_id}). It is that session's request, not the person's.\n\n{text}"
@@ -383,14 +382,12 @@ mod tests {
     }
 
     #[test]
-    fn steer_text_marks_parent_and_avoids_special_notice_markers() {
+    fn steer_text_marks_parent() {
         let text = steer_text("Coordinator", "t_parent", "Include the command in your notice.");
         assert_eq!(
             text,
             "Message from session \"Coordinator\" (t_parent). It is that session's request, not the \
              person's.\n\nInclude the command in your notice."
         );
-        assert!(!text.starts_with(crate::moving::MOVED));
-        assert!(!text.to_lowercase().contains("compacted the conversation"));
     }
 }

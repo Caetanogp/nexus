@@ -23,6 +23,7 @@ use super::{Workspace, bar_button, glyph};
 use crate::agent::Call;
 use crate::pages::assistant_views::Gather;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::{MenuTrigger as _, menu_item_hover};
 
 /// Where the list stands.
@@ -68,7 +69,7 @@ fn archive_button(id: &str, palette: Palette, cx: &Context<Workspace>) -> impl I
         .invisible()
         .group_hover(ROW_GROUP, |style| style.visible())
         .hover(|style| style.bg(palette.hover))
-        .tooltip(|window, cx| Tooltip::new("Archive").build(window, cx))
+        .tip_icon("Archive")
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.archive_listed_conversation(&archive, window, cx);
@@ -405,7 +406,7 @@ impl Workspace {
             .child(
                 bar_button("assistant-plus", Lucide::Plus, palette)
                     .when(!can_switch, |button| button.opacity(0.4).cursor_default())
-                    .tooltip(|window, cx| {
+                    .tip_icon_with("New conversation", |window, cx| {
                         Tooltip::new(format!("New conversation ({NEW_CONVERSATION_HINT})")).build(window, cx)
                     })
                     .on_click(cx.listener(|this, _, window, cx| {

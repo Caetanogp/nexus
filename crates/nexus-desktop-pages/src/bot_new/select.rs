@@ -18,6 +18,8 @@ pub(super) enum Select {
     Model,
     WorksIn,
     Audience,
+    /// A GitHub trigger's repositories.
+    Repos,
 }
 
 impl Select {
@@ -27,6 +29,7 @@ impl Select {
             Select::Model => "model",
             Select::WorksIn => "works-in",
             Select::Audience => "audience",
+            Select::Repos => "repos",
         }
     }
 }

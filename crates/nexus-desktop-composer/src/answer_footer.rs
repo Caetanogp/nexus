@@ -2,7 +2,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -12,6 +11,7 @@ use crate::marks::maker_mark;
 use nexus_desktop_agents::agent_maker as harness_mark;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::Tip as _;
 
 /// Icon buttons inside transcript blocks, footers and message actions: 24 square, a 14 icon.
 pub const HOVER_BUTTON: f32 = 24.;
@@ -27,7 +27,7 @@ pub fn hover_button(
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(tip.clone())
+        .tip_icon(tip)
         .size(px(HOVER_BUTTON))
         .flex_none()
         .rounded(px(6.))
@@ -37,7 +37,6 @@ pub fn hover_button(
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(0.7))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(glyph(icon, palette.faint))
 }
 
@@ -64,9 +63,9 @@ pub fn words(model: Option<&str>, usd: Option<f64>, ended: Option<&str>) -> Stri
     .join(" · ")
 }
 
-/// The quiet line under an answer, 12/16 faint. A turn that stopped or failed says so, `tip` (model, cost, time,
-/// tokens) on hover, `failed` in the danger ink. One that ended well has no words: its `tip` fades in their place
-/// while the answer is hovered, with the rest of its footer (`frame`), and keeps its place hidden, so nothing moves.
+/// The quiet line under an answer, 12/16 faint. A turn that stopped or failed says so, `failed` in the danger ink. One
+/// that ended well has no words: its `tip` (model, cost, time, tokens) fades in their place while the answer is
+/// hovered, with the rest of its footer (`frame`), and keeps its place hidden, so nothing moves.
 pub fn line(
     id: impl Into<ElementId>,
     words: String,
@@ -77,11 +76,7 @@ pub fn line(
     palette: Palette,
 ) -> Stateful<Div> {
     let quiet = words.is_empty();
-    let (words, tip): (SharedString, _) = if quiet {
-        (tip.unwrap_or_default(), None)
-    } else {
-        (words.into(), tip)
-    };
+    let words: SharedString = if quiet { tip.unwrap_or_default() } else { words.into() };
     h_flex()
         .id(id)
         .min_w(px(0.))
@@ -102,9 +97,6 @@ pub fn line(
             } else {
                 line.child(words)
             }
-        })
-        .when_some(tip, |line, tip| {
-            line.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         })
 }
 

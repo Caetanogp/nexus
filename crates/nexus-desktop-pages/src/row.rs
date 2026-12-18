@@ -6,12 +6,12 @@
 //! Use it on a `ui::row` that has `.relative()`, `.group(group)` and a hover fill of `palette.hover`.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::glass::FloatingGround;
 use nexus_desktop_ui::menu::menu_item_hover;
+use nexus_desktop_ui::tooltip::Tip as _;
 
 use super::ui;
 use crate::palette::Palette;
@@ -70,8 +70,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Lucide, tip: &'static str, pa
         .cursor_pointer()
         .hover(|style| style.bg(ui::thumb(palette)))
         .child(ui::icon(icon, palette.icon))
-        .aria_label(tip)
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .tip_icon(tip)
 }
 
 /// A quiet state in the cluster ("Copied"), an icon and a word.

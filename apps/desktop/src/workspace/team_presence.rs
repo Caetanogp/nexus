@@ -7,6 +7,7 @@ use super::folder_motion::Transition;
 use super::overlay::{Overlay, OverlaySlot};
 use super::sidebar::{ROW, ROW_TEXT};
 use super::{Auth, SettingsSection, View, Workspace, disclosure, glyph};
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::MenuTrigger as _;
 use crate::{
     gateway::Verb,
@@ -16,7 +17,7 @@ use crate::{
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::{
-    component::{h_flex, tooltip::Tooltip, v_flex},
+    component::{h_flex, v_flex},
     prelude::*,
     *,
 };
@@ -63,6 +64,9 @@ pub(super) struct TeamPresence {
     /// The head's info icon, so a click or Tab gives it the keys that open its popover. Made on the first sync.
     sharing_focus: Option<FocusHandle>,
 }
+
+/// The most of the sidebar's height the Team section takes at its foot; past it, the section scrolls.
+const TEAM_MAX_SHARE: f32 = 0.4;
 
 /// The organization's settings change rarely: read them on the first poll, then every five minutes.
 const SETTINGS_EVERY: u64 = 10;
@@ -577,7 +581,32 @@ impl Workspace {
                     }
                 }))
                 .child(disc_stack("presence-stack", discs, more, spread, palette))
-                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                .tip_status(label)
+                .into_any_element(),
+        )
+    }
+
+    /// The Team section at the sidebar's foot, above the person row, while Settings › Appearance's "Show team in
+    /// sidebar" is on. It scrolls inside at most [`TEAM_MAX_SHARE`] of the sidebar, so it never pushes the person row
+    /// off the window.
+    pub(super) fn render_sidebar_team(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !crate::paths::sidebar_team() {
+            return None;
+        }
+        let section = self.render_team_presence(palette, cx)?;
+        Some(
+            v_flex()
+                .id("sidebar-team")
+                .debug_selector(|| "sidebar-team".into())
+                .flex_shrink(1.)
+                .min_h(px(0.))
+                .max_h(relative(TEAM_MAX_SHARE))
+                .overflow_y_scroll()
+                .px(px(8.))
+                .py(px(4.))
+                .border_t_1()
+                .border_color(palette.border)
+                .child(section)
                 .into_any_element(),
         )
     }
@@ -591,7 +620,6 @@ impl Workspace {
         let head = h_flex()
             .id("sidebar-team-toggle")
             .debug_selector(|| "sidebar-team-toggle".into())
-            .mt(px(16.))
             .h(px(28.))
             .pl(px(8.))
             .pr(px(4.))
@@ -668,7 +696,8 @@ impl Workspace {
                     .child(visibility_link(team.show_online)),
             );
         }
-        // Fades and moves 4 px as it opens and shuts; nothing is under it, so nothing jumps (`.tp-body`).
+        // Fades and moves 4 px as it opens and shuts (`.tp-body`). The person row under it keeps its place: the
+        // section grows upward into the session list.
         let body = team.body.draw(body, "sidebar-team-body".into(), |body, value| {
             body.opacity(value).relative().top(px(-4. * (1. - value)))
         });
@@ -763,7 +792,6 @@ impl Workspace {
             None
         };
         let label = presence::display_name(member).to_string();
-        let email = member.email.clone().unwrap_or_else(|| label.clone());
         let online = member.online;
         let linked = link.is_some();
         h_flex()
@@ -791,7 +819,10 @@ impl Workspace {
                                     .truncate()
                                     .when(!online, |name| name.text_color(palette.faint))
                                     .when(linked, |name| name.group_hover("team-row", |style| style.underline()))
-                                    .child(label),
+                                    .child(crate::ui::tooltip::truncated(
+                                        SharedString::from(format!("presence-name-{}", member.user_id)),
+                                        label,
+                                    )),
                             )
                             .when(is_self, |name| {
                                 name.child(
@@ -817,7 +848,6 @@ impl Workspace {
                     cx.listener(move |this, _, window, cx| this.open_team_sessions(Some(person.clone()), window, cx)),
                 )
             })
-            .tooltip(move |window, cx| Tooltip::new(email.clone()).build(window, cx))
             .into_any_element()
     }
 

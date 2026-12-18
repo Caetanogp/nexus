@@ -154,13 +154,14 @@ fn a_streamed_token_leaves_the_code_composer_cached(cx: &mut TestAppContext) {
     let transcript = drawn::count(Region::CodeTranscript);
 
     // The agent writes on: the transcript draws again, the composer keeps its cached frame.
-    crate::stream::delta(&nexus_workbench::event::Delta {
+    let draft = nexus_workbench::event::Delta {
         thread_id: SESSION.into(),
         id: "answer".into(),
         text: "Running".into(),
         parent: None,
         offset: None,
-    });
+    };
+    crate::stream::delta_from(&crate::stream::DraftSource::InProcess, &draft);
     workspace.update(cx, |workspace, cx| workspace.sync_stream(cx));
     draw(cx);
     assert!(

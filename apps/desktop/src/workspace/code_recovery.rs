@@ -95,6 +95,8 @@ impl Workspace {
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
+        // Gateway's rows may name the open cloud session's own id (`session_key.rs`).
+        self.settle_open_id(cx);
         self.roll_up_pulls();
         self.probe_controlled_from(cx);
         cx.notify();
@@ -213,9 +215,8 @@ impl Workspace {
                 // A project can be selected after this read started. Let the queued read validate that selection.
                 if !again {
                     this.repick_project_after_overview();
-                    // What the person sent a cloud session is in this list (`cloud_view.rs`).
-                    this.settle_sent();
-                    this.settle_open_id(cx);
+                    // What the person sent a cloud session is in this list (`session_model.rs`).
+                    this.cloud_listed(cx);
                 }
                 if let Some(store) = reopened {
                     this.code = Some(store);
@@ -256,7 +257,7 @@ impl Workspace {
                     .unwrap_or_default();
                 let reduced = cx.reduce_motion();
                 // A cloud session not read yet is in no list: its machine has its row (`sidebar_machines.rs`).
-                let cloud = this.cloud_machines.clone();
+                let cloud = this.cloud_ui.sessions.machines().to_vec();
                 this.sidebar.edit(cx, |sidebar, cx| {
                     sidebar.row_exits.forget(
                         |id, leave| {
@@ -301,10 +302,15 @@ impl Workspace {
 
     /// Read and reduce the event log away from the UI thread. Changes during a read coalesce into one follow-up.
     pub(super) fn read_code_transcript(&mut self, cx: &mut Context<Self>) {
+        // A read goes only where a machine routes the session (`session_key.rs`). By another id, Gateway's history and
+        // the machine find no such session: the read waits for its own (`settle_open_id`), and the view says it is
+        // opening meanwhile.
+        let route = match &self.view {
+            View::Code(view) if !view.is_draft() => self.session_key(&view.id).route().cloned(),
+            _ => None,
+        };
+        let Some(route) = route else { return };
         let View::Code(view) = &mut self.view else { return };
-        if view.is_draft() {
-            return;
-        }
         if view.reading.is_some() {
             view.read_again = true;
             return;
@@ -312,7 +318,7 @@ impl Workspace {
         let id = view.id.clone();
         let scope = self.code_scope.clone();
         let machines = self.machine_source.clone();
-        let machine = machines.machine_of(&id);
+        let machine = route.machine().map(str::to_string);
         // This computer's dev servers, or a server's or a cloud machine's through an SSH forward (`auto_preview.rs`).
         let local_preview = machine
             .as_deref()
@@ -364,7 +370,9 @@ impl Workspace {
         view.reading = None;
         let again = std::mem::take(&mut view.read_again);
         let cloud_session = self
-            .cloud_machines
+            .cloud_ui
+            .sessions
+            .machines()
             .iter()
             .any(|machine| machine.holds_session(&view.id));
         let mut preview = None;
@@ -384,7 +392,8 @@ impl Workspace {
                     self.cloud_ui.starts.recorded(&view.id);
                 }
                 // A spoken turn hears its answer so far (`session_voice.rs`).
-                let streaming = crate::stream::text(&view.id);
+                let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&view.id));
+                let streaming = crate::stream::text(&store, &view.id);
                 self.code_state
                     .voice
                     .follow(&view.id, &view.blocks, streaming.as_deref(), cx);

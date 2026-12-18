@@ -113,6 +113,13 @@ pub const KEYS: &[Key] = &[
         custom: &[],
     },
     Key {
+        id: "show-team",
+        summary: "Show the Team section, who on the team is online, above the person's name in the sidebar.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
         id: "notifications",
         summary: "Notify on this computer when a session needs the person.",
         scope: Scope::Device,
@@ -129,6 +136,20 @@ pub const KEYS: &[Key] = &[
     Key {
         id: "follow-edits",
         summary: "Changes opens each file the agent edits.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
+        id: "watch-pull-requests",
+        summary: "Check each session's pull request in the background and tell the person what needs fixing.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
+        id: "settle-merged",
+        summary: "A session whose pull request merges moves to Settled on its own.",
         scope: Scope::Device,
         kind: Kind::Bool,
         custom: &[],

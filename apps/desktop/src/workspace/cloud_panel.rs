@@ -22,7 +22,6 @@ use std::time::Duration;
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -34,6 +33,7 @@ use crate::cloud::words;
 use crate::cloud::{Cloud, CloudPort};
 use crate::machines::{CloudView, NOT_HERE};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::code_dock::menu_box;
 use crate::workspace::{View, Workspace, bar_button, glyph};
 
@@ -121,7 +121,11 @@ impl Workspace {
     /// The cloud machine session `id` runs on, if it runs on one.
     fn cloud_machine_of(&self, id: &str) -> Option<&CloudView> {
         let machine = self.session_by_id(id)?.machine.as_deref()?;
-        self.cloud_machines.iter().find(|candidate| candidate.id == machine)
+        self.cloud_ui
+            .sessions
+            .machines()
+            .iter()
+            .find(|candidate| candidate.id == machine)
     }
 
     /// The open Cloud panel, when it is session `id`'s.
@@ -160,7 +164,9 @@ impl Workspace {
             return;
         };
         let runs = self
-            .cloud_machines
+            .cloud_ui
+            .sessions
+            .machines()
             .iter()
             .find(|machine| machine.id == panel.machine)
             .is_some_and(running);
@@ -323,9 +329,8 @@ impl Workspace {
         let toggle = id.to_string();
         let button = bar_button("code-cloud", Lucide::Cloud, palette)
             .when(open, |button| button.bg(palette.selected))
-            .when(!open, |button| {
-                button.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
+            .when(open, |button| button.aria_label(tip.clone()))
+            .when(!open, |button| button.tip_icon(tip.clone()))
             .menu_trigger(
                 open,
                 cx,
@@ -391,7 +396,7 @@ impl Workspace {
                                 .hover(|style| menu_item_hover(style, palette))
                                 .on_click(cx.listener(move |this, _, _, cx| this.check_ports(&again, cx)))
                         })
-                        .tooltip(|window, cx| Tooltip::new("Check again").build(window, cx))
+                        .tip_icon("Check again")
                         .child(glyph(Lucide::RefreshCw, palette.icon).size(px(14.))),
                 ),
             );
@@ -472,7 +477,6 @@ impl Workspace {
         let port = entry.port;
         let preview = id.to_string();
         let share = id.to_string();
-        let preview_tip: SharedString = format!("Open port {port} on this computer").into();
         h_flex()
             .id(("cloud-port", usize::from(port)))
             .h(px(32.))
@@ -513,7 +517,6 @@ impl Workspace {
                     .text_size(px(12.))
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.selected))
-                    .tooltip(move |window, cx| Tooltip::new(preview_tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.cloud_preview(&preview, port, window, cx)))
                     .child("Preview"),
             )
@@ -527,7 +530,7 @@ impl Workspace {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.selected))
-                    .tooltip(|window, cx| Tooltip::new("Copy a share link").build(window, cx))
+                    .tip_icon("Copy a share link")
                     .on_click(cx.listener(move |this, _, _, cx| this.cloud_share(&share, port, cx)))
                     .child(glyph(Lucide::Link2, palette.icon).size(px(14.))),
             )

@@ -181,21 +181,61 @@ fn reads_billing() {
 fn billing_only_names_a_plan_with_a_current_allowance() {
     let mut answer = sample();
     answer["plan"] = value(r#"{"plan":"pro","status":"active"}"#);
-    assert_eq!(parse_billing(&answer).unwrap().plan_name, None);
+    assert_eq!(parse_billing(&answer).unwrap().plan_key, None);
 
     answer["planAllowance"] =
         value(r#"{"resetAt":"2026-12-01T00:00:00Z","cloud":{"usedHours":12,"leftHours":138},"ai":null}"#);
-    for (status, name) in [
-        ("active", Some("Pro")),
-        ("past_due", Some("Pro")),
-        ("incomplete", None),
-        ("canceled", None),
+    for (status, named) in [
+        ("active", true),
+        ("past_due", true),
+        ("incomplete", false),
+        ("canceled", false),
     ] {
         answer["plan"]["status"] = Value::String(status.into());
         let billing = parse_billing(&answer).unwrap();
-        assert_eq!(billing.plan_name, name, "{status}");
+        let name = billing.plan_key.as_deref().map(plans::plan_name);
+        assert_eq!(name.as_deref(), named.then_some("Pro"), "{status}");
         assert_eq!(billing.allowance.unwrap().cloud, Some((12., 138.)));
     }
+    answer["plan"] = value(r#"{"plan":"v4_teams_max","status":"active"}"#);
+    assert_eq!(
+        parse_billing(&answer)
+            .unwrap()
+            .plan_key
+            .as_deref()
+            .map(plans::plan_name)
+            .as_deref(),
+        Some("Teams Max")
+    );
+    answer["plan"] = value(r#"{"plan":"max_100","status":"active"}"#);
+    assert_eq!(parse_billing(&answer).unwrap().plan_key, None);
+}
+
+/// Each test runs on its own thread, so the names one sets stay with it.
+#[test]
+fn plan_names_follow_the_plan_catalogue_and_stay_without_one() {
+    let earlier = ["plus", "pro", "teams_plus", "teams_pro"];
+    let names = || earlier.map(plans::plan_name);
+    // No catalogue read yet, and a failed read: each plan keeps its own name.
+    assert_eq!(names(), ["Plus", "Pro", "Teams Plus", "Teams Pro"]);
+    plans::set_plan_names(None);
+    assert_eq!(names(), ["Plus", "Pro", "Teams Plus", "Teams Pro"]);
+    // Gateway sells the earlier price list: it renames nothing.
+    plans::set_plan_names(Some(&value(r#"{"version":"v3","plans":[],"legacy_names":{}}"#)));
+    assert_eq!(names(), ["Plus", "Pro", "Teams Plus", "Teams Pro"]);
+    // Gateway sells the new price list: the earlier plans take the names it gives them.
+    plans::set_plan_names(Some(&value(
+        r#"{"version":"v4","plans":[],"legacy_names":{"plus":"Lite","pro":"Plus","teams_plus":"Teams Lite","teams_pro":"Teams Plus"}}"#,
+    )));
+    assert_eq!(names(), ["Lite", "Plus", "Teams Lite", "Teams Plus"]);
+    assert_eq!(plans::plan_name("v4_pro"), "Pro");
+    // A later failed or unreadable read keeps the names last read, so they do not flip back and forth.
+    plans::set_plan_names(None);
+    plans::set_plan_names(Some(&value(r#"{"error":"not_found"}"#)));
+    assert_eq!(names(), ["Lite", "Plus", "Teams Lite", "Teams Plus"]);
+    // Gateway goes back to the earlier list: the names go back too.
+    plans::set_plan_names(Some(&value(r#"{"version":"v3","plans":[],"legacy_names":{}}"#)));
+    assert_eq!(names(), ["Plus", "Pro", "Teams Plus", "Teams Pro"]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Nexus runs the agent's own sign-in, so the person does not type a command: `claude auth login --claudeai` and
 //! `codex login` (or `codex login --device-auth`), with the account's folder in the environment. The login opens the
 //! browser itself. Nexus reads what it prints, line by line: the sign-in link, Codex's one-time code, and the last
-//! line it said, for an error. Unknown output is never fatal: the page waits for the login to end, or for the account
+//! message it said, for an error. A message that opens a `{` or `[` runs on to the line that closes it. Unknown output is never fatal: the page waits for the login to end, or for the account
 //! to read as signed in.
 //!
 //! Checked on 2026-11-17 against Claude Code 2.1.323 and codex-cli 0.169.0, with temporary folders, no terminal and
@@ -252,11 +252,28 @@ pub fn port_error(line: &str) -> bool {
         || (lower.contains("port") && (lower.contains("in use") || lower.contains("bind")))
 }
 
+/// How many more `{` and `[` than `}` and `]` the line has.
+fn depth(line: &str) -> i32 {
+    line.chars()
+        .map(|c| match c {
+            '{' | '[' => 1,
+            '}' | ']' => -1,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// The longest a message that spans lines grows, in bytes.
+const MESSAGE_BYTES: usize = 600;
+
 /// Reads a login's output a line at a time. Pure: the time comes in, so a test feeds the transcripts it recorded.
 #[derive(Debug, Default)]
 pub struct Parser {
     /// After "Enter this one-time code (expires in N minutes)": the code is the next line, and lasts N minutes.
     code_for: Option<u64>,
+    /// A message whose `{` or `[` is still open, and how deep. Codex's "Error logging in: token endpoint returned
+    /// status 400: {" prints the server's JSON over the next lines, so its last line alone is `}`.
+    open: Option<(String, i32)>,
 }
 
 impl Parser {
@@ -270,6 +287,17 @@ impl Parser {
             .trim();
         if line.is_empty() {
             return vec![];
+        }
+        // The line belongs to a message still inside its brackets, whatever it says: the message so far goes out at
+        // each line, so a login that stops before the close still leaves it whole.
+        if let Some((mut message, open)) = self.open.take() {
+            message.push(' ');
+            message.push_str(line);
+            let open = open + depth(line);
+            if open > 0 && message.len() < MESSAGE_BYTES {
+                self.open = Some((message.clone(), open));
+            }
+            return vec![Event::Line(message)];
         }
         if let Some(minutes) = self.code_for
             && code_like(line)
@@ -289,8 +317,13 @@ impl Parser {
             // A link that is not a sign-in host's is dropped, never offered.
             return vetted(url).map(Event::Link).into_iter().collect();
         }
-        if chatter(&lower) {
+        // A line with no letter or digit (a lone `}`) explains nothing.
+        if chatter(&lower) || !line.chars().any(char::is_alphanumeric) {
             return vec![];
+        }
+        let open = depth(line);
+        if open > 0 {
+            self.open = Some((line.into(), open));
         }
         vec![Event::Line(line.into())]
     }
