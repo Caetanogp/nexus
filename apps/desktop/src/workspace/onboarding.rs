@@ -726,12 +726,8 @@ impl Workspace {
             .child(rise(
                 v_flex()
                     .gap(px(8.))
-                    .child(heading("Use the plan you already pay for", palette))
-                    .child(lede(
-                        "Link Claude, ChatGPT or Google AI. Auto uses your plan first, at no extra cost. Nexus never \
-                         sees your password.",
-                        palette,
-                    ))
+                    .child(heading(PLAN_HEADING, palette))
+                    .child(lede(PLAN_LEDE, palette))
                     .into_any_element(),
                 "head",
                 0,
@@ -765,7 +761,7 @@ impl Workspace {
                 div()
                     .text_size(px(12.5))
                     .text_color(palette.faint)
-                    .child("No plan? Nexus credits pay per call. You can link one later from the composer.")
+                    .child(PLAN_FOOT)
                     .into_any_element(),
                 "foot",
                 2,
@@ -1168,6 +1164,15 @@ impl Render for Preview {
     }
 }
 
+/// The Plan step's words. The coding agent is named here because the step is also where it is installed.
+const PLAN_HEADING: &str = "Set up your coding agent and plan";
+const PLAN_LEDE: &str = "Nexus runs a coding agent on this computer: Claude Code for Claude, Codex for ChatGPT, \
+    Antigravity for Google AI. Link your plan and install its agent here, and your plan pays for the answers. \
+    Nexus never sees your password.";
+/// Beside the two ways on: what each does for the first answer's cost.
+const PLAN_FOOT: &str = "No plan? Your first answer uses Nexus credits, paid per call. \u{201c}Use credits for now\u{201d} also adds \
+    this step to your Finish setup list. You can link a plan later from the composer.";
+
 fn heading(text: &'static str, palette: Palette) -> AnyElement {
     div()
         .text_size(px(24.))
@@ -1324,6 +1329,10 @@ const PROJECT_LIST_RADIUS: f32 = 14.;
 fn outer_corners(ix: usize, count: usize) -> (bool, bool) {
     (ix == 0, ix + 1 == count)
 }
+
+#[cfg(test)]
+#[path = "onboarding_wording_tests.rs"]
+mod wording_tests;
 
 #[cfg(test)]
 #[path = "onboarding_layout_tests.rs"]
