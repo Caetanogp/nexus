@@ -99,7 +99,8 @@ pub struct SideChat {
     history: history::History,
     dock_height: crate::ui::floating_dock::DockHeight,
     models: Vec<Model>,
-    model_input: Entity<InputState>,
+    /// Gateway's models the Nexus agent can't run now: the model menu lists them dim, with the reason.
+    unusable: Vec<crate::model::ModelChoice>,
     models_loading: bool,
     catalog_problem: Option<String>,
     rewrite: Option<composer::Rewrite>,
@@ -210,7 +211,6 @@ impl SideChat {
                 _ => {}
             }
         });
-        let model_input = cx.new(|cx| InputState::new(window, cx).placeholder("Model identifier"));
         let (replies, mut subscriptions) = replies::Replies::new(window, cx);
         subscriptions.push(subscription);
         let mut chat = Self {
@@ -228,7 +228,7 @@ impl SideChat {
             history: Default::default(),
             dock_height: Default::default(),
             models: vec![],
-            model_input,
+            unusable: vec![],
             models_loading: false,
             catalog_problem: None,
             rewrite: None,

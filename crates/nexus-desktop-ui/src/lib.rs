@@ -38,6 +38,7 @@ pub mod menu;
 pub mod message_text;
 pub mod minimap;
 pub mod minimap_span;
+pub mod model_panel_parts;
 pub mod motion;
 pub mod note_link;
 pub mod os_motion;
