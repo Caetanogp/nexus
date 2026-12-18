@@ -85,7 +85,9 @@ impl Bots {
                 Ok(value) => history.take_older(bots::read_run_page(&value)),
                 Err(line) => history.fail(line, false),
             }
-            cx.emit(BotsEvent::History(key));
+            cx.emit(BotsEvent::History(key.clone()));
+            // A failed read leaves page 1 on screen: it follows new runs again.
+            this.follow_history(&key, cx);
         });
         cx.emit(BotsEvent::History(id.into()));
         cx.notify();

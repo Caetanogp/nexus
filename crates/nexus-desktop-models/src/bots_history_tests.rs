@@ -99,6 +99,22 @@ fn older_asks_by_cursor_and_an_older_gateway_is_read_once_in_full(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn a_failed_older_read_leaves_page_one_following(cx: &mut TestAppContext) {
+    let f = entered(cx);
+    let _watch = f.bots.update(cx, |bots, cx| bots.watch_history("bot_a", cx));
+    f.gateway
+        .answer(HEAD, Ok(json!({ "runs": runs(40, 21), "nextBefore": "r21" })));
+    cx.run_until_parked();
+    f.bots.update(cx, |bots, cx| bots.history_older("bot_a", cx));
+    f.gateway.answer("/v1/bots/bot_a/runs?limit=20&before=r21", offline());
+    cx.run_until_parked();
+    assert_eq!(paging(&f, cx), (Paging::Cursor, Some("1–20".into())));
+    cx.executor().advance_clock(UNFOCUSED);
+    cx.run_until_parked();
+    assert_eq!(head_reads(&f), 2, "page 1 still reads the newest runs");
+}
+
+#[gpui_kit::test]
 fn a_failed_first_read_says_so_and_try_again_reads_again(cx: &mut TestAppContext) {
     let f = entered(cx);
     let _watch = f.bots.update(cx, |bots, cx| bots.watch_history("bot_a", cx));
