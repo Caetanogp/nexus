@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use nexus_agent_memory::{Source, Store, tools};
 
+mod current_session;
 pub(super) mod project;
 use project::MemoryProject;
 use serde_json::Value;
@@ -15,6 +16,7 @@ use crate::{
     acp_profile::{ApprovedProfile, RunApproval, ToolGroup},
     driver::Protocol,
     harness::local_acp::APP_HTTP,
+    linked::OrchError,
     mcp_servers::{AppServers, SessionMcp},
     orchestra::{self, Grant, Toolsets},
     process::Spawn,
@@ -42,6 +44,11 @@ pub(super) fn reviewed_toolsets(profile: &ApprovedProfile<'_>) -> Result<Toolset
         memory,
         ..Toolsets::default()
     })
+}
+
+pub(crate) enum ToolReply {
+    Answer(std::result::Result<Value, OrchError>),
+    Unknown,
 }
 
 pub(crate) struct Access {
@@ -117,6 +124,7 @@ impl Access {
         driver.use_app_http(&APP_HTTP);
     }
 
+    // Keep the launch lock order: account owner, Workbench store, then approval gate.
     fn with_owner<T>(&self, wb: &Workbench, call: impl FnOnce() -> Option<T>) -> Option<T> {
         if *self.stopping.borrow() {
             return None;
@@ -141,11 +149,30 @@ impl Access {
         self.with_owner(wb, || self.with_approval(call))
     }
 
-    pub(crate) fn call(&self, wb: &Workbench, name: &str, args: &Value) -> Option<Result<Value>> {
+    pub(crate) fn action_definitions(&self) -> Vec<Value> {
+        if self.grant.toolsets.memory {
+            current_session::definitions().into()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(crate) fn call(&self, wb: &Workbench, name: &str, args: &Value) -> Option<ToolReply> {
+        if !self.grant.toolsets.memory {
+            return self.while_current(wb, || ToolReply::Unknown);
+        }
+        if let Some(action) = current_session::Tool::parse(name) {
+            return self.with_owner(wb, || {
+                let store = wb.store();
+                self.with_approval(|| ToolReply::Answer(action.call(&self.run, &store, args)))
+            });
+        }
+        if !tools::NAMES.contains(&name) {
+            return self.while_current(wb, || ToolReply::Unknown);
+        }
         self.with_owner(wb, || {
-            // Launch takes the Workbench store before the approval transaction.
             let sharing = self.project.sharing(wb);
-            self.with_approval(|| self.call_memory(sharing, name, args))
+            self.with_approval(|| ToolReply::Answer(self.call_memory(sharing, name, args).map_err(Into::into)))
         })
     }
 

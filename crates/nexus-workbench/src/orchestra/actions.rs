@@ -39,13 +39,7 @@ pub(crate) fn redact_arguments(event: &mut crate::event::WbEvent) {
 
 pub(crate) fn definitions() -> Vec<Value> {
     vec![
-        json!({
-            "name": FIND,
-            "title": "Find a Nexus app action",
-            "description": "Finds the Nexus app actions available to this session. Returns each id, summary, and args schema.",
-            "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": false},
-            "annotations": {"readOnlyHint": true, "openWorldHint": false},
-        }),
+        find_definition(),
         json!({
             "name": DO,
             "title": "Run a Nexus app action",
@@ -55,6 +49,16 @@ pub(crate) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         }),
     ]
+}
+
+pub(crate) fn find_definition() -> Value {
+    json!({
+        "name": FIND,
+        "title": "Find a Nexus app action",
+        "description": "Finds the Nexus app actions available to this session. Returns each id, summary, and args schema.",
+        "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": false},
+        "annotations": {"readOnlyHint": true, "openWorldHint": false},
+    })
 }
 
 /// Answers `name` for session `caller`. None: not one of this toolset's tools.
@@ -106,11 +110,7 @@ pub(crate) async fn call(
 }
 
 fn find(args: &Map<String, Value>, full: bool, mcp_setup: bool, acp_setup: bool) -> Result<Value, OrchError> {
-    let query = match args.get("query") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(query)) => Some(query.as_str()),
-        Some(_) => return Err(OrchError::new(OrchCode::BadInput, "query is text.")),
-    };
+    let query = app_actions::query_arg(args)?;
     let actions: Vec<Value> = app_actions::find(query)
         .into_iter()
         .filter(|action| match action.runs {

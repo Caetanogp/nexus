@@ -429,6 +429,8 @@ async fn answer(checked: Checked) -> Response<Body> {
                 // Codex previews only the first ~250 characters. Keep setup hints after the app tool guidance.
                 (grant.toolsets.app == super::AppActions::Full).then_some(super::actions::INSTRUCTIONS),
                 acp_setup.then_some(crate::app_actions::acp_setup::INSTRUCTIONS),
+                (caller.built_in().is_none() && grant.toolsets.memory)
+                    .then_some("Use find_app_action to discover session.current and do_app_action to read it."),
             ]
             .into_iter()
             .flatten()
@@ -448,18 +450,21 @@ async fn answer(checked: Checked) -> Response<Body> {
         "tools/list" => {
             grant.tools_discovered.store(true, Ordering::Release);
             #[cfg(target_os = "linux")]
-            if let Caller::LocalMemory(access) = &caller {
+            let local_actions = if let Caller::LocalMemory(access) = &caller {
                 let access = access.clone();
                 let wb = workbench.clone();
-                if tokio::task::spawn_blocking(move || access.while_current(&wb, || ()))
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_none()
-                {
+                let Some(actions) =
+                    tokio::task::spawn_blocking(move || access.while_current(&wb, || access.action_definitions()))
+                        .await
+                        .ok()
+                        .flatten()
+                else {
                     return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
-                }
-            }
+                };
+                actions
+            } else {
+                Vec::new()
+            };
             let steers_mid_turn = grant.toolsets.terminal
                 && caller.built_in().is_some_and(|caller| {
                     workbench
@@ -474,6 +479,8 @@ async fn answer(checked: Checked) -> Response<Body> {
             {
                 listed.retain(|tool| tool["name"] != tools::READ_SESSION_RESULT);
             }
+            #[cfg(target_os = "linux")]
+            listed.extend(local_actions);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }
         "tools/call" => {
@@ -486,14 +493,11 @@ async fn answer(checked: Checked) -> Response<Body> {
                     let name = name.to_owned();
                     let arguments = arguments.cloned().unwrap_or_else(|| json!({}));
                     let answer = tokio::task::spawn_blocking(move || {
-                        if !grant.toolsets.memory || !nexus_agent_memory::tools::NAMES.contains(&name.as_str()) {
-                            return access.while_current(&workbench, || {
-                                rpc_error(&id, -32602, &format!("Unknown tool: {name}"))
-                            });
-                        }
-                        access
-                            .call(&workbench, &name, &arguments)
-                            .map(|result| rpc_result(&id, tools::result(result.map_err(Into::into))))
+                        use crate::local_acp::memory_tools::ToolReply;
+                        access.call(&workbench, &name, &arguments).map(|reply| match reply {
+                            ToolReply::Answer(result) => rpc_result(&id, tools::result(result)),
+                            ToolReply::Unknown => rpc_error(&id, -32602, &format!("Unknown tool: {name}")),
+                        })
                     })
                     .await
                     .ok()
