@@ -409,7 +409,7 @@ impl Workspace {
                 if let Some((runs, route)) = self.routed(&view.id) {
                     let id = route.thread().to_string();
                     // To a sleeping cloud machine, the send wakes it and waits: the session shows as working.
-                    self.sending_to_cloud(&id);
+                    self.sending_to_cloud(&id, cx);
                     let mut draft = std::mem::take(&mut self.draft);
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());

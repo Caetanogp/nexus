@@ -904,7 +904,7 @@ impl Workspace {
                 machine.is_none_or(|id| {
                     self.servers.iter().any(|server| {
                         server.id == id && matches!(server.status, nexus_remote::machine::Status::Connected { .. })
-                    }) || self.cloud_machines.iter().any(|machine| {
+                    }) || self.cloud_ui.sessions.machines().iter().any(|machine| {
                         machine.id == id && matches!(machine.status, nexus_remote::machine::Status::Connected { .. })
                     })
                 })

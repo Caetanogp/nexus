@@ -360,8 +360,8 @@ impl Workspace {
                 // The machine took a message: the session's own state follows, and its queue row goes
                 // (`cloud_outgoing.rs`).
                 CodeEvent::Sent(id) => {
-                    self.cloud_ui.sent(&id);
                     self.cloud_ui.outgoing.answered(&id);
+                    self.cloud_event(crate::session_model::Event::Taken(id), cx);
                 }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
@@ -379,7 +379,7 @@ impl Workspace {
                     }
                     if let Some(started) = self.cloud_ui.starts.take(&draft) {
                         self.place_project_start(&started.start);
-                        self.started_in_cloud(&id);
+                        self.started_in_cloud(&id, cx);
                         if let Some(home) = started.home.clone() {
                             self.groups.groups.file(&id, Some(home));
                             self.save_groups();
@@ -444,7 +444,7 @@ impl Workspace {
                 } => {
                     self.cloud_ui.outgoing.answered(&thread_id);
                     self.code_state.voice.unsent(&thread_id, cx);
-                    self.cloud_ui.unsent(&thread_id);
+                    self.cloud_event(crate::session_model::Event::Refused(thread_id.clone()), cx);
                     self.unsent(&thread_id, text, attachments, error, window, cx)
                 }
                 CodeEvent::StartFailed { draft, error } => {

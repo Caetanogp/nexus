@@ -219,7 +219,9 @@ impl Workspace {
                 .iter()
                 .any(|server| server.id == machine && connected(&server.status))
                 || self
-                    .cloud_machines
+                    .cloud_ui
+                    .sessions
+                    .machines()
                     .iter()
                     .any(|cloud| cloud.id == machine && connected(&cloud.status))
         });

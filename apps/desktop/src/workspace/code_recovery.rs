@@ -215,9 +215,8 @@ impl Workspace {
                 // A project can be selected after this read started. Let the queued read validate that selection.
                 if !again {
                     this.repick_project_after_overview();
-                    // What the person sent a cloud session is in this list (`cloud_view.rs`).
-                    this.settle_sent();
-                    this.settle_open_id(cx);
+                    // What the person sent a cloud session is in this list (`session_model.rs`).
+                    this.cloud_listed(cx);
                 }
                 if let Some(store) = reopened {
                     this.code = Some(store);
@@ -258,7 +257,7 @@ impl Workspace {
                     .unwrap_or_default();
                 let reduced = cx.reduce_motion();
                 // A cloud session not read yet is in no list: its machine has its row (`sidebar_machines.rs`).
-                let cloud = this.cloud_machines.clone();
+                let cloud = this.cloud_ui.sessions.machines().to_vec();
                 this.sidebar.edit(cx, |sidebar, cx| {
                     sidebar.row_exits.forget(
                         |id, leave| {
@@ -371,7 +370,9 @@ impl Workspace {
         view.reading = None;
         let again = std::mem::take(&mut view.read_again);
         let cloud_session = self
-            .cloud_machines
+            .cloud_ui
+            .sessions
+            .machines()
             .iter()
             .any(|machine| machine.holds_session(&view.id));
         let mut preview = None;

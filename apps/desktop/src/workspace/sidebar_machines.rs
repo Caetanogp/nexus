@@ -69,7 +69,7 @@ impl Workspace {
     /// One place's icon and name.
     pub(super) fn place_of(&self, machine: Option<&str>, folded: bool) -> (Lucide, String) {
         match machine {
-            Some(id) if self.cloud_machines.iter().any(|machine| machine.id == id) => {
+            Some(id) if self.cloud_ui.sessions.machines().iter().any(|machine| machine.id == id) => {
                 (Lucide::Cloud, tr("Cloud").to_string())
             }
             Some(id) => {
@@ -95,7 +95,11 @@ impl Workspace {
             .find(|session| session.id == id)?
             .machine
             .as_deref()?;
-        self.cloud_machines.iter().find(|cloud| cloud.id == machine)
+        self.cloud_ui
+            .sessions
+            .machines()
+            .iter()
+            .find(|cloud| cloud.id == machine)
     }
 
     /// Whether `session` runs on a cloud machine but sits in a project on this computer: a cloud child filed under
@@ -139,7 +143,9 @@ impl Workspace {
             .chain(&self.code_list.archived)
             .filter_map(|session| session.machine.as_deref())
             .collect();
-        self.cloud_machines
+        self.cloud_ui
+            .sessions
+            .machines()
             .iter()
             .filter(move |machine| !listed.contains(machine.id.as_str()))
     }
@@ -268,7 +274,12 @@ impl Workspace {
     /// The id `machine`'s session has there (`t_…`), as [`crate::session_key::own_thread`] finds it: its start learned
     /// it, Gateway names it, or the machine lists it as its one session with no parent.
     pub(super) fn machine_thread(&self, machine: &CloudView) -> Option<&str> {
-        let known = self.cloud_machines.iter().find(|one| one.id == machine.id)?;
+        let known = self
+            .cloud_ui
+            .sessions
+            .machines()
+            .iter()
+            .find(|one| one.id == machine.id)?;
         let listed = self
             .projects
             .iter()
@@ -296,7 +307,9 @@ impl Workspace {
     /// start here does: the session opens by it while its machine sleeps.
     pub(super) fn learn_threads(&self, cx: &App) {
         let learned: Vec<(String, String)> = self
-            .cloud_machines
+            .cloud_ui
+            .sessions
+            .machines()
             .iter()
             .filter(|machine| machine.info.thread_id.is_none())
             .filter_map(|machine| Some((machine.id.clone(), self.gateway_session(machine)?.thread_id.clone()?)))
@@ -315,7 +328,11 @@ impl Workspace {
 
     fn cloud_machine(&self, session: &CodeSession) -> Option<&CloudView> {
         let id = session.machine.as_deref()?;
-        self.cloud_machines.iter().find(|machine| machine.id == id)
+        self.cloud_ui
+            .sessions
+            .machines()
+            .iter()
+            .find(|machine| machine.id == id)
     }
 
     /// Whether `id` names `session`. A cloud session goes by Gateway's id (`cs_…`) until its own there (`t_…`) is known,
@@ -374,7 +391,7 @@ impl Workspace {
             .filter(|session| session.machine.as_deref() == Some(machine))
             .map(|session| session.id.clone())
             .collect();
-        if let Some(view) = self.cloud_machines.iter().find(|view| view.id == machine) {
+        if let Some(view) = self.cloud_ui.sessions.machines().iter().find(|view| view.id == machine) {
             let own = [
                 Some(view.id.as_str()),
                 view.info.session_id.as_deref(),
@@ -435,7 +452,12 @@ impl Workspace {
         let Some(machine) = machine else {
             return Delivery::None;
         };
-        if self.cloud_ui.sent_to().any(|id| self.names_session(id, session)) {
+        if self
+            .cloud_ui
+            .sessions
+            .sent_to()
+            .any(|id| self.names_session(id, session))
+        {
             return Delivery::Sending;
         }
         // Started elsewhere, or before the app was opened: Gateway says where it is.
@@ -782,7 +804,9 @@ impl Workspace {
     /// once, at the foot of the sidebar, not on every row.
     fn troubled_cloud_machines(&self) -> Vec<&CloudView> {
         let now = now_ms();
-        self.cloud_machines
+        self.cloud_ui
+            .sessions
+            .machines()
             .iter()
             .filter(|machine| !words::is_asleep(&machine.info))
             // One the person ended needs nothing from them.

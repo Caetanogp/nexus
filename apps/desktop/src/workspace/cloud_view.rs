@@ -6,7 +6,7 @@
 //! commits that are on no remote. The lifecycle itself is `crate::cloud`'s.
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
@@ -38,6 +38,7 @@ use crate::pages::ui;
 use crate::pages::{CloudRevision, PageId};
 use crate::palette::Palette;
 use crate::session_key::{Hold, Known, Route, SessionKey};
+use crate::session_model::{CloudSessions, Event, Listed};
 use crate::ui::format::elapsed_clock;
 
 /// Why a cloud session cannot start while it has no repository.
@@ -112,22 +113,14 @@ pub(super) struct CloudUi {
     refusal_note: Option<RefusalNote>,
     /// The open session whose machine was seen asleep: its tabs read it again once it answers (`cloud_asleep.rs`).
     pub slept: Option<String>,
-    /// The cloud sessions a message went to, by the id it was sent with: each shows as working until its own state
-    /// follows the message (`settle_sent`), or the message comes back or its machine fails (`settle_wakes`).
-    sending: HashMap<String, Sent>,
+    /// The cloud machines, and the sessions a message went to that show as working until their own state follows it
+    /// (`session_model.rs`). It changes only through [`Workspace::cloud_event`]; the views only read it.
+    pub sessions: CloudSessions,
     /// Messages on their way to a machine that has not taken them yet, shown in the queue (`cloud_outgoing.rs`).
     pub outgoing: super::cloud_outgoing::Outgoing,
     /// The Codex codes whose page opened already (`cloud_codex.rs`).
     pub codex_pages: super::cloud_codex::OpenedPages,
     _search: Subscription,
-}
-
-/// A message on its way to a cloud session.
-#[derive(Debug)]
-struct Sent {
-    machine: String,
-    /// The machine took it: the next read of the list has the session's own state.
-    taken: bool,
 }
 
 struct RefusalNote {
@@ -175,30 +168,12 @@ fn keep_start(start: &CloudStart) -> KeptStart {
 }
 
 impl CloudUi {
-    /// The sessions a message is on its way to.
-    pub fn sent_to(&self) -> impl Iterator<Item = &str> {
-        self.sending.keys().map(String::as_str)
-    }
-
-    /// The machine took the message sent to `session`.
-    pub fn sent(&mut self, session: &str) {
-        if let Some(sent) = self.sending.get_mut(session) {
-            sent.taken = true;
-        }
-    }
-
-    /// The message sent to `session` came back: it is not on its way.
-    pub fn unsent(&mut self, session: &str) {
-        self.sending.remove(session);
-    }
-
-    /// `machine` is gone with its sessions `ids`: no message is on its way there, and no question waits.
+    /// `machine` is gone with its sessions `ids`: no question waits, and nothing is in its queue. The model forgets it
+    /// through its own event ([`Event::Gone`]).
     pub(super) fn forget(&mut self, machine: &str, ids: &HashSet<String>) {
         self.questions.answered(machine);
         // A deleted session no longer waits for its machine to answer after a sleep (`cloud_asleep.rs`).
         self.slept = self.slept.take().filter(|id| !ids.contains(id));
-        self.sending
-            .retain(|id, sent| sent.machine != machine && !ids.contains(id));
         for id in ids {
             self.outgoing.forget(id);
         }
@@ -222,7 +197,9 @@ impl CloudUi {
         self.starts.clear();
     }
 
-    pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> CloudUi {
+    pub fn new(machines: Vec<CloudView>, window: &mut Window, cx: &mut Context<Workspace>) -> CloudUi {
+        let mut sessions = CloudSessions::default();
+        sessions.apply(Event::Machines(machines));
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search projects and repositories, or paste a URL"));
         let subscription = cx.subscribe(&search, |this: &mut Workspace, input, event: &InputEvent, cx| {
@@ -262,7 +239,7 @@ impl CloudUi {
             kept: None,
             refusal_note: None,
             slept: None,
-            sending: HashMap::new(),
+            sessions,
             outgoing: Default::default(),
             codex_pages: Default::default(),
             _search: subscription,
@@ -1340,7 +1317,9 @@ impl Workspace {
     /// The cloud machine session `session` runs on: Gateway's session id (`cs_…`) or the session on the machine
     /// (`t_…`, [`Self::machine_thread`]), so a sleeping machine's session is found before its threads are read.
     pub(super) fn cloud_machine_of_session(&self, session: &str) -> Option<&CloudView> {
-        self.cloud_machines
+        self.cloud_ui
+            .sessions
+            .machines()
             .iter()
             .find(|machine| machine.holds_session(session) || self.machine_thread(machine) == Some(session))
     }
@@ -1354,55 +1333,87 @@ impl Workspace {
         }
     }
 
-    /// A message goes to session `session`: when its machine sleeps, the send wakes it and waits for it
-    /// (`Cloud::call`). The session shows as working from now on, with no question asked.
-    pub(super) fn sending_to_cloud(&mut self, session: &str) {
+    /// The cloud machine of session `session`, by any id it goes by or by the machine its row is listed on.
+    fn cloud_session_machine(&self, session: &str) -> Option<String> {
         let listed = self.session_by_id(session).and_then(|session| session.machine.clone());
-        let Some(machine) = self.cloud_machine_of_session(session).or_else(|| {
-            self.cloud_machines
+        let machine = self.cloud_machine_of_session(session).or_else(|| {
+            self.cloud_ui
+                .sessions
+                .machines()
                 .iter()
                 .find(|machine| listed.as_deref() == Some(machine.id.as_str()))
-        }) else {
-            return;
-        };
-        let sent = Sent {
-            machine: machine.id.clone(),
-            taken: false,
-        };
-        self.cloud_ui.sending.insert(session.to_string(), sent);
+        })?;
+        Some(machine.id.clone())
+    }
+
+    /// A message goes to session `session`: when its machine sleeps, the send wakes it and waits for it
+    /// (`Cloud::call`). The session shows as working from now on, with no question asked.
+    pub(super) fn sending_to_cloud(&mut self, session: &str, cx: &mut Context<Self>) {
+        if let Some(machine) = self.cloud_session_machine(session) {
+            let session = session.to_string();
+            self.cloud_event(Event::Sent { session, machine }, cx);
+        }
     }
 
     /// The cloud session this window started was made, with its first message: it works until the list has it.
-    pub(super) fn started_in_cloud(&mut self, session: &str) {
-        self.sending_to_cloud(session);
-        self.cloud_ui.sent(session);
+    pub(super) fn started_in_cloud(&mut self, session: &str, cx: &mut Context<Self>) {
+        if let Some(machine) = self.cloud_session_machine(session) {
+            let session = session.to_string();
+            self.cloud_event(Event::Made { session, machine }, cx);
+        }
     }
 
-    /// The session list was read after every ask: a session whose message its machine took shows its own state now. One
-    /// not listed yet keeps showing as working, unless its machine sleeps again.
-    pub(super) fn settle_sent(&mut self) {
-        let settled: Vec<String> = self
-            .cloud_ui
-            .sending
+    /// The session lists were read after every ask: each cloud session they list, under every id it goes by, goes to
+    /// the model. A session whose message its machine took shows its own state from now on.
+    pub(super) fn cloud_listed(&mut self, cx: &mut Context<Self>) {
+        let machines = self.cloud_ui.sessions.machines();
+        let listed: Vec<Listed> = self
+            .projects
             .iter()
-            .filter(|(id, sent)| {
-                sent.taken
-                    && (self
-                        .projects
-                        .iter()
-                        .flat_map(|project| &project.sessions)
-                        .filter(|session| session.machine.as_deref() == Some(sent.machine.as_str()))
-                        .any(|session| self.names_session(id, session))
-                        || self
-                            .cloud_machines
-                            .iter()
-                            .any(|machine| machine.id == sent.machine && words::is_asleep(&machine.info)))
+            .flat_map(|project| &project.sessions)
+            .filter_map(|session| {
+                let machine = session.machine.as_deref()?;
+                machines.iter().any(|known| known.id == machine).then(|| {
+                    let mut ids = self.other_ids(session);
+                    ids.push(session.id.clone());
+                    Listed {
+                        machine: machine.to_string(),
+                        ids,
+                    }
+                })
             })
-            .map(|(id, _)| id.clone())
             .collect();
-        for id in settled {
-            self.cloud_ui.sending.remove(&id);
-        }
+        self.cloud_event(Event::Listed(listed), cx);
+    }
+
+    /// Every change to the cloud sessions comes here as one event (`session_model.rs`), whatever its source: the
+    /// machines read again, a send, the machine's answer, a list read, a machine's end. The model changes, then
+    /// everything that reads it follows, in one order. Before, each source called its own subset of these.
+    pub(super) fn cloud_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        self.cloud_ui.sessions.apply(event);
+        // The open session's machine answered after a sleep: its tabs read it again (`cloud_asleep.rs`).
+        super::cloud_asleep::follow(self, cx);
+        // The open cloud session's own id may be known or routable now (`session_key.rs`).
+        self.settle_open_id(cx);
+        // A machine on its way out was read: its rows may go by another id now (`cloud_ending.rs`).
+        cloud_ending::Ending::follow(self, cx);
+        // The working line follows what is on its way.
+        self.sync_working();
+        cx.notify();
+    }
+
+    /// A test's machines, as a read of them would bring them. It skips what follows a read ([`Self::cloud_event`]).
+    #[cfg(test)]
+    pub(super) fn set_cloud_machines(&mut self, machines: Vec<CloudView>) {
+        self.cloud_ui.sessions.apply(Event::Machines(machines));
+    }
+
+    /// [`Self::set_cloud_machines`], with the machines as they are now, changed by `edit`.
+    #[cfg(test)]
+    pub(super) fn edit_cloud_machines(&mut self, edit: impl FnOnce(&mut Vec<CloudView>)) {
+        let mut machines = self.cloud_ui.sessions.machines().to_vec();
+        edit(&mut machines);
+        self.set_cloud_machines(machines);
     }
 
     /// What a cloud session not read yet says while its machine sleeps: its history coming from Gateway,
@@ -1484,16 +1495,7 @@ impl Workspace {
 
     /// Whether the open session's message is on its way to its machine.
     pub(super) fn cloud_delivering(&self, session: &str) -> bool {
-        self.cloud_ui.sending.contains_key(session)
-    }
-
-    /// The machines changed: a message sent to one stops showing as working when the machine failed or is gone.
-    pub(super) fn settle_wakes(&mut self) {
-        let machines = &self.cloud_machines;
-        let find = |id: &String| machines.iter().find(|machine| machine.id == *id);
-        self.cloud_ui
-            .sending
-            .retain(|_, sent| find(&sent.machine).is_some_and(delivering));
+        self.cloud_ui.sessions.delivering(session)
     }
 
     /// A cloud session's machine on its way, as one line above the composer (in place of `CloudMachineProgress`'s
@@ -1709,7 +1711,9 @@ impl Workspace {
             .session_by_id(session)
             .map(|session| session.title.clone())
             .or_else(|| {
-                self.cloud_machines
+                self.cloud_ui
+                    .sessions
+                    .machines()
                     .iter()
                     .find(|candidate| candidate.id == machine)
                     .and_then(|candidate| candidate.info.title.clone())
@@ -1805,7 +1809,9 @@ impl Workspace {
             question.text.clone()
         };
         let session = self
-            .cloud_machines
+            .cloud_ui
+            .sessions
+            .machines()
             .iter()
             .find(|candidate| candidate.id == machine)
             .and_then(|candidate| candidate.info.session_id.clone())
@@ -1927,26 +1933,13 @@ pub(super) fn set_cloud_for_test(runs: bool) {
     CLOUD_FOR_TEST.with(|here| here.set(Some(runs)));
 }
 
-/// Whether a message sent to `machine` can still arrive: not once its wake failed or the machine is gone.
-fn delivering(machine: &CloudView) -> bool {
-    let failed = machine
-        .progress
-        .as_ref()
-        .is_some_and(|progress| progress.error.is_some())
-        || matches!(
-            machine.info.state,
-            crate::cloud::CloudState::Failed | crate::cloud::CloudState::Gone
-        );
-    !failed
-}
-
 #[cfg(test)]
 #[path = "cloud_start_failure_tests.rs"]
 pub(super) mod start_failure_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{delivering, keep_start, new_owner};
+    use super::{keep_start, new_owner};
     use crate::cloud::CloudStart;
     use crate::cloud::waiting::{Message, Push, Waiting};
     use crate::code_run::NewSession;
@@ -2135,48 +2128,5 @@ mod tests {
             assert!(workspace.cloud_ui.repo.is_none());
         });
         cx.run_until_parked();
-    }
-
-    #[test]
-    fn a_message_to_a_sleeping_machine_is_on_its_way_until_its_wake_fails() {
-        use crate::cloud::{CloudInfo, CloudProgress, CloudState, CloudStep};
-        use crate::machines::CloudView;
-        use nexus_remote::machine::Status;
-        let machine = |state, status, error: Option<&str>| CloudView {
-            id: "m".into(),
-            info: CloudInfo {
-                provider: "fixture".into(),
-                size: "default".into(),
-                vcpu: None,
-                memory_gb: None,
-                state,
-                error: None,
-                sleeping_since: None,
-                session_id: Some("t_1".into()),
-                title: None,
-                queued_until: None,
-                stop_reason: None,
-                repo: None,
-                thread_id: None,
-            },
-            status,
-            progress: error.map(|error| CloudProgress {
-                machine: "m".into(),
-                step: CloudStep::Start,
-                detail: None,
-                error: Some(error.into()),
-                code: None,
-                wake: false,
-            }),
-            read: false,
-        };
-        assert!(delivering(&machine(CloudState::Sleeping, Status::Closed, None)));
-        assert!(delivering(&machine(CloudState::Starting, Status::Closed, None)));
-        assert!(!delivering(&machine(CloudState::Failed, Status::Closed, None)));
-        assert!(!delivering(&machine(
-            CloudState::Starting,
-            Status::Closed,
-            Some("the provider said no")
-        )));
     }
 }

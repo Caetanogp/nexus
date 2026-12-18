@@ -438,7 +438,13 @@ impl Workspace {
     fn runs_on(&self, session: &CodeSession) -> move_menu::RunsOn {
         move_menu::runs_on(
             session.machine.as_deref(),
-            |machine| self.cloud_machines.iter().any(|candidate| candidate.id == machine),
+            |machine| {
+                self.cloud_ui
+                    .sessions
+                    .machines()
+                    .iter()
+                    .any(|candidate| candidate.id == machine)
+            },
             |machine| self.servers.iter().any(|server| server.id == machine),
         )
     }

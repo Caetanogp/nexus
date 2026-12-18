@@ -691,8 +691,8 @@ pub struct Workspace {
     /// The servers and the cloud machines (`machines.rs`), as the sidebar groups them.
     machine_source: Arc<crate::machines::Machines>,
     servers: Vec<crate::machines::ServerView>,
-    cloud_machines: Vec<crate::machines::CloudView>,
     /// Cloud on the Code screen: the new session's choice, its setup and repository, a machine's end (`cloud_view.rs`).
+    /// The cloud machines and what is on its way to their sessions are its model (`cloud_ui.sessions`).
     cloud_ui: cloud_view::CloudUi,
     /// A server's commands report here, as the runner's do (`runs.rs`).
     relay: futures::channel::mpsc::UnboundedSender<CodeEvent>,
@@ -1320,8 +1320,7 @@ impl Workspace {
             runner: None,
             machine_source: machines.clone(),
             servers: machines.servers(),
-            cloud_machines: machines.cloud(),
-            cloud_ui: cloud_view::CloudUi::new(window, cx),
+            cloud_ui: cloud_view::CloudUi::new(machines.cloud(), window, cx),
             relay,
             _relay: relay_task,
             _machines: machines_task,
@@ -2359,13 +2358,7 @@ impl Workspace {
         let machines = self.machine_source.clone();
         self.servers = machines.servers();
         self.sidebar.edit(cx, |_, cx| cx.notify());
-        self.cloud_machines = machines.cloud();
-        self.settle_wakes();
-        cloud_asleep::follow(self, cx);
-        // The open cloud session's own id may be known or routable now (`session_key.rs`).
-        self.settle_open_id(cx);
-        // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
-        cloud_ending::Ending::follow(self, cx);
+        self.cloud_event(crate::session_model::Event::Machines(machines.cloud()), cx);
         self.cloud_panel_follow(cx);
         cloud_saved::SavedStarts::go_on(self);
         cloud_saved::SavedStarts::sync(self);

@@ -41,6 +41,7 @@ pub(crate) use nexus_desktop_rich_text as rich_text;
 mod selection;
 pub(crate) use nexus_desktop_sessions::service;
 pub(crate) use nexus_desktop_sessions::session_key;
+pub(crate) use nexus_desktop_sessions::session_model;
 // Setup lines (`crates/nexus-desktop-setup`), at their old `crate::setup` path.
 pub(crate) use nexus_desktop_setup as setup;
 // The side pane tools: Changes, Files, Terminal and Browser (`crates/nexus-desktop-side`).

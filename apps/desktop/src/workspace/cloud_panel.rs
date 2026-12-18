@@ -121,7 +121,11 @@ impl Workspace {
     /// The cloud machine session `id` runs on, if it runs on one.
     fn cloud_machine_of(&self, id: &str) -> Option<&CloudView> {
         let machine = self.session_by_id(id)?.machine.as_deref()?;
-        self.cloud_machines.iter().find(|candidate| candidate.id == machine)
+        self.cloud_ui
+            .sessions
+            .machines()
+            .iter()
+            .find(|candidate| candidate.id == machine)
     }
 
     /// The open Cloud panel, when it is session `id`'s.
@@ -160,7 +164,9 @@ impl Workspace {
             return;
         };
         let runs = self
-            .cloud_machines
+            .cloud_ui
+            .sessions
+            .machines()
             .iter()
             .find(|machine| machine.id == panel.machine)
             .is_some_and(running);

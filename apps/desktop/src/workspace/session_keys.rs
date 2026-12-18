@@ -163,7 +163,13 @@ impl Workspace {
             .servers
             .iter()
             .map(|server| server.id.as_str())
-            .chain(self.cloud_machines.iter().map(|machine| machine.id.as_str()))
+            .chain(
+                self.cloud_ui
+                    .sessions
+                    .machines()
+                    .iter()
+                    .map(|machine| machine.id.as_str()),
+            )
             .collect();
         let mut loose = loose;
         loose.sort_by_key(|session| std::cmp::Reverse(session.updated_at));

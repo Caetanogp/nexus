@@ -117,7 +117,13 @@ impl Workspace {
         let Some(machine) = session.machine.as_deref() else {
             return MenuPlace::Here;
         };
-        match self.cloud_machines.iter().find(|cloud| cloud.id == machine) {
+        match self
+            .cloud_ui
+            .sessions
+            .machines()
+            .iter()
+            .find(|cloud| cloud.id == machine)
+        {
             Some(cloud) => MenuPlace::Cloud {
                 read: self.session_by_id(&session.id).is_some(),
                 thread_known: cloud.info.thread_id.is_some(),
