@@ -898,13 +898,47 @@ fn request(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
                 } }),
                 true,
             ),
-            None => text(
-                &json!({ "error": { "status": error.status, "code": error.code, "message": error.message } }),
-                true,
-            ),
+            None => match connection_next(tool, args, &error) {
+                Some((connector, next)) => text(
+                    &json!({ "error": {
+                        "status": error.status, "code": error.code, "message": error.message,
+                        "connector": connector, "next": next,
+                    } }),
+                    true,
+                ),
+                None => text(
+                    &json!({ "error": { "status": error.status, "code": error.code, "message": error.message } }),
+                    true,
+                ),
+            },
         },
         Err(error) => text(&json!({ "error": { "message": error.to_string() } }), true),
     }
+}
+
+/// A connector call refused because the person has no account for the service (`connection_required`), or because
+/// the service stopped accepting it (`connection_expired`): the connector and what to tell the person. The agent
+/// cannot connect an account. The person opens one link, which works once, so the agent says so instead of retrying
+/// or asking for a password or a token. None for any other refusal, any other tool, or a name that is not a connector's.
+fn connection_next(tool: &Tool, args: &Value, error: &crate::CoreError) -> Option<(String, String)> {
+    if !CONNECTOR_RUNS.contains(&tool.name.as_str()) {
+        return None;
+    }
+    let connector = args["name"]
+        .as_str()
+        .filter(|name| crate::error::connector_named(name))?;
+    let (state, verb) = match error.code.as_deref()? {
+        "connection_required" => ("is not connected", "connect"),
+        "connection_expired" => ("needs to be connected again", "reconnect"),
+        _ => return None,
+    };
+    let next = format!(
+        "The call did not run: {connector} {state}. Ask the person to {verb} it, then try again. In the CLI: \
+         `nexus connect {connector}`, then open the link it prints (it works once, for ten minutes). In the Nexus \
+         desktop app: Settings › Connections. An organization's account is connected by an owner or an admin with \
+         `nexus connect {connector} --org`. Never ask for a password or a token in the chat."
+    );
+    Some((connector.to_string(), next))
 }
 
 /// A JSON-RPC error answer. The TypeScript server (`interfaces/src/mcp.ts`) gives the same code and message for each
@@ -1192,6 +1226,56 @@ mod tests {
             plain,
             json!({ "status": 403, "code": "write_consent_required", "message": "microsoft-todo was connected to read only" })
         );
+    }
+
+    /// A connector call with no account (or an expired one) reaches the agent with the command its person runs, and
+    /// is sent once. Another refusal, another tool and a name that is not a connector's keep the plain error.
+    #[test]
+    fn a_call_with_no_connected_account_names_how_the_person_connects_it_and_is_sent_once() {
+        let tools = tools();
+        let tool = |name: &str| tools.iter().find(|t| t.name == name).expect("tool").clone();
+        let refused = |tool: &Tool, args: Value, code: &str| {
+            let sent = std::cell::Cell::new(0);
+            let gateway = |_: Method, _: &str, _: Vec<(String, String)>, _: Option<Value>| -> Result<Value> {
+                sent.set(sent.get() + 1);
+                Err(Error::Core(Box::new(CoreError {
+                    status: 403,
+                    message: "no account".into(),
+                    code: Some(code.into()),
+                    interval: None,
+                    details: None,
+                })))
+            };
+            let answer = call(tool, &args, &gateway);
+            assert_eq!(sent.get(), 1, "never sent again");
+            assert_eq!(answer["isError"], true);
+            let text = answer["content"][0]["text"].as_str().expect("text").to_string();
+            serde_json::from_str::<Value>(&text).expect("json")["error"].clone()
+        };
+        let read = json!({ "name": "gmail", "operation": "messages_list", "body": {} });
+        let missing = refused(&tool("readConnector"), read.clone(), "connection_required");
+        assert_eq!(missing["connector"], "gmail");
+        let next = missing["next"].as_str().expect("next");
+        assert!(next.contains("gmail is not connected"), "{next}");
+        assert!(next.contains("`nexus connect gmail`"), "{next}");
+        assert!(next.contains("Settings › Connections"), "{next}");
+
+        let expired = refused(&tool("writeConnector"), read.clone(), "connection_expired");
+        let next = expired["next"].as_str().expect("next");
+        assert!(next.contains("needs to be connected again"), "{next}");
+        assert!(next.contains("Ask the person to reconnect it"), "{next}");
+
+        let plain = json!({ "status": 403, "code": "connector_disabled", "message": "no account" });
+        assert_eq!(refused(&tool("readConnector"), read, "connector_disabled"), plain);
+        let odd = json!({ "name": "gmail; rm -rf ~", "operation": "messages_list", "body": {} });
+        let unsafe_name = refused(&tool("readConnector"), odd, "connection_required");
+        assert_eq!(unsafe_name["next"], Value::Null);
+        let other = refused(
+            &tool("describeConnector"),
+            json!({ "name": "gmail" }),
+            "connection_required",
+        );
+        assert_eq!(other["next"], Value::Null);
     }
 
     #[test]

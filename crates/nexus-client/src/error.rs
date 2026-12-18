@@ -115,16 +115,21 @@ pub struct WriteConsent {
     pub scope: String,
 }
 
+/// Whether `connector` is a connector id as Gateway names one: lowercase letters, digits and `-`, at most 64. A name
+/// that passes is safe to print inside a command.
+pub(crate) fn connector_named(connector: &str) -> bool {
+    connector.len() <= 64
+        && connector.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && connector
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 /// `error.nexus` of a `write_consent_required` refusal, read as strictly as kit's `writeConsentOf`: only the one call
 /// the contract names passes, a POST to this connector's own OAuth start asking for writes. None for anything else.
 pub fn write_consent_of(nexus: &Value) -> Option<WriteConsent> {
     let connector = nexus.get("connector")?.as_str()?;
-    let named = connector.len() <= 64
-        && connector.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && connector
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !named {
+    if !connector_named(connector) {
         return None;
     }
     let account = nexus.get("account")?.as_str()?;
