@@ -53,6 +53,9 @@ fn a_row_opens_its_details_in_place_and_a_page_change_closes_them(cx: &mut TestA
     gateway.set(HEAD, json!({ "runs": runs(25, 6) }));
     gateway.set("/v1/bots/bot_a/runs?limit=100", json!({ "runs": runs(25, 1) }));
     let (page, cx) = history(cx, gateway.clone());
+    // Tall enough that the pager under twenty rows and an open row is in the window.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(1600.)));
+    draw(cx);
     assert!(cx.debug_bounds("bot-history-pager").is_some());
     assert!(cx.debug_bounds("bot-history-details").is_none());
 
