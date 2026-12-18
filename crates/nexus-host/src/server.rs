@@ -877,7 +877,9 @@ impl Server {
         let running = MachineWork {
             holds: workbench.holds(),
             setup: self.api.cloud_setup_running(),
-            agent_work: workbench.agent_work_running(),
+            // Work on its way to an agent (a cut turn resuming after a boot) has no turn yet, but it is work all the
+            // same.
+            agent_work: workbench.agent_work_running() || workbench.starting_work(),
             shells: self.shells.as_ref().is_some_and(|shells| shells.any_busy()),
         };
         let mut activity = self

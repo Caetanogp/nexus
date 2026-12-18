@@ -9543,7 +9543,13 @@ impl Workbench {
             let state = live.state();
             !state.done && state.has_active_work()
         }) || self.terminals_running()
-            || self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0
+            || self.starting_work()
+    }
+
+    /// Whether work is on its way to an agent with no turn yet: a message being sent, or a cut turn resuming after a
+    /// boot (`restart_resume`). A cloud machine's heartbeat counts it as busy.
+    pub fn starting_work(&self) -> bool {
+        self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0
     }
 
     pub fn cancel_update_restart(&self) {
