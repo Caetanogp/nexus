@@ -5,7 +5,6 @@
 //! (`project_settings_here.rs`); the page only draws them.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,6 +16,7 @@ use super::general::{card_row, icon_button, section, section_head};
 use super::view::{list, small_button};
 use super::{ProjectPage, Target};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 impl ProjectPage {
     pub(super) fn render_computer(&mut self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -70,7 +70,7 @@ impl ProjectPage {
         };
         let shown = crate::paths::shown(&folder);
         let reveal = icon_button("project-here-reveal", Lucide::ExternalLink, true, palette)
-            .tooltip(|window, cx| Tooltip::new("Show in files").build(window, cx))
+            .tip_icon("Show in files")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.here_do(window, cx, |workspace, row, gateway, _, cx| {
                     Here::reveal(workspace, row, gateway, cx)

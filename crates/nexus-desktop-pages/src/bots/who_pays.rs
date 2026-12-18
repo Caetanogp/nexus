@@ -25,7 +25,7 @@ pub struct PayFacts {
     pub plans_allowed: Option<bool>,
     /// The organization's name, for "Acme budget". Empty while unknown.
     pub org: String,
-    /// The person's own budget, as the sidebar's card says it. None until read.
+    /// The person's own budget, as the composer's usage popover says it. None until read.
     pub budget: Option<BudgetWords>,
     /// This computer's Claude logins, as New session lists them, each with its state on Cloud. None until read.
     pub logins: Option<Vec<BotLogin>>,

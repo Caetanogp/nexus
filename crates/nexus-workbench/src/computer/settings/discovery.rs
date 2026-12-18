@@ -382,7 +382,7 @@ pub fn native_choices_by_account(
         let entries = futures::future::join_all(
             agents
                 .into_iter()
-                .take(3)
+                .take(SessionAgent::ALL.len())
                 .map(|info| agent_choices(info, &gateway, &env, &profiles)),
         )
         .await;
@@ -504,6 +504,37 @@ esac
             .map(|route| (route.payer, route.state))
             .collect();
         assert_eq!(direct_routes, [(BillingPayer::Plan, Availability::Usable)]);
+    }
+
+    /// Each agent the phone may start reaches its choices, and none is cut from the list.
+    #[tokio::test]
+    async fn every_agent_the_phone_may_start_reaches_its_choices() {
+        let offered: Vec<_> = SessionAgent::ALL
+            .into_iter()
+            .filter(|agent| super::super::phone_offers(*agent))
+            .collect();
+        assert!(offered.contains(&SessionAgent::Antigravity), "{offered:?}");
+        #[cfg(feature = "grok")]
+        assert!(offered.contains(&SessionAgent::Grok), "{offered:?}");
+        #[cfg(feature = "opencode")]
+        assert!(offered.contains(&SessionAgent::Opencode), "{offered:?}");
+        let infos = offered
+            .iter()
+            .map(|agent| AgentInfo {
+                agent: *agent,
+                path: None,
+                version: None,
+                models: None,
+                problem: None,
+            })
+            .collect();
+        // Gateway does not answer: each agent still lists, with its routes unavailable.
+        let client = nexus_client::Client::new(nexus_client::ClientOptions::new("http://127.0.0.1:9"));
+        let choices = native_choices_by_account(Some(client), infos, HashMap::new(), AccountProfiles::default())
+            .await
+            .expect("choices");
+        let listed: Vec<_> = choices.agents.iter().map(|choice| choice.agent).collect();
+        assert_eq!(listed, offered);
     }
 
     #[test]

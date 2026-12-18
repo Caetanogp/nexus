@@ -76,7 +76,7 @@ impl Workbench {
         let events = self.reader().events_after(thread_id, 0)?;
         record.summary.status = ThreadStatus::Idle;
         self.restart_conversation(&mut record, &events, seq, REOPENED)?;
-        self.append(thread_id, WbEvent::Notice { text: UNRESUMED.into() })?;
+        self.append(thread_id, WbEvent::notice(UNRESUMED))?;
         Ok(())
     }
 

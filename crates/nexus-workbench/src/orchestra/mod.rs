@@ -14,6 +14,7 @@ pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
 pub mod bots;
 mod inbox_tools;
+pub mod keep_awake;
 mod list_projects;
 mod read_session_result;
 pub mod tools;
@@ -200,6 +201,9 @@ pub(crate) fn definitions(
     if toolsets.bots {
         listed.extend(bots::definitions());
     }
+    if toolsets.awake {
+        listed.push(keep_awake::definition());
+    }
     listed
 }
 
@@ -248,6 +252,10 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             }
             if grant.toolsets.bots {
                 allowed.extend(allowed_bot_tools());
+            }
+            // Pre-allowed: a hold is bounded, the person sees it, and they end it.
+            if grant.toolsets.awake {
+                allowed.push(format!("mcp__{SERVER}__{}", keep_awake::NAME));
             }
             spawn.args.push(format!("--allowedTools={}", allowed.join(",")));
             if grant.toolsets.terminal && disallow_native_shell {
@@ -437,6 +445,7 @@ impl Workbench {
             crate::side_chat::FEATURE.to_string(),
             crate::side_chat::READ_ONLY_FEATURE.to_string(),
             crate::moving::FEATURE.to_string(),
+            crate::send_once::FEATURE.to_string(),
         ];
         if self.config().terminal {
             features.push(crate::terminal::FEATURE.into());
@@ -501,13 +510,15 @@ impl Workbench {
             },
             // Only an agent that asks the person per call gets them: create_bot and set_bots_policy always ask first.
             bots: grants_app_actions(&tools) && self.bots_on().await,
+            // Every agent on a cloud machine: the machine is the session's own.
+            awake: self.machine_awake().is_some(),
             ..Toolsets::default()
         });
         if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app_actions() && !toolsets.bots {
             return;
         }
         let notice = |text: String| {
-            if let Err(error) = self.append(&summary.id, WbEvent::Notice { text }) {
+            if let Err(error) = self.append(&summary.id, WbEvent::notice(text)) {
                 eprintln!("nexus-workbench: {}: {error}", summary.id);
             }
         };

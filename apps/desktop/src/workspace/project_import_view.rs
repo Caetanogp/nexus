@@ -8,7 +8,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -25,6 +24,7 @@ use crate::models::project_create::Owner;
 use crate::models::project_import::Outcome;
 use crate::models::project_writes::StepState;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// A click's listener, as `cx.listener` makes one.
 pub(super) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -66,7 +66,7 @@ pub(super) fn local_head(
                     button.invisible().group_hover("local-head", |style| style.visible())
                 })
                 .when(open, |button| button.bg(palette.selected))
-                .tooltip(|window, cx| Tooltip::new(tr("More")).build(window, cx))
+                .tip_icon(tr("More"))
                 .on_click(on_more),
         )
         .children(menu);
@@ -96,7 +96,7 @@ pub(super) fn local_projects_more(menu: Option<AnyElement>, on_more: OnClick, pa
                     button.invisible().group_hover("projects-head", |style| style.visible())
                 })
                 .when(open, |button| button.bg(palette.selected))
-                .tooltip(|window, cx| Tooltip::new(tr("More")).build(window, cx))
+                .tip_icon(tr("More"))
                 .on_click(on_more),
         )
         .children(menu)

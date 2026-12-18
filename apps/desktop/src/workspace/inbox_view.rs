@@ -388,7 +388,9 @@ impl Workspace {
                             .find(|server| server.id == id)
                             .map(|server| server.name.clone())
                             .or_else(|| {
-                                self.cloud_machines
+                                self.cloud_ui
+                                    .sessions
+                                    .machines()
                                     .iter()
                                     .find(|machine| machine.id == id)
                                     .map(|machine| machine.label(crate::machines::Room::Compact))

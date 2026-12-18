@@ -12,7 +12,9 @@ fn reminders(events: &[StoredEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|event| match &event.event {
-            WbEvent::Notice { text } if text.contains(" still running after your turn ended: ") => Some(text.clone()),
+            WbEvent::Notice { text, .. } if text.contains(" still running after your turn ended: ") => {
+                Some(text.clone())
+            }
             _ => None,
         })
         .collect()

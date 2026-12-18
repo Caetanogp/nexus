@@ -201,6 +201,17 @@ impl Shells {
         open.iter().any(|pty| pty.busy())
     }
 
+    /// Makes a job in these shells a `shell` claim in `workbench`'s lease, so it holds the machine
+    /// ([`crate::lease`]). A host that opens shells calls this once.
+    pub fn claim_in(&self, workbench: &crate::Workbench) {
+        let shells = self.clone();
+        workbench.add_lease_source(Box::new(move || {
+            shells
+                .any_busy()
+                .then(|| crate::lease::Claim::new("", crate::lease::Work::Shell))
+        }));
+    }
+
     /// Opens a shell in `folder`; its id.
     pub fn open(&self, folder: PathBuf, args: &OpenArgs) -> Result<String> {
         self.reap();

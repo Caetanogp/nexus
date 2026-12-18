@@ -48,7 +48,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         let mut workspace = Workspace::with_machine_source(gateway, events, arrivals, false, source, window, cx);
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.cloud_machines = vec![asleep("cm_1", "cs_1")];
+        workspace.set_cloud_machines(vec![asleep("cm_1", "cs_1")]);
         let mut view = crate::workspace::code_view::new_code_view("cs_1".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
@@ -64,7 +64,7 @@ fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> Option<Bounds<Pi
 
 fn set_machine(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, machine: CloudView) {
     workspace.update(cx, |workspace, cx| {
-        workspace.cloud_machines = vec![machine];
+        workspace.set_cloud_machines(vec![machine]);
         cx.notify();
     });
 }
@@ -107,7 +107,7 @@ fn the_row_gives_way_to_a_wake_and_to_a_message_on_its_way(cx: &mut TestAppConte
     set_machine(&workspace, cx, asleep("cm_1", "cs_1"));
     assert!(drawn(cx, "cloud-asleep-row").is_some());
     workspace.update(cx, |workspace, cx| {
-        workspace.sending_to_cloud("cs_1");
+        workspace.sending_to_cloud("cs_1", cx);
         cx.notify();
     });
     assert!(drawn(cx, "cloud-asleep-row").is_none(), "the message wakes it");

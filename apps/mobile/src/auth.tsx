@@ -22,6 +22,7 @@ import {
 import { forgetAssistantNames } from "./assistant-name";
 import { BUILD_HOSTS } from "./build-hosts";
 import { forgetImages } from "./chat-images";
+import { forgetAccountTheme } from "./colour-theme-store";
 import { forgetDeviceKey } from "./device-key";
 import { DEVELOPMENT_GATEWAY, DEVELOPMENT_NAMESPACE } from "./development";
 import { DEFAULT_GATEWAY, movedSignIn, uiOrigin, uiPage } from "./links";
@@ -40,9 +41,9 @@ import { setHiddenOwner } from "./use-hidden-authors";
 import { setSignedInUi } from "./web-links";
 
 const uiOf = (saved: Saved) => saved.ui ?? saved.gateway;
-const CLIENT = "mobile/0.1.4";
+const CLIENT = "mobile/0.1.5";
 /**
- * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.4+ios`), the form Gateway
+ * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.5+ios`), the form Gateway
  * already reads (`cli/0.5.0+abc1234`). The agent API can then answer an iPhone with no way to buy (App Review 3.1.1).
  */
 const AGENT_CLIENT = `${CLIENT}+${Platform.OS}`;
@@ -180,6 +181,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // What the app kept (caches, drafts, reading places, images read, what was shared to Nexus) is the person's: it
     // goes with the sign-in.
     forgetAll();
+    forgetAccountTheme();
     forgetImages();
     forgetAssistantNames();
     await shareInbox.setAccount(null);

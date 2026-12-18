@@ -34,6 +34,9 @@ impl Workbench {
         if matches!(action.runs, Runs::Mcp(_)) {
             return Ok(super::mcp::outside());
         }
+        if matches!(action.runs, Runs::AcpSetup(_)) {
+            return Ok(super::acp_setup::unavailable());
+        }
         let tell = |result: &Value, undo: Option<String>| {
             self.inner.host.emit(crate::Emit::AppAction(Notice {
                 thread_id: String::new(),

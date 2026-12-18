@@ -16,7 +16,13 @@ use crate::machines::CloudView;
 
 /// Whether `machine` is a cloud machine: one made for a session, so never a place to start in unasked.
 pub(super) fn is_cloud_machine(workspace: &Workspace, machine: &str) -> bool {
-    workspace.cloud_machines.iter().any(|cloud| cloud.id == machine) || workspace.machine_source.is_cloud(machine)
+    workspace
+        .cloud_ui
+        .sessions
+        .machines()
+        .iter()
+        .any(|cloud| cloud.id == machine)
+        || workspace.machine_source.is_cloud(machine)
 }
 
 /// Whether `project` is a checkout on a cloud machine.
@@ -76,7 +82,13 @@ fn of_machine(workspace: &Workspace, machine: &str) -> RunPlace {
 
 /// The title of the session cloud machine `machine` was made for; empty while it has none.
 fn session_title(workspace: &Workspace, machine: &str) -> String {
-    let Some(cloud) = workspace.cloud_machines.iter().find(|cloud| cloud.id == machine) else {
+    let Some(cloud) = workspace
+        .cloud_ui
+        .sessions
+        .machines()
+        .iter()
+        .find(|cloud| cloud.id == machine)
+    else {
         return String::new();
     };
     workspace
@@ -173,7 +185,9 @@ pub(super) fn running_rows(workspace: &Workspace, cx: &App) -> Vec<RunningRow> {
         matches!(cloud.status, Status::Connected { .. }) && !crate::cloud::words::is_asleep(&cloud.info)
     };
     workspace
-        .cloud_machines
+        .cloud_ui
+        .sessions
+        .machines()
         .iter()
         .filter(answers)
         .filter(|cloud| checkout_on(workspace, &cloud.id, cx).is_some())

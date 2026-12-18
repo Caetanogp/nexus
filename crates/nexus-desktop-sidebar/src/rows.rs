@@ -4,7 +4,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -14,6 +13,7 @@ use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::menu_item_hover;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_desktop_ui::{motion, tokens};
 
 /// A picked row's fill: the primary tone, soft enough to keep the text readable, stronger than the open row's grey.
@@ -161,6 +161,8 @@ pub fn thread_row_marked(
         // title shows both whole (a Code row shows its card instead).
         .child({
             let tip = row_tip(&title, name);
+            // The title says whether it fades, so its tooltip shows only then.
+            let cut = std::rc::Rc::new(std::cell::Cell::new(false));
             let tag = format!("{id}-name");
             let shown = title.clone();
             h_flex()
@@ -176,10 +178,8 @@ pub fn thread_row_marked(
                         .min_w(px(0.))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .when(title_tooltip, |text| {
-                            text.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        })
-                        .child(nexus_desktop_ui::title_fade::fading_title(title)),
+                        .when(title_tooltip, |text| text.tip_cut(tip, cut.clone()))
+                        .child(nexus_desktop_ui::title_fade::fading_title(title).report_cut(cut)),
                     &shown,
                     retitled,
                 ))

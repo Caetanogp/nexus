@@ -126,6 +126,16 @@ impl GatewayBackend {
         }
         Ok(result)
     }
+    /// The computers with a live device-link host connection (`GET /v1/computers/connected`). Empty when Gateway does
+    /// not serve the route.
+    async fn connected(&self) -> Result<std::collections::HashSet<String>> {
+        let listed = match self.client.get(CONNECTED).await {
+            Ok(listed) => listed,
+            Err(error) if not_found(&error) => return Ok(Default::default()),
+            Err(error) => return Err(refusal(&error)),
+        };
+        Ok(connected_ids(&listed))
+    }
     async fn native_request_result(&self, out: c::Outbound) -> Result<c::CallResult> {
         thread_path(&out.target)?;
         thread_path(&out.id)?;
@@ -167,6 +177,21 @@ impl GatewayBackend {
         })
     }
 }
+const CONNECTED: &str = "/v1/computers/connected";
+
+/// The computer ids in `GET /v1/computers/connected`'s answer: `{"computers":[{"computerId":"…","since":"…"}]}`.
+fn connected_ids(listed: &Value) -> std::collections::HashSet<String> {
+    listed["computers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(128)
+        .filter_map(|row| row["computerId"].as_str())
+        .filter(|id| thread_path(id).is_ok())
+        .map(String::from)
+        .collect()
+}
+
 /// Whether a presence lists only capabilities a runner signs ([`CAPABILITIES`]), each once.
 fn known_capabilities(capabilities: &[String]) -> bool {
     capabilities.len() <= CAPABILITIES.len()
@@ -232,13 +257,47 @@ impl ClientTransport for GatewayBackend {
     fn computers(&self) -> BoxFuture<'_, Result<Value>> {
         Box::pin(async move {
             let trusted = self.directory().await?;
+            // A computer on the device link no longer renews its presence: `linked` says it is online.
+            let connected = self.connected().await.unwrap_or_default();
             let computers = self
                 .computer_presences(&trusted)
                 .await?
                 .into_iter()
-                .map(|(_, v)| v)
+                .map(|(p, mut v)| {
+                    v["linked"] = json!(connected.contains(&p.computer_id));
+                    v
+                })
                 .collect::<Vec<_>>();
             Ok(json!({"computers":computers,"serverTime":crate::now_ms()}))
+        })
+    }
+    fn link_target(&self, computer: String) -> BoxFuture<'_, Result<Option<c::LinkTarget>>> {
+        Box::pin(async move {
+            thread_path(&computer)?;
+            if !self.connected().await?.contains(&computer) {
+                return Ok(None);
+            }
+            let trusted = self.directory().await?;
+            let Some((p, _)) = self
+                .computer_presences(&trusted)
+                .await?
+                .into_iter()
+                .find(|(p, _)| p.computer_id == computer)
+            else {
+                return Ok(None);
+            };
+            let runner_key = trusted
+                .holders
+                .iter()
+                .find(|h| h.id == p.runner_device_id)
+                .and_then(|h| h.keys.signing)
+                .ok_or(INVALID)?;
+            Ok(Some(c::LinkTarget {
+                scope: self.computer_scope.clone(),
+                me: trusted.me.id.clone(),
+                runner_device_id: p.runner_device_id,
+                runner_key,
+            }))
         })
     }
     fn remove_from_list(&self, computer: String) -> BoxFuture<'_, Result<c::ListRemoval>> {
@@ -274,18 +333,8 @@ impl ClientTransport for GatewayBackend {
                 .into_iter()
                 .find(|(p, _)| p.computer_id == computer && p.enabled && p.expires_at > crate::now_ms())
                 .ok_or("This computer is offline or phone control is off.")?;
-            let capability = match &operation {
-                c::Operation::DescribeProjects | c::Operation::DescribeBranches { .. } => "projects",
-                c::Operation::StartSession { .. } => "start",
-                c::Operation::ReadSessionChanges { .. } => "changes",
-                _ => "settings",
-            };
-            if !p.capabilities.iter().any(|c| c == capability) {
-                return Err("Update Nexus on this computer to use this operation.".into());
-            }
-            let settings = operation.requires_settings();
-            if settings && !p.capabilities.iter().any(|c| c == "settings") {
-                return Err("Update Nexus on this computer to change its execution settings.".into());
+            if let Some(why) = operation.unsupported(&p.capabilities) {
+                return Err(why.into());
             }
             let recipient = trusted
                 .holders

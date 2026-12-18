@@ -80,7 +80,7 @@ fn window(projects: Vec<CodeProject>, cx: &mut TestAppContext) -> (Entity<Worksp
         let mut cloud = crate::code::cloud_children::tests::machine("cm_1", "cs_1", crate::cloud::CloudState::Ready);
         cloud.status = connected();
         cloud.info.title = Some(SESSION.into());
-        workspace.cloud_machines = vec![cloud];
+        workspace.set_cloud_machines(vec![cloud]);
         for project in &projects {
             let runs = Runs::deferred(
                 "test-machine",
@@ -269,7 +269,7 @@ fn only_a_machine_that_can_take_a_worktree_is_offered(cx: &mut TestAppContext) {
     assert_eq!(offered(&workspace, cx), 0, "no git checkout");
     workspace.update(cx, |workspace, _| {
         workspace.projects[0].branch = Some("main".into());
-        workspace.cloud_machines[0].info.state = crate::cloud::CloudState::Sleeping;
+        workspace.edit_cloud_machines(|machines| machines[0].info.state = crate::cloud::CloudState::Sleeping);
     });
     assert_eq!(offered(&workspace, cx), 0, "asleep");
 }

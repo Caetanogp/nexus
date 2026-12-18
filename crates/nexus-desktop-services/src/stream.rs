@@ -9,7 +9,10 @@
 //! A sub-agent's text streams inside its own row, identified by the parent call and message id.
 
 use std::collections::{HashMap, hash_map::Entry};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 use nexus_workbench::draft_boundary::{DraftBoundary, DraftTarget};
 use nexus_workbench::event::{Delta, DeltaUpdate, WbEvent};
@@ -55,6 +58,7 @@ impl DraftSource {
 struct SessionDrafts {
     source: DraftSource,
     messages: Vec<Draft>,
+    prefix_revision: DraftPrefixRevision,
 }
 
 impl SessionDrafts {
@@ -62,7 +66,20 @@ impl SessionDrafts {
         Self {
             source: source.clone(),
             messages: Vec::new(),
+            prefix_revision: DraftPrefixRevision::default(),
         }
+    }
+}
+
+/// Changes when the thread starts or replaces a draft prefix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DraftPrefixRevision(u64);
+
+impl DraftPrefixRevision {
+    fn next() -> Self {
+        // Drafts can move between caches. Keep revisions unique across caches.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
 
@@ -122,8 +139,14 @@ impl Streams {
         let messages = &mut session.messages;
         let at = messages.iter().position(|draft| draft.matches(target));
         match (offset, at) {
-            (None, Some(at)) => messages[at] = Draft::from_delta(delta),
-            (None, None) => messages.push(Draft::from_delta(delta)),
+            (None, Some(at)) => {
+                messages[at] = Draft::from_delta(delta);
+                session.prefix_revision = DraftPrefixRevision::next();
+            }
+            (None | Some(0), None) => {
+                messages.push(Draft::from_delta(delta));
+                session.prefix_revision = DraftPrefixRevision::next();
+            }
             (Some(offset), Some(at)) if messages[at].utf16_len == offset => {
                 let draft = &mut messages[at];
                 draft.text.push_str(&delta.text);
@@ -133,13 +156,68 @@ impl Streams {
             (Some(_), Some(at)) => {
                 messages.remove(at);
             }
-            (Some(0), None) => messages.push(Draft::from_delta(delta)),
             (Some(_), None) => return false,
         }
         if messages.is_empty() {
             sessions.remove(&delta.thread_id);
         }
         true
+    }
+
+    /// Move a verified thread's pending drafts into the cache the windows read.
+    pub fn publish_thread(&mut self, source: &DraftSource, thread: &str) -> bool {
+        let store = source.store();
+        let Some(threads) = self.0.get_mut(&store) else {
+            return false;
+        };
+        let Entry::Occupied(entry) = threads.entry(thread.to_owned()) else {
+            return false;
+        };
+        if entry.get().source != *source {
+            return false;
+        }
+        streams().lock().is_ok_and(|mut streams| {
+            let (thread, session) = entry.remove_entry();
+            streams.0.entry(store).or_default().insert(thread, session);
+            true
+        })
+    }
+
+    /// Keep a store's published drafts private until each thread's scope is checked again.
+    pub fn stage_store(&mut self, store: &DraftStore) -> bool {
+        let Some(staged) = streams().lock().ok().and_then(|mut visible| visible.0.remove(store)) else {
+            return false;
+        };
+        let changed = !staged.is_empty();
+        self.0.entry(store.clone()).or_default().extend(staged);
+        changed
+    }
+
+    pub fn thread_sources(&self, store: &DraftStore) -> impl Iterator<Item = (&str, &DraftSource)> {
+        self.0
+            .get(store)
+            .into_iter()
+            .flatten()
+            .map(|(thread, session)| (thread.as_str(), &session.source))
+    }
+
+    pub fn thread_source(&self, store: &DraftStore, thread: &str) -> Option<&DraftSource> {
+        self.0.get(store)?.get(thread).map(|session| &session.source)
+    }
+
+    pub fn thread_prefix_revision(&self, store: &DraftStore, thread: &str) -> Option<DraftPrefixRevision> {
+        self.0.get(store)?.get(thread).map(|session| session.prefix_revision)
+    }
+
+    /// Drop a thread's staged drafts if it has received no newer prefix.
+    pub fn discard_thread(&mut self, store: &DraftStore, thread: &str, revision: DraftPrefixRevision) {
+        if let Some(threads) = self.0.get_mut(store)
+            && threads
+                .get(thread)
+                .is_some_and(|session| session.prefix_revision == revision)
+        {
+            threads.remove(thread);
+        }
     }
 
     /// Takes a live event. Final text replaces its draft. A turn boundary drops main drafts.
@@ -230,6 +308,13 @@ pub fn event_from(source: &DraftSource, thread: &str, event: &WbEvent) -> bool {
     streams()
         .lock()
         .is_ok_and(|mut streams| streams.event_from(source, thread, event))
+}
+
+/// Drop a store's published drafts.
+pub fn clear_store(store: &DraftStore) -> bool {
+    streams()
+        .lock()
+        .is_ok_and(|mut streams| streams.0.remove(store).is_some_and(|sessions| !sessions.is_empty()))
 }
 
 /// Remove drafts whose final text appears in a transcript from the same store.

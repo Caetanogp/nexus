@@ -244,7 +244,7 @@ impl ShellHost for RealHost {
     fn call(&self, call: &'static str, args: Value) -> BoxFuture<'static, Result<Value, String>> {
         let connection = self.connection.clone();
         let task = self.runtime.spawn(async move { connection.call(call, args).await });
-        Box::pin(async move { task.await.map_err(|e| e.to_string())? })
+        Box::pin(async move { Ok(task.await.map_err(|e| e.to_string())??) })
     }
 }
 

@@ -231,7 +231,7 @@ async fn launch_failure_counts_only_person_steers_as_unread() {
         .expect("events")
         .into_iter()
         .filter_map(|stored| match stored.event {
-            WbEvent::Notice { text } => Some(text),
+            WbEvent::Notice { text, .. } => Some(text),
             _ => None,
         })
         .collect();

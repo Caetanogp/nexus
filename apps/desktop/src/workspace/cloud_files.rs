@@ -7,7 +7,6 @@
 //! no files, the part does not show.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -15,6 +14,7 @@ use nexus_cloud::desktop::files::{SessionFile, SessionFiles, size_words};
 
 use super::{CloudPanel, on_cloud};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::{Workspace, glyph, menu_item_hover};
 
 /// What the panel shows when the session has no file yet.
@@ -124,7 +124,7 @@ impl Workspace {
                             .hover(|style| menu_item_hover(style, palette))
                             .on_click(cx.listener(move |this, _, _, cx| this.check_cloud_files(&again, cx)))
                     })
-                    .tooltip(|window, cx| Tooltip::new("Check again").build(window, cx))
+                    .tip_icon("Check again")
                     .child(glyph(Lucide::RefreshCw, palette.icon).size(px(14.))),
             );
         let body = match files {
@@ -154,7 +154,7 @@ impl Workspace {
         )
     }
 
-    /// One file: its icon, name (the full path on hover) and size, and Download.
+    /// One file: its icon, name (in full on hover when cut) and size, and Download.
     fn render_cloud_file(
         &self,
         panel: &CloudPanel,
@@ -164,7 +164,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let busy = panel.downloading.as_deref() == Some(file.id.as_str());
-        let path: SharedString = file.path.clone().into();
         let (id, file_id) = (panel.id.clone(), file.id.clone());
         h_flex()
             .id(("cloud-file", at))
@@ -174,7 +173,6 @@ impl Workspace {
             .gap(px(8.))
             .rounded(px(8.))
             .hover(|style| menu_item_hover(style, palette))
-            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
             .child(glyph(Lucide::FileText, palette.icon).size(px(14.)))
             .child(
                 div()
@@ -182,7 +180,10 @@ impl Workspace {
                     .min_w(px(0.))
                     .truncate()
                     .text_color(palette.foreground)
-                    .child(file.name().to_string()),
+                    .child(crate::ui::tooltip::truncated(
+                        ("cloud-file-name", at),
+                        file.name().to_string(),
+                    )),
             )
             .child(
                 div()
@@ -206,7 +207,7 @@ impl Workspace {
                             .hover(|style| style.bg(palette.selected))
                             .on_click(cx.listener(move |this, _, _, cx| this.cloud_download(&id, &file_id, cx)))
                     })
-                    .tooltip(|window, cx| Tooltip::new("Download").build(window, cx))
+                    .tip_icon("Download")
                     .child(glyph(Lucide::Download, palette.icon).size(px(14.))),
             )
             .into_any_element()

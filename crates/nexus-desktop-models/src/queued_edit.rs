@@ -16,6 +16,11 @@ pub fn edit_key(thread: &str, seq: i64) -> String {
     format!("draft-queued-edit:{thread}:{seq}")
 }
 
+/// The edit's draft key for a message still on this computer (`waiting` id `id`): apart from the machine-queued ones'.
+pub fn waiting_edit_key(thread: &str, id: u64) -> String {
+    format!("draft-queued-edit:{thread}:waiting-{id}")
+}
+
 /// Whether a Save changes the message: other words, other files, or an image added.
 pub fn changed(before: &Before, text: &str, files: &[String], images: usize) -> bool {
     images > 0 || before.text.trim() != text.trim() || before.files != files

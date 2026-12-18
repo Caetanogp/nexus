@@ -202,7 +202,11 @@ impl Workbench {
                     process::start(&entry, human, &self.config().shell, None, marked, send_token.as_deref()),
                 )?;
             }
-            let mut view = json!(entry.view(human));
+            let mut view = if !human && op == "run" {
+                output_wait::run_view(&entry, &args, || self.config().scope == scope).await?
+            } else {
+                json!(entry.view(human))
+            };
             if watch_refused {
                 view["watch"] = json!("refused");
                 view["watchNote"] = json!(watch::WATCH_REFUSED);
@@ -219,54 +223,8 @@ impl Workbench {
             return Ok(json!({"truncated": info.input_count > inputs.len() as u64, "inputs":inputs}));
         }
         if op == "read" {
-            let after = args.get("after").and_then(Value::as_u64).unwrap_or(0);
-            let max = args
-                .get("max_bytes")
-                .and_then(Value::as_u64)
-                .unwrap_or(16_384)
-                .clamp(1, 65_536) as usize;
-            let wait = args.get("wait_ms").and_then(Value::as_u64).unwrap_or(0).min(10_000);
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait);
-            // Declared before `state`, so it drops after the state lock is released on every return.
-            let mut reader = (!human).then(|| watch::ReaderGuard::new(entry.clone()));
-            loop {
-                {
-                    let mut state = entry.state();
-                    if !human && state.info.private && !state.info.result_shared {
-                        return Err("terminal_private: The person paused output sharing.".into());
-                    }
-                    let reviewed = !human && state.info.private;
-                    let (bytes, next, truncated) = if reviewed {
-                        state.reviewed.read(after, max)
-                    } else {
-                        state.output.read(after, max)
-                    };
-                    let active = matches!(state.info.status.as_str(), "starting" | "running" | "awaitingUser");
-                    if !bytes.is_empty() || !active || tokio::time::Instant::now() >= deadline {
-                        if !human {
-                            state.info.agent_cursor = next;
-                            if !active {
-                                state.watch.saw_end();
-                            }
-                        }
-                        let end = if reviewed {
-                            state.reviewed.cursor
-                        } else {
-                            state.output.cursor
-                        };
-                        return Ok(
-                            json!({"terminal":if human {state.info.clone()} else {state.info.for_agent()},"output":String::from_utf8_lossy(&bytes),"bytes":bytes,"next":next,"end":end,"hasMore":next<end,"truncated":truncated,"idleMs":state.idle_ms(),"outputKind":if reviewed {"reviewed_summary"} else if state.info.restored || state.info.route != "workbench" {"history_only"} else {"process_output"}}),
-                        );
-                    }
-                    if let Some(reader) = reader.as_mut() {
-                        reader.arm(&mut state);
-                    }
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                if self.config().scope != scope {
-                    return Err("terminal_not_found".into());
-                }
-            }
+            let ask = output_wait::ReadAsk::of(&args);
+            return output_wait::read(&entry, human, ask, || self.config().scope == scope).await;
         }
         if entry.info().route != "workbench" && !matches!(op, "delete" | "restore" | "rename") {
             return Err(

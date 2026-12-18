@@ -137,6 +137,8 @@ pub(crate) struct Stand {
     pub(crate) plans: Option<Value>,
     /// What `POST /v1/billing/plan/change` answers.
     pub(crate) change: Option<Value>,
+    /// What `GET /v1/plans/catalog` answers; without one, a 404, as from a Gateway that has none.
+    pub(crate) catalog: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -188,6 +190,7 @@ fn route(stand: &Stand, reads: &AtomicUsize, method: &str, path: &str, query: &s
         ("POST", "/v1/billing/plan/change") => answer(200, stand.change.clone().unwrap_or(Value::Null)),
         ("DELETE", "/v1/billing/plan/change") => answer(200, json!({ "plan": team_monthly(None) })),
         ("GET", "/v1/billing/plans") => answer(200, stand.plans.clone().unwrap_or_else(company_plans)),
+        ("GET", "/v1/plans/catalog") if stand.catalog.is_some() => answer(200, stand.catalog.clone().unwrap_or_default()),
         ("PUT", "/v1/billing/after-the-fact") => answer(
             200,
             json!({ "afterTheFact": stand.after.clone().unwrap_or_else(|| after(true, Value::Null)) }),

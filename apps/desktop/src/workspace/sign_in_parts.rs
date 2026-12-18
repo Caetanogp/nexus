@@ -8,7 +8,6 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,6 +16,7 @@ use smallvec::SmallVec;
 
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::ButtonTip as _;
 
 /// The heading: 28 px, Regular, the strongest ink.
 pub(super) fn heading(text: &'static str, palette: Palette) -> AnyElement {
@@ -198,7 +198,7 @@ pub(super) fn countdown_bar(share: f32, palette: Palette) -> AnyElement {
 }
 
 /// The sign-in's approval link, for when the browser did not open: a hint, then the link on one line with Copy. A
-/// long link ends in an ellipsis; hover shows all of it.
+/// long link ends in an ellipsis; hover shows all of it then.
 pub(super) fn approval_link(link: SharedString, palette: Palette) -> AnyElement {
     v_flex()
         .w_full()
@@ -229,18 +229,9 @@ pub(super) fn approval_link(link: SharedString, palette: Palette) -> AnyElement 
                         .text_xs()
                         .text_color(palette.muted)
                         .truncate()
-                        .tooltip({
-                            let link = link.clone();
-                            move |window, cx| Tooltip::new(link.clone()).build(window, cx)
-                        })
-                        .child(link.clone()),
+                        .child(crate::ui::tooltip::truncated("sign-in-link-text", link.clone())),
                 )
-                .child(
-                    Clipboard::new("sign-in-copy-link")
-                        .value(link)
-                        .tooltip("Copy link")
-                        .accessibility_label("Copy link"),
-                ),
+                .child(Clipboard::new("sign-in-copy-link").value(link).tip_icon("Copy link")),
         )
         .into_any_element()
 }

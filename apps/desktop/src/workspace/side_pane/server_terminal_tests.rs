@@ -231,7 +231,7 @@ fn asleep(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
     tests::take_asked();
     let (workspace, cx) = fixture(Some("box"), opens, cx);
     workspace.update(cx, |workspace, cx| {
-        workspace.cloud_machines = vec![tests::asleep("box", ID)];
+        workspace.set_cloud_machines(vec![tests::asleep("box", ID)]);
         workspace.side.terminals.clear();
         // Drawn as a signed-in person sees it.
         workspace.auth = crate::workspace::Auth::SignedIn;

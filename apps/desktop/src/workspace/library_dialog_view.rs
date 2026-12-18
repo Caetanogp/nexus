@@ -6,7 +6,6 @@ use crate::palette::Palette;
 use crate::workspace::glass::FloatingGround;
 use crate::workspace::share_ui::{icon_button, ring};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 
 const WIDTH: f32 = 480.;
@@ -88,7 +87,7 @@ impl Render for LibraryDialog {
 }
 
 impl LibraryDialog {
-    /// The sheet's title row: the title, and a close button that names its key.
+    /// The sheet's title row: the title, and a close button.
     pub(super) fn header(&self, title: &'static str, palette: Palette, cx: &mut Context<Self>) -> Div {
         h_flex()
             .h(px(44.))
@@ -106,7 +105,6 @@ impl LibraryDialog {
             .child(
                 icon_button("library-dialog-close", Lucide::X, palette)
                     .aria_label("Close")
-                    .tooltip(|window, cx| Tooltip::new("Close  Esc").build(window, cx))
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
             )
     }

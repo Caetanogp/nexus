@@ -81,6 +81,7 @@ use nexus_credentials::plan_sign_in::{ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT, looks
 use nexus_desktop_core::machine_label::{CLOUD, CloudSpecs, Room, cloud_label};
 use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
+use nexus_remote::CallError;
 use nexus_remote::activity;
 use nexus_remote::client::Pushed;
 use nexus_remote::forward::{self, Forwards};
@@ -1568,24 +1569,28 @@ impl Cloud {
     }
 
     /// A `wb_*` call on the machine (`machine_call`): a sleeping machine is woken first, except for reads, the screen's
-    /// own and the person's opening a session to look at it ([`activity::wakes`]).
-    pub async fn call(&self, id: &str, call: &str, args: Value) -> Result<Value, String> {
+    /// own and the person's opening a session to look at it ([`activity::wakes`]). Every failure before the call goes
+    /// out is [`CallError::NotSent`].
+    pub async fn call(&self, id: &str, call: &str, args: Value) -> Result<Value, CallError> {
         // A changed sign-in ends the previous one's machines here first: their relays are gone.
-        let owner = self.inner.owner()?;
-        let live = self.inner.live_get(id).ok_or_else(|| "No such machine.".to_string())?;
+        let owner = self.inner.owner().map_err(CallError::NotSent)?;
+        let live = self
+            .inner
+            .live_get(id)
+            .ok_or_else(|| CallError::NotSent("No such machine.".into()))?;
         if !live.connected() {
             let parked = live.asleep.load(Ordering::SeqCst) || live.remote().is_none_or(|r| r.is_held());
             if parked && !activity::wakes(call) {
-                return Err(ASLEEP.into());
+                return Err(CallError::NotSent(ASLEEP.into()));
             }
-            self.connected_as(owner, id).await?;
+            self.connected_as(owner, id).await.map_err(CallError::NotSent)?;
         }
         let remote = live
             .remote()
-            .ok_or_else(|| "Not connected to this machine yet.".to_string())?;
+            .ok_or_else(|| CallError::NotSent("Not connected to this machine yet.".into()))?;
         let answer = remote.call(call, args).await;
-        // An answer that arrives after the sign-in changed goes nowhere.
-        self.inner.still(owner)?;
+        // An answer that arrives after the sign-in changed goes nowhere, but the call went out.
+        self.inner.still(owner).map_err(CallError::MaybeApplied)?;
         answer
     }
 
@@ -3180,7 +3185,7 @@ impl Inner {
                 .await
                 .map_err(|e| e.to_string())?;
             let args = serde_json::to_value(setup.host_provision()).map_err(|e| e.to_string())?;
-            connection.call(nexus_workbench::provision::CALL, args).await
+            Ok(connection.call(nexus_workbench::provision::CALL, args).await?)
         };
         match tokio::time::timeout(HAND_OVER_TIMEOUT, call).await {
             Ok(Ok(_)) => true,

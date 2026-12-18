@@ -1,10 +1,11 @@
-//! `nexus claude` and `nexus codex` sessions in Nexus UI: a numbered session log of the agent's events,
-//! synced end-to-end encrypted with the desktop app's own client core.
+//! `nexus claude`, `nexus codex`, `nexus agy`, `nexus opencode` and `nexus grok` sessions in Nexus UI: a numbered
+//! session log of the agent's events, synced end-to-end encrypted with the desktop app's own client core.
 //!
 //! The log is `nexus-workbench`'s store and its session-sync engine (`session_sync.rs`, `GatewayBackend`), opened by
 //! this process in the CLI's config folder (`session-log.sqlite3`, `session-sync-keys.sqlite3`). The desktop app keeps
 //! its own, so the two never write one SQLite file from two processes. The agent runs in the terminal unchanged, so the
-//! events come from its own transcript (`readers.rs`), read while it runs and once more when it exits.
+//! events come from its own transcript (`readers.rs`, Grok's updates in `grok.rs`, Antigravity's database in
+//! `antigravity.rs`, or OpenCode's server in `opencode.rs`), read while it runs and once more when it exits.
 //!
 //! On by default, as in the desktop app. `NEXUS_SESSION_SYNC=0` turns it off. It also needs this computer's device key
 //! and the managed `AllowLocalCache` (`allow_local_cache`). Signing in makes the key when Gateway trusts the person's
@@ -15,10 +16,16 @@
 //! Phone control (`control.rs`) leases only the run's own thread, and only while its agent can apply a
 //! phone's command and Phone control is on (`nexus devices control`).
 
+mod antigravity;
 mod control;
+#[cfg(feature = "grok")]
+mod grok;
+mod opencode;
 mod readers;
 
+use antigravity::Antigravity;
 pub use control::Performed;
+use opencode::Opencode;
 
 use nexus_workbench::device_link::LinkState;
 use std::collections::HashMap;
@@ -39,6 +46,8 @@ use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Wor
 use serde_json::Value;
 use tokio::sync::watch;
 
+/// A tool's input, unless it is too large to sync.
+pub(crate) use readers::input as sync_input;
 pub use readers::{Claude, Codex, Prices, Reader};
 
 type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>;
@@ -95,11 +104,11 @@ pub fn log_path(ctx: &Context) -> PathBuf {
     dir(ctx).join(LOG_FILE)
 }
 
-/// The workbench's agent for a client agent: whose transcript `readers.rs` reads. `None` for an agent that keeps no
-/// transcript (`LocalAgentT::keeps_transcript`): Antigravity, whose conversations are databases no reader here reads
-/// yet. Its runs keep no session log.
+/// The workbench's agent for a client agent: whose transcript `readers.rs`, `grok.rs` or `antigravity.rs` reads, or OpenCode,
+/// whose conversation the run's server serves. `None` for an agent that keeps no transcript
+/// (`LocalAgentT::keeps_transcript`). Its runs keep no session log.
 pub fn workbench_agent(agent: Agent) -> Option<SessionAgent> {
-    if !local(agent).keeps_transcript() {
+    if agent != Agent::Opencode && !local(agent).keeps_transcript() {
         return None;
     }
     SessionAgent::try_from(agent).ok()
@@ -162,13 +171,24 @@ pub struct Start {
     /// Claude Code's `CLAUDE_CONFIG_DIR` or Codex's `CODEX_HOME`, as the agent sees it.
     pub agent_home: PathBuf,
     pub dir: PathBuf,
+    /// The desktop app's link folder on this computer, when it has a data folder: its link host carries the run's
+    /// session while it serves the same account, so the phone sees one computer.
+    pub desktop_link: Option<PathBuf>,
     pub device: DeviceKey,
     pub version: String,
     /// The run's Codex app-server socket (`codex_remote.rs`): the phone can then direct the run. None: read-only.
     pub codex: Option<PathBuf>,
+    /// The run's OpenCode server (`opencode_remote.rs`): the log reads the conversation from it. None: an OpenCode run
+    /// keeps no log.
+    pub opencode: Option<crate::opencode_remote::Api>,
+    /// Whether the phone may direct the OpenCode run through its server: Phone control is on.
+    pub opencode_control: bool,
     /// The run's Claude Code phone control (`claude_remote.rs`): the phone can then direct the run. None: read-only.
     #[cfg(unix)]
     pub claude: Option<crate::claude_remote::control::Control>,
+    /// How the CLI joins the Grok run's leader (`grok_remote.rs`): the phone can then direct the run. None: read-only.
+    #[cfg(unix)]
+    pub grok: Option<crate::grok_remote::Client>,
 }
 
 /// How the run ended, for a turn the agent left open.
@@ -313,7 +333,8 @@ async fn open(start: &Start) -> Result<(Workbench, bool, Prices), String> {
     Ok((workbench, trusted, prices(&client).await))
 }
 
-/// The conversation's id and transcript, once the agent has written it.
+/// The conversation's id and transcript, once the agent has written it. OpenCode's conversation has no file: its
+/// server serves it, so only its id is found.
 fn locate(start: &Start, since: SystemTime, told: Option<&str>) -> Option<(String, PathBuf)> {
     let agent = local(start.agent);
     let id = start
@@ -321,6 +342,9 @@ fn locate(start: &Start, since: SystemTime, told: Option<&str>) -> Option<(Strin
         .clone()
         .or_else(|| told.map(String::from))
         .or_else(|| agent.newest_conversation(&start.agent_home, &start.cwd, since))?;
+    if start.agent == Agent::Opencode {
+        return Some((id, PathBuf::new()));
+    }
     let path = agent.transcript(&start.agent_home, &start.cwd, &id)?;
     Some((id, path))
 }
@@ -329,7 +353,15 @@ fn locate(start: &Start, since: SystemTime, told: Option<&str>) -> Option<(Strin
 struct Tail {
     thread: CliThread,
     path: PathBuf,
-    reader: Box<dyn Reader>,
+    source: Source,
+}
+
+/// How a transcript is read. The thread's mark (`read_to`) is a byte offset in a JSON-lines file, the next step's
+/// `idx` in Antigravity's database, and the number of messages read from OpenCode's server.
+enum Source {
+    Lines(Box<dyn Reader>),
+    Steps(Antigravity),
+    Messages(Opencode),
 }
 
 fn now_ms() -> i64 {
@@ -339,8 +371,38 @@ fn now_ms() -> i64 {
 }
 
 impl Tail {
-    /// Reads every complete line after the thread's mark and logs its events with the new mark, in one transaction.
-    fn read(&mut self, workbench: &Workbench) -> Result<(), String> {
+    /// Reads what the agent wrote after the thread's mark and logs its events with the new mark, in one transaction.
+    /// `ended`: the agent exited, so a step it left unsettled is read as it stands.
+    async fn read(&mut self, workbench: &Workbench, ended: bool) -> Result<(), String> {
+        let reader = match &mut self.source {
+            Source::Lines(reader) => reader,
+            Source::Messages(opencode) => {
+                let (out, taken) = opencode.read(self.thread.read_to, now_ms(), ended).await?;
+                if taken == 0 && out.is_empty() {
+                    return Ok(());
+                }
+                let read_to = self.thread.read_to + taken;
+                workbench.cli_append(&self.thread.id, &out, read_to)?;
+                self.thread.read_to = read_to;
+                return Ok(());
+            }
+            Source::Steps(agy) => {
+                let from = i64::try_from(self.thread.read_to).map_err(|_| "the transcript could not be read")?;
+                let steps = nexus_workbench::antigravity_steps::read(&self.path, from, ended)?;
+                let Some(last) = steps.last().map(|step| step.idx) else {
+                    return Ok(());
+                };
+                let mut out = Vec::new();
+                let now = now_ms();
+                for step in steps {
+                    agy.step(step, now, &mut out);
+                }
+                let read_to = u64::try_from(last + 1).map_err(|_| "the transcript could not be read")?;
+                workbench.cli_append(&self.thread.id, &out, read_to)?;
+                self.thread.read_to = read_to;
+                return Ok(());
+            }
+        };
         let mut file = std::fs::File::open(&self.path).map_err(|_| "the transcript could not be read")?;
         file.seek(SeekFrom::Start(self.thread.read_to))
             .map_err(|_| "the transcript could not be read")?;
@@ -354,10 +416,10 @@ impl Tail {
         let now = now_ms();
         for line in bytes[..end].split(|byte| *byte == b'\n') {
             if let Ok(line) = serde_json::from_slice::<Value>(line) {
-                self.reader.line(&line, now, &mut out);
+                reader.line(&line, now, &mut out);
             }
         }
-        self.reader.settle(&mut out);
+        reader.settle(&mut out);
         let read_to = self.thread.read_to + end as u64 + 1;
         workbench.cli_append(&self.thread.id, &out, read_to)?;
         self.thread.read_to = read_to;
@@ -389,23 +451,27 @@ async fn run(
         tokio::spawn(async move { workbench.run_session_uploads(stopped).await })
     };
     #[cfg(unix)]
-    let claude = start.claude.clone();
+    let (claude, grok) = (start.claude.clone(), start.grok.clone());
     #[cfg(not(unix))]
-    let claude = None;
+    let (claude, grok) = (None, None);
     let performer = control::performer(
         start.codex.as_deref(),
         claude,
+        grok,
+        start.opencode.clone().filter(|_| start.opencode_control),
         &workbench,
         thread_id.clone(),
         conversation,
         stopped.clone(),
     )
     .await;
-    // The device link of the CLI's computer: `nexus devices serve`'s, or this run's when none hosts it.
+    // The device link of the CLI's computer: `nexus devices serve`'s, or this run's when none hosts it. The desktop
+    // app's host, while it carries this account.
     let link_dir = control_records::serve_dir(&start.dir).join(nexus_workbench::device_link::LINK_DIR);
     let link = control::Link {
         dir: link_dir.clone(),
         computer: control_records::serve_store(&start.dir),
+        desktop: start.desktop_link.clone(),
     };
     let controlling = tokio::spawn(control::run(workbench.clone(), thread_id, performer, link, stopped));
     let mut tail: Option<Tail> = None;
@@ -434,23 +500,26 @@ async fn run(
                         let logged = workbench.cli_append(&thread.id, &[(now_ms(), session)], thread.read_to);
                         // The readers turn a transcript into workbench events, so they are chosen by the workbench's
                         // agent. `workbench_agent` already stopped an agent that keeps no transcript.
-                        let reader: Option<Box<dyn Reader>> = match agent {
-                            SessionAgent::Claude => Some(Box::new(Claude::new(prices.clone()))),
-                            SessionAgent::Codex => Some(Box::new(Codex::new(prices.clone(), start.model.as_deref()))),
-                            SessionAgent::Nexus | SessionAgent::Antigravity => None,
-                            // nexus-workbench's `opencode` and `grok` features add variants; neither keeps a
-                            // transcript. This crate leaves `opencode` off (turning it on changes `nexus help` and so
-                            // commands.json) and turns `grok` on with its own `grok` feature, but a workspace that also
-                            // builds the desktop app unifies them on (the open-source repo, whose CI tests the CLI
-                            // with `-p`).
-                            #[allow(unreachable_patterns)]
+                        let reader: Option<Source> = match agent {
+                            SessionAgent::Claude => Some(Source::Lines(Box::new(Claude::new(prices.clone())))),
+                            SessionAgent::Codex => Some(Source::Lines(Box::new(Codex::new(
+                                prices.clone(),
+                                start.model.as_deref(),
+                            )))),
+                            SessionAgent::Antigravity => Some(Source::Steps(Antigravity::new(path.clone()))),
+                            SessionAgent::Opencode => start
+                                .opencode
+                                .clone()
+                                .map(|api| Source::Messages(Opencode::new(api, id.clone()))),
+                            #[cfg(feature = "grok")]
+                            SessionAgent::Grok => Some(Source::Lines(Box::new(grok::Grok::new()))),
                             _ => None,
                         };
                         match (logged, reader) {
-                            (Ok(()), Some(reader)) => {
+                            (Ok(()), Some(source)) => {
                                 let _ = located.send(Some(thread.id.clone()));
                                 let _ = conversed.send(Some(id.clone()));
-                                tail = Some(Tail { thread, path, reader });
+                                tail = Some(Tail { thread, path, source });
                             }
                             (Ok(()), None) => refused = Some("no reader for this agent's conversations".into()),
                             (Err(why), _) => refused = Some(why),
@@ -462,7 +531,7 @@ async fn run(
             }
         }
         if let Some(tail) = &mut tail
-            && let Err(why) = tail.read(&workbench)
+            && let Err(why) = tail.read(&workbench, false).await
         {
             refused = Some(why);
         }
@@ -475,9 +544,13 @@ async fn run(
         }
     };
     if let Some(tail) = &mut tail {
-        let _ = tail.read(&workbench);
+        let _ = tail.read(&workbench, true).await;
         let mut out = Vec::new();
-        tail.reader.finish(now_ms(), finish.status, &mut out);
+        match &mut tail.source {
+            Source::Lines(reader) => reader.finish(now_ms(), finish.status, &mut out),
+            Source::Steps(agy) => agy.finish(now_ms(), finish.status, &mut out),
+            Source::Messages(opencode) => opencode.finish(now_ms(), finish.status, &mut out),
+        }
         if !out.is_empty() {
             let _ = workbench.cli_append(&tail.thread.id, &out, tail.thread.read_to);
         }

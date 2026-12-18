@@ -539,6 +539,7 @@ impl Workspace {
             WindowCommand::SetSetting { key, value } => {
                 super::agent_settings::set(self, key, value, crate::managed::policy(), window, cx)
             }
+            WindowCommand::ThemeLayout { on } => super::theme_layout::set(*on, cx),
             // It answers once the project is made, so it comes through `agent_create_project` (`windows/agent.rs`).
             WindowCommand::CreateProject { .. } => Err(OrchError::new(
                 OrchCode::BadInput,

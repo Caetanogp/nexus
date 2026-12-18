@@ -21,7 +21,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nexus_workbench::event::ThreadStatus;
 use tokio::sync::watch;
 
 use crate::files::Paths;
@@ -157,16 +156,10 @@ impl Options {
     }
 }
 
-/// Whether a session's agent is working, or waiting for the person.
+/// Whether work holds the machine ([`nexus_workbench::lease`]): a turn, one that waits for the person too, or work
+/// left past it. The service's stop would end it.
 fn busy(server: &Server) -> bool {
-    server.api.workbench().threads().is_ok_and(|threads| {
-        threads.iter().any(|t| {
-            matches!(
-                t.status,
-                ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Approval
-            )
-        })
-    })
+    server.api.workbench().lease().held()
 }
 
 /// Sends `quit` once no client has been connected and no session busy for `limit`.

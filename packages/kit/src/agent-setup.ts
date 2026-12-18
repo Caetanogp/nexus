@@ -148,7 +148,6 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
   agentCatalogEntry({
     agent: "opencode",
     executable: "opencode",
-    cliLauncher: false,
     configuredProvider: "OpenCode provider",
     name: "OpenCode",
     install: "curl -fsSL https://opencode.ai/install | bash",

@@ -33,7 +33,7 @@ pub struct ComposerState {
     pub empty: bool,
     /// Whether the text box has focus.
     pub focused: bool,
-    /// A line over the text: a failed send, a budget, a bad attachment, or what this build lacks.
+    /// A line over the box, outside its ring (`composer_note_line`): a failed send, a budget, a bad attachment, or what this build lacks.
     pub note: Option<SharedString>,
     /// How many passing notes it showed (`passing_note.rs`): a passing note goes only while it is the last one.
     pub passing: u64,
@@ -159,7 +159,7 @@ impl ComposerFrame {
         self.model.update(cx, change)
     }
 
-    /// Show `note` over the text, or no note.
+    /// Show `note` over the box, or no note.
     pub fn set_note(&self, note: Option<SharedString>, cx: &mut App) {
         self.edit(cx, |composer, _| composer.note = note);
     }

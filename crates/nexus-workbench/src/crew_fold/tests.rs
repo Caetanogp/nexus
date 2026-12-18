@@ -462,9 +462,7 @@ fn a_foreground_commands_report_makes_no_node_and_a_listing_promotes_it() {
 fn a_restart_notice_stops_every_running_node() {
     let mut log = Log::new();
     let mut events = log.launched();
-    events.push(log.at(9, WbEvent::Notice {
-        text: "Agent restarted. Your next message resumes the conversation in a new process, which reads MCP servers, skills and settings again.".into(),
-    }));
+    events.push(log.at(9, WbEvent::notice("Agent restarted. Your next message resumes the conversation in a new process, which reads MCP servers, skills and settings again.")));
     let crew = fold_crew(&events, SessionAgent::Claude);
     let agent = node(&crew, "toolu_A");
     assert_eq!(
@@ -1553,8 +1551,10 @@ fn a_watched_terminal_command_is_a_running_shell_until_its_notice_comes() {
     assert_eq!(crew.counts.shells_running, 1);
 
     // Another command's notice leaves it running; its own ends it, as the notice says.
-    let notice = |id: &str, how: &str| WbEvent::Notice {
-        text: format!("The watched command \"cargo nextest run\" ({id}) {how}. Read its output with terminal_read."),
+    let notice = |id: &str, how: &str| {
+        WbEvent::notice(format!(
+            "The watched command \"cargo nextest run\" ({id}) {how}. Read its output with terminal_read."
+        ))
     };
     events.push(log.at(3, notice("term-5", "exited with code 0")));
     assert_eq!(node(&fold_crew(&events, SessionAgent::Claude), "w").status, Running);

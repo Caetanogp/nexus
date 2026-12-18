@@ -9,7 +9,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::crew_chips::{CrewStop, Crews, Session, crew_chips, crew_stop, running_text};
@@ -20,19 +19,6 @@ pub(super) use group::mark_view;
 use super::Workspace;
 use super::code_dock::action_button;
 use crate::palette::Palette;
-
-const STOP_TIP: &str = "Stop every session this one started, and the ones they started. Only you can start them again.";
-/// Stop's tooltip while the parent's own turn runs.
-const STOP_SUBSESSIONS_TIP: &str = "Stop the subsessions this session started, and the ones they started. This \
-                                    session's turn keeps going: use its own Stop for that. Only you can start them again.";
-
-/// Stop's tooltip for `stop`.
-fn stop_tip(stop: CrewStop) -> &'static str {
-    match stop {
-        CrewStop::Tree => STOP_TIP,
-        CrewStop::Subsessions => STOP_SUBSESSIONS_TIP,
-    }
-}
 
 impl Workspace {
     /// Whether session `id`'s machine sends the crew's controls: a server whose core says so, or this computer's runner.
@@ -86,18 +72,17 @@ impl Workspace {
                 .child(text)
         };
         let thread = session.id.clone();
-        let stop_button = stop.map(|stop| {
-            let tip = stop_tip(stop);
-            action_button("crew-stop", Some(Lucide::Square), "Stop", false, palette)
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let stop_button = stop.map(|_| {
+            action_button("crew-stop", Some(Lucide::Square), "Stop", false, palette).on_click(cx.listener(
+                move |this, _, _, cx| {
                     if let Some(runs) = this.runs(&thread) {
                         for target in &targets {
                             runs.stop(target.clone());
                         }
                     }
                     cx.notify();
-                }))
+                },
+            ))
         });
         let stop = stop.is_some();
         Some(

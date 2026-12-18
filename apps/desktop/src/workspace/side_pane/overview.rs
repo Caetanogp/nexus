@@ -7,8 +7,8 @@
 //!
 //! It keeps out of the conversation's text: beside a gutter wide enough, each row shows its icon and name; beside a
 //! narrower one, its icon only; beside none, it hides. Either way it sits left of the minimap's rail (`minimap.rs`).
-//! A row's tooltip names it with its shortcut, so a row keeps no room for a hint and its name is never cut. A project
-//! page over the session hides it: the page fills the main area, with no gutter to sit in.
+//! An icon-only row's tooltip names it with its shortcut, so a row keeps no room for a hint and its name is never cut.
+//! A project page over the session hides it: the page fills the main area, with no gutter to sit in.
 //!
 //! Its rows are the Workbench's entries (`entries.rs`), as "+" offers them: the tools under their tabs' names, with
 //! their tabs' unread dot and Agents count, then New terminal under a hairline. Side chat carries its side chat's
@@ -201,9 +201,10 @@ impl Workspace {
         )
     }
 
-    /// One entry: its icon, and its name in [`Layout::Names`], with its tab's unread dot and Agents count. Its tooltip
-    /// names it with its shortcut, as the Workbench's tabs do. Icons only, the dot sits on the icon and the count
-    /// moves to the tooltip. A leaving row takes no clicks.
+    /// One entry: its icon, and its name in [`Layout::Names`], with its tab's unread dot and Agents count. Icons only,
+    /// its tooltip names it with its shortcut, as the Workbench's tabs do, the dot sits on the icon and the count moves
+    /// to the tooltip. With its name, it has a tooltip only for the side chat's mark. A refused row says why. A leaving
+    /// row takes no clicks.
     fn render_overview_row(
         &self,
         entry: Entry,
@@ -226,6 +227,7 @@ impl Workspace {
             Some(count) => format!("{label}, {count} live").into(),
             None => crate::workspace::side_chat_status::tooltip(label, side_state).into(),
         };
+        let name = tooltip.clone();
         let group: SharedString = format!("workbench-overview-{slug}").into();
         h_flex()
             .id(SharedString::from(format!("workbench-overview-row-{slug}")))
@@ -243,11 +245,18 @@ impl Workspace {
                     .child(crate::motion::hover_fill("hover", palette.hover, 8.))
                     .hover(|style| style.text_color(palette.foreground))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_entry(entry, window, cx)))
-                    .tooltip(move |window, cx| Self::entry_tooltip(&tooltip, entry).build(window, cx))
+                    .map(|row| match layout {
+                        Layout::Icons => row.tip_icon_with(tooltip.clone(), move |window, cx| {
+                            Self::entry_tooltip(&tooltip, entry).build(window, cx)
+                        }),
+                        Layout::Names if side_state.is_some() => row.tip_status(tooltip),
+                        Layout::Names => row,
+                    })
             })
             .when_some(refusal, |row, reason| {
                 row.text_color(palette.faint)
-                    .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+                    .when(layout == Layout::Icons, |row| row.aria_label(name))
+                    .tip_disabled(reason)
             })
             .child(
                 div()
