@@ -1870,11 +1870,16 @@ export interface Commands {
   /**
    * The Code composer's slash menu: the commands and skills the harness offers, read on the computer that runs it. A
    * live session reports its own; a draft or stopped one is read by a probe that starts no turn. `commands: null`: the
-   * harness reported none. Offered when the core's features have "code-skills".
+   * harness reported none. Offered when the core's features have "code-skills". `source: "mcp"` reads only the MCP
+   * prompts a live session reported, or the project's last saved list (`mcpSaved: true`), never a probe; offered when
+   * the features have "code-skills-mcp".
    */
   wb_code_skills: {
-    args: { target: "project"; projectId: string; agent: Agent; via: Via } | { target: "session"; threadId: string };
-    result: { commands: string[] | null; skills: string[] };
+    args: (
+      | { target: "project"; projectId: string; agent: Agent; via: Via }
+      | { target: "session"; threadId: string }
+    ) & { source?: "harness" | "mcp" };
+    result: { commands: string[] | null; skills: string[]; mcp?: string[]; mcpSaved?: boolean };
   };
   wb_compact: { args: { threadId: string; instructions?: string }; result: null };
   wb_task_output: { args: { threadId: string; taskId: string }; result: TaskOutput };
