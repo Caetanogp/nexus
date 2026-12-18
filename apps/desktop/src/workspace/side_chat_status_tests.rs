@@ -51,13 +51,14 @@ fn a_finished_turn_is_unread_until_the_person_sees_it() {
 }
 
 #[test]
-fn a_turn_stopped_at_the_usage_limit_says_limited_while_nothing_runs() {
+fn a_turn_stopped_at_the_usage_limit_says_limited_until_it_is_seen() {
     let mut stopped = side(ThreadStatus::Idle, 20);
     stopped.limited = Some(LimitStop {
         resets_at: None,
         scheduled: false,
     });
-    assert_eq!(state_of(&stopped, Some(20), false), Some(Attention::Limited));
+    assert_eq!(state_of(&stopped, Some(10), false), Some(Attention::Limited));
+    assert_eq!(state_of(&stopped, Some(20), false), None);
 }
 
 #[test]

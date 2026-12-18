@@ -1789,22 +1789,24 @@ impl Workspace {
         let auto = self.session_pick().is_none() && self.account_gateway().is_some() && takes_auto(agent);
         self.agent_groups(agent)
             .into_iter()
-            .map(|group| Catalog {
-                agent,
-                source: group.source,
-                name: label(agent).to_string(),
-                installed,
-                default_name: group.default,
-                models: with_auto(
-                    auto,
-                    super::model_menu::listed_models(&group.models)
-                        .into_iter()
-                        .map(|model| Model {
-                            id: model.id,
-                            name: model.name,
-                        })
-                        .collect(),
-                ),
+            .map(|group| {
+                let models: Vec<Model> = super::model_menu::listed_models(&group.models)
+                    .into_iter()
+                    .map(|model| Model {
+                        id: model.id,
+                        name: model.name,
+                    })
+                    .collect();
+                Catalog {
+                    agent,
+                    source: group.source,
+                    name: label(agent).to_string(),
+                    installed,
+                    default_name: group
+                        .default
+                        .map(|name| super::code_picker::distinguish_default(name, &models)),
+                    models: with_auto(auto, models),
+                }
             })
             .collect()
     }

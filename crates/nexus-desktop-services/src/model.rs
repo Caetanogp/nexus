@@ -82,6 +82,16 @@ pub struct ModelChoice {
 }
 
 impl ModelChoice {
+    /// Why a model that is not usable can't be picked, in one line: the organization turns it off, or it is coming
+    /// soon (its quiet line, when the catalog gives one).
+    pub fn unusable_reason(&self) -> String {
+        if self.off {
+            "Your organization turned this model off.".into()
+        } else {
+            self.hint.clone().unwrap_or_else(|| "Coming soon".into())
+        }
+    }
+
     /// Whether the free start pays for it at `cap` per million output tokens: the catalog
     /// lists the first host's price, never below the cheapest Gateway measures, so a marked model is never refused.
     pub fn free_start_pays(&self, cap: f64) -> bool {
@@ -635,6 +645,11 @@ mod tests {
         assert!(read(&blocked).off && !read(&blocked).usable);
         assert_eq!(read(&soon).hint.as_deref(), Some("Coming soon"));
         assert!(!read(&soon).usable && !read(&soon).off);
+        assert_eq!(
+            read(&blocked).unusable_reason(),
+            "Your organization turned this model off."
+        );
+        assert_eq!(read(&soon).unusable_reason(), "Coming soon");
         assert_eq!(
             ModelChoice::from_json(&json!({ "id": "a/w", "surfaces": ["api"] })),
             None

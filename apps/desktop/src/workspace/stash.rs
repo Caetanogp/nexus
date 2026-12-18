@@ -11,18 +11,16 @@ use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::Icon;
-use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::prompt_stash::{self, Key, Stash, StashDraft};
 
 use super::code_dock::{menu_box, menu_label};
-use super::{View, Workspace, menu_item_hover};
+use super::{View, Workspace};
 use crate::attachments::Attachment;
 use crate::palette::Palette;
 use crate::ui::tooltip::Tip as _;
+use nexus_desktop_ui::stash_parts::{StashRowLook, stash_button, stash_row};
 
 actions!(workspace, [StashPrompt]);
 
@@ -299,39 +297,22 @@ impl Workspace {
         let open = self.overlay.stash_menu() && !disabled;
         let phase = crate::motion::presence("stash-menu", open, cx);
         let list = entries(cx);
-        let button = h_flex()
-            .id("stash")
-            .h(px(28.))
-            .flex_none()
-            .px(px(6.))
-            .gap(px(3.))
-            .rounded_full()
-            .items_center()
-            .border_1()
-            .border_color(palette.border)
-            .text_color(palette.icon)
-            .when(disabled, |button| button.opacity(0.5))
+        let button = stash_button("stash", list.len(), disabled, palette)
             .when(!disabled, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.stash_menu = StashMenu { active: 0 };
-                        this.toggle_overlay(Overlay::StashMenu);
-                        this.focus_composer(window, cx);
-                        cx.notify();
-                    }))
+                button.on_click(cx.listener(|this, _, window, cx| {
+                    this.stash_menu = StashMenu { active: 0 };
+                    this.toggle_overlay(Overlay::StashMenu);
+                    this.focus_composer(window, cx);
+                    cx.notify();
+                }))
             })
-            // No tooltip over its own open menu.
             .map(|button| {
                 if open {
                     button.aria_label("Stashed drafts")
                 } else {
                     button.tip_icon_keys("Stashed drafts", STASH_KEY)
                 }
-            })
-            .child(Icon::new(Lucide::Bookmark).size(px(15.)))
-            .child(div().text_size(px(12.)).child(list.len().to_string()));
+            });
         let mut frame = div().relative().child(button);
         if let Some(phase) = phase {
             let below = matches!(self.view, View::NewCode);
@@ -349,63 +330,19 @@ impl Workspace {
                 let id = entry.id.clone();
                 let delete_id = entry.id.clone();
                 let images = entry.draft.images.len();
-                // No tooltip: a draft can be a whole prompt, and a click brings it back to read.
-                menu = menu.child(
-                    h_flex()
-                        .id(("stash-entry", ix))
-                        .group("stash-entry")
-                        .h(px(30.))
-                        .flex_none()
-                        .px(px(8.))
-                        .gap(px(8.))
-                        .rounded(px(8.))
-                        .when(on, |row| row.bg(palette.menu_hover))
-                        .cursor_pointer()
-                        .hover(|style| menu_item_hover(style, palette))
-                        .on_click(cx.listener(move |this, _, window, cx| this.bring_back(&id, window, cx)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .child(crate::ui::tooltip::truncated(
-                                    ("stash-entry-text", ix),
-                                    prompt_stash::snippet(&entry.draft, SNIPPET),
-                                )),
-                        )
-                        .when(images > 0 && !entry.draft.text.trim().is_empty(), |row| {
-                            row.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(palette.muted)
-                                    .child(format!("+{images} img")),
-                            )
-                        })
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(palette.muted)
-                                .child(prompt_stash::ago(entry.at, now)),
-                        )
-                        .child(
-                            div()
-                                .id(("stash-delete", ix))
-                                .p(px(2.))
-                                .rounded(px(4.))
-                                .text_color(palette.muted)
-                                // Shown on hover or on the active row, as the Nexus app's.
-                                .when(!on, |delete| {
-                                    delete.invisible().group_hover("stash-entry", |s| s.visible())
-                                })
-                                .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                                .aria_label("Delete this stashed draft")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.drop_stashed(&delete_id, cx);
-                                }))
-                                .child(Icon::new(Lucide::X).size(px(12.))),
-                        ),
-                );
+                let look = StashRowLook {
+                    snippet: prompt_stash::snippet(&entry.draft, SNIPPET),
+                    extra: (images > 0 && !entry.draft.text.trim().is_empty()).then(|| format!("+{images} img")),
+                    ago: prompt_stash::ago(entry.at, now),
+                    active: on,
+                };
+                menu = menu.child(stash_row(
+                    ix,
+                    look,
+                    cx.listener(move |this, _, window, cx| this.bring_back(&id, window, cx)),
+                    cx.listener(move |this, _, _, cx| this.drop_stashed(&delete_id, cx)),
+                    palette,
+                ));
             }
             let (anchor, offset) = if below {
                 (Anchor::TopLeft, point(px(0.), px(36.)))
