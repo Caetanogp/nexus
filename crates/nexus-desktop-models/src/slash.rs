@@ -264,6 +264,14 @@ pub fn commands_with_skills(
     commands
 }
 
+/// An MCP server's prompt as Claude Code names it, `mcp__<server>__<prompt>`: its server and prompt. The row keeps the
+/// full name, which is what the harness runs; the menu shows the prompt, with its server as the hint.
+pub fn mcp_prompt(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix("mcp__")?
+        .split_once("__")
+        .filter(|(server, prompt)| !server.is_empty() && !prompt.is_empty())
+}
+
 /// The commands with no session yet: /status says to start one, as the Nexus app's `slashCommands`.
 pub fn no_session(mut commands: Vec<SlashCommand>) -> Vec<SlashCommand> {
     for command in &mut commands {
@@ -338,6 +346,25 @@ pub fn native_prompt(text: String, commands: &[SlashCommand]) -> String {
 #[cfg(test)]
 mod skill_tests {
     use super::*;
+
+    #[test]
+    fn mcp_prompts_split_into_server_and_prompt_and_run_by_their_full_name() {
+        assert_eq!(mcp_prompt("mcp__fixture__summarize"), Some(("fixture", "summarize")));
+        assert_eq!(mcp_prompt("mcp__my_server__a__b"), Some(("my_server", "a__b")));
+        assert_eq!(mcp_prompt("mcp____x"), None);
+        assert_eq!(mcp_prompt("compact"), None);
+        let reported = ["compact", "mcp__fixture__summarize"].map(str::to_owned);
+        let rows = commands_with_skills(SessionAgent::Claude, Some(&reported), &[], false);
+        // Typing the server finds its prompts too, and the harness gets the name it reported.
+        assert_eq!(
+            match_commands(rows.clone(), "fixture")[0].name,
+            "mcp__fixture__summarize"
+        );
+        assert_eq!(
+            native_prompt("/mcp__fixture__summarize  a.txt".into(), &rows),
+            "/mcp__fixture__summarize  a.txt"
+        );
+    }
 
     #[test]
     fn inventory_matches_prefixes_and_sends_codex_skill_markers_with_arguments() {
