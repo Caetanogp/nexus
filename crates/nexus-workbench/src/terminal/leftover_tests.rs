@@ -264,13 +264,21 @@ fn the_notice_names_a_subagents_command_in_the_singular_and_the_plural() {
 }
 
 #[test]
-fn the_app_reads_every_notice_back() {
+fn the_row_says_what_its_words_say_to_an_old_reader() {
     let read = |id: &str, name: &str, subagent: Option<&str>| LeftoverCommand {
         id: id.into(),
         name: name.into(),
         subagent: subagent.map(str::to_string),
     };
-    let back = |leftovers: &[Leftover]| leftover_notice(&format_notice(leftovers)).expect("its own notice");
+    // The row's kind, and the kind a row with these words and no kind reads as, are the same.
+    let back = |leftovers: &[Leftover]| {
+        let kind = notice(leftovers);
+        assert_eq!(
+            crate::event::notice::legacy::kind(&format_notice(leftovers)),
+            Some(NoticeKind::LeftRunning(kind.clone()))
+        );
+        kind
+    };
     // A command may hold what separates the notice's parts.
     let tricky = "cd ~/a; b, (c). Stop it, 2 more";
     for (leftovers, commands) in [
@@ -304,10 +312,9 @@ fn the_app_reads_every_notice_back() {
     for other in [
         "",
         "Compacted the conversation.",
-        "The watched command \"npm run dev\" (cmd-1) was stopped. Read its output with terminal_read.",
         "This command you started is still running after your turn ended: ",
     ] {
-        assert_eq!(leftover_notice(other), None, "{other}");
+        assert_eq!(crate::event::notice::legacy::kind(other), None, "{other}");
     }
 }
 

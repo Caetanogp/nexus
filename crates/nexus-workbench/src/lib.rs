@@ -3369,7 +3369,7 @@ impl Workbench {
             (chosen, moved)
         };
         if let Some(text) = moved {
-            self.append(thread_id, WbEvent::notice(text))?;
+            self.append(thread_id, NoticeKind::AccountMoved.notice(text))?;
         }
         if chosen != record.summary.account {
             let gate = self.settings_gate(thread_id);
@@ -3432,18 +3432,18 @@ impl Workbench {
     }
 
     /// The session log's line when the session's next turn starts on the account the person picked for it.
-    fn picked_notice(&self, summary: &ThreadSummary) -> String {
+    fn picked_notice(&self, summary: &ThreadSummary) -> WbEvent {
         let named = self
             .rotation_of(summary.agent)
             .and_then(|rotation| rotation.seen.get(&summary.account).and_then(|seen| seen.email.clone()));
         let plan = crate::accounts::plan(summary.agent);
-        let name = named.unwrap_or_else(|| match &summary.account {
+        let name = named.clone().unwrap_or_else(|| match &summary.account {
             None => Self::plan_accounts(summary)
                 .map_or("the agent's own login", |folders| folders.own_login)
                 .into(),
             Some(_) => format!("another {plan} account"),
         });
-        rotate::picked(&name, plan)
+        NoticeKind::AccountPicked { email: named }.notice(rotate::picked(&name, plan))
     }
 
     /// The agent is free to stop for a new process: started, with no turn, ask or background work, and not stopping.
@@ -5284,7 +5284,7 @@ impl Workbench {
             {
                 // A pick moves the session where the person said: the log says so, as a rotation's move does.
                 if Self::between_turns(&live) && Self::picked_elsewhere(&summary, &live) {
-                    self.append(thread_id, WbEvent::notice(self.picked_notice(&summary)))?;
+                    self.append(thread_id, self.picked_notice(&summary))?;
                 }
                 self.stop_live(&live, StopReason::Move, None);
             }
@@ -6751,8 +6751,8 @@ impl Workbench {
             for out in opening {
                 self.handle(&thread_id, &live, out)?;
             }
-            if let Some(text) = trust.notice {
-                self.append(&thread_id, WbEvent::notice(text))?;
+            if let Some(notice) = trust.notice {
+                self.append(&thread_id, notice)?;
             }
             // A stop that lands from here on cancels the launch (below), so this first turn is always recorded.
             self.begin_turn(&thread_id, &live, idle_result, Some((first, seq)), person, turn.cause())

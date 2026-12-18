@@ -1,6 +1,6 @@
 //! Two reminders Nexus writes for the agent, drawn as step rows and not as the sentences it reads: the commands it left
-//! running when its turn ended (`nexus_workbench::terminal::leftover_notice`), and a watched command that printed
-//! nothing for a while (`silent_notice`).
+//! running when its turn ended (a `Notice` of kind `leftRunning`), and a watched command that printed
+//! nothing for a while (kind `silent`).
 //!
 //! The row's words say what happened, so they stay true. Its right end says how the command is doing now: "Running 4m",
 //! "Stopping…", "Stopped", "exit 0". It says nothing once the session's command list no longer knows. Under the pointer

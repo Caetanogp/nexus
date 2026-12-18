@@ -58,7 +58,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::event::{Project, SessionAgent, StoredEvent, WbEvent};
+use crate::event::{NoticeKind, Project, SessionAgent, StoredEvent, TrustAgent, TrustNotice, TrustWhy, WbEvent};
 use crate::{Result, Workbench};
 
 /// The settings keys, besides hooks and permission rules, that run a command or change the agent's environment:
@@ -595,7 +595,8 @@ pub fn setting_sources(trusted: Option<bool>) -> Vec<String> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub args: Vec<String>,
-    pub notice: Option<String>,
+    /// The `Notice` row, of kind [`NoticeKind::Trust`].
+    pub notice: Option<WbEvent>,
     pub instructions: Option<String>,
     pub env: Vec<(String, String)>,
 }
@@ -615,8 +616,8 @@ pub struct Place<'a> {
 
 /// One agent's limit on a project's own settings: how its settings are read, and how its notices start.
 struct Limiter {
-    /// The agent's name in its notices.
-    name: &'static str,
+    /// The agent its notices are about.
+    agent: TrustAgent,
     /// The starts of its notices: never answered, review, changed worktree.
     notice: &'static str,
     review: &'static str,
@@ -626,7 +627,7 @@ struct Limiter {
 }
 
 const CLAUDE: Limiter = Limiter {
-    name: "Claude",
+    agent: TrustAgent::Claude,
     notice: NOTICE,
     review: REVIEW_NOTICE,
     changed: CHANGED_NOTICE,
@@ -635,36 +636,13 @@ const CLAUDE: Limiter = Limiter {
 };
 
 const OPENCODE: Limiter = Limiter {
-    name: "OpenCode",
+    agent: TrustAgent::Opencode,
     notice: "This project's own OpenCode config is off",
     review: "This pull request's own OpenCode config is off",
     changed: "This worktree's OpenCode config differs from the project's",
     scan: scan_opencode,
     turned_on: opencode_turned_on,
 };
-
-/// The notice a session gets in a project nobody answered yet, read back so a window can offer the answer beside it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustNotice {
-    /// The agent the notice is about: "Claude" or "OpenCode".
-    pub agent: &'static str,
-    /// What the project's settings would turn on, as [`Found::summary`] wrote it: "3 skills, subagents or slash
-    /// commands".
-    pub found: String,
-}
-
-/// The notice `text` when it is the one for a project nobody answered yet ([`limited`]); None for any other notice,
-/// a review's or a changed worktree's included: trusting the project does not change those.
-pub fn trust_notice(text: &str) -> Option<TrustNotice> {
-    [CLAUDE, OPENCODE].into_iter().find_map(|agent| {
-        let rest = text.strip_prefix(agent.notice)?.strip_prefix(" (")?;
-        let (found, _) = rest.split_once("). ")?;
-        Some(TrustNotice {
-            agent: agent.name,
-            found: found.to_string(),
-        })
-    })
-}
 
 /// The variable that keeps OpenCode from loading the project's `opencode.json(c)` and `.opencode/` folders.
 pub const OPENCODE_PROJECT_CONFIG_OFF: &str = "OPENCODE_DISABLE_PROJECT_CONFIG";
@@ -677,16 +655,28 @@ pub const OPENCODE_PROJECT_CONFIG_OFF: &str = "OPENCODE_DISABLE_PROJECT_CONFIG";
 /// - A trusted project loads everything, unless the session's worktree turns on something the project's folder does
 ///   not: that launch keeps the limit and says why.
 /// - Don't trust keeps the limit with no notice: the person chose it.
-fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Option<String>> {
-    let said = |start: &str| {
-        events
-            .iter()
-            .any(|stored| matches!(&stored.event, WbEvent::Notice { text, .. } if text.starts_with(start)))
+fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Option<WbEvent>> {
+    // Said already: a row of this agent's kind for the same case, whatever it found then.
+    let said = |why: &TrustWhy| {
+        events.iter().any(|stored| {
+            matches!(stored.event.notice_kind(), Some(NoticeKind::Trust(notice))
+                if notice.agent == agent.agent && std::mem::discriminant(&notice.why) == std::mem::discriminant(why))
+        })
     };
-    let once = |start: &'static str, text: String| (!said(start)).then(|| format!("{start} {text}"));
+    let once = |why: TrustWhy, start: &'static str, text: String| {
+        (!said(&why)).then(|| {
+            let kind = NoticeKind::Trust(TrustNotice {
+                agent: agent.agent,
+                why,
+            });
+            kind.notice(format!("{start} {text}"))
+        })
+    };
+    let name = agent.agent.name();
     let notice = if place.review {
         Some((agent.scan)(place.folder)).filter(Found::asks).and_then(|found| {
             once(
+                TrustWhy::Review,
                 agent.review,
                 format!(
                     "({}). A review session uses only your own settings, as the branch is someone else's.",
@@ -697,13 +687,13 @@ fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Opti
     } else {
         match place.trusted {
             None => Some((agent.scan)(place.folder)).filter(Found::asks).and_then(|found| {
+                let found = found.summary();
                 once(
+                    TrustWhy::Unanswered { found: found.clone() },
                     agent.notice,
                     format!(
-                        "({}). {} uses only your own settings here. To trust this project, right-click the project in the Nexus sidebar \
-                         and choose Trust project.",
-                        found.summary(),
-                        agent.name
+                        "({found}). {name} uses only your own settings here. To trust this project, right-click the \
+                         project in the Nexus sidebar and choose Trust project."
                     ),
                 )
             }),
@@ -712,11 +702,11 @@ fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Opti
                     && !(agent.turned_on)(place.folder).is_subset(&(agent.turned_on)(place.root)) =>
             {
                 once(
+                    TrustWhy::Changed,
                     agent.changed,
                     format!(
-                        "(it turns on something the project's folder does not), so {} uses only your own settings \
-                         in this session.",
-                        agent.name
+                        "(it turns on something the project's folder does not), so {name} uses only your own \
+                         settings in this session."
                     ),
                 )
             }
@@ -855,28 +845,35 @@ mod tests {
             },
             ..CLAUDE
         };
-        let text = limited(&limiter, place, &[]).flatten().expect("the notice");
-        let notice = trust_notice(&text).expect("it reads back");
-        assert_eq!(notice.agent, "Claude");
-        assert_eq!(notice.found, found.summary());
-        assert_eq!(
-            trust_notice("This project's own OpenCode config is off (1 MCP server). OpenCode uses only ...")
-                .map(|notice| notice.agent),
-            Some("OpenCode")
-        );
+        let row = limited(&limiter, place, &[]).flatten().expect("the notice");
+        let unanswered = Some(NoticeKind::Trust(TrustNotice {
+            agent: TrustAgent::Claude,
+            why: TrustWhy::Unanswered { found: found.summary() },
+        }));
+        assert_eq!(row.notice_kind(), unanswered);
+        // A row logged before kinds reads the same from its words.
+        let WbEvent::Notice { text, .. } = row else {
+            panic!("a notice row");
+        };
+        assert_eq!(WbEvent::notice(text).notice_kind(), unanswered);
     }
 
-    #[test]
-    fn other_notices_offer_no_answer() {
-        assert_eq!(trust_notice("Switched to Opus 5.5"), None);
-        assert_eq!(
-            trust_notice("This pull request's own Claude settings are off (1 hook). A review session uses ..."),
-            None
-        );
-        assert_eq!(
-            trust_notice("This worktree's Claude settings differ from the project's (it turns on ...)"),
-            None
-        );
+    /// The text of a launch's notice.
+    fn text(notice: Option<WbEvent>) -> String {
+        match notice {
+            Some(WbEvent::Notice { text, .. }) => text,
+            other => panic!("a notice row, not {other:?}"),
+        }
+    }
+
+    /// A log that holds `event`.
+    fn said(event: WbEvent) -> [StoredEvent; 1] {
+        [StoredEvent {
+            thread_id: "t".into(),
+            seq: 1,
+            at: 0,
+            event,
+        }]
     }
 
     fn folder(files: &[(&str, &str)]) -> std::path::PathBuf {
@@ -1008,19 +1005,14 @@ mod tests {
         for trusted in [Some(true), Some(false), None] {
             let first = launch(at(trusted, &root, &review, true), &[]);
             assert_eq!(first.args, setting_sources(None), "{trusted:?}");
-            let text = first.notice.expect("a notice");
-            assert!(text.starts_with(REVIEW_NOTICE), "{text}");
+            let row = first.notice.expect("a notice");
+            let words = text(Some(row.clone()));
+            assert!(words.starts_with(REVIEW_NOTICE), "{words}");
             assert!(
-                text.contains("3 hooks, 2 pre-approved commands, 1 skill, subagent or slash command"),
-                "{text}"
+                words.contains("3 hooks, 2 pre-approved commands, 1 skill, subagent or slash command"),
+                "{words}"
             );
-            let said = [StoredEvent {
-                thread_id: "t".into(),
-                seq: 1,
-                at: 0,
-                event: WbEvent::notice(text),
-            }];
-            let again = launch(at(trusted, &root, &review, true), &said);
+            let again = launch(at(trusted, &root, &review, true), &said(row));
             assert_eq!(again.args, setting_sources(None));
             assert_eq!(again.notice, None);
         }
@@ -1084,15 +1076,9 @@ mod tests {
         for dir in [&changed, &server, &command, &unlisted] {
             let first = launch(at(Some(true), &root, dir, false), &[]);
             assert_eq!(first.args, setting_sources(None), "{dir:?}");
-            let text = first.notice.expect("a notice");
-            assert!(text.starts_with(CHANGED_NOTICE), "{text}");
-            let said = [StoredEvent {
-                thread_id: "t".into(),
-                seq: 1,
-                at: 0,
-                event: WbEvent::notice(text),
-            }];
-            assert_eq!(launch(at(Some(true), &root, dir, false), &said).notice, None);
+            let row = first.notice.expect("a notice");
+            assert!(text(Some(row.clone())).starts_with(CHANGED_NOTICE), "{row:?}");
+            assert_eq!(launch(at(Some(true), &root, dir, false), &said(row)).notice, None);
         }
         for dir in [root, same, fewer, changed, server, command, unlisted] {
             std::fs::remove_dir_all(dir).ok();
@@ -1235,15 +1221,17 @@ mod tests {
         let dir = folder(&[(".claude/settings.json", HOOKS_AND_RULES)]);
         let first = launch(at(None, &dir, &dir, false), &[]);
         assert_eq!(first.args, setting_sources(None));
-        let text = first.notice.expect("a notice");
-        assert!(text.contains("3 hooks, 2 pre-approved commands"), "{text}");
-        let said = [StoredEvent {
-            thread_id: "t".into(),
-            seq: 1,
-            at: 0,
-            event: WbEvent::notice(text),
-        }];
-        assert_eq!(launch(at(None, &dir, &dir, false), &said).notice, None);
+        let row = first.notice.expect("a notice");
+        let words = text(Some(row.clone()));
+        assert!(words.contains("3 hooks, 2 pre-approved commands"), "{words}");
+        assert_eq!(launch(at(None, &dir, &dir, false), &said(row)).notice, None);
+        // A row an older Nexus logged, with these words and no kind, counts as said too.
+        assert_eq!(launch(at(None, &dir, &dir, false), &said(WbEvent::notice(words))).notice, None);
+        // Another agent's notice, or another case's, does not.
+        let other = WbEvent::notice("This project's own OpenCode config is off (1 MCP server). OpenCode uses only ...");
+        assert!(launch(at(None, &dir, &dir, false), &said(other)).notice.is_some());
+        let review = WbEvent::notice("This pull request's own Claude settings are off (1 hook). A review session ...");
+        assert!(launch(at(None, &dir, &dir, false), &said(review)).notice.is_some());
         // An answer, either way, is the person's: no notice.
         assert_eq!(launch(at(Some(false), &dir, &dir, false), &[]).notice, None);
         assert_eq!(
@@ -1354,23 +1342,18 @@ mod tests {
         let first = opencode_launch(at(None, &dir, &dir, false), &[]);
         assert_eq!(first.env, off);
         assert!(first.args.is_empty() && first.instructions.is_none());
-        let text = first.notice.expect("a notice");
+        let row = first.notice.expect("a notice");
+        let words = text(Some(row.clone()));
         assert!(
-            text.starts_with("This project's own OpenCode config is off (2 MCP servers, 1 plugin"),
-            "{text}"
+            words.starts_with("This project's own OpenCode config is off (2 MCP servers, 1 plugin"),
+            "{words}"
         );
-        assert!(text.contains("OpenCode uses only your own settings"), "{text}");
+        assert!(words.contains("OpenCode uses only your own settings"), "{words}");
         assert!(
-            text.contains("right-click the project in the Nexus sidebar and choose Trust project"),
-            "{text}"
+            words.contains("right-click the project in the Nexus sidebar and choose Trust project"),
+            "{words}"
         );
-        let said = [StoredEvent {
-            thread_id: "t".into(),
-            seq: 1,
-            at: 0,
-            event: WbEvent::notice(text),
-        }];
-        assert_eq!(opencode_launch(at(None, &dir, &dir, false), &said).notice, None);
+        assert_eq!(opencode_launch(at(None, &dir, &dir, false), &said(row)).notice, None);
         // Don't trust keeps the limit quietly; Trust loads everything.
         let distrusted = opencode_launch(at(Some(false), &dir, &dir, false), &[]);
         assert_eq!((distrusted.env, distrusted.notice), (off.clone(), None));
@@ -1383,11 +1366,7 @@ mod tests {
         let review = folder(&[("opencode.json", OPENCODE_CONFIG)]);
         let reviewed = opencode_launch(at(Some(true), &dir, &review, true), &[]);
         assert_eq!(reviewed.env, off);
-        assert!(
-            reviewed
-                .notice
-                .is_some_and(|text| text.starts_with("This pull request's own OpenCode config"))
-        );
+        assert!(text(reviewed.notice).starts_with("This pull request's own OpenCode config"));
         let same = folder(&[("opencode.json", OPENCODE_CONFIG)]);
         assert_eq!(
             opencode_launch(at(Some(true), &dir, &same, false), &[]),
@@ -1399,11 +1378,7 @@ mod tests {
         ]);
         let changed = opencode_launch(at(Some(true), &dir, &more, false), &[]);
         assert_eq!(changed.env, off);
-        assert!(
-            changed
-                .notice
-                .is_some_and(|text| text.starts_with("This worktree's OpenCode config differs"))
-        );
+        assert!(text(changed.notice).starts_with("This worktree's OpenCode config differs"));
         for path in [dir, review, same, more] {
             std::fs::remove_dir_all(path).ok();
         }

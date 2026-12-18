@@ -7,7 +7,10 @@ use serde_json::Value;
 mod inbox;
 pub use inbox::{InboxRelation, InboxStatus};
 pub mod notice;
-pub use notice::{Cut, NoticeKind, Resumed, WatchEnd, WatchNotice};
+pub use notice::{
+    Cut, LeftoverCommand, LeftoverNotice, NoticeKind, Resumed, SilentNotice, TrustAgent, TrustNotice, TrustWhy,
+    WatchEnd, WatchNotice,
+};
 
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.

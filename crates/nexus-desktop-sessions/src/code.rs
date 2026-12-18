@@ -10,7 +10,9 @@ use nexus_desktop_core::page_links;
 use nexus_workbench::crew_fold::{CrewCounts, fold_crew};
 #[cfg(test)]
 use nexus_workbench::event::Decision;
-use nexus_workbench::event::{NoticeKind, PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
+use nexus_workbench::event::{
+    NoticeKind, PermissionMode, SessionAgent, StoredEvent, TrustNotice, TrustWhy, TurnStatus, WbEvent,
+};
 use nexus_workbench::interrupt::interrupted_since_message;
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::session_scope::SessionScope;
@@ -1216,20 +1218,29 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             // A command the agent ran outside the shared terminal: the first notice of each code says why, and the
             // repeats are left out. An agent with its own shell bypasses on every command, which would bury the
             // conversation. The Terminal tab lists each command with its reason, but not under the background service.
-            WbEvent::Notice { text, .. }
-                if text
-                    .strip_prefix(nexus_workbench::terminal::BYPASS_NOTICE)
-                    .and_then(|rest| rest.split_once(')'))
-                    .is_some_and(|(code, _)| !bypasses.insert(code.to_string())) => {}
+            WbEvent::Notice { .. }
+                if matches!(&notice_kind, Some(NoticeKind::Bypass { code }) if !bypasses.insert(code.clone())) => {}
             WbEvent::Notice { text, .. } if !text.trim().is_empty() => {
                 turn_notices.insert(text.trim().to_owned());
-                // A watched command's end reads as its step, not as the sentence the agent got.
-                let block = match notice_kind {
-                    Some(NoticeKind::Watch(watch)) => Block::Watched(Box::new(watch)),
+                // A watched command's end reads as its step, not as the sentence the agent got; so do commands left
+                // running and a silent watched command. A project nobody trusted yet shows its answer beside it.
+                let block = match &notice_kind {
+                    Some(NoticeKind::Watch(watch)) => Block::Watched(Box::new(watch.clone())),
+                    Some(
+                        kind @ (NoticeKind::LeftRunning(_)
+                        | NoticeKind::Silent(_)
+                        | NoticeKind::Trust(TrustNotice {
+                            why: TrustWhy::Unanswered { .. },
+                            ..
+                        })),
+                    ) => Block::KindedNotice {
+                        text: text.clone(),
+                        kind: Box::new(kind.clone()),
+                    },
                     _ => Block::Notice(text.clone()),
                 };
                 let slot = blocks.place((seq, block), None);
-                account.notice(&text, slot);
+                account.notice(notice_kind.as_ref(), slot);
             }
             WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
                 blocks.place((seq, Block::Notice(text)), None);
@@ -2548,9 +2559,10 @@ mod tests {
         };
         let notice = |text: &str| WbEvent::notice(text);
         let compacted = "Claude Code compacted the conversation to fit its context window.";
-        let bypass = format!(
-            "{}native_execution_unintercepted): The provider bypassed shared terminal routing; the cause is unknown.",
-            nexus_workbench::terminal::BYPASS_NOTICE
+        let code = "native_execution_unintercepted";
+        let bypass = NoticeKind::Bypass { code: code.into() }.notice("The agent ran a command on its own.");
+        let older = format!(
+            "Terminal bypass ({code}): The provider bypassed shared terminal routing; the cause is unknown."
         );
         let blocks = blocks(vec![
             (1, user("Refactor the parser")),
@@ -2559,9 +2571,9 @@ mod tests {
             (4, end()),
             (5, notice(compacted)),
             (6, notice("  ")),
-            // The first bypass of a code shows; its repeats do not.
-            (7, notice(&bypass)),
-            (8, notice(&bypass)),
+            // The first bypass of a code shows, whatever its words; its repeats do not, an older row's included.
+            (7, bypass),
+            (8, notice(&older)),
             (9, user("Now add tests")),
             (10, start()),
         ]);

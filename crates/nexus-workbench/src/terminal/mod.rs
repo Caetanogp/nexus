@@ -19,11 +19,6 @@ mod watch_limit;
 
 pub use watch_limit::WatchNoticeLimit;
 
-/// How the notice of a command a provider ran outside the shared terminal starts (`observe.rs`), followed by its bypass
-/// code and `)`. An agent with its own shell bypasses on every command, so a reader may show only the first notice of
-/// each code.
-pub const BYPASS_NOTICE: &str = "Terminal bypass (";
-
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
@@ -34,10 +29,8 @@ use serde_json::{Value, json};
 
 use crate::event::PermissionMode;
 
-pub use crate::event::{WatchEnd, WatchNotice};
-pub use leftover::{LeftoverCommand, LeftoverNotice, leftover_notice};
+pub use crate::event::{LeftoverCommand, LeftoverNotice, SilentNotice, WatchEnd, WatchNotice};
 pub(crate) use tools::{DeferredReview, EXECUTION_TOOLS, NAMES, defer_review, definitions};
-pub use watch::silence::{SilentNotice, silent_notice};
 pub const FEATURE: &str = "shared-terminal";
 /// The longest command the shared terminal takes, in bytes. A command runs as the shell's one `-c` argument, so it
 /// stays under the most the system takes for one argument: 128 KiB on Linux (`MAX_ARG_STRLEN`), less on Windows,

@@ -14,7 +14,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::claude_trust::TrustNotice;
+use nexus_workbench::event::TrustAgent;
 
 use super::claude_trust::Asks;
 use super::glyph;
@@ -66,17 +66,19 @@ impl Asks {
     }
 }
 
-/// The notice card `ix` for `notice` in state `state`. `on_answer` gets Trust project (true) or Keep off (false); the
-/// buttons work only while the card is `Answer::Open` and `answerable` (the session has a project).
+/// The notice card `ix` for `agent`'s notice in state `state`, for a project whose settings would turn on `found`.
+/// `on_answer` gets Trust project (true) or Keep off (false); the buttons work only while the card is `Answer::Open`
+/// and `answerable` (the session has a project).
 pub(super) fn render(
     ix: usize,
-    notice: &TrustNotice,
+    agent: TrustAgent,
+    found: &str,
     state: Answer,
     answerable: bool,
     palette: Palette,
     on_answer: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let agent = notice.agent;
+    let agent = agent.name();
     let (icon, title) = match state {
         Answer::Trusted => (
             Lucide::ShieldCheck,
@@ -111,7 +113,7 @@ pub(super) fn render(
             card.child(
                 div().pl(px(22.)).text_size(px(12.)).text_color(palette.muted).child(
                     tr("This project has its own {found}. Trust it only if you trust what its repository contains.")
-                        .replace("{found}", &notice.found),
+                        .replace("{found}", found),
                 ),
             )
             .child(

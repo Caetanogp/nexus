@@ -5,8 +5,7 @@
 //! or a fork. The workbench also writes a line of its own for a pick while the agent runs. That line names no account
 //! on a cloud machine, which has no emails, so the move takes its place.
 
-use nexus_workbench::event::{SessionConnection, Via};
-use nexus_workbench::rotate;
+use nexus_workbench::event::{NoticeKind, SessionConnection, Via};
 
 use super::{Block, Nest, Slot};
 
@@ -21,12 +20,12 @@ pub(super) struct AccountMoves {
 }
 
 impl AccountMoves {
-    /// The workbench's notice `text` was placed at `slot`.
-    pub(super) fn notice(&mut self, text: &str, slot: Slot) {
-        if let Some(name) = rotate::picked_name(text) {
-            self.picked = Some((slot, name.map(String::from)));
-        } else if rotate::says_moved(text) {
-            self.told = true;
+    /// The workbench's notice of kind `kind` was placed at `slot`.
+    pub(super) fn notice(&mut self, kind: Option<&NoticeKind>, slot: Slot) {
+        match kind {
+            Some(NoticeKind::AccountPicked { email }) => self.picked = Some((slot, email.clone())),
+            Some(NoticeKind::AccountMoved) => self.told = true,
+            _ => {}
         }
     }
 

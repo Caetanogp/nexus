@@ -34,7 +34,7 @@ pub(super) use nexus_desktop_sessions::now_line::{
 use gpui_kit::component::input::{InputEvent, TextareaState};
 #[cfg(test)]
 use nexus_workbench::event::PermissionMode;
-use nexus_workbench::event::{Decision, TurnStatus};
+use nexus_workbench::event::{Decision, NoticeKind, TrustNotice, TrustWhy, TurnStatus};
 use nexus_workbench::queued_delivery::Delivery;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1302,18 +1302,23 @@ impl Workspace {
             Some(Block::Watched(watch)) => column.pt(top).child(self.render_watched(ix, watch, palette, cx)),
             // The commands the agent left running, and a watched one that went silent: steps too, with their state now
             // (`leftover_row.rs`).
-            Some(Block::Notice(text)) if let Some(left) = nexus_workbench::terminal::leftover_notice(text) => {
+            Some(Block::KindedNotice { kind, .. }) if let NoticeKind::LeftRunning(left) = &**kind => {
                 let open = view.open_leftovers.contains(left.key());
                 column.pt(top).child(super::leftover_row::left_running(
-                    self, ix, &left, open, palette, window, cx,
+                    self, ix, left, open, palette, window, cx,
                 ))
             }
-            Some(Block::Notice(text)) if let Some(silent) = nexus_workbench::terminal::silent_notice(text) => column
+            Some(Block::KindedNotice { kind, .. }) if let NoticeKind::Silent(silent) = &**kind => column
                 .pt(top)
-                .child(super::leftover_row::silent(self, ix, &silent, palette, window, cx)),
+                .child(super::leftover_row::silent(self, ix, silent, palette, window, cx)),
             // A project nobody trusted yet: the notice with its answer, Trust project or Keep off (`trust_notice_row.rs`).
-            Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
-                column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))
+            Some(Block::KindedNotice { kind, .. })
+                if let NoticeKind::Trust(TrustNotice {
+                    agent,
+                    why: TrustWhy::Unanswered { found },
+                }) = &**kind =>
+            {
+                column.pt(top).child(self.render_trust_notice(ix, *agent, found, palette, cx))
             }
             // The session moved to another plan account, named as the accounts here name it (`account_names.rs`).
             Some(Block::AccountMove { account, name }) => {

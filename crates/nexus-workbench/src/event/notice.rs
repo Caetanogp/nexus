@@ -37,6 +37,101 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
+    /// A watched command printed nothing for a while (`terminal::watch::silence`).
+    Silent(SilentNotice),
+    /// Commands the agent started were still running when its turn ended (`terminal::leftover`).
+    LeftRunning(LeftoverNotice),
+    /// The agent ran a command outside the shared terminal (`terminal::observe`). An agent with its own shell does
+    /// this on every command, so a reader may show only the first notice of each `code`.
+    Bypass { code: String },
+    /// A project's own agent settings stayed off for this launch (`claude_trust`).
+    Trust(TrustNotice),
+    /// The person picked the plan account the session's next turn starts on. `email`: the account's, when known.
+    AccountPicked { email: Option<String> },
+    /// The session moved to another plan account by itself, and the notice says why (`rotate::Accounts::moved`).
+    AccountMoved,
+}
+
+/// A silent watched command's notice ([`NoticeKind::Silent`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SilentNotice {
+    /// The command's execution id.
+    pub id: String,
+    /// The name the agent saw; empty when it had none.
+    pub name: String,
+    /// How long it had printed nothing.
+    pub minutes: u64,
+    /// False for the row that says the agent was not told.
+    pub delivered: bool,
+}
+
+/// The notice of commands left running ([`NoticeKind::LeftRunning`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftoverNotice {
+    /// The commands the notice names, at least one.
+    pub commands: Vec<LeftoverCommand>,
+    /// How many more it only counts.
+    pub more: usize,
+}
+
+impl LeftoverNotice {
+    /// The first command's id. Each command is named at most once, so it tells one notice from another.
+    pub fn key(&self) -> &str {
+        self.commands.first().map_or("", |command| command.id.as_str())
+    }
+}
+
+/// One command of a [`LeftoverNotice`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftoverCommand {
+    /// The command's execution id.
+    pub id: String,
+    /// The name the agent saw, cleaned by `terminal::notice_name`; empty when it had none.
+    pub name: String,
+    /// The sub-agent that started it: its title, or empty when the notice does not name it. None: the agent did.
+    pub subagent: Option<String>,
+}
+
+/// Why a project's own settings stayed off ([`NoticeKind::Trust`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustNotice {
+    pub agent: TrustAgent,
+    pub why: TrustWhy,
+}
+
+/// The agent whose project settings a [`TrustNotice`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrustAgent {
+    Claude,
+    Opencode,
+}
+
+impl TrustAgent {
+    /// The agent's name in its notices.
+    pub fn name(self) -> &'static str {
+        match self {
+            TrustAgent::Claude => "Claude",
+            TrustAgent::Opencode => "OpenCode",
+        }
+    }
+}
+
+/// Why a launch kept a project's own settings off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TrustWhy {
+    /// Nobody answered for the project yet. `found`: what its settings would turn on, as `claude_trust::Found::summary`
+    /// says it. A window offers the answer beside this notice.
+    Unanswered { found: String },
+    /// A review worktree: the branch is someone else's.
+    Review,
+    /// The session's worktree turns on something the trusted project's folder does not.
+    Changed,
 }
 
 /// Which stop cut a turn ([`NoticeKind::Cut`]).

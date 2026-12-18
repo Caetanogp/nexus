@@ -141,7 +141,8 @@ impl Workspace {
     pub(super) fn render_trust_notice(
         &self,
         ix: usize,
-        notice: &nexus_workbench::claude_trust::TrustNotice,
+        agent: nexus_workbench::event::TrustAgent,
+        found: &str,
         palette: crate::palette::Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -158,7 +159,8 @@ impl Workspace {
         }
         let state = self.claude_trust.notice_answer(project.as_deref());
         let this = cx.weak_entity();
-        super::trust_notice_row::render(ix, notice, state, project.is_some(), palette, move |trusted, _, cx| {
+        let answerable = project.is_some();
+        super::trust_notice_row::render(ix, agent, found, state, answerable, palette, move |trusted, _, cx| {
             let _ = this.update(cx, |this, cx| this.answer_trust_notice(trusted, cx));
         })
     }

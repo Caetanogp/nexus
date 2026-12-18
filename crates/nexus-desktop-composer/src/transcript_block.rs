@@ -181,7 +181,7 @@ pub fn render_block<P: MarkdownPlugin>(
             .child(OMITTED)
             .into_any_element(),
         // A notice reads as a divider: a hairline on each side of its text.
-        Block::Notice(notice) => notice_row(ix, notice.clone(), palette),
+        Block::Notice(notice) | Block::KindedNotice { text: notice, .. } => notice_row(ix, notice.clone(), palette),
         Block::AccountMove { name, .. } => notice_row(ix, now_on(name.as_deref()), palette),
         // The window draws a voice call's card (`Workspace::render_code_item`): it keeps its open transcript.
         Block::Voice(_) => div().into_any_element(),

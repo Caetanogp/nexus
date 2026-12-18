@@ -1,7 +1,8 @@
 //! Records provider-owned commands without executing, approving, or replaying them.
 use super::*;
 use crate::harness::harness;
-use crate::{Live, Workbench, event::WbEvent};
+use crate::event::{NoticeKind, WbEvent};
+use crate::{Live, Workbench};
 
 impl Terminals {
     pub(super) fn note_routing_failure(&self, thread: &str, command: &str, error: &str) {
@@ -142,16 +143,11 @@ impl Workbench {
         if own_shell {
             return Ok(());
         }
-        self.append(
-            thread,
-            WbEvent::Notice {
-                kind: None,
-                text: format!(
-                    "{}{code}): {reason} The provider requested command {call} outside the workbench; Nexus did not rerun it.",
-                    super::BYPASS_NOTICE
-                ),
-            },
-        )?;
+        let text = format!(
+            "Terminal bypass ({code}): {reason} The provider requested command {call} outside the workbench; Nexus did \
+             not rerun it."
+        );
+        self.append(thread, NoticeKind::Bypass { code: code.clone() }.notice(text))?;
         Ok(())
     }
 }
