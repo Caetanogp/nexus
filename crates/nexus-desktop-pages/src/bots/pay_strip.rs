@@ -22,12 +22,14 @@ use crate::palette::Palette;
 /// Opens a Settings page from the strip's pop-ups.
 pub type OpenPage = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
 
-/// What the strip reads from the window that shows the page. The page reads the facts each time it draws, so a
-/// budget or plan setting that changes under an open page shows at once.
+/// What the page reads from the window that shows it. The page reads the facts each time it draws, so a budget or
+/// plan setting that changes under an open page shows at once.
 #[derive(Clone)]
 pub struct PayLinks {
     pub facts: Rc<dyn Fn(&App) -> PayFacts>,
     pub open_page: OpenPage,
+    /// Opens a run's session from History's details.
+    pub open_session: super::history::OpenSession,
 }
 
 /// Which pop-up of the strip is open.

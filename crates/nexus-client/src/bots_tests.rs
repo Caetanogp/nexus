@@ -11,9 +11,13 @@ fn paths_name_each_route_once_and_encode_segments() {
 
 #[test]
 fn runs_and_memory_clamp_their_limits_and_skip_empty_queries() {
-    assert_eq!(runs("bot_1", None), "/v1/bots/bot_1/runs");
-    assert_eq!(runs("bot_1", Some(0)), "/v1/bots/bot_1/runs?limit=1");
-    assert_eq!(runs("bot_1", Some(500)), "/v1/bots/bot_1/runs?limit=100");
+    assert_eq!(runs("bot_1", None, None), "/v1/bots/bot_1/runs");
+    assert_eq!(runs("bot_1", Some(0), None), "/v1/bots/bot_1/runs?limit=1");
+    assert_eq!(runs("bot_1", Some(500), Some("")), "/v1/bots/bot_1/runs?limit=100");
+    assert_eq!(
+        runs("bot_1", Some(20), Some("brun_9")),
+        "/v1/bots/bot_1/runs?limit=20&before=brun_9"
+    );
     assert_eq!(memory("bot_1", None, None), "/v1/bots/bot_1/memory");
     assert_eq!(memory("bot_1", Some(200), Some("  ")), "/v1/bots/bot_1/memory?limit=96");
     assert_eq!(
@@ -101,6 +105,28 @@ fn runs_and_memory_read_in_gateway_order() {
     assert_eq!(memory.len(), 2);
     assert!(matches!(&memory[0], BotMemoryItem::Summary(summary) if summary.to_seq == 9));
     assert!(matches!(&memory[1], BotMemoryItem::Line(line) if line.line == "Merged #4"));
+}
+
+#[test]
+fn a_run_page_reads_its_cards_and_whether_gateway_pages_by_cursor() {
+    use crate::bot_sessions::RunSource;
+    let cards = json!([
+        { "id": "r2", "botId": "bot_1", "status": "failed", "queuedAt": "2026-12-02T00:00:00Z", "source": "github",
+          "message": "PR opened", "reason": { "code": "budget_limit" }, "sessions": [{ "id": "cs_1", "role": "run" }] },
+        { "id": "r1", "botId": "bot_1", "status": "done", "queuedAt": "2026-12-01T00:00:00Z", "source": "carrier_pigeon" },
+        { "id": "r0", "botId": "bot_1", "status": "done", "queuedAt": "2026-11-30T00:00:00Z", "source": 7 },
+        { "botId": "bot_1", "status": "done", "queuedAt": "2026-11-29T00:00:00Z" }
+    ]);
+    let page = read_run_page(&json!({ "runs": cards, "nextBefore": "r0" }));
+    let sources: Vec<_> = page.runs.iter().map(|card| card.source).collect();
+    assert_eq!(sources, [Some(RunSource::Github), Some(RunSource::Unknown), None]);
+    assert_eq!(page.runs[0].sessions.len(), 1);
+    assert_eq!((page.next_before.as_deref(), page.cursor), (Some("r0"), true));
+
+    let last = read_run_page(&json!({ "runs": [], "nextBefore": null }));
+    assert_eq!((last.next_before, last.cursor), (None, true));
+    let older_gateway = read_run_page(&json!({ "runs": cards }));
+    assert_eq!((older_gateway.runs.len(), older_gateway.cursor), (3, false));
 }
 
 #[test]

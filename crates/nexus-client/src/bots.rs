@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::bot_sessions::RunCard;
 use crate::lenient::{lenient, objects};
 use crate::url::{search, segment};
 
@@ -63,11 +64,13 @@ pub fn resume(id: &str) -> String {
     format!("{}/resume", one(id))
 }
 
-/// `GET`: one bot's runs, newest first ([`BotRunList`]). `limit` is clamped to 1..=[`RUNS_MAX`]; None takes
-/// Gateway's default (20).
-pub fn runs(id: &str, limit: Option<u32>) -> String {
+/// `GET`: one bot's runs, newest first ([`BotRunList`], or [`BotRunPage`] with the cards). `limit` is clamped to
+/// 1..=[`RUNS_MAX`]; None takes Gateway's default (20). `before` asks for the runs after that run, as an answer's
+/// `nextBefore` names it; a Gateway without cursors ignores it.
+pub fn runs(id: &str, limit: Option<u32>, before: Option<&str>) -> String {
     let limit = limit.map(|limit| limit.clamp(1, RUNS_MAX).to_string());
-    format!("{}/runs{}", one(id), search(&[("limit", limit)]))
+    let before = before.filter(|before| !before.is_empty()).map(String::from);
+    format!("{}/runs{}", one(id), search(&[("limit", limit), ("before", before)]))
 }
 
 /// `GET`: one bot's memory as a timeline of lines and summaries ([`BotMemoryView`]). `query` searches the log
@@ -449,6 +452,37 @@ pub fn read_bot(answer: &Value) -> Option<Bot> {
 /// Read `GET /v1/bots/{id}/runs`.
 pub fn read_runs(answer: &Value) -> Vec<BotRun> {
     crate::lenient::read::<BotRunList>(answer).runs
+}
+
+/// `GET /v1/bots/{id}/runs` read as run cards: the runs with what woke each and the sessions it started.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BotRunPage {
+    /// Newest first. A card without an id is dropped.
+    pub runs: Vec<RunCard>,
+    /// The run to ask `before` for the next page; None when no more runs exist.
+    pub next_before: Option<String>,
+    /// Gateway sent `nextBefore` (even as null): it pages by cursor. An older Gateway leaves it out.
+    pub cursor: bool,
+}
+
+/// Read `GET /v1/bots/{id}/runs` with its cards and its cursor.
+pub fn read_run_page(answer: &Value) -> BotRunPage {
+    #[derive(Default, Deserialize)]
+    struct Cards {
+        #[serde(default, deserialize_with = "objects")]
+        runs: Vec<RunCard>,
+    }
+    let mut runs = crate::lenient::read::<Cards>(answer).runs;
+    runs.retain(|card| !card.run.id.is_empty());
+    let cursor = answer.get("nextBefore");
+    BotRunPage {
+        runs,
+        next_before: cursor
+            .and_then(Value::as_str)
+            .filter(|next| !next.is_empty())
+            .map(String::from),
+        cursor: cursor.is_some(),
+    }
 }
 
 /// Read `GET /v1/bots/{id}/memory`.

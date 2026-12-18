@@ -1,6 +1,6 @@
 //! What a bot page's who-pays strip reads from the window (`pages::bots::pay_strip`): whether the organization lets
 //! work run on a person's plan, the person's own budget as the usage popover says it, this computer's Claude plan
-//! usage as the session's gauge shows it, and a way to open Settings.
+//! usage as the session's gauge shows it, a way to open Settings, and a way to open a run's session (History).
 //! The page reads these when it draws, so the workspace does not push them.
 
 use std::rc::Rc;
@@ -16,6 +16,7 @@ use crate::pages::bots::{BudgetWords, PayFacts, PayLinks, PlanWords};
 /// The links a bot page in `workspace`'s window reads.
 pub(super) fn links(workspace: WeakEntity<Workspace>) -> PayLinks {
     let read = workspace.clone();
+    let session = workspace.clone();
     PayLinks {
         facts: Rc::new(move |cx: &App| {
             read.upgrade()
@@ -26,6 +27,9 @@ pub(super) fn links(workspace: WeakEntity<Workspace>) -> PayLinks {
             let _ = workspace.update(cx, |this, cx| {
                 this.open_settings(SettingsSection::Page(page), window, cx);
             });
+        }),
+        open_session: Rc::new(move |id, window, cx| {
+            let _ = session.update(cx, |this, cx| this.open_cloud_session(&id, window, cx));
         }),
     }
 }
