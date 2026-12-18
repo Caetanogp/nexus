@@ -5,8 +5,8 @@
 use super::*;
 
 use nexus_workbench::computer::{
-    CallResult, ClientTransport, Device, Info, Invitation, InvitationRecord, JoinStatus, ListRemoval, Operation,
-    Outbound, Outcome, Pairing, PairingAdmission, Reply, Request, RequestTarget, Transport,
+    ClientTransport, Device, Info, Invitation, InvitationRecord, JoinStatus, ListRemoval, Outbound, Pairing,
+    PairingAdmission, Transport,
 };
 use serde_json::{Value, json};
 
@@ -24,25 +24,7 @@ impl ClientTransport for Gate {
     fn remove_from_list(&self, _: String) -> BoxFuture<'_, Result<ListRemoval>> {
         none()
     }
-    fn seal_request(&self, _: String, _: String, _: Operation) -> BoxFuture<'_, Result<Outbound>> {
-        none()
-    }
-    fn send_request(&self, _: Outbound) -> BoxFuture<'_, Result<CallResult>> {
-        none()
-    }
-    fn get_request(&self, _: Outbound) -> BoxFuture<'_, Result<CallResult>> {
-        none()
-    }
     fn synced_page(&self, _: String, _: Option<i64>, _: Option<i64>, _: usize) -> BoxFuture<'_, Result<Value>> {
-        none()
-    }
-    fn seal_command(&self, _: String, _: String, _: Action) -> BoxFuture<'_, Result<Outbound>> {
-        none()
-    }
-    fn send_command(&self, _: Outbound) -> BoxFuture<'_, Result<Value>> {
-        none()
-    }
-    fn get_command(&self, _: String, _: String) -> BoxFuture<'_, Result<Value>> {
         none()
     }
 }
@@ -61,18 +43,6 @@ impl Transport for Gate {
         none()
     }
     fn presence(&self, _: Info, _: bool) -> BoxFuture<'_, Result<()>> {
-        none()
-    }
-    fn requests<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<Request>>> {
-        none()
-    }
-    fn claim(&self, _: RequestTarget) -> BoxFuture<'_, Result<bool>> {
-        none()
-    }
-    fn seal_reply(&self, _: RequestTarget, _: Outcome) -> BoxFuture<'_, Result<Reply>> {
-        none()
-    }
-    fn deliver(&self, _: Reply) -> BoxFuture<'_, Result<()>> {
         none()
     }
     fn invitation(&self, _: Info, _: bool) -> BoxFuture<'_, Result<Invitation>> {

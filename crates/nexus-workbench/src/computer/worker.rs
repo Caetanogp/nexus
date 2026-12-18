@@ -266,7 +266,8 @@ impl Api {
     }
 
     /// The outcome of a reserved request from the device link: refused when this computer stopped taking requests, it
-    /// expired, or its sender may not control this computer; else it runs.
+    /// expired, or its sender may not control this computer; else it runs. For the desktop app's computer, its consent
+    /// says ([`RequestTarget::desktop`]).
     pub(super) async fn answer_request(&self, backend: &Arc<dyn Backend>, info: &Info, request: Request) -> Outcome {
         let wb = self.workbench();
         let identity = backend.identity().clone();
