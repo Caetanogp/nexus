@@ -15,6 +15,7 @@ use crate::pages::PageId;
 use crate::palette::Palette;
 use crate::setup::{self, Access, Ask, Fix, FixKey, Fixer, Run, SignIn, TerminalStep, access, state};
 use crate::side::terminal::TerminalEvent;
+use nexus_workbench::event::SessionAgent;
 
 /// What this window keeps for the fixes it ran.
 #[derive(Default)]
@@ -26,6 +27,10 @@ pub(super) struct FixState {
     next_token: u64,
     /// Terminal steps in a Workbench shell: kept until each ends.
     shells: Vec<(FixKey, Subscription)>,
+    /// Install steps that run, with the agent each must leave on this computer.
+    pub(super) installs: Vec<(FixKey, SessionAgent)>,
+    /// Whether an agent is on this computer: the real lookup, or a test's.
+    pub(super) found: Option<fn(SessionAgent) -> bool>,
     /// The members read that names the owners and admins.
     members: Option<Task<()>>,
     /// A Nexus sign-in landed and its account is not read yet: then what waited on it goes on (`nexus_sign_in.rs`).
@@ -140,6 +145,10 @@ impl Workspace {
         if self.workbench_hidden() {
             self.back_to_app(window, cx);
         }
+        self.setup.installs.retain(|(each, _)| *each != key);
+        if let Some(agent) = step.installs {
+            self.setup.installs.push((key.clone(), agent));
+        }
         self.setup.next_token += 1;
         let token = self.setup.next_token;
         state::set_run(key.clone(), Run::Running, cx);
@@ -168,6 +177,21 @@ impl Workspace {
         }
     }
 
+    /// Whether `agent` is on this computer now, found as a launch finds it. Windows' installers put it in a folder
+    /// this window's `PATH` does not have until it restarts, so a good end there is believed.
+    fn agent_is_here(&self, agent: SessionAgent) -> bool {
+        if let Some(found) = self.setup.found {
+            return found(agent);
+        }
+        let Some(coding) = agent.coding() else { return true };
+        let cwd = std::env::current_dir().unwrap_or_default();
+        cfg!(windows)
+            || nexus_client::agents::find_agent(coding, &crate::code_run::agent_env(), false, &cwd)
+                .ok()
+                .flatten()
+                .is_some()
+    }
+
     /// A terminal step ended: done (what waited resumes), or failed with its last line.
     pub(super) fn fix_step_ended(
         &mut self,
@@ -179,6 +203,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.setup.shells.retain(|(each, _)| *each != key);
+        // `curl … | sh` ends with the status of `sh`: a failed download is a good end. The agent must be there.
+        let installed = self
+            .setup
+            .installs
+            .iter()
+            .find(|(each, _)| *each == key)
+            .map(|(_, agent)| *agent);
+        self.setup.installs.retain(|(each, _)| *each != key);
+        let (ok, last) = match installed {
+            Some(agent) if ok && !self.agent_is_here(agent) => {
+                let name = nexus_workbench::driver::label(agent);
+                (false, Some(setup::failure::finished_without(name, last.as_deref())))
+            }
+            _ => (ok, last),
+        };
         if ok {
             self.onboarding.hide_install();
             setup::done(&key, window, cx);

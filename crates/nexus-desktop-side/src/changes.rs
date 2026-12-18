@@ -378,6 +378,7 @@ impl Changes {
             command: "git init".into(),
             cwd: Some(folder.path.clone()),
             name: Some("git init".into()),
+            installs: None,
         };
         let changes = cx.entity().downgrade();
         let fixer = crate::setup::Fixer::new(None, move |key, fix, _, cx| {

@@ -27,6 +27,9 @@ pub struct TerminalStep {
     pub cwd: Option<PathBuf>,
     /// The terminal's tab name; `None` names it after the command.
     pub name: Option<String>,
+    /// The agent this step installs: a step that exits 0 without leaving it on this computer failed. A shell pipe
+    /// (`curl … | sh`) ends with the status of its last command, so a failed download reads as a good end.
+    pub installs: Option<nexus_workbench::event::SessionAgent>,
 }
 
 impl TerminalStep {
@@ -35,6 +38,7 @@ impl TerminalStep {
             command: command.into(),
             cwd: None,
             name: None,
+            installs: None,
         }
     }
 }

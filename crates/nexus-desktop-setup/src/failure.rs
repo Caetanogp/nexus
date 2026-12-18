@@ -61,9 +61,33 @@ pub fn explain(last: Option<&str>, code: Option<u32>) -> String {
     }
 }
 
+/// The text of an install that exited 0 but left `agent` missing (a failed download through a pipe): the cause if its
+/// last line names one, else what happened and one next step.
+pub fn finished_without(agent: &str, last: Option<&str>) -> String {
+    if let Some(line) = last {
+        let cause = explain(Some(line), None);
+        if cause != line {
+            return cause;
+        }
+    }
+    format!("It finished, but {agent} is not on this computer. Press Try again, or run the command in a terminal.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_install_that_left_nothing_says_the_cause_or_that_it_is_missing() {
+        let down = finished_without("Codex", Some("curl: (7) Failed to connect to chatgpt.com port 443"));
+        assert!(down.contains("internet connection"), "{down}");
+        let other = finished_without("Codex", Some("Installing Codex… done"));
+        assert!(
+            other.starts_with("It finished, but Codex is not on this computer."),
+            "{other}"
+        );
+        assert!(finished_without("Codex", None).contains("Try again"));
+    }
 
     #[test]
     fn a_missing_npm_says_node_is_needed_in_every_shell() {

@@ -105,6 +105,7 @@ pub fn open_agent(agent: SessionAgent) -> Fix {
 pub fn install_fix(agent: SessionAgent, command: impl Into<String>) -> Fix {
     let mut step = TerminalStep::new(command);
     step.name = Some(format!("Install {}", nexus_workbench::driver::label(agent)));
+    step.installs = Some(agent);
     Fix::RunInTerminal(step)
 }
 
@@ -253,6 +254,36 @@ mod tests {
         assert_eq!(step.name.as_deref(), Some("Install Codex"));
         assert_eq!(step.cwd, None);
         assert!(install_command(SessionAgent::Nexus, true).is_none());
+    }
+
+    /// Why an install step names the agent it installs (`TerminalStep::installs`): with a download that fails, the
+    /// installer's own command still ends 0, since the pipe ends with the status of the shell that reads it.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_download_through_the_installer_pipe_still_exits_0() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = std::env::temp_dir().join(format!("nexus-install-pipe-{}", std::process::id()));
+        std::fs::create_dir_all(&bin).unwrap();
+        let curl = bin.join("curl");
+        std::fs::write(&curl, "#!/bin/sh\necho 'curl: (7) Failed to connect' >&2\nexit 7\n").unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let command = install_command(SessionAgent::Claude, true).expect("Claude installs with its vendor's command");
+        let run = nexus_workbench::process::command("/bin/sh")
+            .args(["-c", command])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&bin).ok();
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("curl: (7)"),
+            "the planted curl ran"
+        );
+        assert!(
+            run.status.success(),
+            "a pipe hides the failed download: {:?}",
+            run.status
+        );
     }
 
     #[test]

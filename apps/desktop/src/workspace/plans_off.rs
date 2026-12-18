@@ -176,6 +176,8 @@ impl Workspace {
             command,
             cwd: None,
             name: Some(format!("Install {name}")),
+            // On a server the command runs over ssh: its own status is the install's.
+            installs: ssh.is_none().then_some(agent),
         };
         h_flex()
             .gap(px(8.))
