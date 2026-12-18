@@ -207,6 +207,10 @@ pub struct Settings {
     /// None until it answered. Such an organization stays on sealed sync, and the question is not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_to_end: Option<bool>,
+    /// Whether phones on this computer's network may reach it straight, without the relay: the direct listener runs
+    /// only while this and Remote control are on (LINK.md section 3). Off unless the person turned it on.
+    #[serde(default)]
+    pub same_network: bool,
 }
 
 /// One of the person's other trusted devices that can send this computer commands.
@@ -399,6 +403,7 @@ impl Workbench {
                 .as_ref()
                 .and_then(|backend| self.end_to_end_org(backend.identity())),
             consent,
+            same_network: self.same_network(),
         })
     }
 

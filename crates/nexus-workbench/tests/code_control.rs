@@ -975,3 +975,30 @@ async fn a_command_is_judged_by_gateways_clock() {
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
+
+/// The same-network path stays off until the person turns it on, and the choice is the computer's: it outlives a
+/// restart, and Remote control being unavailable does not stop the person from choosing it ahead of time.
+#[tokio::test]
+async fn the_same_network_path_is_off_until_turned_on_and_kept_across_a_restart() {
+    let s = setup("same-network", bounded());
+    assert!(
+        !s.workbench.code_control().expect("settings").same_network,
+        "off by default"
+    );
+    assert!(s.workbench.set_same_network(true).expect("on").same_network);
+    s.workbench.shutdown().await;
+    let reopened = Workbench::new(
+        Store::open(&s.root.join("workbench.sqlite3")).expect("reopen"),
+        s.host.clone(),
+        Config {
+            scope: "gw|org".into(),
+            shell: nexus_workbench::process::Shell::sh(),
+            ..Config::default()
+        },
+    )
+    .expect("workbench");
+    assert!(reopened.same_network(), "kept on this computer");
+    assert!(!reopened.set_same_network(false).expect("off").same_network);
+    reopened.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}

@@ -192,6 +192,13 @@ impl Projects {
         })
     }
 
+    /// Turns on or off whether phones on this network reach the computer straight, without the relay.
+    pub fn set_same_network(&self, on: bool) -> Answer<nexus_workbench::session_sync::control::Settings> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.set_same_network(on).await
+        })
+    }
+
     /// The person's answer to "Enable Remote control on this computer?". `signed_in_at`: the app's last sign-in.
     pub fn answer_remote_control(
         &self,

@@ -1399,6 +1399,8 @@ export interface Commands {
   /** `reason`: why Remote control is unavailable, or can't take commands now. Absent when nothing stands in its way. */
   wb_code_control: { args: Record<string, never>; result: { available: boolean; enabled: boolean; reason?: string } };
   wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
+  /** Whether phones on this computer's network reach it straight, without the relay. Off by default: the direct listener opens a port only while this and Remote control are on. */
+  wb_same_network_set: { args: { on: boolean }; result: Commands["wb_code_control"]["result"] };
   /** The person's answer to "Enable Remote control on this computer?", kept on this computer. A yes needs `signedInAt` (Unix ms) within 18 hours and turns Remote control on. */
   wb_remote_control_answer: { args: { accept: boolean; signedInAt?: number | null }; result: Commands["wb_code_control"]["result"] };
   /** Before sign-out, while the token works: Gateway forgets this device's yes, and the answer here goes, so the next sign-in asks again. */

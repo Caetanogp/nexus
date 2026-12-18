@@ -4444,7 +4444,13 @@
               "description": "Print only JSON on stdout"
             }
           ],
-          "examples": []
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus devices control same-network [on|off] [--json]",
+              "description": "Whether phones on this computer's network connect to it directly, not through the encrypted relay. It is off until you turn it on"
+            }
+          ]
         },
         {
           "name": "devices trust",

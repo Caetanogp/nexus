@@ -54,6 +54,10 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
         "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",
     ),
     (
+        "control same-network [on|off] [--json]",
+        "Whether phones on this computer's network connect to it directly, not through the encrypted relay. It is off until you turn it on",
+    ),
+    (
         "trust [gateway] [--json]",
         "Whether this computer follows Gateway's device trust. This computer keeps asking for approvals until you run `nexus devices trust gateway`",
     ),

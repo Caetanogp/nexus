@@ -323,12 +323,18 @@ pub fn attach(host: ServeHost, places: &Places) -> std::result::Result<Api, Stri
 
 /// The service's Remote control follows the CLI's Phone control switch (`nexus devices control`), under the trust the
 /// engine follows. Under approvals it stays scoped to the phones this computer granted (`nexus devices phone`). It
-/// follows the person's answer to "Enable Remote control on this computer?" kept beside the switch too.
+/// follows the person's answer to "Enable Remote control on this computer?" kept beside the switch too, and the
+/// same-network switch (`nexus devices control same-network`).
 fn follow_switch(places: &Places, host: &ServeHost, ours: &Store) -> std::result::Result<(), String> {
+    use nexus_workbench::device_link::{same_network_in, set_same_network_in};
     let backend = host.backend();
     let (identity, trust) = (backend.identity(), backend.device_trust());
     let log = Store::open(&places.log)?;
     nexus_workbench::device_link::consent_answer::follow(&log, ours, identity)?;
+    let same_network = same_network_in(&log);
+    if same_network_in(ours) != same_network {
+        set_same_network_in(ours, same_network)?;
+    }
     let wanted = cli_control_in(&log, identity, trust)?;
     set_granted_control(ours, identity, trust, wanted)
 }
