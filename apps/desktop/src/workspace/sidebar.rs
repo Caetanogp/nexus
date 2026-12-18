@@ -421,7 +421,7 @@ impl Workspace {
         // More, last: Find a session and the sidebar's other less used tools (sidebar crate, `more.rs`).
         places.push((
             "more",
-            sb.render_more_row(palette, self.working_here()).into_any_element(),
+            sb.render_more_row(palette, self.working_here(), cx).into_any_element(),
         ));
         let layout = super::theme_layout::worn();
         let order = layout.as_ref().and_then(|layout| layout.places.as_deref());

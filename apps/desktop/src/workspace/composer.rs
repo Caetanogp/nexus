@@ -462,6 +462,10 @@ impl Workspace {
                             self.render_queued_save(palette, cx),
                         ))
                     });
+                // A new line or a pasted block grows the box on a spring instead of in one frame (`motion::fit`).
+                let owner = self.composer.state(cx).owner;
+                let text =
+                    motion::fit(ElementId::NamedInteger("composer-fit".into(), owner), text).motion(motion::spring::UI);
                 shell.child(text).child(toolbar)
             })
             // One line: attach, the text, then the buttons that act on it. Model, effort, mode, usage and stash moved

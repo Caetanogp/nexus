@@ -3,6 +3,7 @@
 //! (`workspace/project_groups.rs` keeps where). This file draws the plain projects, the Projects head's "+" menu, the name field
 //! for a new project and the chat menu's "Move to" list.
 
+use crate::motion::HoverFade as _;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -464,6 +465,7 @@ impl Workspace {
                 .rounded(px(crate::tokens::radius::CONTROL))
                 .cursor_pointer()
                 .hover(|style| menu_item_hover(style, palette))
+                .hover_fade()
                 .child(glyph(icon, palette.icon).size(px(16.)))
                 .child(
                     v_flex()
@@ -472,7 +474,8 @@ impl Workspace {
                         .child(div().text_xs().text_color(palette.faint).child(detail)),
                 )
         };
-        div().relative().child(button).when(open, |anchor| {
+        let phase = crate::motion::presence("projects-add-menu", open, cx);
+        div().relative().child(button).when_some(phase, |anchor, phase| {
             anchor.child(
                 deferred(
                     anchored()
@@ -480,53 +483,60 @@ impl Workspace {
                         .offset(point(px(0.), px(30.)))
                         .snap_to_window_with_margin(px(8.))
                         .child(
-                            menu_box("projects-add-menu", 260., palette)
-                                .text_size(px(ROW_TEXT))
-                                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                    this.overlay.close_add_group_menu();
-                                    cx.notify();
-                                }))
-                                .children(self.account_gateway().is_some().then(|| {
-                                    // The New project dialog, in both modes; off while Gateway mode is offline. Local
-                                    // mode is never offline here: its dialog still makes a project on this computer.
-                                    let detail = format!("Repos and people, in {}", self.org_shown(cx));
-                                    let row = item("project-new", Lucide::FolderPlus, tr("New project"), detail.into());
-                                    if self.projects_offline(cx) {
-                                        return v_flex()
-                                            .child(row.opacity(0.4).cursor_default())
-                                            .child(
-                                                super::new_project_view::line(
-                                                    "project-new-offline",
-                                                    Lucide::Info,
-                                                    palette.icon,
-                                                    "You're offline. New projects wait until Nexus reconnects.",
-                                                    palette,
-                                                )
-                                                .debug_selector(|| "project-new-offline".into())
-                                                .px(px(8.))
-                                                .pb(px(4.)),
-                                            )
-                                            .into_any_element();
-                                    }
-                                    row.on_click(cx.listener(|this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.open_new_project(window, cx);
-                                    }))
-                                    .into_any_element()
-                                }))
-                                .child(
-                                    item(
-                                        "project-folder",
-                                        Lucide::FolderOpen,
-                                        tr("Open a folder"),
-                                        tr("A folder on this computer"),
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
+                            phase.menu(
+                                "projects-add-menu",
+                                -4.,
+                                menu_box("projects-add-menu", 260., palette)
+                                    .text_size(px(ROW_TEXT))
+                                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                         this.overlay.close_add_group_menu();
-                                        this.add_project(cx);
-                                    })),
-                                ),
+                                        cx.notify();
+                                    }))
+                                    .children(self.account_gateway().is_some().then(|| {
+                                        // The New project dialog, in both modes; off while Gateway mode is offline. Local
+                                        // mode is never offline here: its dialog still makes a project on this computer.
+                                        let detail = format!("Repos and people, in {}", self.org_shown(cx));
+                                        let row =
+                                            item("project-new", Lucide::FolderPlus, tr("New project"), detail.into());
+                                        if self.projects_offline(cx) {
+                                            return v_flex()
+                                                .child(row.opacity(0.4).cursor_default())
+                                                .child(
+                                                    super::new_project_view::line(
+                                                        "project-new-offline",
+                                                        Lucide::Info,
+                                                        palette.icon,
+                                                        "You're offline. New projects wait until Nexus reconnects.",
+                                                        palette,
+                                                    )
+                                                    .debug_selector(|| "project-new-offline".into())
+                                                    .px(px(8.))
+                                                    .pb(px(4.)),
+                                                )
+                                                .into_any_element();
+                                        }
+                                        row.on_click(cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_new_project(window, cx);
+                                        }))
+                                        .into_any_element()
+                                    }))
+                                    .child(
+                                        item(
+                                            "project-folder",
+                                            Lucide::FolderOpen,
+                                            tr("Open a folder"),
+                                            tr("A folder on this computer"),
+                                        )
+                                        .on_click(cx.listener(
+                                            |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.overlay.close_add_group_menu();
+                                                this.add_project(cx);
+                                            },
+                                        )),
+                                    ),
+                            ),
                         ),
                 )
                 .with_priority(1),
@@ -1160,6 +1170,7 @@ impl Workspace {
                 .rounded(px(crate::tokens::radius::CONTROL))
                 .cursor_pointer()
                 .hover(|style| menu_item_hover(style, palette))
+                .hover_fade()
                 .child(glyph(icon, palette.icon).size(px(16.)))
                 .child(div().flex_1().min_w(px(0.)).truncate().child(name))
                 .when(current, |row| {

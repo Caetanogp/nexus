@@ -7,6 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::glass::FloatingGround;
+use crate::motion::HoverFade as _;
 use crate::palette::Palette;
 
 /// The button that opens and closes a menu: a press on it toggles the menu.
@@ -122,6 +123,7 @@ pub fn menu_row_marked(
 ) -> Stateful<Div> {
     menu_row_content(id, label, hint, picked, mark, palette)
         .cursor_pointer()
+        .hover_fade()
         .hover(|style| menu_item_hover(style, palette))
 }
 

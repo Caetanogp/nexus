@@ -200,14 +200,15 @@ fn new_button(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> 
                 cx.notify();
             },
         );
-    div().relative().child(button).when(open, |anchor| {
+    let phase = crate::motion::presence("rail-work-new-menu", open, cx);
+    div().relative().child(button).when_some(phase, |anchor, phase| {
         anchor.child(
             deferred(
                 anchored()
                     .anchor(Anchor::TopLeft)
                     .offset(point(px(0.), px(30.)))
                     .snap_to_window_with_margin(px(8.))
-                    .child(new_menu(ws, palette, cx)),
+                    .child(phase.menu("rail-work-new-menu", -4., new_menu(ws, palette, cx))),
             )
             .with_priority(1),
         )

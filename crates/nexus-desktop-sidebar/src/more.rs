@@ -12,6 +12,7 @@ use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::menu_item_hover;
 use nexus_desktop_ui::menu::{menu_box, menu_divider};
+use nexus_desktop_ui::motion::{self, HoverFade as _};
 use nexus_desktop_ui::palette::Palette;
 
 use crate::filter::Scope;
@@ -62,16 +63,17 @@ pub fn more_item(id: &'static str, icon: Lucide, label: SharedString, palette: P
         .rounded(px(8.))
         .cursor_pointer()
         .hover(move |style| menu_item_hover(style, palette))
+        .hover_fade()
         .child(glyph(icon, palette.icon).size(px(16.)))
         .child(div().flex_1().truncate().child(label))
 }
 
 impl Sidebar {
     /// The More place and, while open, its menu under it. `working`: the agents at work on this computer now, which
-    /// Resources' hint counts.
-    pub fn render_more_row(&self, palette: Palette, working: usize) -> AnyElement {
+    /// Resources' hint counts. The menu comes and goes as every menu does (`motion::presence`), in the view of `cx`.
+    pub fn render_more_row<V: 'static>(&self, palette: Palette, working: usize, cx: &mut Context<V>) -> AnyElement {
         let open = self.more.is_open();
-        let menu = open.then(|| {
+        let menu = motion::presence("sidebar-more-menu", open, cx).map(|phase| {
             let body = menu_box("sidebar-more-menu", nexus_desktop_ui::tokens::menu::MIN_WIDTH, palette)
                 .text_size(px(ROW_TEXT))
                 .child(
@@ -121,7 +123,7 @@ impl Sidebar {
                     .anchor(Anchor::TopLeft)
                     .offset(point(px(0.), px(2.)))
                     .snap_to_window_with_margin(px(8.))
-                    .child(body),
+                    .child(phase.menu("sidebar-more-menu", -4., body)),
             )
             .with_priority(1)
         });
