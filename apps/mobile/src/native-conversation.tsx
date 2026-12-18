@@ -22,7 +22,7 @@ import { NativeSessionHeader } from "@/native-session-header";
 import { useComputerSession, useOptionalComputerState } from "@/computers";
 import { linkStateText } from "@/computer-status";
 import { useComputerLinkState } from "@/use-computer-links";
-import { useServedSession } from "@/use-session-server";
+import { useCloudMachine, useServedSession } from "@/use-session-server";
 import { useServerThread } from "@/use-server-thread";
 import { SettingsChip } from "@/remote-settings-ui";
 import { handoffPrompt } from "@/session-handoff";
@@ -70,6 +70,9 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   // Otherwise the sealed path, as before (an end-to-end organization, the switch off, or a session not there yet).
   const served = useServedSession(threadId);
   const serverView = useServerThread(served, threadId);
+  // A cloud session: Gateway runs it and takes its send, stop and approve. No computer request reaches its machine, so
+  // the computer's settings and workbench stay off; its files, changes and machine are on the cloud screen.
+  const cloud = useCloudMachine(served);
   const sealedView = useSyncedThread(core, serverView ? undefined : ready, threadId);
   const view = serverView ?? sealedView;
   const identity = serverView ? served?.server.identity() : undefined;
@@ -117,7 +120,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const title = latestTitle(view.events);
   const unread = unreadCounts(view.events);
   const computerId = view.computerId ?? "";
-  const remote = useComputerSession(computerId, threadId);
+  const remote = useComputerSession(cloud ? "" : computerId, threadId);
   // The computer's device link: asleep, or why it can't be reached, said where the composer's status goes.
   const link = useComputerLinkState(computerId || undefined);
   const linkNote = link && (link.kind === "asleep" || link.kind === "error") ? linkStateText(link, title?.origin?.kind === "computer" ? title.origin.name : "this computer") : undefined;
@@ -178,7 +181,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const settings = <SessionSettingsSheet page={details} onPage={setDetails} onClose={() => setDetails(null)} session={remote.session} state={settingsState} error={remote.error}
     title={shownTitle} origin={origin} project={hiddenEntry ? undefined : title?.projectName} agent={agentName(view.thread?.agent ?? null)}
     transcriptView={transcriptView} onTranscriptView={pickTranscriptView}
-    workbench={!!computerId && view.keyHeld === true} terminal={terminal} running={running} handoff={handoff} command={commandModel}
+    workbench={!!computerId && !cloud && view.keyHeld === true} terminal={terminal} running={running} handoff={handoff} command={commandModel}
     report={teammate ? { target: sessionReportTarget(teammate, title?.title, author, viewer?.organization), hide: threadHideTarget(teammate, viewerId, author) } : undefined} />;
   const selectedModel = settingsState.settings?.models.find((m) => m.id === settingsState.settings?.model)?.name ?? settingsState.settings?.model ?? view.thread?.model ?? "Model";
   const payer = settingsState.settings?.payer;
@@ -186,8 +189,10 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const openSettings = (page: SessionSettingsPage) => { Keyboard.dismiss(); setDetails(page); };
   const composerSettings = <>
     <Pressable onPress={() => openSettings("summary")} style={composerControls.target} accessibilityRole="button" accessibilityLabel="Session settings"><Icon name="more" size={18} color={theme.muted} /></Pressable>
+    {cloud ? null : <>
     <SettingsChip label="Model" value={selectedModel} leading={<ProviderMark model={settingsState.settings?.model ?? view.thread?.model ?? "nexus"} size={14} />} onPress={() => openSettings("model")} />
     <SettingsChip label="Who pays" value={payer?.label ?? "Who pays"} displayValue={payerText} leading={<Icon name="members" size={14} color={theme.muted} />} onPress={() => openSettings("payer")} />
+    </>}
   </>;
   const gate = (body: React.ReactNode) => <View style={styles.screen}>{header}<View style={styles.screen}>{body}</View>{settings}</View>;
 
@@ -241,6 +246,11 @@ export function NativeConversation({ threadId }: { threadId: string }) {
           maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
           ListHeaderComponent={
             <View style={styles.head}>
+              {cloud ? (
+                <Pressable onPress={() => router.push({ pathname: "/cloud-sessions/[id]", params: { id: threadId, manage: "1" } })} style={[styles.earlier, { backgroundColor: theme.fill }]} accessibilityRole="button" hitSlop={6}>
+                  <Text style={[styles.earlierText, { color: theme.foreground }]}>Files, changes and machine</Text>
+                </Pressable>
+              ) : null}
               {view.more ? (
                 <Pressable onPress={view.loadOlder} disabled={view.loadingOlder} style={[styles.earlier, { backgroundColor: theme.fill }]} accessibilityRole="button" hitSlop={6}>
                   <Text style={[styles.earlierText, { color: theme.foreground }]}>{view.loadingOlder ? "Loading…" : "Show earlier"}</Text>
