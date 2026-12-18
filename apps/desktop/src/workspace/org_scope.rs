@@ -322,9 +322,11 @@ impl Workspace {
         self.reset_chat(cx);
         let page = cx.new(|cx| crate::pages::bots::BotPage::new(bots, id.to_string(), org_name, cx));
         let links = super::bot_pay::links(cx.entity().downgrade());
+        let composer = super::bot_pay::composer_links(cx.entity().downgrade());
         let projects = self.bot_projects(cx);
         page.update(cx, |page, cx| {
             page.set_pay_links(links, cx);
+            page.set_composer_links(composer, cx);
             page.set_projects(projects, cx);
         });
         self.set_view(View::Bot(page), cx);

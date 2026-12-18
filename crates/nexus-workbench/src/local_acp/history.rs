@@ -74,7 +74,12 @@ impl Run {
 
     #[cfg(target_os = "linux")]
     pub(super) fn project_id(&self, store: &Store) -> Result<String> {
-        Ok(store.custom_thread(&self.scope, self.id())?.project_id)
+        Ok(self.current_thread(store)?.project_id)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn current_thread(&self, store: &Store) -> Result<CustomThread> {
+        store.custom_thread_matching_run(&self.scope, self.id(), self.token)
     }
 }
 
