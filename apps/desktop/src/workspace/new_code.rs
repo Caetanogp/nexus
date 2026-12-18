@@ -228,6 +228,8 @@ impl Workspace {
         }
         self.code_form.project = self.opening_project();
         self.code_form.use_project();
+        // Read the repository's bases now: a repository with no commit offers the project folder, not a worktree.
+        self.read_bases(cx);
         self.code_form.starting = None;
         self.code_form.api_once = false;
         self.code_form.fast = false;
@@ -733,7 +735,8 @@ impl Workspace {
             .projects
             .iter()
             .any(|project| project.id == project_id && run_place::on_cloud_machine(self, project));
-        let worktree = form.worktree || shared;
+        // No commit yet: nothing to start a worktree from, so the session works in the project folder.
+        let worktree = (form.worktree && !form.base.no_commits(&project_id)) || shared;
         let base = form
             .base
             .for_project(&project_id)
@@ -878,6 +881,7 @@ impl Workspace {
         } else {
             self.code_form.use_project();
         }
+        self.read_bases(cx);
         self.cloud_ui.on = false;
         self.check_claude_trust(cx);
         self.cloud_ui.missing = None;
