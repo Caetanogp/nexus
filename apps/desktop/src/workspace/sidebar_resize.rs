@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -82,7 +81,7 @@ impl Workspace {
             .cursor_col_resize()
             .track_focus(&self.sidebar.size.focus)
             .tab_index(0)
-            .tooltip(|window, cx| Tooltip::new(tr("Drag to resize; double-click to reset")).build(window, cx))
+            .aria_label(tr("Drag to resize; double-click to reset"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {

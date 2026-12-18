@@ -4,7 +4,6 @@
 //! model: the chat marks where the next runs change.
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::Bot;
@@ -20,6 +19,7 @@ use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, render_mod
 use nexus_desktop_new_session::model_panel::{PanelParts, enter_hint, panel_keys, render_model_panel};
 use nexus_desktop_new_session::model_row::{ModelRowLook, render_model_row};
 use nexus_desktop_ui::menu::{MenuTrigger as _, menu_layer};
+use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::SessionAgent;
 
@@ -164,9 +164,9 @@ impl BotPage {
             palette,
         )
         .debug_selector(|| "bot-model-chip".into())
-        .when(!open, |chip| {
-            chip.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        })
+        // The model and effort are words on the chip: only the dim of a pick still saving gets a tooltip, as the
+        // session's chip.
+        .when(waiting && !open, |chip| chip.tip_status(tip))
         .menu_trigger(
             open,
             cx,

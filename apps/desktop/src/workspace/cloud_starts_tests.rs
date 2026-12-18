@@ -209,7 +209,7 @@ fn a_starting_row_stays_under_the_pointer_when_its_session_opens(cx: &mut TestAp
         workspace.cloud_ui.starts.add(one);
         let mut machine = fixtures::machine("cm_1", "cs_1", crate::cloud::CloudState::Creating);
         machine.info.repo = Some(REPO.into());
-        workspace.cloud_machines = vec![machine];
+        workspace.set_cloud_machines(vec![machine]);
         workspace.projects = vec![crate::code::CodeProject {
             id: "web".into(),
             name: "web".into(),

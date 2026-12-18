@@ -1,12 +1,12 @@
 # Patched GPUI crates
 
 These are copies of six of GPUI's crates from crates.io, at the version gpui-kit 0.9.0 pins (0.3.11), and of
-`global-hotkey` 0.8.0. `Cargo.toml` uses them in place of the published ones (`[patch.crates-io]`). They add seven
+`global-hotkey` 0.8.0. `Cargo.toml` uses them in place of the published ones (`[patch.crates-io]`). They add eight
 things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
 web pages' frames this way (`src/web/frames/linux.rs`), with no copy through the CPU. On Windows only a self-test uses it so far
 (`src/web/d3d11_selftest.rs`). A BGRA IOSurface drawn as a surface on macOS, for the same frames later. And X11 loops
 that sleep while nothing changes. And a zoom for the whole window (`apps/desktop/src/ui/zoom.rs`). And a backdrop blur (frosted
-glass) on Linux, Windows and macOS. And a mouse wheel's notch that glides as in Chromium.
+glass) on Linux, Windows and macOS. And a mouse wheel's notch that glides as in Chromium. And the app's tooltip timing.
 Linux notifications also share one D-Bus connection.
 
 The copies omit upstream examples, benches, tests, and their manifest entries.
@@ -25,6 +25,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
 - `gpui-pre/src/window.rs`: `Window::paint_surface(bounds, texture)` on those platforms.
 - `gpui-pre/src/window.rs`: `before_next_native_draw` runs queued work before an already requested native draw.
   It creates no frame demand. Re-arming it leaves idle windows asleep.
+  A frame request that arrives while the app is busy is deferred, so it does not drop these callbacks. Windows sends
+  one from a nested message loop.
   `app/test_context.rs` exposes `test_window` so downstream tests inspect native frame demand.
   `defer_draws_to_platform` disables synchronous test draws so tests exercise native frame delivery.
 - `gpui-pre/src/view.rs`: `ViewElement::reuse_in_parent_draw()` lets a cached view reuse its last frame while a
@@ -33,6 +35,11 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   (`apps/desktop/src/workspace/transcript/settled_row.rs`): a streamed token draws the transcript, not them.
 - `gpui-pre/src/window.rs`: `Window::is_refreshing()`, whether this frame draws every view again. `Workspace::render`
   reads it to skip its bookkeeping on frames where only a view inside it changed.
+- `gpui-pre/src/elements/div.rs`: `TooltipTiming`, the app's tooltip delay and handoff, read when the pointer enters
+  a trigger. Upstream fixes each trigger's delay when it paints, so a cached view keeps an old one, and it has no
+  handoff. `gpui-pre/src/window.rs`: `Window::tooltip_hidden_for()`, how long ago the window last showed a tooltip.
+  The app installs it in `crates/nexus-desktop-ui/src/tooltip.rs`: about 1 s for the first tooltip, then the next at
+  once while the pointer moves between controls.
 - `gpui-pre/src/window.rs` and `window/a11y.rs`: `Window::force_a11y_active()` builds the accessibility tree with no
   screen reader running. The debug driver (`crates/nexus-desktop-services/src/debug_driver.rs`) reads it in debug builds.
 - `gpui-pre/src/scene.rs`: on macOS and iOS, `PaintSurface` has an `owner` field, a value the renderer keeps until
@@ -53,6 +60,9 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   (fingers off the touchpad), which upstream drops, comes as a zero-delta scroll with `TouchPhase::Ended`: the app
   starts a fling there.
 - `gpui-pre-linux/src/linux/x11/client.rs`: scroll events carry the XI2 event's time.
+- `gpui-pre-linux/src/linux/wayland/clipboard.rs`, `wayland/client.rs` and `x11/client.rs`: a copied image with no text
+  goes to other programs in its own format. Upstream offers text only, so the image viewer's Copy
+  (`apps/desktop/src/workspace/image_viewer.rs`) reached only this app.
 - Smooth wheel scrolling. Upstream applies a wheel's notch (60px in a list) in one frame.
   - `gpui-pre/src/wheel_scroll.rs` (new): `WheelScroll` glides a notch along Chromium's wheel curve
     (`cc::ScrollOffsetAnimationCurve`): ease-in-out over 200ms, down to 100ms for long moves, timed on the notch's

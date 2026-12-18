@@ -161,6 +161,17 @@ const SETTINGS: &[Setting] = &[
         locked: never,
     },
     Setting {
+        id: "show-team",
+        get: |_, _| json!(crate::paths::sidebar_team()),
+        set: |_, value, _, cx| {
+            crate::paths::save_sidebar_team(flag(value)?)?;
+            // The sidebar draws in a view of its own, in every window.
+            cx.refresh_windows();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
         id: "notifications",
         get: |_, _| json!(nexus_desktop_core::notify_rules::sessions_on(&shared())),
         set: |workspace, value, _, cx| {
@@ -193,6 +204,26 @@ const SETTINGS: &[Setting] = &[
         set: |workspace, value, _, cx| {
             let on = flag(value)?;
             save_shared(workspace, |settings| settings.follow_edits = Some(on), cx)
+        },
+        locked: never,
+    },
+    Setting {
+        id: "watch-pull-requests",
+        get: |_, _| json!(shared().watches_pull_requests()),
+        set: |workspace, value, _, cx| {
+            let on = flag(value)?;
+            save_shared(workspace, |settings| settings.watch_pull_requests = Some(on), cx)?;
+            crate::pr_watch::settings_changed();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
+        id: "settle-merged",
+        get: |_, _| json!(shared().settles_merged()),
+        set: |workspace, value, _, cx| {
+            let on = flag(value)?;
+            save_shared(workspace, |settings| settings.settle_merged = Some(on), cx)
         },
         locked: never,
     },

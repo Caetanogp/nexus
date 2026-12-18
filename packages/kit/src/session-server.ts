@@ -14,6 +14,7 @@
  */
 import { LinkError, LinkReplyError, statusIn, uuid, type LinkEndDetail } from "./link/device-link";
 import {
+  DEVICE_APPROVAL_REQUIRED,
   END_TO_END_ORG,
   FINAL_COMMAND_STATES,
   readComputerChange,
@@ -48,8 +49,11 @@ export interface ServerSocket {
 
 /** Why the client does not serve sessions now: fall back to the sealed path and the device link. */
 export type UnavailableReason = "end_to_end_org" | "disabled" | "not_served";
-/** Why the client stopped for good until something changes: the person must act. */
-export type StoppedReason = "signed_out" | "revoked" | "forbidden";
+/**
+ * Why the client stopped for good until something changes: the person must act. `approval_required` is not
+ * `revoked`: the device keeps its data, and a trusted device's approval lets it in on the next foreground.
+ */
+export type StoppedReason = "signed_out" | "revoked" | "forbidden" | "approval_required";
 
 export type SessionServerState =
   | { kind: "idle" | "connecting" | "live" }
@@ -122,6 +126,8 @@ export function classifyServerEnd(detail: LinkEndDetail & { error?: string }): {
   // A refused upgrade shows only its status, so a 403 may be this too.
   if (said === REMOTE_CONTROL_NOT_ENABLED || detail.status === 403) return { stopped: "forbidden", notEnabled: true };
   if (said === SESSION_SERVER_UNAVAILABLE) return { unavailable: "disabled" };
+  // Before the 409 below: a refusal that names this code is not an end-to-end organization.
+  if (said === DEVICE_APPROVAL_REQUIRED) return { stopped: "approval_required" };
   if (said === "revoked") return { stopped: "revoked" };
   if (said === "signed_out") return { stopped: "signed_out" };
   switch (detail.status) {
@@ -684,7 +690,7 @@ export class SessionServerClient {
   private error(current: NonNullable<SessionServerClient["current"]>, message: Record<string, unknown>) {
     const error = readServerError(message);
     if (error.id && this.waiters.has(error.id)) return this.finish(error.id, { error: new LinkReplyError(error.code, error.message ?? "") });
-    if (error.code === END_TO_END_ORG || error.code === SESSION_SERVER_UNAVAILABLE || error.code === REMOTE_CONTROL_NOT_ENABLED) {
+    if (error.code === END_TO_END_ORG || error.code === SESSION_SERVER_UNAVAILABLE || error.code === REMOTE_CONTROL_NOT_ENABLED || error.code === DEVICE_APPROVAL_REQUIRED) {
       current.detail.error = error.code;
       current.socket.close(1000);
       return;

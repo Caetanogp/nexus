@@ -12,7 +12,6 @@ use crate::workspace::glyph;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -75,7 +74,6 @@ impl Render for ProjectDialog {
                             .border_1()
                             .border_color(transparent_black())
                             .focus(|style| style.border_color(palette.muted))
-                            .tooltip(|window, cx| Tooltip::new("Close  Esc").build(window, cx))
                             .when(!busy, |button| {
                                 button.on_click(cx.listener(|this, _, _, cx| this.close(cx)))
                             }),

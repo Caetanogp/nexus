@@ -31,15 +31,11 @@ pub const DROP: f32 = -4.;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchMenu {
     Project,
-    /// The section the session goes in, or none (`section_pick.rs`).
-    Section,
     Workspace,
     /// Where it runs: this computer, Cloud, or a server.
     Machine,
-    /// The model panel: the agent and its model, who pays, the reasoning and the permissions.
+    /// The model panel: the agent and its model, the reasoning and the permissions. Who pays is in the gauge.
     Model,
-    /// Which of the agent's plan accounts new sessions start on (`account_chip.rs`).
-    Account,
     /// The effort chip's levels.
     Effort,
     /// The permission mode chip's modes.

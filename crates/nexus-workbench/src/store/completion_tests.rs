@@ -19,9 +19,7 @@ fn completion_pages_advance_across_backlog_without_skipping_terminal_events() ->
         let event = if seq == 257 || seq == 513 {
             end()
         } else {
-            WbEvent::Notice {
-                text: format!("event {seq}"),
-            }
+            WbEvent::notice(format!("event {seq}"))
         };
         store.append("original", seq, &event)?;
     }
@@ -83,13 +81,7 @@ fn unchanged_and_incremental_pages_do_not_parse_consumed_payloads_again() -> Res
             more: false
         }
     );
-    store.append(
-        "original",
-        2,
-        &WbEvent::Notice {
-            text: "new ordinary event".into(),
-        },
-    )?;
+    store.append("original", 2, &WbEvent::notice("new ordinary event"))?;
     store.append("original", 3, &end())?;
     assert_eq!(
         reader.turn_end_page("original", 1)?,

@@ -393,7 +393,11 @@ impl SideChat {
         }
         if !events.is_empty() {
             if self.allow_partial_stream {
-                crate::stream::settle(&self.summary.id, events.iter().map(|stored| &stored.event));
+                crate::stream::settle(
+                    &self.runs.source().draft_store(),
+                    &self.summary.id,
+                    events.iter().map(|stored| &stored.event),
+                );
             }
             if !self.allow_partial_stream
                 && events.iter().any(|event| {
@@ -530,7 +534,8 @@ impl SideChat {
         if self.retired || !self.pending.valid() || !self.ready || !self.allow_partial_stream {
             return;
         }
-        if self.set_stream(crate::stream::text(&self.summary.id), cx) {
+        let store = self.runs.source().draft_store();
+        if self.set_stream(crate::stream::text(&store, &self.summary.id), cx) {
             cx.notify();
         }
     }

@@ -253,3 +253,71 @@ fn speed_picks_the_other_model_without_resending_default(cx: &mut TestAppContext
     let (speed, _) = updates.take();
     assert_eq!(speed.fast, Some(true));
 }
+
+#[gpui_kit::test]
+fn new_session_speed_picks_the_row_and_the_made_session_takes_fast_mode(cx: &mut TestAppContext) {
+    use nexus_workbench::event::Via;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    let updates = Updates::default();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.view = View::NewCode;
+        let mut catalog = codex_effort_catalog();
+        catalog.models.as_mut().unwrap()[1].fast = true;
+        workspace.code_agents = vec![catalog];
+        workspace.code_form.agent = SessionAgent::Codex;
+        workspace.code_form.access = Some(crate::code_run::AgentAccess {
+            subscriptions: true,
+            answer: None,
+        });
+        workspace.code_form.via = Some(Via::Subscription);
+        workspace.code_form.model = Some("wide".into());
+        assert!(!workspace.form_fast(), "Speed starts at Standard");
+
+        workspace.pick_panel_fast(&row("narrow"), true, cx);
+        assert_eq!(workspace.code_form.model.as_deref(), Some("narrow"));
+        assert!(workspace.form_fast());
+        workspace.code_form.model = Some("wide".into());
+        assert!(!workspace.form_fast(), "a model with no fast mode starts at Standard");
+        workspace.code_form.model = Some("narrow".into());
+        assert!(workspace.form_fast());
+
+        workspace
+            .code_state
+            .run_fixtures
+            .insert("project".into(), updates.runs());
+        let new = crate::code_run::NewSession {
+            project_id: "project".into(),
+            agent: SessionAgent::Codex,
+            model: Some("narrow".into()),
+            permission_mode: "default".into(),
+            effort: None,
+            via: Via::Subscription,
+            provider: None,
+            worktree: false,
+            review: None,
+            base: None,
+            text: "Fix the login".into(),
+            attachments: Default::default(),
+        };
+        workspace.start_pending(new, None, window, cx);
+        let draft = workspace
+            .code_form
+            .fast_start
+            .clone()
+            .expect("the started session takes fast mode");
+        assert!(!workspace.code_form.fast, "Fast is for that session only");
+        assert!(!workspace.form_fast(), "the next new session starts at Standard");
+
+        workspace.code_state.run_fixtures.insert(ID.into(), updates.runs());
+        workspace.on_code_events(
+            vec![crate::code_run::CodeEvent::Created { draft, id: ID.into() }],
+            window,
+            cx,
+        );
+        assert_eq!(workspace.code_form.fast_start, None);
+    });
+    let (speed, _) = updates.take();
+    assert_eq!((speed.thread_id.as_str(), speed.fast), (ID, Some(true)));
+}

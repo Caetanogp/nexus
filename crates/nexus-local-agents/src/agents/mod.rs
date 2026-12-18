@@ -19,7 +19,7 @@ mod codex;
 mod grok;
 mod opencode;
 
-pub use antigravity::{antigravity_config, antigravity_login, antigravity_settings};
+pub use antigravity::{antigravity_config, antigravity_conversation, antigravity_login, antigravity_settings};
 pub use claude::{
     CLAUDE_NO_CONVERSATION, CLAUDE_NO_USAGE_ENV, ClaudeAuth, ClaudeLogin, claude_auth, claude_login_with, claude_plan,
     claude_project_name, is_session_id, read_claude_account, read_claude_status,
@@ -124,8 +124,8 @@ pub trait LocalAgentT: Sync {
     /// Writes an explicit export into this profile for the selected checkout.
     fn write_memory(&self, home: &Path, repo: &Path, entries: &[nexus_agent_memory::Entry]) -> std::io::Result<()>;
 
-    /// Whether it writes each conversation as a JSON-lines transcript that [`LocalAgentT::transcript`] finds. `false`:
-    /// its runs keep no session log.
+    /// Whether it writes each conversation to a transcript that [`LocalAgentT::transcript`] finds: a JSON-lines file,
+    /// or Antigravity's SQLite database. `false`: its runs keep no session log.
     fn keeps_transcript(&self) -> bool;
 
     /// The newest conversation it wrote to in `cwd` since `since`, read from its transcripts under its profile folder

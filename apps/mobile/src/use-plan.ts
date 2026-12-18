@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useCore, useStored } from "./auth";
 import { noBilling } from "./billing";
 import { payNoticeOf, planOf, usageOf, type PayNotice, type Plan, type Usage } from "./plan";
+import { readPlanNames } from "./plan-names";
 
 type Core = ReturnType<typeof useCore>;
 /**
@@ -20,7 +21,7 @@ const FRESH_MS = 60_000;
 
 /** How the organization pays (`GET /v1/billing`, for owners) and the Nexus usage (`GET /v1/spend`). A billing load that fails fails it. */
 async function read(core: Core): Promise<Known> {
-  const [me, spend] = await Promise.all([core.me(), core.spend().catch(() => undefined)]);
+  const [me, spend] = await Promise.all([core.me(), core.spend().catch(() => undefined), readPlanNames(core)]);
   const billing = me.permissions?.includes("org.billing") ? await core.billing().catch((e: unknown) => (noBilling(e) ? null : Promise.reject(e))) : undefined;
   const max = Number(billing?.pricing?.freeStartMaxOutputUsd ?? NaN);
   const usage = spend ? usageOf(spend) : undefined;

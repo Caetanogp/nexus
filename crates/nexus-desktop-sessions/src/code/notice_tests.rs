@@ -14,13 +14,8 @@ fn a_notice_with_the_turn_error_text_shows_once_in_that_turn() {
     };
     let rows = blocks([
         (1, start("first")),
-        (2, WbEvent::Notice { text: reason.into() }),
-        (
-            3,
-            WbEvent::Notice {
-                text: "Other notice".into(),
-            },
-        ),
+        (2, WbEvent::notice(reason)),
+        (3, WbEvent::notice("Other notice")),
         (4, end("first")),
         (5, start("second")),
         (6, end("second")),

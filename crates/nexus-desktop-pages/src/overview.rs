@@ -1110,7 +1110,7 @@ impl OverviewPage {
                 div()
                     .id("overview-setup-dismiss")
                     .cursor_pointer()
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Dismiss").build(window, cx))
+                    .aria_label("Dismiss")
                     .child(ui::icon(gpui_kit::assets::IconName::Close, palette.icon))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dismissed = true;
@@ -1366,15 +1366,11 @@ impl OverviewPage {
         let strip = h_flex().flex_wrap().gap(px(10.)).child(ui::label("Products", palette));
         match &self.products {
             Load::Loading => strip,
-            Load::Failed(error) => strip.child(
+            Load::Failed(_) => strip.child(
                 div()
                     .id("overview-products-failed")
                     .text_size(px(13.))
                     .text_color(palette.muted)
-                    .tooltip({
-                        let error = error.clone();
-                        move |window, cx| gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx)
-                    })
                     .child("Could not load your products. Nothing you did was lost."),
             ),
             Load::Ready(products) if products.products.is_empty() && products.down == 0 => div(),

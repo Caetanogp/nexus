@@ -136,17 +136,14 @@ impl Workspace {
             return None;
         }
         let shown = self.ide_terminal().is_some();
+        let name = if shown { "Hide terminal" } else { "Show terminal" };
         Some(
             bar_button("toggle-ide-terminal", Lucide::SquareTerminal, palette)
                 .debug_selector(|| "toggle-ide-terminal".into())
                 .mr(px(4.))
                 .when(shown, |button| button.bg(palette.selected))
-                .tooltip(move |window, cx| {
-                    crate::key_bindings::tooltip(
-                        if shown { "Hide terminal" } else { "Show terminal" },
-                        "toggle-terminal",
-                    )
-                    .build(window, cx)
+                .tip_icon_with(name, move |window, cx| {
+                    crate::key_bindings::tooltip(name, "toggle-terminal").build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_ide_terminal(window, cx)))
                 .into_any_element(),
@@ -192,12 +189,12 @@ impl Workspace {
             .child(
                 bar_button("new-ide-terminal", Lucide::Plus, palette)
                     .debug_selector(|| "new-ide-terminal".into())
-                    .tooltip(|window, cx| Tooltip::new("New terminal").build(window, cx))
+                    .tip_icon("New terminal")
                     .on_click(cx.listener(|this, _, window, cx| this.open_ide_terminal(true, window, cx))),
             )
             .child(
                 bar_button("hide-ide-terminal", Lucide::X, palette)
-                    .tooltip(|window, cx| Tooltip::new("Hide terminal").build(window, cx))
+                    .aria_label("Hide terminal")
                     .on_click(cx.listener(|this, _, window, cx| this.hide_ide_terminal(window, cx))),
             );
         Some(

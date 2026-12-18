@@ -151,7 +151,7 @@ fn every_action_has_a_unique_id_an_object_schema_and_a_tier_that_fits_it() {
         let schema = (action.args)();
         assert_eq!(schema["type"], "object", "{}", action.id);
         assert_eq!(schema["additionalProperties"], false, "{}", action.id);
-        let reads = [".list", ".read", ".get", ".status"]
+        let reads = [".list", ".read", ".get", ".help", ".status"]
             .iter()
             .any(|read| action.id.ends_with(read));
         assert_eq!(action.tier == Tier::Read, reads, "{}", action.id);
@@ -174,11 +174,17 @@ fn the_palette_and_shortcuts_read_one_entry_per_action() {
     }
     assert!(by_shortcut("no-such-key").is_none());
     let bare: Vec<&str> = bare().map(|(action, _)| action.id).collect();
-    assert_eq!(bare, ["side_pane.toggle"]);
+    assert_eq!(bare, ["side_pane.toggle", "layout.theme"]);
     let side_pane = action("side_pane.toggle").expect("in the catalog");
     assert_eq!(
         window::bare_command(side_pane),
         Some(Ok(WindowCommand::SidePane { open: None }))
+    );
+    // With nothing filled in, the theme layout action is the palette's Reset layout to default.
+    let layout = action("layout.theme").expect("in the catalog");
+    assert_eq!(
+        window::bare_command(layout),
+        Some(Ok(WindowCommand::ThemeLayout { on: false }))
     );
     // A store action has no window command, and a runner that needs a target finds none.
     assert_eq!(window::bare_command(action("session.archive").expect("archive")), None);
@@ -394,7 +400,7 @@ fn every_runner_refuses_more_than_the_cap() {
                 Runs::Store(_) => bench.run(action.id, Value::Object(args)).map(|_| ()),
                 // A window runner refuses before any window is asked.
                 Runs::Window(run) => run(&bench.targets(), &args).map(|_| ()),
-                Runs::Undo | Runs::Mcp(_) => continue,
+                Runs::Undo | Runs::Mcp(_) | Runs::AcpSetup(_) => continue,
             }
             .expect_err("refused");
             assert_eq!(refused.code, OrchCode::BadInput, "{}", action.id);

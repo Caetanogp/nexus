@@ -25,6 +25,7 @@ use crate::motion;
 use crate::palette::Palette;
 use crate::side::Place;
 use crate::side::files::recent::recent_then_changed;
+use crate::ui::tooltip::Tip as _;
 
 /// How long typing must pause before a search runs (`SEARCH_DELAY_MS`).
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
@@ -628,9 +629,7 @@ impl Render for FilePicker {
                         .cursor_pointer()
                         .when(case, |button| button.bg(palette.selected))
                         .hover(|button| button.bg(palette.hover))
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Match case").build(window, cx)
-                        })
+                        .tip_icon("Match case")
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_case(cx)))
                         .child(Icon::new(Lucide::CaseSensitive).size(px(16.)).text_color(if case {
                             palette.foreground

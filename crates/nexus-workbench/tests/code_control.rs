@@ -489,7 +489,7 @@ fn notices(events: &[nexus_workbench::event::StoredEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|event| match &event.event {
-            WbEvent::Notice { text } if text.starts_with("Your phone") || text.starts_with("A phone command") => {
+            WbEvent::Notice { text, .. } if text.starts_with("Your phone") || text.starts_with("A phone command") => {
                 Some(text.clone())
             }
             _ => None,

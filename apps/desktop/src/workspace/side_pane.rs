@@ -30,6 +30,7 @@ use crate::side::changes::{Changes, ChangesEvent};
 use crate::side::files::Files;
 use crate::side::shared_terminals::SharedTerminals;
 use crate::side::terminals::{RetainedTerminalSet, TerminalSet, TerminalSetEvent};
+use crate::ui::tooltip::Tip as _;
 use nexus_browser::place::Place;
 use nexus_browser::profile::Profile;
 
@@ -122,6 +123,22 @@ impl Tool {
         Tool::Agents,
     ];
 
+    /// Its stable id, as a theme's layout names it (`theme_layout.rs`) and selectors do.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Tool::Changes => "changes",
+            Tool::Files => "files",
+            Tool::Terminal => "terminal",
+            Tool::Browser => "browser",
+            Tool::Artifacts => "artifacts",
+            Tool::Agents => "agents",
+        }
+    }
+
+    pub(super) fn from_id(id: &str) -> Option<Tool> {
+        Tool::ALL.into_iter().find(|tool| tool.id() == id)
+    }
+
     fn label(self) -> &'static str {
         match self {
             Tool::Changes => "Changes",
@@ -204,6 +221,8 @@ pub(super) enum Command {
     Maximize,
     /// View › Reset Layout, where there is no menu bar.
     ResetLayout,
+    /// The worn theme's web page, in the Browser: opening it allows its domain from then on (`theme_layout.rs`).
+    ThemePage,
 }
 
 /// Private terminal owners and their Workbench presentation, without any window-bound entities.
@@ -760,7 +779,7 @@ impl SidePane {
 fn move_window_button(id: &'static str, palette: Palette) -> Stateful<Div> {
     bar_button(id, Lucide::SquareArrowOutUpRight, palette)
         .debug_selector(move || id.into())
-        .tooltip(|window, cx| Tooltip::new("Move to window").build(window, cx))
+        .tip_icon("Move to window")
 }
 
 fn home_dir() -> PathBuf {
@@ -2466,6 +2485,7 @@ impl Workspace {
             Command::Files => self.pick_tool(Tool::Files, window, cx),
             Command::Maximize => self.toggle_maximize_side(window, cx),
             Command::ResetLayout => self.on_reset_layout(&ResetLayout, window, cx),
+            Command::ThemePage => super::theme_layout::open_page(self, window, cx),
         }
     }
 
@@ -2571,14 +2591,13 @@ impl Workspace {
         }
         self.side.files.as_ref()?;
         let open = self.ide_explorer_visible(cx);
+        let name = if open { "Hide Files" } else { "Show Files" };
         Some(
             bar_button("toggle-ide-files", Lucide::PanelLeft, palette)
                 .debug_selector(|| "toggle-ide-files".into())
                 .when(open, |button| button.bg(palette.selected))
-                .tooltip(move |window, cx| {
-                    Tooltip::new(if open { "Hide Files" } else { "Show Files" })
-                        .action(&super::ToggleSidebar, None)
-                        .build(window, cx)
+                .tip_icon_with(name, move |window, cx| {
+                    Tooltip::new(name).action(&super::ToggleSidebar, None).build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_ide_explorer(window, cx)))
                 .into_any_element(),
@@ -2718,6 +2737,13 @@ impl Workspace {
 
     pub(super) fn side_width(&self, window: &Window) -> f32 {
         nexus_desktop_core::pane_resize::clamp(self.side.width, self.side_maximum(window))
+    }
+
+    /// Give the Workbench `share` of the window's width for this launch, as a theme's focus asks; the person's saved
+    /// width stays for the next.
+    pub(super) fn share_side_width(&mut self, share: f32, window: &Window) {
+        let width = f32::from(window.viewport_size().width) * share;
+        self.side.width = nexus_desktop_core::pane_resize::clamp(width, self.side_maximum(window));
     }
 
     /// The room the Workbench takes beside the session: its width when docked, none when it is shut, maximized, or a
@@ -3001,7 +3027,7 @@ impl Workspace {
                     )
                     .flex_none()
                     .debug_selector(|| "side-maximize".into())
-                    .tooltip(move |window, cx| {
+                    .tip_icon_with(if maximized { "Collapse" } else { "Expand" }, move |window, cx| {
                         crate::key_bindings::tooltip(
                             if maximized { "Collapse (Esc)" } else { "Expand" },
                             "expand-workbench",
@@ -3016,9 +3042,7 @@ impl Workspace {
                     bar_button("side-close", Lucide::X, palette)
                         .flex_none()
                         .debug_selector(|| "side-close".into())
-                        .tooltip(|window, cx| {
-                            crate::key_bindings::tooltip("Hide the Workbench", "toggle-side-pane").build(window, cx)
-                        })
+                        .aria_label("Hide the Workbench")
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.close_side_drawer(window, cx)),
@@ -3297,7 +3321,12 @@ impl Workspace {
                         p.muted
                     })
                     .hover(|style| style.bg(p.hover).text_color(p.foreground))
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    // Icon only, the tab's name and state; named, the state its mark shows without words.
+                    .map(|tab| match (icon_only, state.is_some()) {
+                        (true, _) => tab.tip_icon(tip),
+                        (false, true) => tab.tip_status(tip),
+                        (false, false) => tab,
+                    })
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.side.side_chat_visible = true;
@@ -3322,7 +3351,7 @@ impl Workspace {
                                 close.invisible().group_hover("side-chat-tab", |style| style.visible())
                             })
                             .hover(|style| style.bg(if selected { p.hover } else { p.selected }))
-                            .tooltip(|window, cx| Tooltip::new("Close side chat").build(window, cx))
+                            .aria_label("Close side chat")
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 cx.stop_propagation();
                                 chat.update(cx, |chat, cx| chat.close(window, cx));
@@ -3419,9 +3448,9 @@ impl Workspace {
                 .hover(|style| style.text_color(palette.foreground))
             })
             .when(chosen, |tab| tab.text_color(palette.foreground))
-            // Not on the chosen tab: its pane is already open, and the tooltip would sit over the first rows of it.
-            .when(!chosen, |tab| {
-                tab.tooltip(move |window, cx| {
+            // Icon only, the tab's name and key. The chosen tab is never icon only: its pane is already open.
+            .when(icon_only, |tab| {
+                tab.tip_icon_with(tool.label(), move |window, cx| {
                     crate::key_bindings::tooltip(tool.label(), tool.shortcut_id()).build(window, cx)
                 })
             })
@@ -3452,7 +3481,7 @@ impl Workspace {
                             close.invisible().group_hover(group.clone(), |style| style.visible())
                         })
                         .hover(|style| style.bg(if chosen { palette.hover } else { palette.selected }))
-                        .tooltip(move |window, cx| Tooltip::new(format!("Close {}", tool.label())).build(window, cx))
+                        .aria_label(format!("Close {}", tool.label()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_tool(tool, window, cx);
@@ -3524,9 +3553,7 @@ impl Workspace {
         let open = self.side.plus_menu;
         let button = bar_button("side-plus", Lucide::Plus, palette)
             .when(open, |button| button.bg(palette.selected))
-            .when(!open, |button| {
-                button.tooltip(|window, cx| Tooltip::new("Add a tool or a terminal").build(window, cx))
-            })
+            .when(!open, |button| button.tip_icon("Add a tool or a terminal"))
             .menu_trigger(
                 open,
                 cx,
@@ -3583,10 +3610,7 @@ impl Workspace {
                             .hover(|style| menu_item_hover(style, palette))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_entry(entry, window, cx)))
                     })
-                    .when_some(refusal, |row, reason| {
-                        row.opacity(0.55)
-                            .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-                    })
+                    .when_some(refusal, |row, reason| row.opacity(0.55).tip_disabled(reason))
                     .child(Icon::new(entry.icon()).size(px(15.)).text_color(palette.icon))
                     .child(
                         h_flex()
@@ -3631,7 +3655,7 @@ impl Workspace {
             bar_button("toggle-side-pane", Lucide::PanelRightOpen, palette)
                 .mr(px(8.))
                 .debug_selector(|| "toggle-side-pane".into())
-                .tooltip(|window, cx| {
+                .tip_icon_with("Show the Workbench", |window, cx| {
                     crate::key_bindings::tooltip("Show the Workbench", "toggle-side-pane").build(window, cx)
                 })
                 .on_mouse_down(

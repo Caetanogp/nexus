@@ -31,6 +31,7 @@ fn an_unsent_message_goes_back_to_its_own_session_and_leaves_the_clipboard(cx: &
     workspace.update_in(cx, |workspace, window, cx| {
         let unsent = CodeEvent::Unsent {
             thread_id: "session-a".into(),
+            message_id: None,
             text: "Hello A".into(),
             attachments: Default::default(),
             error: "Nexus is restarting for an update.".into(),

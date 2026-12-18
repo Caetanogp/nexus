@@ -1,5 +1,4 @@
 use gpui_kit::component::input::{EditorState, Rope, TabSize};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use lsp_types::FormattingOptions;
@@ -37,11 +36,6 @@ impl FileView {
             return None;
         }
 
-        let hint = if cfg!(target_os = "macos") {
-            "Format document (⇧⌥F)"
-        } else {
-            "Format document (Shift+Alt+F)"
-        };
         Some(
             div()
                 .id("file-format-document")
@@ -63,7 +57,6 @@ impl FileView {
                         .on_click(cx.listener(|view, _, window, cx| view.format(&FormatDocument, window, cx)))
                 })
                 .child("Format")
-                .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
                 .into_any_element(),
         )
     }

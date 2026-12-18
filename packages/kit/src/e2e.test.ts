@@ -43,7 +43,9 @@ import {
   keyVersion,
   LOCK_INFO_LABEL,
   lockInfo,
+  noticeDismissMessage,
   openEvent,
+  resetCancelMessage,
   revocationMessage,
   shortCode,
   sign,
@@ -68,6 +70,8 @@ const v = JSON.parse(readFileSync(vectorsPath, "utf8")) as {
   approvals: { device_id: string; encryption_key: string; signing_key: string; message: string; signature: string }[];
   thread_keys: { thread_id: string; epoch: number; key_version: number; device_id: string; locked: string; message: string; signature: string }[];
   revocations: { device_id: string; message: string; signature: string }[];
+  notice_dismissals: { device_id: string; message: string; signature: string }[];
+  reset_cancels: { reset_id: string; message: string; signature: string }[];
   salts: { recovery_code: string; passkey: string };
   passkey_prf_label: string;
   passkey_prf_input: string;
@@ -169,6 +173,16 @@ describe("e2e: the shared vectors", () => {
     }
     for (const r of v.revocations) {
       expect(revocationMessage(r.device_id)).toBe(r.message);
+      await signed(r.message, r.signature);
+    }
+    expect(v.notice_dismissals.length).toBeGreaterThan(0);
+    for (const n of v.notice_dismissals) {
+      expect(noticeDismissMessage(n.device_id)).toBe(n.message);
+      await signed(n.message, n.signature);
+    }
+    expect(v.reset_cancels.length).toBeGreaterThan(0);
+    for (const r of v.reset_cancels) {
+      expect(resetCancelMessage(r.reset_id)).toBe(r.message);
       await signed(r.message, r.signature);
     }
   });
@@ -353,7 +367,11 @@ describe("e2e: fields and encodings", () => {
     for (const bad of ["", "dev:a", "dev a", "dév", "a".repeat(129)]) {
       expect(() => lockInfo(THREAD, 0, bad)).toThrow(E2eError);
       expect(() => revocationMessage(bad)).toThrow(E2eError);
+      expect(() => noticeDismissMessage(bad)).toThrow(E2eError);
+      expect(() => resetCancelMessage(bad)).toThrow(E2eError);
     }
+    expect(noticeDismissMessage("dev_a")).toBe("nexus-device-notice-dismiss:v1:dev_a");
+    expect(resetCancelMessage("reset_a")).toBe("nexus-device-reset-cancel:v1:reset_a");
     expect(() => lockInfo(THREAD, 0, "a".repeat(128))).not.toThrow();
     for (const bad of [-1, 0.5, Number.NaN, 2 ** 53]) expect(() => eventAad(THREAD, bad, 0)).toThrow(E2eError);
     await fails(importContentKey(new Uint8Array(32), -1), "field");

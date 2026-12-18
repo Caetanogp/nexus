@@ -11,6 +11,8 @@
 #                                               build and package for another target: cargo reads the variable, and
 #                                               the binaries are in target/<target>/dist. On macOS it picks the Intel
 #                                               build (x86_64) or the Apple silicon one (aarch64-apple-darwin)
+#   PACKAGE_DIR=<folder> packaging/package.sh   write the package there instead of target/package, so two runs
+#                                               (the release's two Mac arches) can package at once
 #
 # Linux: target/package/nexus-desktop-<version>-linux-x86_64.tar.xz. CEF sits beside the binary, which finds
 # it through its `$ORIGIN` rpath (build.rs).
@@ -52,7 +54,12 @@ else
   target_dir="$(cd "$crate/../.." && pwd)/target"
 fi
 target_dir="${target_dir%/}"
-out="$target_dir/package"
+out="${PACKAGE_DIR:-$target_dir/package}"
+# The folder is emptied below, so PACKAGE_DIR must be an absolute path to a folder of its own.
+case "$out" in
+  /*/*) ;;
+  *) echo "PACKAGE_DIR=$out is not an absolute path below a top-level folder" >&2; exit 1 ;;
+esac
 cef_root="${CEF_PATH:-$target_dir/cef}"
 
 profile="${NEXUS_PROFILE:-dist}"

@@ -79,6 +79,7 @@ mod panel;
 mod plan_tests;
 mod plans;
 mod plans_view;
+mod redeem;
 mod seats;
 mod seats_view;
 mod state;

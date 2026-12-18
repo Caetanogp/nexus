@@ -1,8 +1,7 @@
 //! The web pages an answer's searches read. A chip in the
 //! answer's footer shows up to three site tiles, "N sources" and a chevron. It is a disclosure, like a tool row: a
 //! click opens the list in place, under the footer, and pushes the rest of the chat down; a second click closes it.
-//! Each row shows the page's tile, title, site and date, and the query that found it on hover. A row with an http or
-//! https link opens it.
+//! Each row shows the page's tile, title, site and date. A row with an http or https link opens it.
 //!
 //! Whether the list is open is the answer's own (`Entry::sources_open`), kept while the chat is open. It is in the
 //! entry's height key, so the chat's list measures that message again when it opens or closes.
@@ -11,7 +10,6 @@
 //! site, and so tell it who reads the answer.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -147,7 +145,6 @@ pub(super) fn list(entry: usize, sources: &[WebSource], palette: Palette, cx: &m
 fn row(entry: usize, ix: usize, source: &WebSource, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let href = source.href();
     let group = SharedString::from(format!("web-source-{entry}-{ix}"));
-    let found = SharedString::from(format!("Found by searching: {}", source.query));
     h_flex()
         .id(("web-source", entry * 1000 + ix))
         .group(group.clone())
@@ -156,9 +153,6 @@ fn row(entry: usize, ix: usize, source: &WebSource, palette: Palette, cx: &mut C
         .p(px(8.))
         .rounded(px(6.))
         .debug_selector(|| "web-source-row".into())
-        .when(!source.query.is_empty(), |row| {
-            row.tooltip(move |window, cx| Tooltip::new(found.clone()).build(window, cx))
-        })
         .child(div().pt(px(1.)).child(tile(source.tile(), palette)))
         .child(
             v_flex()

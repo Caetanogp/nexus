@@ -81,7 +81,7 @@ impl Driver {
             self.mcp.servers.retain(|server| server["name"] != orchestra::SERVER);
             return vec![
                 Out::AppToolsUnavailable,
-                Out::Event(WbEvent::Notice { text }),
+                Out::Event(WbEvent::notice(text)),
                 self.open_session(),
             ];
         }
@@ -139,8 +139,8 @@ impl Driver {
         } else {
             format!("{agent} can still run commands in its own shell.")
         };
-        Some(Out::Event(WbEvent::Notice {
-            text: format!("{agent} has not connected to Nexus's app tools. {status}"),
-        }))
+        Some(Out::Event(WbEvent::notice(format!(
+            "{agent} has not connected to Nexus's app tools. {status}"
+        ))))
     }
 }

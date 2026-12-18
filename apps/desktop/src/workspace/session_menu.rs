@@ -29,6 +29,7 @@ use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
 use crate::snooze;
+use crate::ui::tooltip::Tip as _;
 
 /// One retained handle keeps the original More button focusable after its dialog closes.
 pub(super) struct SessionAnchor {
@@ -116,7 +117,13 @@ impl Workspace {
         let Some(machine) = session.machine.as_deref() else {
             return MenuPlace::Here;
         };
-        match self.cloud_machines.iter().find(|cloud| cloud.id == machine) {
+        match self
+            .cloud_ui
+            .sessions
+            .machines()
+            .iter()
+            .find(|cloud| cloud.id == machine)
+        {
             Some(cloud) => MenuPlace::Cloud {
                 read: self.session_by_id(&session.id).is_some(),
                 thread_known: cloud.info.thread_id.is_some(),
@@ -133,17 +140,6 @@ impl Workspace {
         }
         let machine = self.cloud_machine_of_session(id)?;
         super::session_menu_offer::cloud_stand_in(id, machine, &super::sidebar_machines::cloud_title(machine))
-    }
-
-    /// The id session `id` has on its machine, for a change to it and for its history: a cloud session not read yet may
-    /// be known by Gateway's id (`cs_…`), and its machine knows only its own (`t_…`), when this device learned it.
-    pub(super) fn change_target(&self, id: &str) -> String {
-        if self.session_by_id(id).is_some() {
-            return id.to_string();
-        }
-        self.cloud_machine_of_session(id)
-            .and_then(|machine| machine.info.thread_id.clone())
-            .unwrap_or_else(|| id.to_string())
     }
 
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {
@@ -352,7 +348,7 @@ impl Workspace {
                             button.track_focus(focus).tab_index(0)
                         })
                         .focus(|style| style.bg(palette.selected))
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx))
+                        .tip_icon(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.return_session_to_list(&id, aside, cx);
@@ -472,7 +468,7 @@ impl Workspace {
                     super::sidebar::state_slot(None)
                         .id(SharedString::from(selector.clone()))
                         .debug_selector(move || selector)
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
+                        .tip_status(name)
                         .child(super::model_menu::maker_mark(
                             super::new_code::agent_maker(session.agent),
                             12.,
@@ -860,7 +856,7 @@ impl Workspace {
             .map(|candidate| candidate.id.as_str());
         let source = nexus_workbench::send_back::source_id(&session.id, session.source.as_deref(), available)
             .and_then(|id| self.session_by_id(id))
-            .map(|source| (source.id.clone(), source.title.clone()));
+            .map(|source| source.id.clone());
 
         let supported = match &session.machine {
             Some(machine) => crate::machines::get().offers(machine, nexus_workbench::moving::FEATURE),
@@ -1198,14 +1194,10 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if let Some((source_id, title)) = source.filter(|_| offer.read) {
+                if let Some(source_id) = source.filter(|_| offer.read) {
                     let fork = id.clone();
                     branch_out.push(
                         item("send-back", None, "Send back to source".into())
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(nexus_workbench::send_back::hint(&title))
-                                    .build(window, cx)
-                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.send_back_to_source(fork.clone(), source_id.clone(), window, cx);
@@ -1217,12 +1209,7 @@ impl Workspace {
                     branch_out.push(
                         item("move-worktree", None, "Move to a new worktree…".into())
                             .opacity(if move_blocked.is_some() { 0.45 } else { 1.0 })
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    move_blocked.unwrap_or("Its own branch and folder, with the uncommitted changes"),
-                                )
-                                .build(window, cx)
-                            })
+                            .when_some(move_blocked, |item, why| item.tip_disabled(why))
                             .when(move_blocked.is_none(), |item| {
                                 item.on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
@@ -1301,10 +1288,7 @@ impl Workspace {
                     let id = id.clone();
                     remove.push(
                         item("archive-tree", None, "Archive with subsessions".into())
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(super::archive::ARCHIVE_TREE_TIP)
-                                    .build(window, cx)
-                            })
+                            .aria_description(super::archive::ARCHIVE_TREE_TIP)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.archive_with_subsessions(id.clone(), window, cx);
@@ -1705,13 +1689,10 @@ impl Workspace {
                     )),
                 );
                 let current = super::sidebar_awake::choice(&id);
-                for (key, choice, label, detail) in super::sidebar_awake::CHOICES {
+                for (key, choice, label) in super::sidebar_awake::CHOICES {
                     let id = id.clone();
                     body = body.child(
                         item(key, None, label.into())
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(detail).build(window, cx)
-                            })
                             .when(current == choice, |item| {
                                 item.child(glyph(Lucide::Check, palette.foreground).size(px(14.)))
                             })
@@ -1796,14 +1777,21 @@ impl Workspace {
     /// goes through `archive.rs`, so every caller (the menus, the palette, a key) offers Undo.
     pub(super) fn change_session(&mut self, args: UpdateArgs, cx: &mut Context<Self>) {
         self.overlay.close_session_menu();
-        let args = UpdateArgs {
-            thread_id: self.change_target(&args.thread_id),
-            ..args
-        };
+        let key = self.session_key(&args.thread_id);
         if args.archived == Some(true) {
-            self.archive_with_undo(vec![args.thread_id], cx);
+            self.archive_with_undo(vec![key.id().to_string()], cx);
             return;
         }
+        // A cloud session no machine routes yet: by its id the change would reach no session, or this computer.
+        let Some(route) = key.route() else {
+            self.composer
+                .pass_note(super::cloud_view::STILL_OPENING.to_string(), cx);
+            return;
+        };
+        let args = UpdateArgs {
+            thread_id: route.thread().to_string(),
+            ..args
+        };
         match self.runs(&args.thread_id) {
             Some(runs) => runs.update_session(args),
             None => self.refuse_read_only(cx),
@@ -2118,9 +2106,7 @@ fn pull_marks(thread_id: &str, pulls: &nexus_pull_requests::aggregate::Aggregate
         .items_center()
         .gap(px(4.))
         .child(mark)
-        .when_some(tip, |marks, tip| {
-            marks.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        })
+        .when_some(tip, |marks, tip| marks.tip_status(tip))
         .into_any_element()
 }
 

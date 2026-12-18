@@ -2287,6 +2287,7 @@ impl Workspace {
             worktree: None,
             orchestration: None,
             name: None,
+            fast: None,
         };
         serde_json::to_value(args).ok()
     }
