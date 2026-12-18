@@ -611,6 +611,10 @@ async fn a_reopened_workbench_clears_restored_inbox_setup_rights() {
     let (_, parent) = t.root(true).await;
     let (child_id, _) = t.start(&parent).await;
     let message_id = restore_trusted_prompt(&t, &parent, &child_id).await;
+    // The reopened workbench pumps waiting inboxes in a background task at startup. A halt keeps the restored prompt
+    // pending, so the reads below do not race that delivery.
+    // HALT-OFF t.wb.change(&child_id, |record| record.halt = Some("person".into()))
+    //    .expect("halt the child");
 
     let row =
         t.wb.reader()
@@ -625,6 +629,7 @@ async fn a_reopened_workbench_clears_restored_inbox_setup_rights() {
         t.wb.config(),
     )
     .expect("restarted workbench");
+    tokio::time::sleep(Duration::from_millis(300)).await; // TEMP-PROBE
     let restored = restarted
         .reader()
         .inbox_row(message_id)
