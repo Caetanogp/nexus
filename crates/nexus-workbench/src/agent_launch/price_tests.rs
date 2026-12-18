@@ -31,7 +31,7 @@ fn cache_reads_cost_a_tenth_and_writes_a_quarter_more() {
     let catalog = catalog(&[("m", (10.0, 20.0))]);
     let price = catalog
         .price("m", &usage(1_000_000, 1_000_000, 1_000_000, 1_000_000))
-        .unwrap();
+        .expect("m has a price");
     assert!((price - (10.0 * 2.35 + 20.0)).abs() < 1e-9, "{price}");
 }
 
