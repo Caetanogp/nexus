@@ -86,6 +86,14 @@ fn a_narrow_box_moves_the_effort_into_the_panel() {
 }
 
 #[test]
+fn the_gauge_sheds_its_number_before_the_model_chip_truncates() {
+    assert!(strip_tier(480.).gauge_number);
+    assert!(strip_tier(440.).gauge_number);
+    let tier = strip_tier(420.);
+    assert!(!tier.gauge_number && !tier.two_rows);
+}
+
+#[test]
 fn a_panel_box_takes_two_rows() {
     assert!(strip_tier(340.).two_rows);
     assert!(!strip_tier(360.).two_rows);

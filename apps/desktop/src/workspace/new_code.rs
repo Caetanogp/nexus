@@ -614,72 +614,11 @@ impl Workspace {
         }
     }
 
-    /// The plan usage in the composer's toolbar, after the effort and in its faint ink: a donut of the 5-hour limit
-    /// used, and its number. Hover names each shared limit and its reset; a click opens the usage popover in place
-    /// (`usage_meter.rs`). A plan it cannot read leaves the donut hollow, and the hover says why.
-    /// On Home (`home`), an agent with two or more plan accounts gets the plan chip instead: the same donut and number,
-    /// with the account new sessions start on, and the accounts' menu (`account_chip.rs`).
-    pub(super) fn render_usage_donut(
-        &self,
-        home: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let usage = self.usage_parts(palette);
-        if home && self.has_account_chip() {
-            return self.render_plan_chip(usage, palette, cx);
-        }
-        let UsageParts { mark, text, hint } = usage?;
-        // A pick waits for the session's next turn (`session_accounts.rs`): the gauge still reads the account this turn
-        // runs on, and says where the next one starts.
-        let waiting = if home { None } else { self.waiting_account() };
-        let hint = match &waiting {
-            Some(name) => format!("Moves to {name} at the next turn. {hint}"),
-            None => hint,
-        };
-        let open = self.overlay.usage_meter();
-        let gauge = h_flex()
-            .id("usage-donut")
-            .role(Role::Button)
-            .aria_label(SharedString::from(hint.clone()))
-            .h(px(26.))
-            .px(px(4.))
-            .gap(px(5.))
-            .rounded(px(6.))
-            .text_size(px(13.))
-            .text_color(palette.faint)
-            .cursor_pointer()
-            .hover(|style| style.text_color(palette.foreground))
-            // The popover says what the tooltip does, so the tooltip rests while it is open.
-            .when(!open, |gauge| gauge.tip_status(hint))
-            .menu_trigger(
-                open,
-                cx,
-                |this| this.overlay.usage_meter(),
-                |this, _, cx| this.toggle_usage_meter(cx),
-            )
-            .children(waiting.map(|_| {
-                crate::motion::fade_in(
-                    Icon::new(Lucide::Shuffle).size(px(12.)).text_color(palette.muted),
-                    "usage-donut-waiting",
-                )
-            }))
-            .child(mark)
-            .children(text);
-        Some(
-            div()
-                .relative()
-                .child(gauge)
-                .children(self.render_usage_meter(palette, cx))
-                .into_any_element(),
-        )
-    }
-
-    /// The usage gauge's parts: its mark, its number and its hover. None when the composer has no plan to read.
-    pub(super) fn usage_parts(&self, palette: Palette) -> Option<UsageParts> {
+    /// The usage gauge's figures for the composer's plan: the share used of its 5-hour limit, whether little is left,
+    /// its number and its hover. None when the composer has no plan to read.
+    pub(super) fn usage_parts(&self) -> Option<UsageParts> {
         use nexus_workbench::allowance::{self, LOW_ALLOWANCE, Source};
         let (source, read, _) = self.composer_plan()?;
-        let nexus = source == Source::Nexus;
         let now = crate::code::now_ms();
         let model = self.composer_model();
         let shown = match read {
@@ -691,22 +630,22 @@ impl Workspace {
             _ => None,
         };
         let low = tightest.is_some_and(|tightest| tightest.left <= LOW_ALLOWANCE);
-        let hint = if nexus {
+        let hint = if source == Source::Nexus {
             "Nexus Gateway usage for the selected organization. Provider plan allowances are separate.".to_string()
         } else {
             usage_hint(source, read, now)
-        };
-        let mark = if nexus {
-            Icon::new(Lucide::Gauge).size(px(14.)).into_any_element()
-        } else {
-            usage_donut(shown.map(|shown| shown.used()), low, palette).into_any_element()
         };
         // Low, the number says when it comes back: `92% · 41 min`.
         let text = shown.map(|shown| match shown.limit.resets_at {
             Some(at) if low => format!("{}% · {}", shown.used(), allowance::resets_in(at, now)),
             _ => format!("{}%", shown.used()),
         });
-        Some(UsageParts { mark, text, hint })
+        Some(UsageParts {
+            used: shown.map(|shown| shown.used()),
+            low,
+            text,
+            hint,
+        })
     }
 
     /// The usage warning the composer shows now, if any, and who pays. None when it is not low, the session's
@@ -1050,10 +989,6 @@ impl Workspace {
         if self.overlay.launch_menu() == Some(LaunchMenu::Machine) && crate::cloud::get().is_some() {
             self.load_cloud_account(window, cx);
         }
-        // The account menu shows what each account has left: a reading older than a minute is read again.
-        if self.overlay.launch_menu() == Some(LaunchMenu::Account) {
-            self.probe_plans(cx);
-        }
         if self.overlay.launch_menu() == Some(LaunchMenu::Workspace)
             && run_place::workspace_picks(self).0 == WorkspacePick::Worktree
         {
@@ -1130,8 +1065,6 @@ impl Workspace {
     }
 
     pub(super) fn close_launch_menu(&mut self, cx: &mut Context<Self>) {
-        self.composer
-            .edit(cx, |composer, _| composer.picker.who_pays_open = None);
         if self.overlay.close_launch_menu().is_some() {
             cx.notify();
         }
@@ -1593,7 +1526,7 @@ impl Workspace {
         }
     }
 
-    /// The toolbar's right chip on Home: the one model chip, "[who pays] Opus 5.5 High", which opens the model panel.
+    /// The toolbar's right chip on Home: the one model chip, "[agent] Opus 5.5 High", which opens the model panel.
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
@@ -1607,74 +1540,9 @@ impl Workspace {
         let efforts = if tier.effort { self.form_efforts() } else { Vec::new() };
         let mode_note = super::code_dock::mode_note(form.agent, mode_for_agent(form.agent, Some(form.mode)));
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
-        let org = self
-            .org_scope
-            .account(cx)
-            .map(|account| account.org_name.clone())
-            .unwrap_or_default();
-        let local_provider = form.selected_provider();
-        let payer = if self.is_local() {
-            if self.failed_provider_draft().is_some() {
-                Payer::None
-            } else if local_provider.is_some() {
-                Payer::Key
-            } else if form.provider_selection_error().is_some()
-                || form.provider_loading()
-                || form.needs_local_provider()
-            {
-                Payer::None
-            } else {
-                Payer::Plan
-            }
-        } else {
-            form.access.as_ref().map_or(Payer::Checking, |access| {
-                access.payer(form.agent, form.effective_via(), &org).0
-            })
-        };
         let open = self.overlay.launch_menu();
-        // The mark says who pays: the maker's for its plan, a key, or credits. While that is read it is a spinner, and
-        // with nothing able to pay a warning. A payer picked by hand reads as bright as the model; Auto, quieter.
-        let pinned = self.is_local() || form.via.is_some();
-        let mark = match payer {
-            Payer::Key if local_provider.is_some_and(|provider| provider.server_models.is_some()) => {
-                Icon::new(Lucide::Server).size(px(14.)).into_any_element()
-            }
-            Payer::Key => Icon::new(Lucide::KeyRound).size(px(14.)).into_any_element(),
-            Payer::Credits => Icon::new(Lucide::Wallet).size(px(14.)).into_any_element(),
-            // The maker's mark sets its own colour, so Auto is shown by dimming the whole mark.
-            Payer::Plan => div()
-                .flex_none()
-                .when(!pinned, |mark| mark.opacity(0.55))
-                .child(maker_mark(harness_mark(form.agent), 14., palette))
-                .into_any_element(),
-            Payer::Checking => Icon::new(Lucide::LoaderCircle)
-                .size(px(14.))
-                .text_color(palette.icon)
-                .with_animation(
-                    "launch-payer-spinner",
-                    Animation::new(std::time::Duration::from_millis(1000))
-                        .repeat()
-                        .with_max_fps(crate::motion::LOOP_FPS),
-                    |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
-                )
-                .into_any_element(),
-            // The key source with no key yet: a quiet key, never a red warning. The setup line says the rest.
-            Payer::None => Icon::new(Lucide::KeyRound)
-                .size(px(14.))
-                .text_color(palette.faint)
-                .into_any_element(),
-        };
-        let pay_tip = match payer {
-            Payer::Key if let Some(provider) = local_provider => format!("Uses {}", provider.name),
-            Payer::None if self.is_local() => "Choose a local provider".into(),
-            Payer::Checking => "Checking who pays…".to_string(),
-            Payer::None => super::no_key::what(&org, super::no_key::provider(form.agent)),
-            _ => format!(
-                "Paid by {}{}",
-                payer_name(payer, form.agent, &org).unwrap_or_default(),
-                if pinned { ", picked by you" } else { "" }
-            ),
-        };
+        // The mark says what runs: the agent's (rule M1). Who pays is the gauge's mark, after this chip.
+        let mark = maker_mark(harness_mark(form.agent), 14., palette).into_any_element();
         let effort_tip = if efforts.is_empty() {
             String::new()
         } else {
@@ -1684,12 +1552,9 @@ impl Workspace {
             .as_ref()
             .map(|note| format!(" · {}", note.name))
             .unwrap_or_default();
-        let tip = SharedString::from(format!(
-            "{} · {model}{effort_tip}{mode_tip}. {pay_tip}",
-            label(form.agent)
-        ));
-        // One chip, "[mark] Opus 5.5 High": the mark says who pays, and the chip opens the model panel, which also
-        // holds who pays, the reasoning and the permissions.
+        let tip = SharedString::from(format!("{} · {model}{effort_tip}{mode_tip}", label(form.agent)));
+        // One chip, "[mark] Opus 5.5 High": the chip opens the model panel, which also holds the reasoning and the
+        // permissions.
         let model_open = open == Some(LaunchMenu::Model);
         // The model keeps its name at every width (`composer_strip::StripTier`); a long one truncates.
         let model_chip = toolbar_chip("launch-model", model_open, false, palette)
@@ -1722,7 +1587,7 @@ impl Workspace {
                         .text_color(if note.risky { palette.destructive } else { palette.muted }),
                 )
             });
-        // Which model, how hard and how free; whose plan account is the plan chip after these (`account_chip.rs`).
+        // Which model and how hard; who pays and what is left is the gauge after these (`gauge.rs`).
         h_flex()
             .h(px(28.))
             .min_w_0()
@@ -2067,8 +1932,17 @@ impl Workspace {
 
     /// Pick a row: its agent (with what was last picked for it), then its model, and close the menu.
     pub(super) fn pick_launch_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.code_form.via_for(row.agent);
+        let forced = self.row_forced_via(&row);
+        let name = self.row_name(&row);
         if !self.select_launch_row(row) {
             return;
+        }
+        // The pick changed what the person pays: the note line says so, once (rule M3).
+        if let Some(via) = forced.filter(|via| Some(*via) != before) {
+            let payer = self.via_name(via, cx);
+            self.composer
+                .pass_note(super::gauge_look::forced_note(&payer, &name), cx);
         }
         self.refresh_auto_route(cx);
         // Another agent may read its plan on demand (`plan_probe.rs`).
@@ -2461,10 +2335,12 @@ impl Workspace {
         let values = session.map(|session| session.picker_values());
         let new_local = !in_session && self.is_local();
 
-        let providers = if new_local {
+        // A server with its own models changes what runs, so it stays here. A provider that only brings a key changes
+        // who pays: it is a choice in the gauge's Who pays (`who_pays.rs`).
+        let providers: Vec<ProviderLook> = if new_local {
             form.providers
                 .iter()
-                .filter(|provider| provider.agents.contains(&row.agent))
+                .filter(|provider| provider.agents.contains(&row.agent) && provider.server_models.is_some())
                 .map(|choice| {
                     let on = form.provider.as_ref() == Some(&choice.id);
                     let server_models = match (&choice.server_models, on) {
@@ -2485,14 +2361,19 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let plan = (new_local && local_plan_agent(row.agent)).then(|| {
+        // Beside a server, the plan is the way back from it.
+        let plan = (new_local && local_plan_agent(row.agent) && !providers.is_empty()).then(|| {
             (
                 plan_payer_label(row.agent),
-                form.agent == row.agent && form.provider.is_none(),
+                form.agent == row.agent && form.selected_provider().is_none_or(|on| on.server_models.is_none()),
             )
         });
-        let who_pays =
-            (!in_session && !self.is_local()).then(|| self.render_who_pays(row, palette, cx).into_any_element());
+        // A model that needs a payer says so in one line; a pick moves who pays there (rule M3).
+        let forced = (!in_session)
+            .then(|| self.row_forced_via(row))
+            .flatten()
+            .filter(|via| Some(*via) != form.via_for(row.agent))
+            .map(|via| self.forced_line(row, via, cx));
 
         let efforts = self.row_efforts(row.agent, row.model.as_deref());
         let effort = match (&values, picked) {
@@ -2548,13 +2429,18 @@ impl Workspace {
             mark: maker_mark(harness_mark(row.agent), 16., palette),
             name: self.row_name(row),
             pin: (!in_session).then(|| self.pin_button(row.clone(), palette, cx).into_any_element()),
-            configured: row
-                .model
-                .is_none()
-                .then(|| format!("Uses {}'s configured model.", label(row.agent))),
+            configured: [
+                row.model
+                    .is_none()
+                    .then(|| format!("Uses {}'s configured model.", label(row.agent))),
+                forced,
+            ]
+            .into_iter()
+            .flatten()
+            .reduce(|first, second| format!("{first} {second}")),
             providers,
             plan,
-            who_pays,
+            who_pays: None,
             efforts,
             effort,
             speed,
@@ -3035,7 +2921,9 @@ impl NewSessionHost for Workspace {
 /// The usage gauge's parts (`Workspace::usage_parts`): the donut (or the Gateway's gauge), the 5-hour number, and the
 /// hover that names each limit.
 pub(super) struct UsageParts {
-    pub mark: AnyElement,
+    /// The share used of the limit the gauge shows, 0 to 100.
+    pub used: Option<i64>,
+    pub low: bool,
     pub text: Option<String>,
     pub hint: String,
 }
@@ -3129,7 +3017,7 @@ fn auto_row_hint(resolved: Option<Payer>, plans: bool, agent: SessionAgent, org:
     }
 }
 
-fn plan_payer_label(agent: SessionAgent) -> String {
+pub(super) fn plan_payer_label(agent: SessionAgent) -> String {
     agent.configured_provider().map_or_else(
         || format!("{} plan", crate::pages::subscriptions::vendor(agent)),
         String::from,

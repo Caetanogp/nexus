@@ -429,9 +429,9 @@ impl Workspace {
                     .when(session && !trading, |bar| {
                         bar.child(arriving(self.session_chips(palette, cx)))
                     })
-                    // The plan's 5-hour limit, after the effort; on Home, the plan chip with the account
-                    // (`account_chip.rs`).
-                    .when(code, |bar| bar.children(self.render_usage_donut(home, palette, cx)))
+                    // The gauge: who pays and what is left, after the effort
+                    // (`gauge.rs`).
+                    .when(code, |bar| bar.children(self.render_gauge(palette, cx)))
                     // Once something is stashed (`stash.rs`), after the chips, as the Nexus app's.
                     .children(self.render_stash(palette, cx))
                     .child(div().flex_1())
@@ -1231,7 +1231,7 @@ impl Workspace {
             StripKind::Home { plain } => {
                 let left = self.render_where_line(plain, true, palette, cx).into_any_element();
                 let mut right = vec![self.render_launch_right(palette, cx)];
-                right.extend(self.render_usage_donut(true, palette, cx));
+                right.extend(self.render_gauge(palette, cx));
                 right.extend(self.render_stash(palette, cx));
                 (Some(left), right)
             }
@@ -1248,7 +1248,7 @@ impl Workspace {
                 if self.runner.is_some() {
                     right.push(self.session_chips(palette, cx));
                 }
-                right.extend(self.render_usage_donut(false, palette, cx));
+                right.extend(self.render_gauge(palette, cx));
                 right.extend(self.render_stash(palette, cx));
                 (pill, right)
             }

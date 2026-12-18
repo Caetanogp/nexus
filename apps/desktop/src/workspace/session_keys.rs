@@ -302,10 +302,10 @@ impl Workspace {
         }
     }
 
-    /// Mod+Alt+P: the account chip's menu, on New session when the agent has two or more plan accounts here.
+    /// Mod+Alt+P: the gauge's popover on New session, with who pays and the plan accounts new sessions start on.
     fn on_account_menu(&mut self, _: &AccountMenu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.take_code_key(window, cx) && self.open_session().is_none() && self.has_account_chip() {
-            self.toggle_launch_menu(LaunchMenu::Account, window, cx);
+        if self.take_code_key(window, cx) && self.open_session().is_none() {
+            self.toggle_gauge(cx);
         }
     }
 

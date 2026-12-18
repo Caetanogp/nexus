@@ -125,11 +125,11 @@ fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> Option<gpui_kit:
     cx.debug_bounds(selector)
 }
 
-/// Cloud shows this computer's plan chip: for two accounts, or for one that is not set up on Cloud yet.
+/// On Cloud the gauge lists this computer's plan accounts: two of them, or one that is not set up on Cloud yet.
 #[gpui_kit::test]
-fn the_plan_chip_shows_on_cloud_for_two_accounts_or_one_to_set_up(cx: &mut TestAppContext) {
+fn the_gauge_lists_accounts_on_cloud_for_two_or_one_to_set_up(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(approved(true, &["a_1"]), cx);
-    assert!(drawn(cx, "launch-account").is_some());
+    assert!(drawn(cx, "gauge").is_some());
     let mut shown = |change: &dyn Fn(&mut Workspace)| {
         workspace.update(cx, |workspace, cx| {
             workspace.code_form.via = Some(Via::Subscription);
@@ -138,7 +138,7 @@ fn the_plan_chip_shows_on_cloud_for_two_accounts_or_one_to_set_up(cx: &mut TestA
             change(workspace);
             cx.notify();
         });
-        drawn(cx, "launch-account").is_some()
+        workspace.read_with(cx, |workspace, _| !workspace.chip_accounts().is_empty())
     };
     assert!(!shown(&|workspace| workspace.code_form.via = Some(Via::Nexus)));
     let only_work = |workspace: &mut Workspace| {
@@ -147,7 +147,7 @@ fn the_plan_chip_shows_on_cloud_for_two_accounts_or_one_to_set_up(cx: &mut TestA
     };
     // One account that works on Cloud: nothing to pick.
     assert!(!shown(&only_work));
-    // One account not set up on Cloud: the chip offers its Set up.
+    // One account not set up on Cloud: the gauge offers its Set up.
     assert!(shown(&|workspace| {
         only_work(workspace);
         workspace.cloud_ui.account = Some(Ok(approved(true, &[])));
@@ -158,11 +158,11 @@ fn the_plan_chip_shows_on_cloud_for_two_accounts_or_one_to_set_up(cx: &mut TestA
 #[gpui_kit::test]
 fn an_account_not_on_cloud_is_greyed_out_with_set_up(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(approved(true, &["a_1"]), cx);
-    let chip = drawn(cx, "launch-account").expect("the chip");
+    let chip = drawn(cx, "gauge").expect("the gauge");
     cx.simulate_click(chip.center(), Modifiers::none());
     // Rows follow the probe's order: own, work, home. Only home has no approval.
-    assert!(drawn(cx, "launch-account-setup-2").is_some());
-    assert!(drawn(cx, "launch-account-setup-0").is_none());
+    assert!(drawn(cx, "launch-account-2-setup").is_some());
+    assert!(drawn(cx, "launch-account-0-setup").is_none());
     let home = drawn(cx, "launch-account-2").expect("home's row");
     cx.simulate_click(
         home.origin + gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.)),

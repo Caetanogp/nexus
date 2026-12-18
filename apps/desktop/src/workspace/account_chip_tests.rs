@@ -4,10 +4,9 @@ use nexus_workbench::event::{SessionAgent, Via};
 use nexus_workbench::plans::{PlanUsage, read_claude};
 use serde_json::json;
 
-use super::{account_choices, left, next_account};
+use super::{account_choices, next_account};
 use crate::code_run::AgentAccess;
 use crate::palette::{Palette, ThemeChoice};
-use crate::workspace::new_code::LaunchMenu;
 use crate::workspace::overlay::OverlaySlot as _;
 use crate::workspace::{View, Workspace, machine_source::MachineSource};
 
@@ -71,14 +70,6 @@ fn next_account_steps_after_the_active_one_and_wraps() {
     assert_eq!(next_account(&[&own, &work, &last]), Some(None));
 }
 
-#[test]
-fn left_is_the_busiest_limit() {
-    assert_eq!(left(&login(None, "ana@acme.dev", 20., 92.)), Some(8));
-    let mut unknown = login(None, "ana@acme.dev", 0., 0.);
-    unknown.limits.clear();
-    assert_eq!(left(&unknown), None);
-}
-
 /// The chip shows for two signed-in plan accounts on this computer, and only then. A pick moves the check at once and
 /// closes the menu; a save that fails says so and reads the accounts again.
 #[gpui_kit::test]
@@ -100,7 +91,7 @@ fn the_chip_offers_the_accounts_and_a_pick_moves_the_check(cx: &mut gpui_kit::Te
         )
     });
     let palette = Palette::for_choice(ThemeChoice::Dark, gpui_kit::WindowAppearance::Dark);
-    workspace.update_in(cx, |workspace, window, cx| {
+    workspace.update_in(cx, |workspace, _, cx| {
         workspace.auth = crate::workspace::Auth::SignedIn;
         workspace.view = View::NewCode;
         workspace.cloud_ui.on = false;
@@ -114,25 +105,28 @@ fn the_chip_offers_the_accounts_and_a_pick_moves_the_check(cx: &mut gpui_kit::Te
         own.active = true;
         let two = vec![own.clone(), login(Some("a_9"), "ana@home.dev", 10., 92.)];
 
-        // One account: nothing to pick.
+        // One account: nothing to pick, but the gauge still shows (rule M2).
         workspace.plan_probe.set_reading(Some(Ok(vec![own])));
-        assert!(workspace.render_plan_chip(None, palette, cx).is_none());
-        // Two: the chip shows.
+        assert!(workspace.chip_accounts().is_empty());
+        assert!(workspace.render_gauge(palette, cx).is_some());
+        // Two: the gauge lists them as rows.
         workspace.plan_probe.set_reading(Some(Ok(two)));
-        assert!(workspace.render_plan_chip(None, palette, cx).is_some());
+        assert!(!workspace.chip_accounts().is_empty());
+        assert!(workspace.render_gauge(palette, cx).is_some());
         // Paid through Nexus, the plan's account does not matter.
         workspace.code_form.via = Some(Via::Nexus);
-        assert!(workspace.render_plan_chip(None, palette, cx).is_none());
+        assert!(workspace.chip_accounts().is_empty());
+        assert!(workspace.render_gauge(palette, cx).is_some());
         workspace.code_form.via = Some(Via::Subscription);
         // On Cloud before its setup is read, no account's cloud state is known.
         workspace.cloud_ui.on = true;
-        assert!(workspace.render_plan_chip(None, palette, cx).is_none());
+        assert!(workspace.chip_accounts().is_empty());
         workspace.cloud_ui.on = false;
 
-        workspace.toggle_launch_menu(LaunchMenu::Account, window, cx);
-        assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Account));
+        workspace.toggle_gauge(cx);
+        assert!(workspace.overlay.gauge());
         workspace.pick_account(Some("a_9".into()), cx);
-        assert_eq!(workspace.overlay.launch_menu(), None, "a pick closes the menu");
+        assert!(!workspace.overlay.gauge(), "a pick closes the gauge");
         let Some(plans) = workspace.plan_probe.plans() else {
             panic!("the accounts stay while the pick saves");
         };
