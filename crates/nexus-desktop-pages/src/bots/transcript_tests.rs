@@ -205,6 +205,9 @@ fn stop_shows_while_the_agent_works_and_stops_its_session(cx: &mut TestAppContex
     gateway.set(&stop, json!({ "ok": true }));
     let cards = vec![card("brun_1", "running", "check CI", None)];
     let (_, gateway, cx) = open_on(cx, gateway, bot(None), cards);
+    // Stop opens in width (`toolbar_slot`) once the run loads: let it finish, on the app's clock.
+    cx.executor().advance_clock(crate::motion::COLLAPSE * 2);
+    draw(cx);
     let button = cx
         .debug_bounds("bot-chat-stop")
         .expect("Stop shows while the agent works");

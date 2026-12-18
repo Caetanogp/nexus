@@ -347,29 +347,8 @@ pub fn slot<V: 'static>(
     let key = SharedString::from(format!("setup-slot-{slot}"));
     let (phase, line) = motion::presence_of_for(key, line, motion::UI_EXIT, cx)?;
     let body = line.render(fixer, palette, cx);
-    Some(match phase {
-        Phase::Open { epoch } => body
-            .with_animation(
-                ElementId::NamedInteger(format!("setup-enter-{slot}").into(), epoch as u64),
-                Animation::new(motion::UI_LONG).with_easing(motion::ease_out),
-                |line, t| line.opacity(t).relative().top(px(4. * (1. - t))),
-            )
-            .into_any_element(),
-        Phase::Leaving { since, epoch } => {
-            let fade = (since.elapsed().as_secs_f32() / motion::UI_EXIT.as_secs_f32()).clamp(0., 1.);
-            div()
-                .relative()
-                .child(body.opacity(1. - fade))
-                // A leaving line takes no clicks, and asks for frames until it has gone.
-                .child(div().id("setup-leaving").absolute().inset_0().occlude())
-                .child(div().absolute().size_0().with_animation(
-                    ElementId::NamedInteger(format!("setup-leave-{slot}").into(), epoch as u64),
-                    Animation::new(motion::UI_EXIT),
-                    |pump, _| pump,
-                ))
-                .into_any_element()
-        }
-    })
+    // It rises 4 px as it fades in, and a leaving line takes no clicks.
+    Some(phase.menu(format!("setup-line-{slot}"), 4., body))
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{View, Workspace};
-use crate::motion::{self, Phase};
+use crate::motion;
 use crate::owner::Owner;
 use crate::palette::Palette;
 use crate::setup::{self, Fix, SetupLine, Tone};
@@ -159,12 +159,11 @@ impl Workspace {
         let fixer = self.fixer(cx);
         let line = read_only.then(|| owner_line(&self.owner, Runs::Code));
         let line = setup::slot("code-read-only", line, &fixer, palette, cx);
-        let (opacity, cover, pump) = match motion::presence_for("code-read-only-dim", read_only, motion::UI_LONG, cx) {
-            Some(Phase::Open { .. }) => (DIM, true, None),
-            Some(Phase::Leaving { since, epoch }) => {
-                let t = (since.elapsed().as_secs_f32() / motion::UI_LONG.as_secs_f32()).clamp(0., 1.);
-                (DIM + (1. - DIM) * motion::ease_out(t), false, Some(epoch))
-            }
+        let phase = motion::presence_for("code-read-only-dim", read_only, motion::UI_LONG, cx);
+        let (opacity, cover, pump) = match phase {
+            // Dims at once (`progress` is not read while open), and brightens on the way out.
+            Some(phase) if phase.open() => (DIM, true, None),
+            Some(phase) => (DIM + (1. - DIM) * (1. - phase.progress), false, Some(phase)),
             None => (1., false, None),
         };
         let composer = div()
@@ -177,13 +176,7 @@ impl Workspace {
                 dock.child(div().id("code-read-only-cover").absolute().inset_0().occlude())
             })
             // Frames while it brightens: the fade reads the clock.
-            .when_some(pump, |dock, epoch| {
-                dock.child(div().absolute().size_0().with_animation(
-                    ElementId::NamedInteger("code-read-only-brighten".into(), epoch as u64),
-                    Animation::new(motion::UI_LONG),
-                    |pump, _| pump,
-                ))
-            });
+            .when_some(pump, |dock, phase| dock.child(phase.pump()));
         v_flex()
             .w_full()
             .gap(px(8.))

@@ -328,13 +328,6 @@ impl EdgeCue {
             .when(phase.open(), |row| {
                 row.on_click(cx.listener(|cue, _, window, cx| cue.go(window, cx)))
             });
-        let (epoch, leaving) = match phase {
-            motion::Phase::Open { epoch } => (epoch, None),
-            motion::Phase::Leaving { since, epoch } => (epoch, Some(since)),
-        };
-        let fade = leaving.map_or(0., |since| {
-            motion::ease_out((since.elapsed().as_secs_f32() / motion::UI_EXIT.as_secs_f32()).clamp(0., 1.))
-        });
         let place = cue.place;
         div()
             .absolute()
@@ -342,29 +335,7 @@ impl EdgeCue {
             .top(place.top())
             .w(place.size.width)
             .h(place.size.height)
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .child(row)
-                    .when_some(leaving, |frame, since| {
-                        // The entrance has ended and asks for no frames: this asks for them while the cue leaves.
-                        frame.child(div().absolute().size_0().with_animation(
-                            SharedString::from(format!("sidebar-edge-cue-out-{since:?}")),
-                            Animation::new(motion::UI_EXIT),
-                            |pump, _| pump,
-                        ))
-                    })
-                    .with_animation(
-                        ("sidebar-edge-cue", epoch),
-                        Animation::new(motion::UI).with_easing(motion::ease_out),
-                        move |frame, t| {
-                            frame
-                                .opacity(t * (1. - fade))
-                                .top(px(RISE * (1. - t) + RISE * 0.5 * fade))
-                        },
-                    ),
-            )
+            .child(phase.menu("sidebar-edge-cue", RISE, div().size_full().child(row)))
             .into_any_element()
     }
 }

@@ -9,38 +9,53 @@
 //! The content's height is measured while the area is open, and kept while it closes: content that has already gone
 //! (an `Option` the caller no longer has) closes as an empty area of the same height, never as a jump.
 
-use std::time::Instant;
-
 use gpui_kit::*;
 
-use super::tween::{Course, Tween};
-use super::{COLLAPSE, ease_out};
-
-const TWEEN: Tween = Tween::new(COLLAPSE, ease_out);
+use super::spring;
+use super::value::MotionState;
 
 /// An area of `content`, open or not. A first draw sits where `open` says, so what loads with a view does not move.
+/// It opens on [`spring::PANEL`] and closes on [`spring::UI`].
 pub fn reveal(id: impl Into<ElementId>, open: bool, content: Option<AnyElement>) -> Reveal {
     Reveal {
         id: id.into(),
-        open,
+        share: Share::Own(open),
         content,
         child: None,
     }
 }
 
-/// [`reveal`]'s element.
+/// An area whose height is `share` of its content's (0 to 1), and whose content fades with it: a list row entering or
+/// leaving ([`super::Phase::row`]), driven by a progress the caller keeps.
+pub fn fold(id: impl Into<ElementId>, share: f32, content: AnyElement) -> Reveal {
+    Reveal {
+        id: id.into(),
+        share: Share::Given(share),
+        content: Some(content),
+        child: None,
+    }
+}
+
+/// Where the area's share comes from: its own spring toward open or closed, or the caller.
+#[derive(Clone, Copy)]
+enum Share {
+    Own(bool),
+    Given(f32),
+}
+
+/// [`reveal`]'s and [`fold`]'s element.
 pub struct Reveal {
     id: ElementId,
-    open: bool,
+    share: Share,
     content: Option<AnyElement>,
     /// The content as laid out this frame, and its layout id.
     child: Option<(AnyElement, LayoutId)>,
 }
 
-/// One area's course and its content's last measured height.
+/// One area's share and its content's last measured height.
 #[derive(Clone, Copy)]
 struct State {
-    course: Course,
+    share: MotionState<f32>,
     height: Pixels,
 }
 
@@ -87,22 +102,36 @@ impl Element for Reveal {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Shape) {
-        let target = if self.open { 1. } else { 0. };
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let reduced = cx.reduce_motion();
+        let share = self.share;
         let (value, moving, height) = window.with_element_state(id.unwrap(), |state: Option<State>, _| {
+            let first = match share {
+                Share::Own(open) => {
+                    if open {
+                        1.
+                    } else {
+                        0.
+                    }
+                }
+                Share::Given(share) => share,
+            };
             let mut state = state.unwrap_or(State {
-                course: Course::new(target, now),
+                share: MotionState::new(first, now),
                 height: px(0.),
             });
-            if reduced {
-                state.course = Course::new(target, now);
-            }
-            state.course.retarget(target, now, &TWEEN);
-            let (value, moving) = state.course.at(now, &TWEEN);
+            let (value, moving) = match share {
+                Share::Own(open) => {
+                    let (target, spring) = if open { (1., spring::PANEL) } else { (0., spring::UI) };
+                    state.share.set(target, spring, now);
+                    state.share.sample_or_jump(now, reduced)
+                }
+                // The caller's progress moves on its own clock; this only folds to it.
+                Share::Given(share) => (share, share > 0. && share < 1.),
+            };
             ((value, moving, state.height), state)
         });
-        if moving {
+        if moving && matches!(share, Share::Own(_)) {
             window.request_animation_frame();
         }
         let shape = shape(value, moving);
@@ -152,8 +181,13 @@ impl Element for Reveal {
         let Some((child, layout)) = self.child.as_mut() else {
             return;
         };
-        // Measure only while open: a closing area keeps the height it had, whatever its content has become.
-        if self.open {
+        // Measure only while open: a closing area keeps the height it had, whatever its content has become. A fold's
+        // content is always there, so it is measured every frame.
+        let measure = match self.share {
+            Share::Own(open) => open,
+            Share::Given(_) => true,
+        };
+        if measure {
             let measured = window.layout_bounds(*layout).size.height;
             let changed = window.with_element_state(id.unwrap(), |state: Option<State>, _| {
                 let mut state = state.expect("laid out first");

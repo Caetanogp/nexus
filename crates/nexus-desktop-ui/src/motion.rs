@@ -16,7 +16,10 @@
 //! - [`HoverFade::hover_fade`]: an interactive element's `.hover()`, `.active()` and focus styles fade instead of
 //!   switching. One call on the element that declares them.
 //! - [`hover_fill`]: a fill under a row that fades with the pointer.
-//! - [`presence`] / [`presence_of`]: a thing that enters and leaves (a menu, a popover, a cue).
+//! - [`presence`] / [`presence_of`]: a thing that enters and leaves (a menu, a popover, a cue), with [`Phase::menu`]
+//!   to draw it. Closing half way through opening turns it around.
+//! - [`keyed`]: a list's presence. A removed item stays in its place while it leaves; a new one enters. Draw each row
+//!   with [`Phase::row`], which folds its height, so the rows around it glide.
 //! - [`glide`]: layout animation. A box whose place changed since the last frame glides there from where it was.
 //! - [`fit`]: a box whose content changed height springs to the new height.
 //! - [`reveal`] / [`reveal_width`]: an area that opens and closes in the layout.
@@ -54,8 +57,8 @@ pub use field::field;
 pub use glide::{Fit, Glide, fit, glide};
 pub use hover::{HoverFade, hover_fill};
 pub use mark::{avatar, breathing_mark};
-pub use presence::{Phase, presence, presence_for, presence_of, presence_of_for};
-pub use reveal::reveal;
+pub use presence::{Phase, keyed, presence, presence_for, presence_of, presence_of_for};
+pub use reveal::{fold, reveal};
 pub use settle_up::settle_up;
 pub use shimmer::shimmer;
 pub use solid::{Solid, solid};
@@ -67,9 +70,7 @@ pub use width::{collapse_width, reveal_width};
 
 use gpui_kit::base::input::CursorBlink;
 use gpui_kit::component::Theme;
-use gpui_kit::{
-    Animation, AnimationExt as _, App, ElementId, IntoElement, ParentElement as _, SharedString, Styled, Window, px,
-};
+use gpui_kit::{App, ElementId, IntoElement, ParentElement as _, SharedString, Styled, Window, px};
 
 /// The springs things move on. Critically damped unless named otherwise: they arrive as fast as they can and never
 /// pass their target. Each says when it is about 90% of the way.
@@ -216,11 +217,11 @@ pub fn arrive<E: IntoElement + Styled + 'static>(
     id: impl Into<ElementId>,
     distance: f32,
 ) -> impl IntoElement {
-    element.with_animation(
-        id,
-        Animation::new(UI_LONG).with_easing(ease_out),
-        move |element, delta| element.opacity(delta).relative().top(px(distance * (1.0 - delta))),
-    )
+    element
+        .animate(id, 1f32, spring::UI, move |element, t| {
+            element.opacity(t).relative().top(px(distance * (1.0 - t)))
+        })
+        .from(0.)
 }
 
 /// Debug builds only: `NEXUS_MOTION_SLOW=10` plays every spring, eased value and hover fade ten times slower, so a
@@ -246,19 +247,19 @@ pub(crate) fn slow_motion() -> f32 {
 /// A section reveal (`motion.slow` in brand v5's `tokens.json`).
 pub const SLOW: Duration = Duration::from_millis(600);
 
-/// One part of a screen that arrives in steps (the sign-in): it rises 8 px and fades in over `SLOW` on the standard
-/// curve, `delay` after the screen appeared. Less motion shows it in place (GPUI's one-shot animations end at once).
+/// One part of a screen that arrives in steps (the sign-in): it rises 8 px and fades in on a spring about `SLOW`
+/// long, `delay` after the screen appeared. Less motion shows it in place.
 pub fn rise<E: IntoElement + Styled + 'static>(
     element: E,
     id: impl Into<ElementId>,
     delay: Duration,
 ) -> impl IntoElement {
-    let length = delay + SLOW;
-    element.with_animation(id, Animation::new(length), move |element, delta| {
-        let into = length.as_secs_f32() * delta - delay.as_secs_f32();
-        let t = cubic_bezier(0.2, 0.7, 0.2, 1., (into / SLOW.as_secs_f32()).clamp(0., 1.));
-        element.opacity(t).relative().top(px(8. * (1. - t)))
-    })
+    element
+        .animate(id, 1f32, Spring::lasting(SLOW), |element, t| {
+            element.opacity(t).relative().top(px(8. * (1. - t)))
+        })
+        .from(0.)
+        .delay(delay)
 }
 
 /// A title that changed on screen (its agent named it, or the person renamed it): the new title rises 4 px into place
@@ -295,34 +296,29 @@ pub fn thinking(id: impl Into<SharedString>, turn: u64, palette: crate::palette:
         .child(gpui_kit::div().text_color(palette.muted).child("Thinking…"))
 }
 
-/// A received message popping in, as in Messages: it fades in and rises 6 px with a small overshoot, then settles.
-/// GPUI draws no scale on a box, so the overshoot stands in for the bubble's grow. Under less motion it shows in place.
+/// A received message popping in, as in Messages: it fades in and rises 6 px on a bouncy spring ([`spring::POP`]),
+/// past its place and back. GPUI draws no scale on a box, so the overshoot stands in for the bubble's grow. Under less
+/// motion it shows in place.
 pub fn pop<E: IntoElement + Styled + 'static>(element: E, id: impl Into<ElementId>) -> impl IntoElement {
-    element.with_animation(id, Animation::new(POP).with_easing(back_out), |element, t| {
-        element.opacity(t.clamp(0., 1.)).relative().top(px(6. * (1. - t)))
-    })
-}
-
-/// A message popping in (`pop`).
-pub const POP: Duration = Duration::from_millis(260);
-
-/// `cubic-bezier(0.34, 1.56, 0.64, 1)`, a back-out curve: past the end by about 10%, then back.
-pub fn back_out(t: f32) -> f32 {
-    cubic_bezier(0.34, 1.56, 0.64, 1., t)
+    element
+        .animate(id, 1f32, spring::POP, |element, t| {
+            element.opacity(t.clamp(0., 1.)).relative().top(px(6. * (1. - t)))
+        })
+        .from(0.)
 }
 
 /// Fade out only: what a cross-fade leaves (the receipt that was).
 pub fn fade_out<E: IntoElement + Styled + 'static>(element: E, id: impl Into<ElementId>) -> impl IntoElement {
-    element.with_animation(id, Animation::new(UI).with_easing(ease_out), |element, delta| {
-        element.opacity(1. - delta)
-    })
+    element
+        .animate(id, 0f32, spring::EXIT, |element, opacity| element.opacity(opacity))
+        .from(1.)
 }
 
 /// `chat-fade`: fade in only (a popover, the jump-to-latest button).
 pub fn fade_in<E: IntoElement + Styled + 'static>(element: E, id: impl Into<ElementId>) -> impl IntoElement {
-    element.with_animation(id, Animation::new(UI).with_easing(ease_out), |element, delta| {
-        element.opacity(delta)
-    })
+    element
+        .animate(id, 1f32, spring::UI, |element, opacity| element.opacity(opacity))
+        .from(0.)
 }
 
 /// A dragged size coming to rest on its last whole step (a shell's well on its last line): as quick as an exit.
@@ -332,8 +328,8 @@ pub const SCROLLBAR_LINGER: Duration = Duration::from_millis(800);
 /// How far a shell joining a split slides in from the right.
 const SLIDE_IN: f32 = 16.;
 
-/// A control that shows only when it is wanted (a resize grip, a scrollbar): its opacity eases to `opacity` over
-/// `HOVER`, on the standard curve, and turns around from where it is.
+/// A control that shows only when it is wanted (a resize grip, a scrollbar): its opacity springs to `opacity` in about
+/// `HOVER`, and turns around from where it is.
 pub fn fade_to<E: IntoElement + Styled + 'static>(
     element: E,
     id: impl Into<ElementId>,
@@ -344,7 +340,7 @@ pub fn fade_to<E: IntoElement + Styled + 'static>(
     })
 }
 
-/// A box whose height changes: it eases to `height` over `duration`, ease out, from where it is drawn now. Use `PANEL`
+/// A box whose height changes: it springs to `height` in about `duration`, from where it is drawn now. Use `PANEL`
 /// for a box that takes the pane or gives it back (a maximized well), `SETTLE` for a drag's last step, and
 /// `Duration::ZERO` while a drag moves it, so it follows the pointer. Keep the same `id` for all three: the element
 /// must stay in the tree while it drags, or the element under it loses its press. A box that loads with its view sits
@@ -360,11 +356,13 @@ pub fn ease_height<E: IntoElement + Styled + 'static>(
     })
 }
 
-/// A shell joining a split: it slides in `SLIDE_IN` px from the right and fades in over `PANEL`, ease out.
+/// A shell joining a split: it slides in `SLIDE_IN` px from the right and fades in on [`spring::PANEL`].
 pub fn slide_in<E: IntoElement + Styled + 'static>(element: E, id: impl Into<ElementId>) -> impl IntoElement {
-    element.with_animation(id, Animation::new(PANEL).with_easing(ease_out), |element, delta| {
-        element.opacity(delta).relative().left(px(SLIDE_IN * (1. - delta)))
-    })
+    element
+        .animate(id, 1f32, spring::PANEL, |element, t| {
+            element.opacity(t).relative().left(px(SLIDE_IN * (1. - t)))
+        })
+        .from(0.)
 }
 
 #[cfg(test)]

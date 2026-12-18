@@ -118,7 +118,7 @@ pub fn render_mic<V: 'static>(
     cx: &mut Context<V>,
 ) -> AnyElement {
     let phase = motion::presence(motion_key(look.field, "mic-pill"), look.listening, cx);
-    let leaving = matches!(phase, Some(motion::Phase::Leaving { .. }));
+    let leaving = phase.is_some_and(|phase| phase.leaving());
     if look.listening || leaving {
         return render_pill(look, actions, leaving, palette);
     }

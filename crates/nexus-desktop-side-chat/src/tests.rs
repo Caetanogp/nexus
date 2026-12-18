@@ -354,6 +354,9 @@ fn queued_messages_wait_over_the_composer_not_in_the_history(cx: &mut TestAppCon
         }];
         cx.notify();
     });
+    // The tray opens in height (`motion::reveal`): let it finish, on the app's clock.
+    draw(cx);
+    cx.executor().advance_clock(crate::motion::PANEL * 4);
     draw(cx);
     let queued = cx.debug_bounds("side-steer-7").expect("queued chip is drawn");
     let composer = cx.debug_bounds("side-chat-composer").expect("composer");
@@ -371,9 +374,9 @@ fn composer_surface_and_actions_stay_inside_the_shell(cx: &mut TestAppContext) {
                 .update(cx, |input, cx| input.set_value("A draft", window, cx));
         })
     });
-    // Send opens in width (`toolbar_slot`): let it finish, on the wall clock as the window's frames run.
+    // Send opens in width (`toolbar_slot`): let it finish, on the app's clock.
     draw(cx);
-    std::thread::sleep(crate::motion::PANEL * 2);
+    cx.executor().advance_clock(crate::motion::PANEL * 2);
     for width in [840., 480., 320., 240.] {
         panel.update(cx, |panel, cx| {
             panel.width = width;

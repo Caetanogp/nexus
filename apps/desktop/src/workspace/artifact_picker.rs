@@ -23,7 +23,7 @@ use super::{Workspace, glyph, picker_navigation};
 use crate::artifact_refs::ArtifactRef;
 use crate::attachments::{self, Attachment};
 use crate::library::{self, Kind, Row, Tab};
-use crate::motion::{self, Phase};
+use crate::motion;
 use crate::pages::ui;
 use crate::palette::Palette;
 pub(super) use nexus_desktop_composer::attachment_chips::kind_icon;
@@ -468,19 +468,8 @@ impl Workspace {
             .text_color(palette.foreground)
             .child(body);
         let scrim = div().absolute().inset_0().bg(palette.scrim);
-        let scrim = match phase {
-            Phase::Open { epoch } => scrim
-                .with_animation(
-                    ("artifact-picker-scrim", epoch),
-                    Animation::new(motion::MENU_IN).with_easing(motion::ease_out),
-                    |scrim, t| scrim.opacity(t),
-                )
-                .into_any_element(),
-            Phase::Leaving { since, .. } => {
-                let t = (since.elapsed().as_secs_f32() / motion::MENU_OUT.as_secs_f32()).clamp(0., 1.);
-                scrim.opacity(1. - motion::ease_out(t)).into_any_element()
-            }
-        };
+        // The scrim fades with the picker, and turns around with it.
+        let scrim = scrim.opacity(phase.progress).into_any_element();
         Some(
             deferred(
                 div()

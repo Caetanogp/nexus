@@ -2,14 +2,10 @@
 //! the older lines glide up instead of jumping. The growth is read from the content's own layout as it is placed, so
 //! the first frame of a new line already starts from the old place. Less motion places it at once.
 
-use std::time::Instant;
-
 use gpui_kit::*;
 
-use super::tween::{Course, Tween};
-use super::{UI_LONG, ease_out};
-
-const TWEEN: Tween = Tween::new(UI_LONG, ease_out);
+use super::UI_LONG;
+use super::value::{MotionState, Spring};
 
 /// `content`, easing up by what it grew at its bottom since the last frame. `id` keeps its height and course.
 pub fn settle_up(id: impl Into<ElementId>, content: AnyElement) -> SettleUp {
@@ -28,7 +24,7 @@ pub struct SettleUp {
 #[derive(Clone, Copy)]
 struct Kept {
     height: Pixels,
-    offset: Course,
+    offset: MotionState<f32>,
 }
 
 /// The offset at which content that grew from `before` to `after` starts, given the offset `now` still left.
@@ -79,24 +75,22 @@ impl Element for SettleUp {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
         let height = bounds.size.height;
         let (offset, moving) = window.with_element_state(id.unwrap(), |kept: Option<Kept>, _| {
             let mut kept = kept.unwrap_or(Kept {
                 height,
-                offset: Course::new(0., now),
+                offset: MotionState::new(0., now),
             });
-            let (left, _) = kept.offset.at(now, &TWEEN);
-            let start = grown_offset(kept.height, height, left);
-            if reduce {
-                kept.offset = Course::new(0., now);
-            } else if start != left {
-                kept.offset = Course::new(start, now);
-                kept.offset.retarget(0., now, &TWEEN);
+            kept.offset.set(0., Spring::lasting(UI_LONG), now);
+            // A new line: drawn where it was, and gliding up from there, at the speed the last one still had.
+            let grew = grown_offset(kept.height, height, 0.);
+            if grew != 0. && !reduce {
+                kept.offset.shift(grew, now);
             }
             kept.height = height;
-            (kept.offset.at(now, &TWEEN), kept)
+            (kept.offset.sample_or_jump(now, reduce), kept)
         });
         if moving {
             window.request_animation_frame();

@@ -5,12 +5,10 @@
 // Moved from the app, whose lints did not include this one; kept as written.
 #![allow(clippy::field_reassign_with_default)]
 
-use std::time::Instant;
-
 use gpui_kit::*;
 
-use super::tween::{Course, Tween};
-use super::{HOVER, standard};
+use super::value::{MotionState, Spring};
+use super::{COLLAPSE, HOVER};
 
 /// Keep `minimum` pixels for the actions while the metadata collapses on hover or while its menu stays open.
 pub fn collapse_width(
@@ -45,8 +43,6 @@ impl IntoElement for CollapsingWidth {
     }
 }
 
-const TWEEN: Tween = Tween::new(HOVER, standard);
-
 impl Element for CollapsingWidth {
     type RequestLayoutState = Size<Pixels>;
     type PrepaintState = ();
@@ -72,15 +68,12 @@ impl Element for CollapsingWidth {
             cx,
         );
         let target = if self.collapsed { 0. } else { 1. };
-        let now = Instant::now();
-        let (expanded, moving) = window.with_element_state(id.unwrap(), |course: Option<Course>, _| {
-            let mut course = if cx.reduce_motion() {
-                Course::new(target, now)
-            } else {
-                course.unwrap_or_else(|| Course::new(target, now))
-            };
-            course.retarget(target, now, &TWEEN);
-            (course.at(now, &TWEEN), course)
+        let now = cx.background_executor().now();
+        let reduced = cx.reduce_motion();
+        let (expanded, moving) = window.with_element_state(id.unwrap(), |state: Option<MotionState<f32>>, _| {
+            let mut state = state.unwrap_or_else(|| MotionState::new(target, now));
+            state.set(target, Spring::lasting(HOVER), now);
+            (state.sample_or_jump(now, reduced), state)
         });
         if moving {
             window.request_animation_frame();
@@ -156,12 +149,10 @@ impl IntoElement for RevealWidth {
     }
 }
 
-const REVEAL: Tween = Tween::new(super::COLLAPSE, super::ease_out);
-
 /// One control's course and its content's last measured size.
 #[derive(Clone, Copy)]
 struct Shown {
-    course: Course,
+    share: MotionState<f32>,
     size: Size<Pixels>,
 }
 
@@ -186,18 +177,15 @@ impl Element for RevealWidth {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let target = if self.shown { 1. } else { 0. };
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let reduced = cx.reduce_motion();
         let (value, moving, last) = window.with_element_state(id.unwrap(), |state: Option<Shown>, _| {
             let mut state = state.unwrap_or(Shown {
-                course: Course::new(target, now),
+                share: MotionState::new(target, now),
                 size: Size::default(),
             });
-            if reduced {
-                state.course = Course::new(target, now);
-            }
-            state.course.retarget(target, now, &REVEAL);
-            let (value, moving) = state.course.at(now, &REVEAL);
+            state.share.set(target, Spring::lasting(COLLAPSE), now);
+            let (value, moving) = state.share.sample_or_jump(now, reduced);
             ((value, moving, state.size), state)
         });
         if moving {

@@ -87,9 +87,9 @@ fn drawn_height(cx: &mut VisualTestContext) -> Pixels {
 
 /// The composer's height once its rows have finished opening or closing.
 fn settled_height(cx: &mut VisualTestContext) -> Pixels {
-    // Row motion runs on the wall clock, as the window's frames do.
+    // Row motion runs on the app's clock, which a test moves on.
     drawn_height(cx);
-    std::thread::sleep(crate::motion::PANEL * 2);
+    cx.executor().advance_clock(crate::motion::PANEL * 2);
     drawn_height(cx)
 }
 
