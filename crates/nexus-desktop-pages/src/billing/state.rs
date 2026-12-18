@@ -27,6 +27,10 @@ pub(super) struct BillingPage {
     pub(super) below: Entity<InputState>,
     pub(super) add: Entity<InputState>,
     pub(super) limit: Entity<InputState>,
+    /// "Have a code?": the typed code, what the last one gave, and why one didn't work.
+    pub(super) code: Entity<InputState>,
+    pub(super) redeemed: Option<redeem::Gift>,
+    pub(super) redeem_note: Option<Outcome>,
     pub(super) busy: Option<Busy>,
     /// Under the banners: Stripe's pages and the waits for them.
     pub(super) top_note: Option<Outcome>,
@@ -46,7 +50,14 @@ impl BillingPage {
         let below = cx.new(|cx| InputState::new(window, cx));
         let add = cx.new(|cx| InputState::new(window, cx));
         let limit = cx.new(|cx| InputState::new(window, cx));
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder(redeem::PLACEHOLDER));
         let subscriptions = vec![
+            cx.subscribe_in(&code, window, |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.redeem(cx),
+                // The Redeem button turns on once a code is typed.
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
             cx.subscribe_in(&other, window, |this, _, event: &InputEvent, _, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.buy(cx);
@@ -79,6 +90,9 @@ impl BillingPage {
             below,
             add,
             limit,
+            code,
+            redeemed: None,
+            redeem_note: None,
             busy: None,
             top_note: None,
             pays_note: None,
@@ -133,13 +147,26 @@ impl BillingPage {
 
     /// A member's read of billing: only its free period shows, and a refusal shows nothing.
     fn read_member_billing(&mut self, cx: &mut Context<Self>) {
+        self.read_plan_names(cx);
         super::super::read(cx, self.ctx.gateway.query(wire::SUMMARY.into()), |this, answer, _| {
             this.member_billing = answer.ok().and_then(|answer| parse_billing(&answer));
         });
     }
 
+    /// The plan catalogue's names for renamed plans, which need no sign-in. A failed read renames nothing.
+    fn read_plan_names(&mut self, cx: &mut Context<Self>) {
+        super::super::read(
+            cx,
+            self.ctx.gateway.query(wire::PLANS_CATALOG.into()),
+            |_, answer, _| {
+                plans::set_plan_names(answer.ok().as_ref());
+            },
+        );
+    }
+
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         let gateway = self.ctx.gateway.clone();
+        self.read_plan_names(cx);
         super::super::read(cx, gateway.query(wire::PLANS.into()), |this, answer, _| {
             this.catalogue = answer
                 .ok()

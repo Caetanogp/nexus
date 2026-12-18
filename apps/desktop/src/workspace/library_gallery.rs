@@ -6,7 +6,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::menu::ContextMenuExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,6 +16,7 @@ use crate::gateway::Account;
 use crate::library::layout::{self, CARD_GAP, Layout};
 use crate::library::{self, Kind, Open, Row};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// A card's padding around its picture and text, as `.library-card`.
 const PAD: f32 = 8.;
@@ -53,8 +53,7 @@ impl Workspace {
                         icon,
                         if each == current { palette.strong } else { palette.muted },
                     ))
-                    .aria_label(label)
-                    .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                    .tip_icon(label)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_library_layout(each, cx)))
             }))
     }

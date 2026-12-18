@@ -393,6 +393,7 @@ pub fn new_root(project: &str, text: &str) -> NewThread {
         worktree: None,
         parent: None,
         orchestration: true,
+        fast: false,
     }
 }
 

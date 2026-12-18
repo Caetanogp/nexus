@@ -103,10 +103,15 @@ const LINK_MESSAGES: Record<LinkError["kind"], string> = {
   protocol: "The computer sent something this phone does not understand.",
 };
 
-/** What the phone checks of the computer at `auth`: its runner device and that device's Ed25519 key. */
+/**
+ * What the phone checks of the computer at `auth`: its runner device and that device's Ed25519 key. `sameMachine`
+ * answers for any other device: its key when the runner vouches that it runs on the same machine and this phone
+ * verified that vouch (`machine-devices.ts`), else `undefined`. Without it, only the runner device is accepted.
+ */
 export interface LinkPeer {
   runnerDeviceId: string;
   signingKey: Uint8Array;
+  sameMachine?: (deviceId: string) => Promise<Uint8Array | undefined>;
 }
 
 /** A session to resume: its id and the highest message number this phone processed from the computer. */
@@ -291,8 +296,11 @@ export function openLinkTransport(options: TransportOptions): Promise<LinkTransp
       if (type === "error") return end(new LinkError("auth", typeof message.message === "string" ? message.message : undefined, typeof message.code === "string" ? message.code : undefined));
       if (type !== "auth") return failAuth();
       const signature = typeof message.sig === "string" ? fromBase64(message.sig) : undefined;
-      if (message.device !== computer.runnerDeviceId || message.computer !== scope.computerId || signature?.length !== 64
-        || !await options.verify(computer.signingKey, linkAuthMessage("computer", noise.handshakeHash), signature)) return failAuth();
+      if (typeof message.device !== "string" || message.computer !== scope.computerId || signature?.length !== 64) return failAuth();
+      // The runner device, or a device the runner vouches for as on the same machine.
+      const key = message.device === computer.runnerDeviceId ? computer.signingKey : await computer.sameMachine?.(message.device).catch(() => undefined);
+      if (ended()) return;
+      if (!key || !await options.verify(key, linkAuthMessage("computer", noise.handshakeHash), signature)) return failAuth();
       if (ended()) return;
       verified = true;
       phase = "hello";

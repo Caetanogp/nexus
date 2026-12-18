@@ -388,15 +388,18 @@ async fn answer(checked: Checked) -> Response<Body> {
                 && workbench
                     .live(&caller)
                     .is_some_and(|live| live.state().opencode_mcp_reads == Some(false));
+            let mcp_setup =
+                grant.toolsets.app_actions() && crate::app_actions::mcp::available(&workbench, &caller, &grant);
+            let acp_setup = crate::app_actions::acp_setup::available(&workbench, &caller, Some(&grant)).await;
             let instructions = [
-                (grant.toolsets.app_actions() && crate::app_actions::mcp::available(&workbench, &caller, &grant))
-                    .then(crate::app_actions::mcp::instructions),
+                mcp_setup.then(crate::app_actions::mcp::instructions),
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
                 read_hint.then_some(crate::harness::opencode::CHILD_READS_NOTICE),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
-                // Last: Codex shows only the first ~250 characters, and the tools' own descriptions say enough.
+                // Codex previews only the first ~250 characters. Keep setup hints after the app tool guidance.
                 (grant.toolsets.app == super::AppActions::Full).then_some(super::actions::INSTRUCTIONS),
+                acp_setup.then_some(crate::app_actions::acp_setup::INSTRUCTIONS),
             ]
             .into_iter()
             .flatten()
@@ -463,6 +466,11 @@ async fn answer(checked: Checked) -> Response<Body> {
                 )
                 .await
             {
+                return json_response(&rpc_result(&id, result));
+            }
+            if grant.toolsets.awake && name == super::keep_awake::NAME {
+                let args = arguments.and_then(Value::as_object).cloned().unwrap_or_default();
+                let result = super::keep_awake::call(&workbench, &caller, &args, crate::now_ms());
                 return json_response(&rpc_result(&id, result));
             }
             if grant.toolsets.bots

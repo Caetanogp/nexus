@@ -215,9 +215,7 @@ mod tests {
             account: None,
         };
         let _ = old.waiting.push(crate::cloud::waiting::Message {
-            id: 1,
             text: "and tests".into(),
-            attachments: Default::default(),
             ..Default::default()
         });
         let fresh = team_api_start(&old);

@@ -468,8 +468,8 @@ fn first_message(attachments: &Draft) -> Option<Message> {
     })
 }
 
-/// Sends the start's files before the messages that waited: Gateway's start takes the text only. Each goes once, and
-/// an answer that was lost is not sent again ([`send_each`]).
+/// Sends the start's files before the messages that waited: Gateway's start takes the text only. Each reaches the
+/// session once ([`send_each`]).
 async fn send_first(machines: &Machines, machine: &str, id: &str, files: &Waiting) -> Result<(), String> {
     send_each(
         files,

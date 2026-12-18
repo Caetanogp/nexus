@@ -10,7 +10,6 @@ use crate::workspace::overlay::OverlaySlot;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -427,7 +426,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let input = sb.filter.input.as_ref().filter(|_| shows_filter_field(sb))?;
-        let tip = if dismiss_clears(&sb.filter.query) {
+        let name = if dismiss_clears(&sb.filter.query) {
             tr("Clear search")
         } else {
             tr("Close")
@@ -435,7 +434,7 @@ impl Workspace {
         let dismiss = super::sidebar::small_button("dismiss-session-filter", Lucide::X, palette)
             .focusable()
             .tab_index(0)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .aria_label(name)
             .on_click(cx.listener(|this, _, window, cx| this.dismiss_filter(window, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -489,7 +488,7 @@ impl Workspace {
                     super::sidebar::small_button("clear-project-search", Lucide::X, palette)
                         .focusable()
                         .tab_index(0)
-                        .tooltip(|window, cx| Tooltip::new(tr("Clear search")).build(window, cx))
+                        .aria_label(tr("Clear search"))
                         .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx)))
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                             if matches!(event.keystroke.key.as_str(), "enter" | "space") {

@@ -2,23 +2,17 @@
 //! and a bot's draw them; each keeps its own stash calls (`workspace/stash.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::menu::menu_item_hover;
 use crate::palette::Palette;
+use crate::tooltip;
 
-/// The stash button (`.wb-stash-button`): the attach button's look with the count beside the icon. `tooltip` rests
-/// while the menu is open. The caller adds the click.
-pub fn stash_button(
-    id: impl Into<ElementId>,
-    count: usize,
-    disabled: bool,
-    tooltip: Option<SharedString>,
-    palette: Palette,
-) -> Stateful<Div> {
+/// The stash button (`.wb-stash-button`): the attach button's look with the count beside the icon.
+/// The caller adds the click and its tooltip.
+pub fn stash_button(id: impl Into<ElementId>, count: usize, disabled: bool, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
         .h(px(28.))
@@ -35,9 +29,6 @@ pub fn stash_button(
             button
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-        })
-        .when_some(tooltip, |button, tooltip| {
-            button.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         })
         .child(Icon::new(Lucide::Bookmark).size(px(15.)))
         .child(div().text_size(px(12.)).child(count.to_string()))
@@ -62,7 +53,6 @@ pub fn stash_row(
     palette: Palette,
 ) -> Stateful<Div> {
     let on = look.active;
-    // No tooltip: a draft can be a whole prompt, and a click brings it back to read.
     h_flex()
         .id(("stash-entry", ix))
         .group("stash-entry")
@@ -75,7 +65,13 @@ pub fn stash_row(
         .cursor_pointer()
         .hover(|style| menu_item_hover(style, palette))
         .on_click(pick)
-        .child(div().flex_1().min_w(px(0.)).truncate().child(look.snippet))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .child(tooltip::truncated(("stash-entry-text", ix), look.snippet)),
+        )
         .when_some(look.extra, |row, extra| {
             row.child(div().text_size(px(12.)).text_color(palette.muted).child(extra))
         })
@@ -91,7 +87,7 @@ pub fn stash_row(
                     delete.invisible().group_hover("stash-entry", |s| s.visible())
                 })
                 .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                .tooltip(|window, cx| Tooltip::new("Delete this stashed draft").build(window, cx))
+                .aria_label("Delete this stashed draft")
                 .on_click(move |event, window, cx| {
                     cx.stop_propagation();
                     delete(event, window, cx);

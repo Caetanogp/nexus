@@ -46,7 +46,7 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
   const computer = state?.computers.find((c) => c.computerId === session?.computerId);
   const awake = !!computer && !!session?.awake(computer);
   const supports = !!computer?.capabilities.includes("settings");
-  const busy = !!state?.pending || !!state?.preparing;
+  const busy = !!state?.preparing;
   const disabled = !awake || !supports || busy || !settings?.editable || !!settings.pending;
   const model = settings?.models.find((m) => m.id === displayed?.model);
   const blocked = !!settings && !!edit && replacesComputerEffort(settings, edit, state?.effortPicked);
@@ -87,10 +87,10 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
         <RemoteChoice icon={payerIcon(settings.payer.kind)} opens label="Who pays" detail={settings.payer.label} onPress={() => onPage("payer")} />
         {handoff ? <RemoteChoice icon="agents" opens label="Continue in another agent" disabled={!awake || !supports} onPress={() => {
           onPage("handoff");
-          if (!state?.pending && !state?.created) void session?.describeHandoff();
+          if (!state?.created) void session?.describeHandoff();
         }} /> : null}
         {settings.agent === "claude" || settings.agent === "codex" ? (
-          <RemoteChoice icon="archive" label={state?.pending?.kind === "compactSession" ? "Compacting…" : "Compact now"}
+          <RemoteChoice icon="archive" label="Compact now"
             detail="Summarize earlier turns and keep your draft" disabled={running || !awake || !supports || busy || !!settings.pending}
             onPress={() => void session?.compact()} />
         ) : null}
@@ -114,11 +114,7 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
     <SettingsNote danger={!!(error ?? state?.error)} icon={status ? (error ?? state?.error ? "warning" : "info") : undefined}>{status ?? " "}</SettingsNote>
     {page !== "summary" ? <SettingsAction icon="back" label="Back to session settings" onPress={() => onPage("summary")} /> : null}
     {page !== "handoff" && changed && edit && settings && !settings.pending ? <SettingsAction icon="check" label={busy ? "Saving…" : "Apply model settings"} disabled={disabled || blocked || !validSettings(settings.models, edit)} onPress={() => void session?.apply()} /> : null}
-    {page !== "handoff" && session && !state?.pending ? <SettingsAction icon="refresh" label="Refresh settings" disabled={busy || !awake || !supports} onPress={() => void session.describe()} /> : null}
-    {state?.pending?.kind === "compactSession" && state.pending.state !== "uncertain" ? (
-      <SettingsAction icon="refresh" label="Check compaction" onPress={() => { haptic("tap"); void session?.retry(); }} />
-    ) : null}
-    {state?.pending && (state.pending.state === "uncertain" || session && session.now() >= state.pending.envelope.expiresAt) ? <SettingsAction icon="close" label="Stop checking · change may already have run" onPress={() => session?.dismiss()} /> : null}
+    {page !== "handoff" && session ? <SettingsAction icon="refresh" label="Refresh settings" disabled={busy || !awake || !supports} onPress={() => void session.describe()} /> : null}
     </ScrollView>
   </Sheet>;
 }

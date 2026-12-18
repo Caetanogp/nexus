@@ -80,6 +80,18 @@ impl Api {
             "computer",
             &request_id,
         )?;
+        // A request already sent through the mailbox stays there: its receipt is read there.
+        if stored.is_none() {
+            let linked = self
+                .request_over_link(&backend, &computer_id, &request_id, &operation)
+                .await;
+            if !self.workbench().sync_current(backend.as_ref()) {
+                return Err("Account changed.".into());
+            }
+            if let Some(result) = linked? {
+                return Ok(result);
+            }
+        }
         let outbound = if let Some((old, outbound)) = stored {
             if old != digest || outbound.target != computer_id {
                 return Err("This request ID already belongs to another start.".into());
@@ -155,11 +167,14 @@ impl Api {
         )
         .await
     }
+    /// `action` on another computer's session. With `computer_id`, the computer the session runs on, it goes over the
+    /// device link when that computer is on it; else through the mailbox.
     pub async fn synced_command(
         &self,
         thread_id: String,
         request_id: String,
         action: crate::session_sync::control::Action,
+        computer_id: Option<String>,
     ) -> Result<serde_json::Value> {
         if !action.valid() {
             return Err("Invalid session command.".into());
@@ -173,6 +188,17 @@ impl Api {
             "thread",
             &request_id,
         )?;
+        if let (None, Some(computer)) = (&stored, &computer_id) {
+            let linked = self
+                .command_over_link(&backend, computer, &thread_id, &request_id, &action)
+                .await;
+            if !self.workbench().sync_current(backend.as_ref()) {
+                return Err("Account changed.".into());
+            }
+            if let Some(row) = linked? {
+                return Ok(row);
+            }
+        }
         let outbound = if let Some((old, outbound)) = stored {
             if old != digest || outbound.target != thread_id {
                 return Err("This request ID belongs to another command.".into());

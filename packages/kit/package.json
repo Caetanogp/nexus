@@ -20,6 +20,7 @@
     "./computer-sessions": "./src/computer-sessions.ts",
     "./computer-settings": "./src/computer-settings.ts",
     "./device-presence": "./src/device-presence.ts",
+    "./machine-devices": "./src/machine-devices.ts",
     "./phone-link": "./src/phone-link.ts",
     "./cloud-session-helpers": "./src/cloud-session-helpers.ts",
     "./session-history": "./src/session-history.ts",

@@ -56,6 +56,54 @@ fn start_choice(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     dirty(cx);
 }
 
+/// Windows runs a frame request inside a nested message loop while the app is busy. The card must still arm on the
+/// next frame: before, that request dropped the callback that tells a presented frame, and no click or key answered
+/// a card again.
+#[gpui_kit::test]
+fn a_frame_request_while_the_app_is_busy_leaves_the_start_card_answerable(cx: &mut TestAppContext) {
+    let answers = with_card(cx, |workspace, cx| {
+        let handle = cx.update(|window, _| window.window_handle());
+        let platform = cx.test_window(handle);
+        cx.update(|window, _| {
+            window.refresh();
+            platform.simulate_frame_request(RequestFrameOptions {
+                require_presentation: true,
+                ..Default::default()
+            });
+        });
+        start_choice(&workspace, cx);
+        present(cx);
+        let point = cx.debug_bounds("start-new").unwrap().center();
+        cx.simulate_click(point, Modifiers::none());
+    });
+    assert_eq!(
+        answers,
+        vec![json!({"threadId":"lead","requestId":"c_1","choice":"new","remember":false})]
+    );
+}
+
+#[gpui_kit::test]
+fn a_click_before_the_card_shows_says_to_click_again(cx: &mut TestAppContext) {
+    let answers = with_card(cx, |workspace, cx| {
+        present(cx);
+        start_choice(&workspace, cx);
+        // The key's dispatch draws the card before a frame shows it.
+        cx.simulate_keystrokes("escape");
+        let point = cx.debug_bounds("start-new").unwrap().center();
+        cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::none());
+        present(cx);
+        cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        assert!(cx.debug_bounds("card-missed").is_some(), "the card says to click again");
+        let again = cx.debug_bounds("start-new").unwrap().center();
+        cx.simulate_click(again, Modifiers::none());
+    });
+    assert_eq!(
+        answers,
+        vec![json!({"threadId":"lead","requestId":"c_1","choice":"new","remember":false})]
+    );
+}
+
 #[gpui_kit::test]
 fn held_approval_cannot_start_a_session(cx: &mut TestAppContext) {
     let answers = with_card(cx, |workspace, cx| {

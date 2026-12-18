@@ -1,11 +1,13 @@
 //! The rename form's events reach the window: Enter submits the trimmed title, leaving the field cancels, and a form
-//! that is no longer the open one changes nothing. Headless: no Gateway, runner or agent processes.
+//! that is no longer the open one changes nothing. A title wider than the field keeps its caret in view.
+//! Headless: no Gateway, runner or agent processes.
 
-use super::{RenameEvent, RenameTarget};
+use super::{RenameEvent, RenameForm, RenameTarget};
 use crate::workspace::Workspace;
 use crate::workspace::machine_source::MachineSource;
-use gpui_kit::component::input::InputEvent;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::{Context, Entity, Render, TestAppContext, VisualTestContext, Window, div, px};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -85,4 +87,49 @@ fn the_rename_forms_events_reach_the_window(cx: &mut TestAppContext) {
     open.update(cx, |_, cx| cx.emit(RenameEvent::Cancel));
     cx.run_until_parked();
     workspace.update(cx, |workspace, _| assert!(workspace.rename.is_none()));
+}
+
+/// The form in a box as narrow as a sidebar row.
+struct Narrow(Entity<RenameForm>);
+
+impl Render for Narrow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(200.)).child(self.0.clone())
+    }
+}
+
+/// Draws the window. Whether the caret lies inside the field's text box.
+fn caret_in_view(input: &Entity<InputState>, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let state = input.read(cx);
+        let (caret, _) = state.cursor_layout().expect("the field laid out its caret");
+        let field = state.input_bounds();
+        field.left() <= caret.left() && caret.right() <= field.right()
+    })
+}
+
+#[gpui_kit::test]
+fn a_long_titles_caret_stays_in_view(cx: &mut TestAppContext) {
+    const TITLE: &str = "Move the release checklist into the desktop app and the command line";
+    cx.update(gpui_kit::init);
+    let mut input = None;
+    let window = cx.add_window(|window, cx| {
+        let form = cx.new(|cx| RenameForm::new(TITLE.into(), window, cx));
+        input = Some(form.read(cx).input().clone());
+        let narrow = cx.new(|_| Narrow(form));
+        gpui_kit::base::Root::new(narrow, window, cx)
+    });
+    let input = input.expect("the form opened");
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+    // The field opens with the caret at the end of the title.
+    assert!(caret_in_view(&input, cx), "on open, at the end");
+    cx.simulate_keystrokes("end");
+    assert!(caret_in_view(&input, cx), "after End");
+    cx.simulate_keystrokes(&["left"; TITLE.len() / 2].join(" "));
+    assert_eq!(input.read_with(cx, |state, _| state.cursor()), TITLE.len() / 2);
+    assert!(caret_in_view(&input, cx), "in the middle");
+    cx.simulate_keystrokes("end");
+    assert!(caret_in_view(&input, cx), "back at the end");
 }

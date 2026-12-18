@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::Result;
-use crate::event::{StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent, Worktree};
+use crate::event::{NoticeKind, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent, Worktree};
 use crate::{Reverting, StopReason, Workbench, branch_for, checkpoint_prefix, git};
 
 /// What a core that moves sessions into worktrees (`wb_move_to_worktree`) says in its features.
@@ -23,8 +23,8 @@ pub const FEATURE: &str = "move-to-worktree";
 const SIDE_CHATS_LIVE: &str =
     "Stop the agents of this session's side chats first: they work in its folder, which the move cleans.";
 
-/// How the log's notice of a move starts: [`unsaid`] finds it by these words.
-pub const MOVED: &str = "Moved to a new worktree";
+/// How the log's notice of a move starts. [`unsaid`] finds it by its kind, [`NoticeKind::Moved`].
+const MOVED: &str = "Moved to a new worktree";
 
 /// Whether the session moved since its agent last ran a turn: its next start tells it ([`note`]). A turn that failed
 /// before the agent said anything may not have read the note, so it waits for the next.
@@ -32,7 +32,7 @@ pub(crate) fn unsaid(events: &[StoredEvent]) -> bool {
     let mut moved = false;
     for stored in events {
         match &stored.event {
-            WbEvent::Notice { text } if text.starts_with(MOVED) => moved = true,
+            event if event.notice_kind() == Some(NoticeKind::Moved) => moved = true,
             WbEvent::TurnEnd { cursor, status, .. } if cursor.is_some() || *status != TurnStatus::Error => {
                 moved = false;
             }
@@ -166,14 +166,14 @@ impl Workbench {
             )),
             None => text.push_str(" The project's folder is clean."),
         }
-        let notice = self.append(thread_id, WbEvent::Notice { text })?;
+        let notice = self.append(thread_id, NoticeKind::Moved.notice(text))?;
         // Its side chats work in its folder, so they follow it; their agents are told at their next start.
         for side in self.reader().side_chats(thread_id)? {
             let text = format!(
                 "{MOVED} with its session, at {}, on branch {}. The side chat goes on there at the next message.",
                 worktree.path, worktree.branch
             );
-            self.append(&side.summary.id, WbEvent::Notice { text })?;
+            self.append(&side.summary.id, NoticeKind::Moved.notice(text))?;
         }
         // The folder as the move left it: the next turn's changes count from here. A copy of what moved, too, which no
         // folder's removal takes away. Named apart from turn ends (a letter after the number), as a revert's is.
@@ -229,12 +229,7 @@ mod tests {
     }
 
     fn moved(seq: i64) -> StoredEvent {
-        at(
-            seq,
-            WbEvent::Notice {
-                text: format!("{MOVED} at /w, on branch b."),
-            },
-        )
+        at(seq, NoticeKind::Moved.notice("The session now works in /w."))
     }
 
     #[test]
@@ -247,12 +242,7 @@ mod tests {
         assert!(!unsaid(&[moved(2), end(3, TurnStatus::Completed, None)]));
         assert!(!unsaid(&[moved(2), end(3, TurnStatus::Error, Some("m3"))]));
         // Another notice is not a move.
-        assert!(!unsaid(&[at(
-            2,
-            WbEvent::Notice {
-                text: "Agent restarted.".into()
-            }
-        )]));
+        assert!(!unsaid(&[at(2, WbEvent::notice("Moved the files by hand."))]));
     }
 
     #[test]

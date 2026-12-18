@@ -68,9 +68,13 @@ impl Machines {
         };
         self.runtime.spawn(async move {
             let result = match serde_json::to_value(ask) {
-                Ok(args) => remote.call(FRAME_CALL, args).await.and_then(|value| {
-                    serde_json::from_value::<Frame>(value).map_err(|error| format!("Not a frame: {error}."))
-                }),
+                Ok(args) => remote
+                    .call(FRAME_CALL, args)
+                    .await
+                    .map_err(String::from)
+                    .and_then(|value| {
+                        serde_json::from_value::<Frame>(value).map_err(|error| format!("Not a frame: {error}."))
+                    }),
                 Err(error) => Err(error.to_string()),
             };
             let _ = answer.send(result);

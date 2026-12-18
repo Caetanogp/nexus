@@ -5,7 +5,9 @@
  */
 import type { CoreClient } from "@nexus/kit";
 import { b64u, fromB64u, sign, signBytes, verifyBytes } from "@nexus/kit/e2e";
+import { trustedDevices } from "@nexus/kit/device-trust";
 import { gatewayOrigin } from "@nexus/kit/link/protocol";
+import { loadMachineDevices, type MachineDevice, MachineDeviceList, machineDeviceKey, vouchedDevices } from "@nexus/kit/machine-devices";
 import { RunnerTrustError, trustedRunner } from "@nexus/kit/remote-control";
 import { addNetworkStateListener } from "expo-network";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
@@ -34,6 +36,8 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
   let account: { at: number; value: Promise<Awaited<ReturnType<typeof computerAccount>>> } | undefined;
   // Computers this phone could not verify as a destination, and when: not read again on every attempt.
   const notDestinations = new Map<string, number>();
+  // Gateway's same-machine vouches, unchecked: read once, and again only when a link meets a device it does not know.
+  const machineDevices = new MachineDeviceList(() => loadMachineDevices(() => core.machineDevices()));
   const readAccount = (fresh: boolean) => {
     if (fresh || !account || Date.now() - account.at >= DEVICES_TTL_MS) {
       const value = computerAccount(core, gateway);
@@ -70,12 +74,20 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
         return undefined;
       }
       const { holder } = account.sender;
+      const scope = { gatewayOrigin: origin, tenantId: account.scope.tenantId, personId: account.scope.personId, computerId };
+      // A device the runner vouches for as on the same machine: each row checked against this phone's own trust.
+      const vouched = async (rows: MachineDevice[], fresh: boolean) => {
+        const held = fresh ? await readAccount(true) : account;
+        const { sender } = held;
+        const trust = await trustedDevices(held.devices, { deviceId: sender.deviceId, encryptionKey: sender.holder.encryptionKey, signingKey: sender.holder.signingKey, holder: sender.holder, ...(sender.trust ? { trust: sender.trust } : {}) });
+        return vouchedDevices({ rows, scope, computerId, runnerDeviceId: runner.id, devices: held.devices, trust, verify: verifyBytes });
+      };
       return {
-        scope: { gatewayOrigin: origin, tenantId: account.scope.tenantId, personId: account.scope.personId, computerId },
+        scope,
         deviceId: account.sender.deviceId,
         sign: (message) => signBytes(holder, message),
         signText: (message) => sign(holder, message),
-        computer: { runnerDeviceId: runner.id, signingKey },
+        computer: { runnerDeviceId: runner.id, signingKey, sameMachine: (deviceId) => machineDeviceKey(machineDevices, deviceId, vouched) },
       };
     },
     relay: (computerId, proof) => core.computerLinkConnect(computerId, proof, openLinkSocket),
@@ -109,6 +121,7 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
   const untrust = onTrustChange(core, () => {
     account = undefined;
     notDestinations.clear();
+    machineDevices.forget();
     links.reset();
   });
   managers.set(core, {

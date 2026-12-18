@@ -54,6 +54,14 @@ pub trait Host: Send + Sync + 'static {
     fn relay(&self, relay: Relay);
     /// A phone's stream, opened. The computer runs the link's handshake on it.
     fn stream(&self, socket: Socket, device: Option<String>);
+    /// Gateway refused the host connection for this computer and device: a dial's 403, 404 or 409, or a close with
+    /// 1008. A device that hosts another device's computer ([`crate::auth::same_machine_proof`]) stops doing so then.
+    fn refused(&self) {}
+}
+
+/// Whether a dial's `status` says Gateway refuses this device the computer's host route ([`Host::refused`]).
+pub fn refuses_host(status: Option<u16>) -> bool {
+    matches!(status, Some(403 | 404 | 409))
 }
 
 /// Where the host connection stands (LINK.md, Reliability: the link host's state).
@@ -139,9 +147,20 @@ pub(crate) fn valid_segment(id: &str) -> bool {
 
 /// The headers of one dial: the token, the client, and the device's proof for the `host` role.
 pub fn headers(target: &Target, issued_at_ms: i64, sign: &dyn Fn(&str) -> [u8; 64]) -> Vec<(String, String)> {
+    leg_headers(Leg::Host, target, issued_at_ms, sign)
+}
+
+/// The headers of one dial for `leg`. For [`Leg::Connect`], `target.device_id` is the dialling device, not the
+/// computer's runner.
+pub fn leg_headers(
+    leg: Leg,
+    target: &Target,
+    issued_at_ms: i64,
+    sign: &dyn Fn(&str) -> [u8; 64],
+) -> Vec<(String, String)> {
     let origin = auth::origin(&target.gateway);
     let issued_at = auth::rfc3339(issued_at_ms);
-    let proof = auth::gateway_proof(Leg::Host, &origin, &target.computer_id, &target.device_id, &issued_at);
+    let proof = auth::gateway_proof(leg, &origin, &target.computer_id, &target.device_id, &issued_at);
     vec![
         ("authorization".into(), format!("Bearer {}", target.token)),
         ("x-nexus-client".into(), target.client.clone()),
@@ -175,6 +194,22 @@ pub(crate) async fn rest(wait: Duration, stop: &mut watch::Receiver<bool>) -> bo
         () = crate::stopped(stop) => {},
     }
     *stop.borrow()
+}
+
+/// A controller's leg on the relay, `GET /v1/computers/{computerId}/link/connect`: the phone's side, taken by a
+/// desktop that controls another computer. Run [`crate::channel::connect`] on the socket. Gateway answers 409
+/// `computer_offline` when the computer has no host connection.
+pub async fn connect(
+    target: &Target,
+    now_ms: i64,
+    sign: &(dyn Fn(&str) -> [u8; 64] + Sync),
+) -> Result<Socket, DialError> {
+    if !valid_segment(&target.computer_id) {
+        return Err(DialError::network("not a computer id"));
+    }
+    let path = format!("/v1/computers/{}/link/connect", target.computer_id);
+    let url = dial::ws_url(&target.gateway, &path).map_err(DialError::network)?;
+    dial::dial(&url, &leg_headers(Leg::Connect, target, now_ms, sign)).await
 }
 
 async fn dial_as(host: &dyn Host, target: &Target, path: &str) -> Result<Socket, DialError> {
@@ -229,6 +264,7 @@ pub async fn run(host: Arc<dyn Host>, mut stop: watch::Receiver<bool>, waits: Wa
                     }
                     Ended::Refused => {
                         host.relay(Relay::Down("revoked"));
+                        host.refused();
                         eprintln!("nexus-link: Gateway ended the host connection's access; trying again later");
                         waits.refused
                     }
@@ -240,6 +276,9 @@ pub async fn run(host: Arc<dyn Host>, mut stop: watch::Receiver<bool>, waits: Wa
             }
             Err(error) => {
                 host.relay(Relay::Down(dial_reason(&error)));
+                if refuses_host(error.status) {
+                    host.refused();
+                }
                 match (error.status, error.retry_after) {
                     (Some(429 | 503), Some(retry)) => after(retry),
                     (Some(401 | 403 | 404 | 426), _) => {
@@ -407,5 +446,8 @@ mod tests {
         assert_eq!(close_reason(1008), "revoked");
         assert_eq!(close_reason(1012), "gateway_restart");
         assert_eq!(close_reason(1013), "network");
+        // Only a refusal of this device for this computer: not a sign-out, and not a Gateway that is down.
+        assert!(refuses_host(Some(403)) && refuses_host(Some(404)) && refuses_host(Some(409)));
+        assert!(!refuses_host(Some(401)) && !refuses_host(Some(503)) && !refuses_host(None));
     }
 }

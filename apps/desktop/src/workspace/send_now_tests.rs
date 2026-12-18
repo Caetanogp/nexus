@@ -89,7 +89,19 @@ fn press(
     loop {
         cx.run_until_parked();
         if let Some((_, args)) = calls.lock().unwrap().iter().find(|(name, _)| *name == command) {
-            return args.clone();
+            let mut args = args.clone();
+            // Each send carries a fresh id of its own, so a send made again reaches the agent once. A steer moves a
+            // message already logged, so it has none.
+            if command == "wb_send" {
+                let id = args.as_object_mut().and_then(|args| args.remove("messageId"));
+                assert!(
+                    id.as_ref()
+                        .and_then(|id| id.as_str())
+                        .is_some_and(|id| id.starts_with("m_")),
+                    "{keys} sent no message id: {args}"
+                );
+            }
+            return args;
         }
         assert!(
             Instant::now() < deadline,

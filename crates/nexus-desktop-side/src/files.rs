@@ -24,6 +24,8 @@ use crate::palette::Palette;
 mod explorer_resize;
 pub mod recent;
 mod tabs;
+mod vim;
+mod vim_keys;
 use explorer_resize::MAX_EXPLORER_SHARE;
 use tabs::{SavedTabs, Tabs};
 
@@ -91,6 +93,12 @@ pub struct Files {
     _filter: Option<Subscription>,
     scroll: UniformListScrollHandle,
     _load: Option<Task<()>>,
+    /// "Vim mode" (Settings › App): IDE mode's editor takes vim's keys (`vim_keys.rs`).
+    vim_on: bool,
+    vim: vim::Vim,
+    /// The editor `vim`'s mode belongs to: another one starts in Normal mode.
+    vim_for: Option<EntityId>,
+    _vim: [Subscription; 2],
 }
 
 impl Files {
@@ -167,6 +175,10 @@ impl Files {
             _filter: Some(events),
             scroll,
             _load: None,
+            vim_on: false,
+            vim: vim::Vim::default(),
+            vim_for: None,
+            _vim: Self::watch_vim(cx),
         };
         files.restore_tabs(state.tabs, window, cx);
         files
@@ -794,7 +806,8 @@ impl Render for Files {
                     .min_h(px(0.))
                     .overflow_hidden()
                     .child(content),
-            );
+            )
+            .children(self.render_vim(palette, cx));
         if !self.ide {
             return editor.w_full().into_any_element();
         }
@@ -1162,3 +1175,5 @@ mod tests {
 
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod vim_tests;

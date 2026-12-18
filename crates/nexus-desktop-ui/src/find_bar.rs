@@ -4,7 +4,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -12,6 +11,7 @@ use gpui_kit::*;
 use crate::buttons::glyph;
 use crate::glass::FloatingGround;
 use crate::palette::Palette;
+use crate::tooltip::Tip as _;
 
 /// The match after `at` (`delta` 1) or before it (-1), going round at the ends.
 pub fn step(at: usize, count: usize, delta: isize) -> usize {
@@ -150,7 +150,7 @@ pub fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Context<V>) 
                     .when(on, |chip| chip.bg(palette.selected))
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.hover))
-                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    .tip_icon(tip)
                     .on_click(cx.listener(move |this, _, _, cx| toggle(this, which, cx)))
                     .child(text)
             };
@@ -164,7 +164,7 @@ pub fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Context<V>) 
         }
         None => (None, None),
     };
-    let button = |id: &'static str, icon: Lucide, tip: &'static str, enabled: bool| {
+    let button = |id: &'static str, icon: Lucide, enabled: bool| {
         div()
             .id(id)
             .size(px(28.))
@@ -179,7 +179,6 @@ pub fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Context<V>) 
                     .hover(|style| style.bg(palette.hover))
                     .active(|style| style.opacity(0.8))
             })
-            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
             .child(glyph(icon, if enabled { palette.icon } else { palette.faint }).size(px(16.)))
     };
     let row = h_flex()
@@ -206,15 +205,18 @@ pub fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Context<V>) 
                 .child(label),
         )
         .child(
-            button("find-prev", Lucide::ChevronUp, "Previous match (Shift+Enter)", !empty)
+            button("find-prev", Lucide::ChevronUp, !empty)
+                .tip_icon_keys("Previous match", "shift-enter")
                 .on_click(cx.listener(move |this, _, _, cx| step(this, -1, cx))),
         )
         .child(
-            button("find-next", Lucide::ChevronDown, "Next match (Enter)", !empty)
+            button("find-next", Lucide::ChevronDown, !empty)
+                .tip_icon_keys("Next match", "enter")
                 .on_click(cx.listener(move |this, _, _, cx| step(this, 1, cx))),
         )
         .child(
-            button("find-close", Lucide::X, "Close (Esc)", true)
+            button("find-close", Lucide::X, true)
+                .aria_label("Close")
                 .on_click(cx.listener(move |this, _, window, cx| close(this, window, cx))),
         );
     motion_bar(

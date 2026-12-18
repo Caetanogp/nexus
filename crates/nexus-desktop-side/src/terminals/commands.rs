@@ -16,6 +16,7 @@ use crate::palette::Palette;
 use crate::shared_terminals::{ROW, ROW_RADIUS, folder_slot, pane_frame, pane_item, row_button};
 use crate::ui::buttons::glyph;
 use crate::ui::i18n::tr;
+use crate::ui::tooltip::Tip as _;
 use crate::well;
 
 /// What New shell does, from the toolbar or the empty state.
@@ -47,9 +48,7 @@ fn toolbar(active: usize, new_shell: Option<NewShell>, palette: Palette) -> AnyE
     let button = ui::ghost_button("commands-native-shell", tr("New shell"), palette);
     let button = match new_shell {
         Some(new_shell) => button.on_click(move |_, window, cx| new_shell(window, cx)),
-        None => button
-            .opacity(0.55)
-            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(super::FULL).build(window, cx)),
+        None => button.opacity(0.55).tip_disabled(super::FULL),
     };
     h_flex()
         .gap(px(8.))

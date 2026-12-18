@@ -1,6 +1,6 @@
 import type { E2eDevice } from "./api";
 import { CLOCK_SKEW_MS, controlNow, recordClockOffset } from "./code-control-clock";
-import type { CodeAction, CodeCommandCancel, CodeCommandEnvelope, CodeControl, CodeControlLease } from "./code-control-types";
+import type { CodeAction, CodeCommandCancel, CodeCommandEnvelope } from "./code-control-types";
 import { b64u, type DeviceKey, fromB64u, lockContentKey, sealEvent, sign } from "./e2e";
 import { type DeviceTrust, DeviceTrustError, deviceTrustStore, type DeviceTrustMode, type DeviceTrustStore, trustedDevices } from "./device-trust";
 import { holderKind, thisDevice } from "./pairing";
@@ -11,10 +11,6 @@ export const CODE_COMMAND_TTL_MS = 60_000;
 export const CODE_COMMAND_WAIT_MS = 24 * 60 * 60 * 1000;
 export const MAX_CODE_COMMAND_BYTES = 64 * 1024;
 export { CLOCK_SKEW_MS, controlNow, recordClockOffset };
-
-export function codeControlMessage(threadId: string, lease: Omit<CodeControlLease, "signature">): string {
-  return ["nexus-code-control-v1", threadId, lease.runnerDeviceId, String(lease.enabled), String(lease.expiresAt)].join("\n");
-}
 
 /** v1 for a computer that is online; v2 binds the choice to wait for a sleeping one. */
 export function codeCommandMessage(threadId: string, command: Omit<CodeCommandEnvelope, "signature">): string {
@@ -38,21 +34,6 @@ export function codeCommandClaimMessage(threadId: string, id: string, runnerDevi
 
 export function codeCommandResultMessage(threadId: string, id: string, runnerDeviceId: string, state: "completed" | "rejected"): string {
   return ["nexus-code-command-result-v1", threadId, id, runnerDeviceId, state].join("\n");
-}
-
-export function controlAvailability(control: CodeControl | undefined, now = controlNow(control)): "loading" | "disabled" | "offline" | "ready" {
-  if (!control) return "loading";
-  if (!control.runnerDeviceId) return "disabled";
-  if (control.expiresAt === null || !Number.isSafeInteger(control.expiresAt) || control.expiresAt <= now) return "offline";
-  return control.enabled ? "ready" : "disabled";
-}
-
-/**
- * A message may wait for this computer. Its lease lapsed while Phone control was on: the computer sleeps or
- * is offline. A computer with Phone control off is not asleep, so nothing waits for it.
- */
-export function controlWaitable(control: CodeControl | undefined, now = controlNow(control)): boolean {
-  return !!control?.runnerDeviceId && control.enabled && controlAvailability(control, now) === "offline";
 }
 
 /** This device as it reads the devices list: its id, its key, and the mode it follows (`settleDeviceTrust`). */
@@ -113,30 +94,29 @@ function commandId(): string {
 }
 
 /**
- * Encrypts for the runner alone, then signs the URL's thread, recipient, expiry and exact ciphertext. The expiry is
- * by Gateway's clock (`controlNow`) when `control` came from `CoreClient.codeControl`.
+ * Encrypts for the runner alone, then signs the URL's thread, recipient, expiry and exact ciphertext. `now` is
+ * Gateway's clock (`controlNow`), which checks the expiry. `runnerDeviceId` is the sleeping computer's device, as its
+ * presence names it.
  *
- * `waits`: a message that may wait up to 24 hours for a computer that is asleep (`controlWaitable`). Its body
- * is version 2, with `sentAt`, and its signature is v2. Stop and approval answers never wait: a late one is wrong.
+ * `waits`: a message that may wait up to 24 hours for a computer that is asleep. Its body is version 2, with `sentAt`,
+ * and its signature is v2. Stop and approval answers never wait: a late one is wrong.
  */
-export async function sealCodeCommand({ threadId, action, reader, devices, control, now = controlNow(control), waits = false }: {
+export async function sealCodeCommand({ threadId, action, reader, devices, runnerDeviceId, now = Date.now(), waits = false }: {
   threadId: string;
   action: CodeAction;
   reader: DeviceReader;
   devices: E2eDevice[];
-  control: CodeControl;
+  runnerDeviceId: string;
   now?: number;
   waits?: boolean;
 }): Promise<CodeCommandEnvelope> {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(threadId)) throw new Error("This session's ID is invalid.");
   if (waits && action.kind !== "send") throw new Error("Only a message can wait for the computer.");
-  const usable = controlAvailability(control, now) === "ready" || waits && controlWaitable(control, now);
-  if (!usable || !control.runnerDeviceId) throw new Error("This computer is offline or phone control is turned off.");
   if (action.kind === "send" && !action.text.trim()) throw new Error("Write a message first.");
   if (action.kind === "approve" && !action.requestId.trim()) throw new Error("This approval is no longer available.");
   const plaintext = new TextEncoder().encode(JSON.stringify(waits ? { version: 2, threadId, sentAt: now, action } : { version: 1, threadId, action }));
   if (plaintext.length > MAX_CODE_COMMAND_BYTES) throw new Error("This message is too long. Shorten it and try again.");
-  const runner = await trustedRunner(devices, reader, control.runnerDeviceId);
+  const runner = await trustedRunner(devices, reader, runnerDeviceId);
   const publicKey = fromB64u(runner.encryptionKey);
   if (publicKey?.length !== 32) throw new Error("This computer's encryption key is invalid.");
   const id = commandId();

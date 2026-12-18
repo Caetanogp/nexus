@@ -5,7 +5,8 @@
 //!
 //! - One browser per session, started on its first browser call ([`launch`]), with an empty profile of its own under
 //!   the host's folder. It closes after [`IDLE`] without a call, and at most [`MAX_BROWSERS`] run at once: the one idle
-//!   longest closes for a new one.
+//!   longest closes for a new one. When an action runs on each of them, the new one waits for the first to end, up to
+//!   [`WAIT`].
 //! - One action runs on a session's browser at a time; another call waits for it, up to [`WAIT`], as in the app.
 //! - After each action, the host pushes the session's tabs to the app (`machine::EVENT`), with no image. The app asks
 //!   for a frame (`machine::FRAME_CALL`, [`Browsers::frame`]) only while it shows that session's Browser tab.
@@ -37,11 +38,14 @@ pub const MAX_BROWSERS: usize = 3;
 /// How often idle browsers are looked for.
 const SWEEP: Duration = Duration::from_secs(60);
 
-/// How long a call waits for the session's action in progress (`nexus_browser::control::WAIT`).
+/// How long a call waits for the session's action in progress (`nexus_browser::control::WAIT`), and for a browser to
+/// become idle when [`MAX_BROWSERS`] run.
 pub const WAIT: Duration = Duration::from_secs(30);
 const BUSY: &str = "Another browser action still runs after 30 seconds. Try again when it ends.";
-const FULL: &str =
-    "The cloud machine runs as many browsers as it can. Try again when another session's browser is idle.";
+const FULL: &str = "The cloud machine runs as many browsers as it can, and none came free within 30 seconds. Try again \
+                    when another session's browser is idle.";
+/// How often a call that waits for a browser to become idle looks again.
+const LOOK: Duration = Duration::from_millis(100);
 
 /// A session's place: its browser, once started, and when it was last used.
 #[derive(Default)]
@@ -59,6 +63,8 @@ pub struct Browsers {
     runtime: tokio::runtime::Handle,
     launcher: Arc<dyn Launch>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
+    /// Held from making room until the new browser runs, so two calls never take the same room.
+    starting: tokio::sync::Mutex<()>,
     seq: AtomicU64,
 }
 
@@ -81,6 +87,7 @@ impl Browsers {
             runtime: tokio::runtime::Handle::current(),
             launcher,
             slots: Mutex::default(),
+            starting: tokio::sync::Mutex::default(),
             seq: AtomicU64::new(first_seq()),
         });
         let weak: Weak<Browsers> = Arc::downgrade(&browsers);
@@ -148,7 +155,17 @@ impl Browsers {
         if let Some(machine) = lock(&slot.machine).clone().filter(|machine| machine.open()) {
             return Ok(machine);
         }
-        self.make_room(thread).await?;
+        let Ok(_starting) = tokio::time::timeout(WAIT, async {
+            let starting = self.starting.lock().await;
+            while !self.make_room(thread).await {
+                tokio::time::sleep(LOOK).await;
+            }
+            starting
+        })
+        .await
+        else {
+            return Err(FULL.into());
+        };
         std::fs::create_dir_all(&self.dir).map_err(|error| format!("The browser has no profile folder: {error}"))?;
         restrict(&self.dir);
         let profile = tempfile::Builder::new()
@@ -161,15 +178,16 @@ impl Browsers {
         Ok(machine)
     }
 
-    /// Closes the browser idle longest when [`MAX_BROWSERS`] already run, other than `thread`'s.
-    async fn make_room(&self, thread: &str) -> Result<(), String> {
+    /// Closes the browser idle longest when [`MAX_BROWSERS`] already run, other than `thread`'s. Whether there is room
+    /// now: there is none while an action runs on each of them.
+    async fn make_room(&self, thread: &str) -> bool {
         let others: Vec<(String, Arc<Slot>)> = lock(&self.slots)
             .iter()
             .filter(|(of, slot)| of.as_str() != thread && lock(&slot.machine).is_some())
             .map(|(of, slot)| (of.clone(), slot.clone()))
             .collect();
         if others.len() < MAX_BROWSERS {
-            return Ok(());
+            return true;
         }
         let mut idle: Vec<_> = others
             .into_iter()
@@ -181,10 +199,10 @@ impl Browsers {
         idle.sort_by_key(|(used, ..)| *used);
         for (_, of, slot) in idle {
             if self.close_slot(&of, &slot).await {
-                return Ok(());
+                return true;
             }
         }
-        Err(FULL.into())
+        false
     }
 
     /// Closes session `thread`'s browser when no action runs on it. Whether it closed.

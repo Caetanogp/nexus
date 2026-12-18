@@ -524,6 +524,7 @@ impl Workbench {
             parent: self.parent_link(session),
             orchestration: false,
             name: None,
+            fast: false,
         };
         let summary = self.create_thread_once(new, &thread_request_id(&session.id)).await?;
         if let Err(error) = self.store().set_local_child(&session.id, &summary.id) {

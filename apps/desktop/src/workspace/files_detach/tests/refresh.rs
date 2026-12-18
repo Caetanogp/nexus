@@ -154,13 +154,7 @@ fn durable_original_turn_end_between_ticks_refreshes_once_after_source_close(cx:
 
     std::fs::write(source.folder.join("delta.rs"), "not a completion\n").expect("actual later file");
     store
-        .append(
-            THREAD,
-            nexus_workbench::now_ms(),
-            &WbEvent::Notice {
-                text: "ordinary event".into(),
-            },
-        )
+        .append(THREAD, nexus_workbench::now_ms(), &WbEvent::notice("ordinary event"))
         .expect("durable non-completion event");
     tick(cx);
     assert!(
@@ -221,9 +215,7 @@ fn bounded_probe_advances_backlog_across_ticks_and_keeps_terminal_checkpoint(cx:
             .append(
                 THREAD,
                 nexus_workbench::now_ms(),
-                &WbEvent::Notice {
-                    text: format!("new event {index}"),
-                },
+                &WbEvent::notice(format!("new event {index}")),
             )
             .expect("actual event backlog beyond one bounded worker batch");
     }

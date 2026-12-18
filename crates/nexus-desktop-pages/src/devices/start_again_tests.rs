@@ -91,6 +91,8 @@ fn expired_pairing(cx: &mut TestAppContext) -> Expired<'_> {
         remote_preview: false,
         trust: Default::default(),
         offered: Default::default(),
+        org_requires_approvals: false,
+        reset: super::reset::ResetState::new(cx.new(|cx| InputState::new(window, cx))),
         settling: false,
         gateway_waits: None,
         auto_registered: false,

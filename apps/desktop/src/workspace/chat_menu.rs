@@ -18,6 +18,7 @@ use super::{View, Workspace, glyph};
 use crate::gateway::Verb;
 use crate::pages::fetch;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// Which page of the menu shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,18 +140,12 @@ impl Workspace {
                         .text_color(palette.foreground)
                         .child("Share")
                         .when(streaming, |button| {
-                            button.opacity(0.4).tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new("Share when this answer finishes")
-                                    .build(window, cx)
-                            })
+                            button.opacity(0.4).tip_disabled("Share when this answer finishes")
                         })
                         .when(!streaming, |button| {
                             button
                                 .cursor_pointer()
                                 .hover(|style| style.bg(palette.selected))
-                                .tooltip(|window, cx| {
-                                    crate::shortcut_label::tooltip("Share", SHARE_KEYS).build(window, cx)
-                                })
                                 .on_click(cx.listener(|this, _, window, cx| this.open_chat_share(window, cx)))
                         }),
                 )

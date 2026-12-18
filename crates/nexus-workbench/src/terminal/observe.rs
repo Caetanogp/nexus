@@ -145,6 +145,7 @@ impl Workbench {
         self.append(
             thread,
             WbEvent::Notice {
+                kind: None,
                 text: format!(
                     "{}{code}): {reason} The provider requested command {call} outside the workbench; Nexus did not rerun it.",
                     super::BYPASS_NOTICE

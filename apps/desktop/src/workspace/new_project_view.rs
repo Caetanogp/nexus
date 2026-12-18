@@ -18,6 +18,7 @@ use crate::models::project_writes::StepState;
 use crate::motion;
 use crate::pages::PageId;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::glass::FloatingGround;
 
 /// A field's label: 12 px, quiet, with an optional word after it.
@@ -712,7 +713,7 @@ impl NewProjectDialog {
                         .child(glyph(Lucide::Ban, palette.icon).size(px(12.)))
                         .child(quiet_text("No access on GitHub", palette)),
                 )
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(why.clone()).build(window, cx))
+                .tip_disabled(why)
         } else {
             row.cursor_pointer()
                 .children((!elsewhere.is_empty()).then(|| quiet_text(format!("In {}", elsewhere.join(", ")), palette)))

@@ -13,7 +13,6 @@ use super::{message_editor, message_versions};
 use crate::model::Role;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -24,6 +23,7 @@ use super::{Workspace, glyph};
 use crate::attachments::{self, Incoming, Source};
 use crate::gateway::OpenedChat;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// How much a rewound message fades (`.chat-message-rewound`).
 pub(super) const REWOUND_OPACITY: f32 = 0.45;
@@ -471,7 +471,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .tip_icon(tip)
                 .child(glyph(icon, palette.faint))
                 .map(|button| {
                     if enabled {

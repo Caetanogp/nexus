@@ -8,7 +8,6 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -21,6 +20,7 @@ use super::share_ui::{icon_button, ring, secondary};
 use super::{glyph, page_comment_rules};
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// The popover's width, as Claude's; a narrower Workbench takes the pane less its insets.
 pub(super) const WIDTH: f32 = 440.;
@@ -96,14 +96,12 @@ impl PageShare {
             .child(
                 icon_button("page-share-settings", Lucide::Settings, palette)
                     .when(settings, |button| button.bg(palette.selected))
-                    .aria_label("Settings")
-                    .tooltip(|window, cx| Tooltip::new("Settings").build(window, cx))
+                    .tip_icon("Settings")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
             )
             .child(
                 icon_button("page-share-close", Lucide::X, palette)
                     .aria_label("Close")
-                    .tooltip(|window, cx| Tooltip::new("Close  Esc").build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
     }

@@ -165,9 +165,10 @@ impl Projects {
         thread_id: String,
         request_id: String,
         action: nexus_workbench::session_sync::control::Action,
+        computer_id: Option<String>,
     ) -> Answer<serde_json::Value> {
         ask(&self.api, &self.runtime, move |api| async move {
-            api.synced_command(thread_id, request_id, action).await
+            api.synced_command(thread_id, request_id, action, computer_id).await
         })
     }
 

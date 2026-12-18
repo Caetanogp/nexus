@@ -16,6 +16,12 @@ pub const SETTINGS: &str = "/v1/notifications/settings";
 pub const MONTH_REPORT: &str = "/v1/notifications/settings/month-report";
 /// `POST`: ask the organization's owner to fix a blocked setup (`block`).
 pub const ASK_OWNER: &str = "/v1/notifications/ask-owner";
+/// `PUT`: whether the person is at this computer (`computerId`, `active`). Gateway holds an `active: true` for two
+/// minutes and sends no phone push while one holds.
+pub const PHONE_PUSH_PRESENCE: &str = "/v1/notifications/phone-push/presence";
+/// `POST`: a push to the person's phones that names a moment of a session and nothing of its content (`kind`,
+/// `computerId`, `sessionId`, `seq`). Gateway sends each moment once.
+pub const PHONE_PUSH_SEND: &str = "/v1/notifications/phone-push/send";
 
 /// `GET`: a page of the inbox: the first, or the one after `cursor`, and `unread` leaves the read ones out.
 pub fn page(cursor: Option<&str>, unread: bool) -> String {

@@ -101,7 +101,7 @@ fn log_events_map_to_turn_finished_and_needs_you() {
         fire_for("t", &stored(approval)).map(|f| f.event),
         Some(HookEvent::NeedsYou)
     );
-    assert_eq!(fire_for("t", &stored(WbEvent::Notice { text: "x".into() })), None);
+    assert_eq!(fire_for("t", &stored(WbEvent::notice("x"))), None);
 }
 
 #[test]

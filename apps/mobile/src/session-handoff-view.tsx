@@ -23,8 +23,7 @@ export function SessionHandoffView({ session, state, initialPrompt, awake, onOpe
   const agents = options?.agents.filter((entry) => entry.routes.some((route) => route.state === "usable")) ?? [];
   const selected = agents.find((entry) => entry.agent === agent);
   const payment = selected?.routes.find((entry) => entry.state === "usable" && entry.via === route?.via && entry.payer === route.payer);
-  const pending = state.pending;
-  const busy = state.preparing || !!pending || !!state.created;
+  const busy = state.preparing || !!state.created;
   const disabled = busy || !awake || !selected || !payment || !prompt.trim();
 
   return (
@@ -58,14 +57,14 @@ export function SessionHandoffView({ session, state, initialPrompt, awake, onOpe
               haptic("send");
               void session.startHandoff(prompt, selected.agent, { via: payment.via, payer: payment.payer, model: payment.defaultModel, effort: null });
             }}>
-            <Text style={[styles.sendText, { color: theme.onPrimary }]}>{pending?.kind === "startSession" || state.created ? "Starting session…" : "Send handoff"}</Text>
+            <Text style={[styles.sendText, { color: theme.onPrimary }]}>{state.created ? "Starting session…" : "Send handoff"}</Text>
           </Pressable>
         </View>
       ) : null}
       {options && !agents.length ? <SettingsNote>No other agent on this computer has an available payment route.</SettingsNote> : null}
       {!awake ? <SettingsNote>Connect to the paired computer to continue.</SettingsNote> : null}
       {!options && !busy && awake ? <SettingsAction label="Load available agents" onPress={() => { haptic("tap"); void session.describeHandoff(); }} /> : null}
-      {(pending && pending.state !== "uncertain") || state.created ? <SettingsAction label="Check request" onPress={() => { haptic("tap"); void session.retry(); }} /> : null}
+      {state.created ? <SettingsAction label="Check request" onPress={() => { haptic("tap"); void session.retry(); }} /> : null}
       {state.created?.stalled ? <SettingsAction label="Open session" onPress={() => {
         const id = session.openAnyway();
         if (id) { haptic("tap"); onOpen(id); }

@@ -327,7 +327,8 @@ fn frame_rate_source(refresh: Option<Duration>) -> String {
 /// page then skips. It exits again if no page opens within a few minutes. Call it when the person shows they will
 /// open a page (a pointer on an artifact's card, the Artifacts list), not merely when one could open.
 pub fn warm() {
-    if !servo::chosen() {
+    // A test's binary is the test harness, not the app: it cannot run the web host (`--nexus-web-host`).
+    if !servo::chosen() && !cfg!(any(test, feature = "test-support")) {
         client::warm();
     }
 }

@@ -1,6 +1,12 @@
 //! The messages a person sends to a new cloud session while it starts. They wait here in order, and
 //! [`super::project_start::start`] sends them once the session is made, each once, each answered before the next.
 //! Ending the session drops them. At most [`MAX_WAITING`] wait: each holds its attachments in memory.
+//!
+//! The app also keeps one per cloud session whose machine is waking, for the messages sent behind the one on its way
+//! (`cloud_outgoing.rs`): they stay on this computer until it is answered.
+//!
+//! One message can be held while the person rewrites it in the composer ([`Hold`]): nothing from it on goes out until
+//! the rewrite is saved or dropped, so the old words never leave mid-edit and the order stays.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -16,6 +22,9 @@ pub const MAX_WAITING: usize = 20;
 pub struct Message {
     /// Names it while it waits ([`Waiting::push`] sets it): a position moves when the front goes out to send.
     pub id: u64,
+    /// Names it to the host ([`crate::send_once`]): each send of it carries this id, so it reaches the agent once.
+    /// [`Waiting::push`] sets it.
+    pub send_id: String,
     pub text: String,
     pub attachments: Draft,
     /// It waits for the running turn to end (`wb_send`'s `queued`). Send now clears it ([`Waiting::send_now`]).
@@ -35,6 +44,15 @@ struct Queue {
     out: Option<Message>,
     /// The message that was out when Nexus closed ([`Waiting::restored`]): the start looks for it on the machine first.
     unsure: Option<u64>,
+    /// The message being rewritten in the composer ([`Hold`]): it and those after it wait.
+    held: Option<u64>,
+}
+
+impl Queue {
+    /// The front is the message being rewritten: nothing goes out until the rewrite ends.
+    fn front_held(&self) -> bool {
+        self.held.is_some() && self.messages.front().map(|message| message.id) == self.held
+    }
 }
 
 /// A queue as a saved start keeps it ([`Waiting::saved`]).
@@ -81,6 +99,7 @@ impl Waiting {
             State::Open => {
                 queue.last_id += 1;
                 message.id = queue.last_id;
+                message.send_id = crate::send_once::new_id();
                 queue.messages.push_back(message);
                 Push::Queued
             }
@@ -95,10 +114,11 @@ impl Waiting {
     }
 
     /// The next message to send, taken off the queue. None once none is left: the queue is then done, and a later
-    /// [`Waiting::push`] comes back to its caller.
+    /// [`Waiting::push`] comes back to its caller. None too while the front is being rewritten ([`Waiting::holds`]),
+    /// but the queue stays open.
     pub fn next(&self) -> Option<Message> {
         self.with(|queue| {
-            if queue.state != State::Open {
+            if queue.state != State::Open || queue.front_held() {
                 return None;
             }
             let next = queue.messages.pop_front();
@@ -179,13 +199,69 @@ impl Waiting {
     pub fn take_back(&self, id: u64) -> Option<Message> {
         self.with(|queue| {
             let at = queue.messages.iter().position(|message| message.id == id)?;
+            if queue.held == Some(id) {
+                queue.held = None;
+            }
             queue.messages.remove(at)
         })
     }
 
     /// Everything still waiting, taken off the queue (Edit puts it back in the composer).
     pub fn take_all(&self) -> Vec<Message> {
-        self.with(|queue| queue.messages.drain(..).collect())
+        self.with(|queue| {
+            queue.held = None;
+            queue.messages.drain(..).collect()
+        })
+    }
+
+    /// Whether waiting message `id` is still here.
+    pub fn contains(&self, id: u64) -> bool {
+        self.with(|queue| queue.messages.iter().any(|message| message.id == id))
+    }
+
+    /// Whether the next message to go is being rewritten: the sender waits for the rewrite to end.
+    pub fn holds(&self) -> bool {
+        self.with(|queue| queue.state == State::Open && queue.front_held())
+    }
+
+    /// The message being rewritten, if any.
+    pub fn held(&self) -> Option<u64> {
+        self.with(|queue| queue.held)
+    }
+
+    /// Holds message `id` for a rewrite: it and the messages after it stay here until [`Waiting::release`] or
+    /// [`Waiting::replace`]. None when it went out meanwhile.
+    fn hold(&self, id: u64) -> Option<Message> {
+        self.with(|queue| {
+            let message = queue.messages.iter().find(|message| message.id == id)?.clone();
+            queue.held = Some(id);
+            Some(message)
+        })
+    }
+
+    /// The rewrite ended with no change: the queue goes on.
+    fn release(&self, id: u64) {
+        self.with(|queue| {
+            if queue.held == Some(id) {
+                queue.held = None;
+            }
+        });
+    }
+
+    /// The rewrite was saved: message `id` takes the new words and attachments, keeps its place, and the queue goes
+    /// on. False when it is no longer here.
+    fn replace(&self, id: u64, text: String, attachments: Draft) -> bool {
+        self.with(|queue| {
+            if queue.held == Some(id) {
+                queue.held = None;
+            }
+            let Some(message) = queue.messages.iter_mut().find(|message| message.id == id) else {
+                return false;
+            };
+            message.text = text;
+            message.attachments = attachments;
+            true
+        })
     }
 
     /// Gateway ended the session and another one may start: a message typed from now on waits for it, as the first
@@ -202,6 +278,7 @@ impl Waiting {
     pub fn end(&self) {
         self.with(|queue| {
             queue.messages.clear();
+            queue.held = None;
             queue.out = None;
             queue.state = State::Ended;
         });
@@ -233,6 +310,59 @@ impl Waiting {
     }
 }
 
+/// A waiting message held while the person rewrites it in the composer. It and the messages after it stay on this
+/// computer while this lives. Save gives it the new words in its place; dropping it (Cancel, leaving the session,
+/// closing the window) lets the queue go on as it was.
+pub struct Hold {
+    waiting: Waiting,
+    id: u64,
+    /// Saved: `replace` let the queue go already.
+    done: bool,
+}
+
+impl Hold {
+    /// Holds message `id` of `waiting`, with the message as it is now. None when it went out meanwhile.
+    pub fn new(waiting: Waiting, id: u64) -> Option<(Hold, Message)> {
+        let message = waiting.hold(id)?;
+        Some((
+            Hold {
+                waiting,
+                id,
+                done: false,
+            },
+            message,
+        ))
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The queue it holds.
+    pub fn waiting(&self) -> &Waiting {
+        &self.waiting
+    }
+
+    /// Whether the message is still waiting: it was not taken back, and the queue did not end.
+    pub fn waits(&self) -> bool {
+        self.waiting.contains(self.id)
+    }
+
+    /// Save the rewrite: the message keeps its place with the new words and attachments, and the queue goes on.
+    pub fn save(mut self, text: String, attachments: Draft) -> bool {
+        self.done = true;
+        self.waiting.replace(self.id, text, attachments)
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if !self.done {
+            self.waiting.release(self.id);
+        }
+    }
+}
+
 impl fmt::Debug for Waiting {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (count, state) = self.with(|queue| (queue.messages.len(), queue.state));
@@ -249,7 +379,6 @@ mod tests {
 
     fn message(text: &str) -> Message {
         Message {
-            id: 0,
             text: text.into(),
             ..Message::default()
         }
@@ -383,6 +512,48 @@ mod tests {
         // A press on the chip of a message that went out takes nothing back.
         assert!(waiting.take_back(ids[0]).is_none());
         assert_eq!(drain(&waiting), ["three"]);
+    }
+
+    /// A message being rewritten holds the queue from it on: what is ahead of it goes, it and what follows wait. Save
+    /// gives it the new words in its place; dropping the hold lets the old words go.
+    #[test]
+    fn a_held_message_and_those_after_it_wait_for_the_rewrite() {
+        let waiting = Waiting::default();
+        for text in ["one", "two", "three"] {
+            assert!(matches!(waiting.push(message(text)), Push::Queued));
+        }
+        let ids: Vec<u64> = waiting.texts().into_iter().map(|(id, _)| id).collect();
+        let (hold, held) = Hold::new(waiting.clone(), ids[1]).expect("two waits");
+        assert_eq!(held.text, "two");
+        assert_eq!(waiting.next().map(|message| message.text).as_deref(), Some("one"));
+        assert!(waiting.next().is_none(), "two is being rewritten");
+        assert!(waiting.holds());
+        assert!(waiting.is_open(), "the queue is not done");
+        assert!(hold.save("two, rewritten".into(), Draft::default()));
+        assert!(!waiting.holds());
+        assert_eq!(drain(&waiting), ["two, rewritten", "three"]);
+
+        let waiting = Waiting::default();
+        assert!(matches!(waiting.push(message("one")), Push::Queued));
+        let id = waiting.texts()[0].0;
+        let (hold, _) = Hold::new(waiting.clone(), id).expect("one waits");
+        assert!(waiting.next().is_none());
+        drop(hold);
+        assert_eq!(drain(&waiting), ["one"], "a dropped hold sends the old words");
+    }
+
+    #[test]
+    fn taking_back_a_held_message_lets_the_queue_go() {
+        let waiting = Waiting::default();
+        for text in ["one", "two"] {
+            assert!(matches!(waiting.push(message(text)), Push::Queued));
+        }
+        let id = waiting.texts()[0].0;
+        let (hold, _) = Hold::new(waiting.clone(), id).expect("one waits");
+        assert!(waiting.take_back(id).is_some());
+        assert!(!hold.waits(), "it is gone");
+        assert_eq!(drain(&waiting), ["two"]);
+        assert!(Hold::new(waiting.clone(), id).is_none(), "nothing to hold");
     }
 
     #[test]

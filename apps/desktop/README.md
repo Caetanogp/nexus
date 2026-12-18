@@ -87,8 +87,9 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
 Code sessions start with the Workbench closed. Each session keeps its visibility choice while Nexus stays open.
 Follow agent selects the exact resource while that session's Workbench is open.
 Choose Manual, switch tools, interact with content, or hide the pane to keep your place.
-View latest opens one item in Manual. Follow agent resumes the latest ready item.
-A hidden pane stays hidden and shows background activity. Resizing preserves the mode.
+Follow agent resumes the latest ready item.
+A hidden pane stays hidden. When you open it, a dot marks each tab with activity you have not seen.
+Resizing preserves the mode.
 Following changes navigation only. Permission requests stay in the conversation, and Manual does not stop execution.
 
 Workbench Terminal opens the computer's shell in the current folder.

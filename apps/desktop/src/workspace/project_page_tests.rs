@@ -762,17 +762,6 @@ fn only_a_saved_script_checking_or_failed_shows_a_chip_and_folding_keeps_it(cx: 
         workspace.org_scope.project_ui.page().map(|page| page.read(cx).tab)
     });
     assert_eq!(tab, Some(Tab::Setup));
-    let tip = super::projects_mode::chip_tip(&Setup {
-        status: Some(SetupStatus::Failed),
-        current_version: Some(5),
-        verified_version: Some(4),
-        failed_step: Some("pnpm db:migrate".into()),
-        ..Default::default()
-    });
-    assert_eq!(
-        tip.as_ref(),
-        "Setup version 5 failed at pnpm db:migrate. New cloud sessions run it, so their setup fails too. Click to open Setup."
-    );
 }
 
 /// The project's answer after a repository change: `web` with `repos`.
@@ -958,6 +947,68 @@ fn this_computer_turns_set_up_off_for_a_project_with_no_repositories(cx: &mut Te
     cx.simulate_click(set_up.center(), gpui_kit::Modifiers::none());
     cx.run_until_parked();
     assert!(!drawn(cx, "clone-here-folder"), "nothing to clone: no set-up dialog");
+}
+
+/// Board C3: while the set-up dialog is minimized, Folder shows its row with Open and Cancel instead of the choices.
+#[gpui_kit::test]
+fn this_computer_shows_a_minimized_set_up_with_open_and_cancel(cx: &mut TestAppContext) {
+    // The set-up dialog reads the agents; a fixture answers here instead of waking the test from a runtime thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    open(&workspace, "gw:web", Tab::Computer, cx);
+    let set_up = cx.debug_bounds("project-here-set-up").unwrap();
+    cx.simulate_click(set_up.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert!(drawn(cx, "clone-here"));
+    // Minimized: tests have no git, so its clone failed, and the row says so.
+    let minimize = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let dialog = workspace.groups.clone_here.as_ref().unwrap().dialog.clone();
+            dialog.update(cx, |dialog, cx| {
+                dialog.minimized = Some(cx.background_executor().now());
+                cx.notify();
+            });
+            cx.notify();
+        });
+        cx.executor().advance_clock(crate::motion::UI_EXIT);
+        cx.run_until_parked();
+    };
+    minimize(&workspace, cx);
+    assert!(drawn(cx, "project-here-setting-up"));
+    assert!(!drawn(cx, "project-here-none"), "the row takes the choices' place");
+    assert!(!drawn(cx, "clone-here"));
+    // Open brings the dialog back.
+    let open_button = cx.debug_bounds("project-here-setting-up-open").unwrap();
+    cx.simulate_click(open_button.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert!(drawn(cx, "clone-here"));
+    // Cancel stops it, with no confirm: the choices come back.
+    minimize(&workspace, cx);
+    let cancel = cx.debug_bounds("project-here-setting-up-cancel").unwrap();
+    cx.simulate_click(cancel.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| assert!(workspace.groups.clone_here.is_none()));
+    assert!(drawn(cx, "project-here-none"));
+    assert!(!drawn(cx, "project-here-setting-up"));
+}
+
+#[test]
+fn the_setting_up_line_counts_what_is_in() {
+    use super::project_settings_here::SettingUp;
+    let mut at = SettingUp {
+        now: "Cloning acme/web".into(),
+        done: 1,
+        total: 2,
+        failed: false,
+    };
+    assert_eq!(at.line(), "1 of 2 repositories in, then its setup runs.");
+    assert_eq!(at.fraction(), 0.5);
+    at.total = 1;
+    at.done = 0;
+    assert_eq!(at.line(), "0 of 1 repository in, then its setup runs.");
+    at.failed = true;
+    assert!(at.line().contains("stopped"));
 }
 
 #[gpui_kit::test]

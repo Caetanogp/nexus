@@ -248,6 +248,7 @@ async fn real_gateway_delivers_phone_prompts_approval_answers_and_stop_to_the_ru
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .expect("local session");
@@ -426,6 +427,7 @@ async fn real_gateway_delivers_phone_prompts_approval_answers_and_stop_to_the_ru
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .expect("fresh session");

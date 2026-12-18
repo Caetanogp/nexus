@@ -9,8 +9,11 @@
 import type { SessionServerClient, StoppedReason } from "@nexus/kit/session-server";
 import type { LinkCarrier, LinkProblem } from "./computer-links";
 
-/** Why Gateway stopped serving this phone, in the links' terms (`computer-status.ts` puts them in words). */
-const STOPPED: Record<StoppedReason, LinkProblem> = { signed_out: "phone_signed_out", revoked: "access_ended", forbidden: "forbidden" };
+/**
+ * Why Gateway stopped serving this phone, in the links' terms (`computer-status.ts` puts them in words).
+ * `approval_required` keeps its own words: the phone waits for an approval and deletes nothing.
+ */
+const STOPPED: Record<StoppedReason, LinkProblem> = { signed_out: "phone_signed_out", revoked: "access_ended", forbidden: "forbidden", approval_required: "approval_required" };
 
 /** `allowed`: this phone may use the session server now (the switch, and the person's consent). */
 export function serverCarrier(connection: SessionServerClient, allowed: () => boolean): LinkCarrier {

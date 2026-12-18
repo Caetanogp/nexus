@@ -2,7 +2,7 @@ import type { SyncedThread } from "@nexus/kit";
 import { PAIRING_TTL_MS } from "@nexus/kit/pairing";
 import { fixtureDevice, fixtureDeviceKey } from "@nexus/kit/synced-fixture";
 import { describe, expect, it } from "vitest";
-import { accessOf, costText, groupThreads, readerState, rowDetail, titleText, waitText } from "./code-sessions";
+import { accessOf, agentName, costText, groupThreads, readerState, rowDetail, titleText, waitText } from "./code-sessions";
 
 const thread = (overrides: Partial<SyncedThread> = {}): SyncedThread => ({
   threadId: "t1",
@@ -71,6 +71,12 @@ describe("a session's row", () => {
     const open = { state: "open" as const, title: { title: "Decoder", projectName: "cortex-sim" } };
     expect(rowDetail(thread(), open, name)).toBe("cortex-sim · Running · Claude Code · Sonnet 5.5 · $0.1840");
     expect(rowDetail(thread({ status: "error", agent: "codex", model: null, totals: { ...thread().totals, costUsd: "0" } }), undefined, name)).toBe("Failed · Codex");
+  });
+
+  it("names every agent for people, and keeps an id it does not know", () => {
+    expect(["claude", "nexus", "antigravity", "opencode", "grok", "future-agent"].map(agentName))
+      .toEqual(["Claude Code", "Nexus", "Antigravity", "OpenCode", "Grok", "future-agent"]);
+    expect(agentName(null)).toBeNull();
   });
 
   it("writes money as the rest of the app does, and nothing for none", () => {

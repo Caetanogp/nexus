@@ -141,9 +141,8 @@ impl Agent {
     ///
     /// An agent counts when Nexus supports a local session on a platform ([`Session::platforms`]), and the client sets
     /// it up with a launcher ([`Session::has_cli_launcher`]) or through a provider the person configures in Nexus itself
-    /// ([`Billing::configured_provider`]). OpenCode is the second kind: Desktop sets it up on its own page, and no
-    /// `nexus opencode` launcher starts it. [`Agent::commands`] stays launchers only, for the CLI's help and
-    /// `nexus agents use`.
+    /// ([`Billing::configured_provider`]). OpenCode is both: `nexus opencode` launches it, and Desktop sets it up on
+    /// its own page. [`Agent::commands`] stays launchers only, for the CLI's help and `nexus agents use`.
     pub fn setup_commands(sep: &str) -> String {
         Agent::ALL
             .into_iter()
@@ -245,20 +244,20 @@ mod tests {
         #[cfg(feature = "grok")]
         {
             assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode|grok");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy|grok");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy|opencode|grok");
         }
         #[cfg(not(feature = "grok"))]
         {
             assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy|opencode");
             assert_eq!(Agent::setup_commands("|"), "claude|codex|agy|opencode");
             assert_eq!(Agent::parse("grok"), None);
             assert_eq!(Agent::from_command("grok"), None);
         }
     }
 
-    /// A client names every agent it sets up, so the header lists the launchers and OpenCode, which Desktop sets up
-    /// through a provider the person configures in Nexus. The CLI's help keeps the launchers alone.
+    /// A client names every agent it sets up, so the header lists the launchers and OpenCode, which Desktop also sets up
+    /// through a provider the person configures in Nexus.
     #[test]
     fn setup_commands_list_the_agents_a_client_sets_up() {
         let setup_text = Agent::setup_commands("|");
@@ -266,7 +265,6 @@ mod tests {
         let setup: Vec<&str> = setup_text.split('|').collect();
         let launchers: Vec<&str> = launcher_text.split('|').collect();
         assert!(setup.contains(&Agent::Opencode.command()));
-        assert!(!launchers.contains(&Agent::Opencode.command()));
         // Every launcher, then OpenCode, in the order the catalog lists them, each named once.
         let mut expected: Vec<&str> = Vec::new();
         for agent in Agent::ALL {

@@ -172,7 +172,27 @@ impl Workspace {
     /// between two pages or two Settings sections keeps what the caller just built. The kept Assistant page learns
     /// whether the person looks at it (`assistant.rs`).
     pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
+        // A rewrite of a message held behind one on its way ends with its view, and its hold lets the queue go. The
+        // machine may have answered meanwhile, so no event is coming: the next held message goes now
+        // (`outgoing.rs`).
+        let held = match &self.view {
+            View::Code(view)
+                if view
+                    .dock
+                    .queued_edit
+                    .as_ref()
+                    .and_then(|edit| edit.waiting())
+                    .map(|(_, place)| place)
+                    == Some(super::queued_edit::WaitingPlace::Machine) =>
+            {
+                Some(view.id.clone())
+            }
+            _ => None,
+        };
         self.view = next;
+        if let Some(session) = held {
+            self.flush_held_outgoing(&session, cx);
+        }
         // A voice call ends with its view: New session's, or its session's (`session_voice.rs`).
         let open = super::session_voice::place_of(&self.view);
         self.code_state.voice.end_unless(open.as_ref(), cx);

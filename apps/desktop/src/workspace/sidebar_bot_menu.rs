@@ -11,7 +11,6 @@ use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::Bot;
@@ -25,6 +24,7 @@ use crate::models::bots::{Bots, BotsEvent};
 use crate::models::bots_menu::{self, Row};
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// The bot whose row menu is open, and whether it shows the delete confirm.
 #[derive(Debug, Clone, PartialEq)]
@@ -290,9 +290,7 @@ impl BotMenu {
                             Some(reason) => row
                                 .opacity(0.45)
                                 .cursor_default()
-                                .when(!reason.is_empty(), |row| {
-                                    row.tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-                                })
+                                .when(!reason.is_empty(), |row| row.tip_disabled(reason))
                                 .into_any_element(),
                             None => row
                                 .on_click(Self::bot_row_click(bot, item.row, &bots, cx))

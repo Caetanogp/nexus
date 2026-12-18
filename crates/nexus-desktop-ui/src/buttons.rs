@@ -2,12 +2,12 @@
 //! (filled, secondary, quiet). Settings, the command tray and every other page draw their buttons with these.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::palette::Palette;
+use crate::tooltip::Tip as _;
 
 /// The height of every button and text field on a page.
 pub const CONTROL_HEIGHT: f32 = 28.;
@@ -136,13 +136,11 @@ pub fn disclosure(id: impl Into<ElementId>, open: bool, color: Hsla) -> impl Int
     )
 }
 
-/// What "Write it" says on its button, while it writes, and in its tooltip: the Nexus app's `WRITE_IT`.
+/// What "Write it" says on its button, and while it writes: the Nexus app's `WRITE_IT`.
 pub const LABEL: &str = "Write it";
 pub const BUSY: &str = "Writing…";
-pub const TITLE: &str =
-    "Draft it from the changes with a model, through Nexus Gateway. You can edit it before sending.";
 
-/// The quiet button beside a form's submit, as the Nexus app's `wb-draft-write`.
+/// The quiet button beside a form's submit, as the Nexus app's `wb-draft-write`. `reason` says why it is off.
 pub fn write_button(
     id: &'static str,
     drafting: bool,
@@ -165,7 +163,7 @@ pub fn write_button(
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
         })
-        .tooltip(move |window, cx| Tooltip::new(reason.unwrap_or(TITLE)).build(window, cx))
+        .when_some(reason.filter(|_| !enabled), |button, why| button.tip_disabled(why))
         .child(if drafting { BUSY } else { LABEL })
 }
 

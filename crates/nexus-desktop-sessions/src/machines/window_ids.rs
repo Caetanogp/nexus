@@ -78,7 +78,8 @@ pub(super) fn to_app(ids: &MachineIds, call: WindowCall) -> Result<WindowCall, O
         | WindowCommand::OpenSettings { .. }
         | WindowCommand::SidePane { .. }
         | WindowCommand::ReadSettings { .. }
-        | WindowCommand::SetSetting { .. }) => command,
+        | WindowCommand::SetSetting { .. }
+        | WindowCommand::ThemeLayout { .. }) => command,
     };
     Ok(WindowCall { caller, command })
 }
