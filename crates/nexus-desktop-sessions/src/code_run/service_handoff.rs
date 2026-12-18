@@ -1,9 +1,6 @@
 //! A sign-out retires the old service before the shared runner can connect again.
 
-use super::CodeRunner;
-#[cfg(unix)]
-use super::{CodeEvent, GpuiHost, SessionScope};
-#[cfg(unix)]
+use super::{CodeEvent, CodeRunner, GpuiHost, SessionScope};
 use std::sync::{
     Mutex,
     atomic::{AtomicU64, Ordering::SeqCst},
@@ -20,54 +17,45 @@ pub enum State {
 
 impl CodeRunner {
     pub fn service_handoff(&self) -> State {
-        #[cfg(unix)]
-        {
-            self.service_handoff
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone()
-        }
-        #[cfg(not(unix))]
-        State::Ready
+        self.service_handoff
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     pub fn stop_signed_in_service(&self) {
-        #[cfg(unix)]
+        let (Some(remote), Some(local)) = (self.api.remote().cloned(), self.service.clone()) else {
+            return;
+        };
         {
-            let (Some(remote), Some(local)) = (self.api.remote().cloned(), self.service.clone()) else {
+            let mut state = self.service_handoff.lock().unwrap_or_else(|error| error.into_inner());
+            if matches!(*state, State::Stopping | State::Released) {
                 return;
-            };
-            {
-                let mut state = self.service_handoff.lock().unwrap_or_else(|error| error.into_inner());
-                if matches!(*state, State::Stopping | State::Released) {
-                    return;
-                }
-                *state = State::Stopping;
-                remote.hold();
             }
-            let state = self.service_handoff.clone();
-            let host = self.host.clone();
-            self.runtime.spawn(async move {
-                remote.wait_for_link().await;
-                let result = local.stop_for_sign_out().await;
-                {
-                    let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
-                    *state = match result {
-                        Ok(()) => State::Released,
-                        Err(error) => State::Failed(error),
-                    };
-                }
-                resume(&state, &host, &remote);
-                if let Err(error) = host.events().unbounded_send(CodeEvent::Changed) {
-                    eprintln!("nexus-desktop-gpui: could not report background service handoff: {error}");
-                }
-            });
+            *state = State::Stopping;
+            remote.hold();
         }
+        let state = self.service_handoff.clone();
+        let host = self.host.clone();
+        self.runtime.spawn(async move {
+            remote.wait_for_link().await;
+            let result = local.stop_for_sign_out().await;
+            {
+                let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+                *state = match result {
+                    Ok(()) => State::Released,
+                    Err(error) => State::Failed(error),
+                };
+            }
+            resume(&state, &host, &remote);
+            if let Err(error) = host.events().unbounded_send(CodeEvent::Changed) {
+                eprintln!("nexus-desktop-gpui: could not report background service handoff: {error}");
+            }
+        });
     }
 
     /// Refresh the service handshake when a credential arrives or leaves before its organization is known.
     pub fn refresh_local_service_account(&self) {
-        #[cfg(unix)]
         if self.host.session_scope().is_local() {
             match self.service_handoff() {
                 State::Released => self.resume_service_after_sign_out(),
@@ -87,7 +75,6 @@ impl CodeRunner {
         }
     }
 
-    #[cfg(unix)]
     pub(super) fn resume_service_after_sign_out(&self) {
         if let Some(remote) = self.api.remote() {
             resume(&self.service_handoff, &self.host, remote);
@@ -95,7 +82,6 @@ impl CodeRunner {
     }
 }
 
-#[cfg(unix)]
 async fn resume_after_account_change(
     state: &Mutex<State>,
     generation: &AtomicU64,
@@ -110,7 +96,6 @@ async fn resume_after_account_change(
     }
 }
 
-#[cfg(unix)]
 fn resume(state: &Mutex<State>, host: &GpuiHost, remote: &nexus_remote::machine::Remote) {
     let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
     if *state != State::Released {
@@ -124,7 +109,7 @@ fn resume(state: &Mutex<State>, host: &GpuiHost, remote: &nexus_remote::machine:
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use futures::future::BoxFuture;

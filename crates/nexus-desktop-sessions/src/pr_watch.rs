@@ -283,7 +283,6 @@ pub fn start(workbench: Workbench, runtime: &tokio::runtime::Handle) {
 }
 
 /// The runner reached the background service that holds the store: watch its sessions through it.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub fn start_over_service(service: Service, runtime: &tokio::runtime::Handle) {
     if let Ok(mut held) = held().service.write() {
         *held = Some(service);

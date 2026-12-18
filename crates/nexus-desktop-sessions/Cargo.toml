@@ -89,6 +89,9 @@ url = "=2.5.9"
 
 # Temporary directories for updates and local editor tools.
 tempfile = "=3.27.0"
+# "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
+# `src/service.rs`).
+nexus-host = { path = "../nexus-host" }
 
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
@@ -112,6 +115,3 @@ nexus-cloud = { path = "../nexus-cloud", features = ["fake"] }
 # The web host process points its stdout at stderr and keeps a private copy for the protocol (`src/web/host.rs`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
-# `src/service.rs`). macOS and Linux only.
-nexus-host = { path = "../nexus-host" }

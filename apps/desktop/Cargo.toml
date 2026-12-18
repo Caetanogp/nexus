@@ -89,6 +89,9 @@ nexus-desktop-updates = { path = "../../crates/nexus-desktop-updates", features 
 # The background service's relay (`src/service.rs`, `engine`), and servers (`src/machines.rs`): install,
 # reach and update the Nexus host over SSH, its sign-in, reconnect, catch-up and the version check.
 nexus-remote = { path = "../../crates/nexus-remote" }
+# "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
+# `src/service.rs`).
+nexus-host = { path = "../../crates/nexus-host" }
 # Cloud machines (`src/cloud.rs`): their list, create, wake, sleep and delete through Gateway, the relay to each one's
 # host, its setup and the Claude and GitHub sign-ins (`nexus_cloud::desktop`).
 nexus-cloud = { path = "../../crates/nexus-cloud" }
@@ -197,9 +200,6 @@ rusqlite = "0.41.1"
 # The web host process points its stdout at stderr and keeps a private copy for the protocol (`src/web/host.rs`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
-# `src/service.rs`). macOS and Linux only.
-nexus-host = { path = "../../crates/nexus-host" }
 
 # CEF's framework (`src/helper.rs`) and the app's `NSApplication` on macOS: the versions the cef crate uses.
 [target.'cfg(target_os = "macos")'.dependencies]

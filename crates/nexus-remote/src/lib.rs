@@ -18,7 +18,7 @@
 //!   Preview and a server session's Browser.
 //! - [`activity`]: which calls wake a sleeping cloud machine, and which count as the person using one.
 //! - [`local`]: the same host as the app's own background service on this computer: started detached,
-//!   reached over its private socket, replaced on an update, stopped with its agents. [`engine`]: an app's Code
+//!   reached over its private socket (a loopback port on Windows), replaced on an update, stopped with its agents. [`engine`]: an app's Code
 //!   commands, on its own workbench or on that service.
 
 pub mod activity;
@@ -28,7 +28,6 @@ pub mod client;
 pub mod engine;
 pub mod forward;
 pub mod install;
-#[cfg(unix)]
 pub mod local;
 pub mod login;
 pub mod machine;

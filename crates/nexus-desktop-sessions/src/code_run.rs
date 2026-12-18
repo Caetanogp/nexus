@@ -495,11 +495,8 @@ pub struct CodeRunner {
     /// Whether the service should keep running when this build quits (`Loops::keep_running`).
     keep_running: Arc<dyn Fn() -> bool + Send + Sync>,
     /// The background service, when it runs the sessions: stopped at quit if the switch was turned off.
-    #[cfg(unix)]
     service: Option<nexus_remote::local::LocalService>,
-    #[cfg(unix)]
     service_handoff: Arc<Mutex<service_handoff::State>>,
-    #[cfg(unix)]
     service_account_generation: Arc<std::sync::atomic::AtomicU64>,
     service_status: Option<Arc<Mutex<nexus_remote::machine::Status>>>,
     /// The store's lock, while this build holds it. None while the service holds it.
@@ -716,22 +713,16 @@ impl CodeRunner {
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         let data = crate::paths::data_dir().ok_or("This computer has no app data folder.")?;
         let loops = Loops::app(client, local_providers_opt_in);
-        #[cfg(unix)]
-        {
-            let (worktrees, reviews) = worktree_roots(&home(), &(loops.settings)());
-            let service = data.clone();
-            Self::start_with(data, gateway, scope, loops, move |host| {
-                let host = host.clone();
-                crate::service::local_service(service, worktrees, reviews, Arc::new(move || host.service_session()))
-            })
-        }
-        #[cfg(not(unix))]
-        Self::start_in(data, gateway, scope, loops)
+        let (worktrees, reviews) = worktree_roots(&home(), &(loops.settings)());
+        let service = data.clone();
+        Self::start_with(data, gateway, scope, loops, move |host| {
+            let host = host.clone();
+            crate::service::local_service(service, worktrees, reviews, Arc::new(move || host.service_session()))
+        })
     }
 
     /// Over the background service `local` makes when the switch is on now (`Loops::keep_running`), else on the
     /// store's lock in `data`.
-    #[cfg(unix)]
     pub fn start_with(
         data: PathBuf,
         gateway: &str,
@@ -936,11 +927,8 @@ impl CodeRunner {
             syncs: Some(syncs),
             settings: loops.settings.clone(),
             keep_running: loops.keep_running.clone(),
-            #[cfg(unix)]
             service: None,
-            #[cfg(unix)]
             service_handoff: Default::default(),
-            #[cfg(unix)]
             service_account_generation: Default::default(),
             service_status: None,
             _owner: Some(owner),
@@ -956,7 +944,6 @@ impl CodeRunner {
     /// [`CodeRunner::start_owned`] over the background service, which holds the store in `data`: the service `local`
     /// makes for this build's host. `None` when the Nexus app holds the store in its own process: no second owner is
     /// started. A running service is reached; else one is started, from `local`'s binary.
-    #[cfg(unix)]
     fn start_service_in(
         data: PathBuf,
         gateway: &str,
@@ -1110,9 +1097,7 @@ impl CodeRunner {
             settings: loops.settings.clone(),
             keep_running: loops.keep_running.clone(),
             service: Some(local),
-            #[cfg(unix)]
             service_handoff: Default::default(),
-            #[cfg(unix)]
             service_account_generation: Default::default(),
             service_status: Some(service_status),
             _owner: None,
@@ -1161,7 +1146,6 @@ impl CodeRunner {
             }
             return;
         }
-        #[cfg(unix)]
         if let (Some(remote), Some(local)) = (self.api.remote().cloned(), self.service.clone()) {
             remote.drop_connection();
             self.runtime.spawn(async move {
@@ -1183,7 +1167,6 @@ impl CodeRunner {
     /// switch was turned off since this build started: then the service stops now, with its agents.
     fn hand_over(&self, remote: &nexus_remote::machine::Remote) {
         remote.close();
-        #[cfg(unix)]
         if !(self.keep_running)()
             && let Some(local) = self.service.clone()
             && let Err(error) = self.runtime.block_on(async move { local.stop().await })
@@ -1379,7 +1362,6 @@ impl CodeRunner {
             self.signed_out();
         }
         self.apply_scope(scope);
-        #[cfg(unix)]
         self.resume_service_after_sign_out();
         self.hand_sign_in();
         // `leave_org` dropped the live fields, also on a sign-in again to the same organization: read them again.
@@ -2380,7 +2362,6 @@ impl GpuiHost {
         Some(sign_in)
     }
 
-    #[cfg(unix)]
     fn service_session(&self) -> Option<Value> {
         self.sign_in().or_else(|| {
             if !self.local_providers_opt_in.enabled() || !self.session_scope().is_local() {
@@ -3147,7 +3128,6 @@ fn seed_live_fields(
 
 /// What the background service pushes, as this build's own workbench emits it: notifications, streamed text, and the
 /// windows read the store again. Its agents' calls of the built-in server's tools, answered as on this build's socket.
-#[cfg_attr(not(unix), allow(dead_code))]
 struct ServiceSink {
     host: Arc<GpuiHost>,
     status: Arc<Mutex<nexus_remote::machine::Status>>,
@@ -3182,7 +3162,6 @@ fn serve_server_tools(
 
 /// Whether a browser call the background service passed on still holds, as a credential on this build's socket does:
 /// this build is signed in to the run's organization (`scope`) as the run's person (`sign_in`), and the run goes on.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn relayed_call_holds(
     grant: &nexus_desktop_mcp::app_socket::Grant,
     scope: &str,
@@ -3192,7 +3171,6 @@ fn relayed_call_holds(
     grant.scope == scope && sign_in == Some(grant.sign_in.as_str()) && !ended.contains(&grant.run)
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
     /// A call of the built-in server's or the browser's tools that the service passes on
     /// (`nexus_desktop_mcp::service_relay`): answered on a thread of its own, as on this build's socket
@@ -3276,7 +3254,6 @@ impl ServiceSink {
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
     fn notify_changed(&self) {
         if let Err(error) = self.host.events().unbounded_send(CodeEvent::Changed) {
@@ -3286,7 +3263,6 @@ impl ServiceSink {
 }
 
 /// Keep the visible refusal while the service silently retries. A retry countdown is not shown in the app.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn update_presented_service_status(
     shown: &mut nexus_remote::machine::Status,
     incoming: &nexus_remote::machine::Status,

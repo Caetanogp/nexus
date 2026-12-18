@@ -7,9 +7,6 @@ use std::path::{Path, PathBuf};
 /// Why the switch cannot be on here, for a person; None when it can. `allow_local_cache` is the managed
 /// `AllowLocalCache`: with nothing kept on this computer, sessions can't outlive the app.
 pub fn unsupported(allow_local_cache: bool) -> Option<String> {
-    if !cfg!(unix) {
-        return Some("Not available on Windows yet.".into());
-    }
     if !allow_local_cache {
         return Some("Your organization keeps nothing on this computer, so sessions can't outlive the app.".into());
     }
@@ -24,7 +21,8 @@ pub fn wanted(keep_agents_running: Option<bool>, allow_local_cache: bool) -> boo
 
 /// The service's socket: in the person's runtime folder when the system has one (`runtime`, Linux's
 /// `XDG_RUNTIME_DIR`), else in the app's data folder `data`. Both are private to the person. `identifier` is the
-/// app's (`xyz.nexus.desktop`), so a development build's service stays apart from the released app's.
+/// app's (`xyz.nexus.desktop`), so a development build's service stays apart from the released app's. On Windows
+/// the service listens on a loopback port instead (`run/host.port` in `data`), and this path goes unused.
 pub fn socket(identifier: &str, data: &Path, runtime: Option<PathBuf>) -> PathBuf {
     match runtime.filter(|dir| dir.is_absolute() && dir.is_dir()) {
         Some(dir) => dir.join(identifier).join("service.sock"),
@@ -54,12 +52,10 @@ mod tests {
     fn the_switch_counts_only_where_it_can_be_on() {
         assert!(!wanted(None, true));
         assert!(!wanted(Some(false), true));
-        assert_eq!(wanted(Some(true), true), cfg!(unix));
+        assert!(wanted(Some(true), true));
         assert!(!wanted(Some(true), false), "the policy keeps it off");
-        if cfg!(unix) {
-            assert!(unsupported(false).is_some_and(|reason| reason.contains("organization")));
-            assert_eq!(unsupported(true), None);
-        }
+        assert!(unsupported(false).is_some_and(|reason| reason.contains("organization")));
+        assert_eq!(unsupported(true), None);
     }
 
     #[test]

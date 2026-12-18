@@ -1,7 +1,8 @@
 //! The desktop app's own background service: the same host as on a server, run on this computer so Code
 //! sessions keep running when the app quits or crashes. The app starts it detached (`nexus-desktop service …`, or
 //! `nexus-host local …` in the tests) and reaches it as it reaches a server's host, through nexus-remote's `local`
-//! module, over a Unix socket only this person can open, with the token in the service's folder.
+//! module, over a Unix socket only this person can open (a loopback port on Windows), with the token in the
+//! service's folder.
 //!
 //! What differs from a server:
 //!
@@ -14,8 +15,12 @@
 //! - Its agents get the built-in Nexus server, as the app's own do: the app's binary ([`Options::app_program`]) and
 //!   the app's socket, which the service serves and passes on to the app ([`crate::app_relay`]).
 //!
-//! On stop (SIGTERM from the app, or the idle exit) it stops every agent as quitting the app does: their whole process
-//! groups, so their MCP servers and shells end with them. A hangup is ignored: the service has no terminal.
+//! On Windows, which has no Unix socket here and no signals, it listens on a free loopback port written to
+//! `run/host.port` (every connection still needs the token), and the app stops it with a `host_stop` request.
+//!
+//! On stop (SIGTERM or `host_stop` from the app, or the idle exit) it stops every agent as quitting the app does: their
+//! whole process groups, so their MCP servers and shells end with them. A hangup is ignored: the service has no
+//! terminal.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -162,12 +167,20 @@ fn busy(server: &Server) -> bool {
     server.api.workbench().lease().held()
 }
 
-/// Sends `quit` once no client has been connected and no session busy for `limit`.
+/// Sends `quit` once no client has been connected and no session busy for `limit`, or at once when the app asks
+/// (`host_stop`, [`crate::server::Hub::ask_stop`]).
 pub async fn exit_when_idle(server: Arc<Server>, limit: Duration, quit: watch::Sender<bool>) {
     let tick = (limit / 4).clamp(Duration::from_millis(100), Duration::from_secs(15));
     let mut idle_since = tokio::time::Instant::now();
     loop {
-        tokio::time::sleep(tick).await;
+        tokio::select! {
+            _ = tokio::time::sleep(tick) => {}
+            _ = server.hub.stop_asked() => {
+                eprintln!("nexus-host: the app asked the service to stop.");
+                let _ = quit.send(true);
+                return;
+            }
+        }
         if server.hub.clients() > 0 || busy(&server) {
             idle_since = tokio::time::Instant::now();
         } else if idle_since.elapsed() >= limit {
@@ -181,7 +194,7 @@ pub async fn exit_when_idle(server: Arc<Server>, limit: Duration, quit: watch::S
     }
 }
 
-/// The service, until SIGTERM or SIGINT (or its idle exit): `nexus-desktop service <flags>`, `nexus-host local
+/// The service, until SIGTERM or SIGINT (Ctrl+C on Windows), `host_stop` or its idle exit: `nexus-desktop service <flags>`, `nexus-host local
 /// <flags>`. Returns the process's exit code.
 pub fn main(args: &[String]) -> i32 {
     let options = match Options::from_args(args) {
@@ -234,10 +247,11 @@ pub fn main(args: &[String]) -> i32 {
             Listen::Socket,
             stopped,
             Shell::Login,
-            |listening| {
-                if let crate::Listening::Socket(path) = listening {
-                    eprintln!("nexus-host: the app's service listens on {}", path.display());
+            |listening| match listening {
+                crate::Listening::Socket(path) => {
+                    eprintln!("nexus-host: the app's service listens on {}", path.display())
                 }
+                crate::Listening::Port(port) => eprintln!("nexus-host: the app's service listens on 127.0.0.1:{port}"),
             },
         )
         .await

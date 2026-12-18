@@ -33,7 +33,6 @@ struct Held {
 /// This computer's sessions, read from the store the background service holds.
 pub type Threads = Arc<dyn Fn() -> Result<Vec<ThreadSummary>, String> + Send + Sync>;
 
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn service_writes(status: &nexus_remote::machine::Status) -> bool {
     matches!(status, nexus_remote::machine::Status::Connected { host, .. }
         if host.features.iter().any(|feature| feature == nexus_workbench::secret_files::SERVICE_FEATURE))
