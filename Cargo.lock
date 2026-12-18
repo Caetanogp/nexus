@@ -6016,6 +6016,7 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-providers",
  "nexus-workbench",

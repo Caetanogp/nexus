@@ -31,6 +31,8 @@ pub const DROP: f32 = -4.;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchMenu {
     Project,
+    /// The section the session goes in, or none (`section_pick.rs`).
+    Section,
     Workspace,
     /// Where it runs: this computer, Cloud, or a server.
     Machine,

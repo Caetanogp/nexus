@@ -991,6 +991,13 @@ impl Workspace {
         if self.overlay.launch_menu() == Some(LaunchMenu::Model) {
             self.refresh_harness(cx);
         }
+        // The section menu opens on its checked section, however far down a long list it is.
+        if self.overlay.launch_menu() == Some(LaunchMenu::Section) {
+            let sections = self.groups.groups.sections();
+            let current = super::section_pick::picked(sections, self.groups.section_pending.as_deref());
+            let current = current.map(|section| section.id.as_str());
+            super::section_pick::open_on(&self.groups.section_scroll, sections, current);
+        }
         // "Runs on" says when cloud machines are unavailable before Cloud is picked: their availability is read again.
         if self.overlay.launch_menu() == Some(LaunchMenu::Machine) && crate::cloud::get().is_some() {
             self.load_cloud_account(window, cx);
@@ -1163,7 +1170,7 @@ impl Workspace {
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
     /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
     /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
-    /// name before the project truncates (`where_fit.rs`).
+    /// name before the project and section truncate (`where_fit.rs`).
     pub(super) fn render_where_line(
         &self,
         plain: bool,
@@ -1174,20 +1181,36 @@ impl Workspace {
         let form = &self.code_form;
         let project = run_place::start_project(self).filter(|_| !plain);
         let frosted = self.frosted(cx);
+        let cloud_repo = (!plain && self.cloud_ui.on)
+            .then_some(self.cloud_ui.repo.as_ref())
+            .flatten();
         let missing = (!plain && !self.cloud_ui.on)
             .then(|| self.cloud_ui.missing_repo(cx).cloned())
             .flatten();
         let project_label = self.where_project_label(plain, cx);
-        // In the strip, the room decides which names go: the machine's, then the project truncates (`where_fit.rs`).
-        // Elsewhere, and once the strip stacks its halves, the box's width does (`composer_strip::StripTier`).
+        // With Settings › Appearance › Section in New session on, a session with a repository picks its section; one
+        // with none goes where it always went (`section_pick.rs`). Off, a section's "+" still files it there.
+        let has_repository = if self.cloud_ui.on {
+            cloud_repo.is_some()
+        } else {
+            project.is_some() || missing.is_some()
+        };
+        // In the strip, the room decides which names go: the machine's, then the section's, then the project truncates
+        // (`where_fit.rs`). Elsewhere, and once the strip stacks its halves, the box's width does
+        // (`composer_strip::StripTier`).
         let tier = self.composer.state(cx).layout.strip;
         let fit = self.composer.state(cx).where_fit.clone();
         let fitted = in_strip && !tier.two_rows;
-        let machine_icon_only = if fitted {
-            fit.step().machine_icon()
+        let (section_icon, machine_icon_only) = if fitted {
+            (fit.step().section_icon(), fit.step().machine_icon())
         } else {
-            tier.where_icons
+            (tier.where_icons, tier.where_icons)
         };
+        let shows_section = crate::paths::new_session_section() && super::section_pick::shows(plain, has_repository);
+        let section_name: Option<SharedString> = (fitted && shows_section).then(|| {
+            super::section_pick::chip_label(self.groups.groups.sections(), self.groups.section_pending.as_deref())
+                .into()
+        });
         let project = project.filter(|_| missing.is_none());
         let (workspace_pick, _) = run_place::workspace_picks(self);
         let git = project.is_some_and(|project| project.branch.is_some());
@@ -1216,17 +1239,18 @@ impl Workspace {
         let shows_machine = self.account_gateway().is_some();
         let control_reason = self.account_control_reason();
         let measure = fitted.then(|| {
-            let machine_names: Vec<SharedString> = shows_machine
-                .then(|| machine.clone())
+            let machine_names: Vec<(SharedString, bool)> = shows_machine
+                .then(|| (machine.clone(), true))
                 .into_iter()
-                .chain(control_reason.map(|_| crate::code::THIS_COMPUTER.into()))
+                .chain(control_reason.map(|_| (crate::code::THIS_COMPUTER.into(), false)))
                 .collect();
-            fit.measure_names(machine_names).into_any_element()
+            fit.measure_names(machine_names, section_name).into_any_element()
         });
         let look = WhereLook {
             plain,
             project: project_label,
             short_project: tier.short_project,
+            section: shows_section.then_some(section_icon),
             machine: shows_machine.then_some(place),
             default_label,
             machine_icon_only,
@@ -3018,6 +3042,22 @@ impl NewSessionHost for Workspace {
         &self.menu_side
     }
 
+    fn sections(&self) -> &[crate::project_groups::Section] {
+        self.groups.groups.sections()
+    }
+
+    fn section_pending(&self) -> Option<&str> {
+        self.groups.section_pending.as_deref()
+    }
+
+    fn section_scroll(&self) -> &ScrollHandle {
+        &self.groups.section_scroll
+    }
+
+    fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.pick_new_session_section(id, cx);
+    }
+
     /// A row of "Runs on": with no project, this computer and Cloud keep it so; a server opens its project.
     fn pick_machine(&mut self, pick: MachinePick, window: &mut Window, cx: &mut Context<Self>) {
         match pick {
@@ -3084,6 +3124,10 @@ impl NewSessionHost for Workspace {
             LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
             _ => div().into_any_element(),
         }
+    }
+
+    fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_section_for_new_session(window, cx);
     }
 }
 

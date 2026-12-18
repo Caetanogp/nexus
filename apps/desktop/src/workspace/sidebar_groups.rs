@@ -50,8 +50,8 @@ pub(super) struct GroupsState {
     /// Code sessions started from a section's "+", by their draft's id, with their section: each goes in it once it is
     /// made, however long that takes (`sidebar_sections.rs`).
     pub section_starts: std::collections::HashMap<String, SectionStart>,
-    /// The sections' list in the session menu's Move to section page, which scrolls once it is long
-    /// (`section_pick.rs`).
+    /// The sections' list in the section chip's menu and the session menu's Move to section page, which scrolls once
+    /// it is long (`section_pick.rs`). One menu shows at a time, so they share it.
     pub section_scroll: ScrollHandle,
     /// The name field for a new plain project, while it is open.
     pub adding: Option<(Entity<InputState>, Subscription)>,
