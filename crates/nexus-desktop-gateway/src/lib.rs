@@ -20,6 +20,10 @@ mod queries;
 #[cfg(test)]
 mod revoked_tests;
 pub mod team_sessions;
+mod theme_save;
+
+pub use theme_save::ThemeSaved;
+use theme_save::theme_saved;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -246,6 +250,8 @@ pub enum Event {
     /// The colour theme on the person's account (`GET /v1/theme`) as Gateway sent it, or why it could not be read.
     /// The app checks every colour again (`nexus_desktop_ui::colour_theme`).
     ColourTheme(Result<Value, String>),
+    /// How saving the colour theme the person picked went (`PUT /v1/theme`).
+    ColourThemeSaved(ThemeSaved),
     /// The person's API keys and sign-ins (`GET /v1/auth/tokens`).
     Tokens(Result<Vec<crate::settings::ApiToken>, String>),
     /// A key just made, with the key itself, shown once; or why it was not.
@@ -2253,6 +2259,25 @@ impl Gateway {
     pub fn load_colour_theme(&self) {
         self.read_event(nexus_client::account::THEME, |answer, _| {
             vec![Event::ColourTheme(answer)]
+        });
+    }
+
+    /// Save the colour theme the person picked: `{ selected, imported }`, sent with the version last read
+    /// (`If-Match`). When another device changed it since, Gateway refuses it (412) and the account's copy is read
+    /// again, so the app takes that one, as web does.
+    pub fn set_colour_theme(&self, choice: Value) {
+        let gateway = self.clone();
+        let mut write = self.begin_write(nexus_client::account::THEME);
+        let client = write.client();
+        self.inner.runtime.spawn(async move {
+            let saved = theme_saved(client.put(nexus_client::account::THEME, choice).await);
+            write.finish();
+            let (epoch, expected) = write.scope();
+            let stale = saved == ThemeSaved::Stale;
+            gateway.send_read(epoch, expected, Event::ColourThemeSaved(saved));
+            if stale {
+                gateway.load_colour_theme();
+            }
         });
     }
 

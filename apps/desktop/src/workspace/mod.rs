@@ -1532,7 +1532,8 @@ impl Workspace {
                             Event::Inbox(_) => account_gateway.load_inbox(),
                             Event::NotificationSettings(_) => account_gateway.load_notification_settings(),
                             Event::MonthReport(_) => account_gateway.load_month_report(),
-                            Event::ColourTheme(_) => account_gateway.load_colour_theme(),
+                            // Through the window: theme sync off asks the account nothing.
+                            Event::ColourTheme(_) => self.load_colour_theme(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => account_gateway
@@ -2143,6 +2144,7 @@ impl Workspace {
             Event::MonthReport(report) => self.settings.month_report.read(report),
             Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
             Event::ColourTheme(answer) => self.colour_theme_read(answer, cx),
+            Event::ColourThemeSaved(saved) => self.colour_theme_saved(saved, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }

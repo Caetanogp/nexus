@@ -18,6 +18,8 @@ use crate::settings::{
     ApiToken, ChannelPreferences, ChannelSetting, GROUPS, MonthReport, MonthReportPreference, NewToken,
 };
 use nexus_desktop_core::org_locks::LockedSetting;
+use nexus_desktop_ui::colour_theme;
+use nexus_desktop_ui::colour_theme_account::{self, Account};
 
 // The theme cards live beside this file, so the Appearance section stays one call here.
 #[path = "theme_cards.rs"]
@@ -164,6 +166,17 @@ pub(super) fn saved_theme() -> ThemeChoice {
     ThemeChoice::saved()
 }
 
+/// Wear this computer's own colour theme, kept while theme sync is off; Nexus's look when it has none. The windows
+/// draw it from their next frame.
+fn wear_local_colour_theme() {
+    let account = crate::paths::local_colour_theme()
+        .and_then(|record| Account::read(&record))
+        .unwrap_or_else(Account::nexus);
+    log::info!("colour theme: this computer's own, {:?}", account.selected);
+    colour_theme::set_active(account.worn());
+    colour_theme_account::remember(Some(account));
+}
+
 impl Workspace {
     /// Pick the theme and keep it for the next launch.
     pub(super) fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
@@ -183,7 +196,8 @@ impl Workspace {
         self.set_row_status("theme", status, cx);
     }
 
-    /// Read the colour theme on the person's account, when account themes are on (`colour_theme::enabled`).
+    /// Read the colour theme on the person's account, when account themes are on (`colour_theme::enabled`). With theme
+    /// sync off, wear this computer's own choice instead, and ask the account nothing.
     pub(super) fn load_colour_theme(&self) {
         if !nexus_desktop_ui::colour_theme::enabled() {
             log::debug!(
@@ -192,13 +206,19 @@ impl Workspace {
             );
             return;
         }
+        if !crate::paths::colour_theme_sync() {
+            wear_local_colour_theme();
+            return;
+        }
         match self.account_gateway() {
             Some(account) => account.load_colour_theme(),
             None => log::info!("colour theme: not read, no account Gateway yet"),
         }
     }
 
-    /// Wear the account's colour theme. A failed read keeps what the windows wear now; Nexus's look at first.
+    /// Wear the account's colour theme, and keep its record for the picker. A failed read keeps what the windows wear
+    /// now; Nexus's look at first. The account's copy wins over a choice made here, as web adopts it. A read that lands
+    /// after theme sync was turned off is dropped: this computer keeps its own.
     pub(super) fn colour_theme_read(&mut self, answer: Result<serde_json::Value, String>, cx: &mut Context<Self>) {
         let answer = match answer {
             Ok(answer) => answer,
@@ -207,15 +227,95 @@ impl Workspace {
                 return;
             }
         };
+        if !crate::paths::colour_theme_sync() {
+            log::debug!("colour theme: the account's answer is not worn, theme sync is off on this computer");
+            return;
+        }
         let selected = answer.get("selected").and_then(serde_json::Value::as_str).unwrap_or("");
-        let theme = nexus_desktop_ui::colour_theme::from_account(&answer);
+        let account = Account::read(&answer);
+        let theme = account.as_ref().and_then(Account::worn);
         log::info!(
             "colour theme: account selects {selected:?}, wearable: {}",
             theme.is_some()
         );
-        if nexus_desktop_ui::colour_theme::enabled() && nexus_desktop_ui::colour_theme::set_active(theme) {
+        colour_theme_account::remember(account);
+        if colour_theme::enabled() && colour_theme::set_active(theme) {
+            cx.refresh_windows();
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Wear the colour theme `id` at once, then keep it on the account (`PUT /v1/theme`), or on this computer only when
+    /// theme sync is off. A save that fails leaves it worn until Nexus quits, and the row says so.
+    pub(super) fn set_colour_theme(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(mut account) = colour_theme_account::known() else {
+            return;
+        };
+        let Some(theme) = account.theme_of(id) else {
+            return;
+        };
+        account.selected = id.to_string();
+        let choice = account.body();
+        colour_theme_account::remember(Some(account));
+        if colour_theme::set_active(theme) {
             cx.refresh_windows();
         }
+        if !crate::paths::colour_theme_sync() {
+            let status = match crate::paths::save_local_colour_theme(&choice) {
+                Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                Err(error) => RowStatus::Failed(format!("Applied until Nexus quits, but not kept. {error}").into()),
+            };
+            self.set_row_status("colour-theme", status, cx);
+            return;
+        }
+        let Some(account_gateway) = self.account_gateway() else {
+            let why = tr("Applied until Nexus quits, but not kept: sign in to keep it.");
+            self.set_row_status("colour-theme", RowStatus::Failed(why), cx);
+            return;
+        };
+        account_gateway.set_colour_theme(choice);
+        self.set_row_status("colour-theme", RowStatus::Saving, cx);
+    }
+
+    /// How the save went. A theme changed on another device since: the account's copy is being read, and wins.
+    pub(super) fn colour_theme_saved(&mut self, saved: nexus_desktop_gateway::ThemeSaved, cx: &mut Context<Self>) {
+        use nexus_desktop_gateway::ThemeSaved;
+        let status = match saved {
+            ThemeSaved::Saved(record) => {
+                if let Some(account) = Account::read(&record) {
+                    colour_theme_account::remember(Some(account));
+                }
+                RowStatus::Saved(std::time::Instant::now())
+            }
+            ThemeSaved::Stale => RowStatus::Failed(tr(
+                "Changed on another device. Nexus now shows the theme your account has.",
+            )),
+            ThemeSaved::Failed(error) => {
+                RowStatus::Failed(format!("Applied until Nexus quits, but not kept. {error}").into())
+            }
+        };
+        self.set_row_status("colour-theme", status, cx);
+    }
+
+    /// Turn theme sync on or off on this computer. Off keeps the theme worn now as this computer's own. On reads the
+    /// account again, and the account's theme wins over this computer's, as web does; this one is not sent.
+    pub(super) fn set_colour_theme_sync(&mut self, on: bool, cx: &mut Context<Self>) {
+        let kept = if on {
+            crate::paths::save_colour_theme_sync(true)
+        } else {
+            let record = colour_theme_account::known().unwrap_or_else(Account::nexus).body();
+            crate::paths::save_local_colour_theme(&record).and_then(|()| crate::paths::save_colour_theme_sync(false))
+        };
+        let status = match kept {
+            Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+            Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+        };
+        self.set_row_status("colour-theme-sync", status, cx);
+        if on {
+            self.load_colour_theme();
+        }
+        cx.notify();
     }
 
     /// Pick a Transparency preset (`transparency_tune::set_frost`).
@@ -329,6 +429,34 @@ impl Workspace {
         self.set_row_status("channels", RowStatus::Saving, cx);
     }
 
+    /// The account's colour themes, under System, Light and Dark: they follow the person to web and other devices,
+    /// unless this computer keeps its own (theme sync off).
+    fn render_colour_themes(&self, account: &Account, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let synced = crate::paths::colour_theme_sync();
+        v_flex()
+            .mt(px(16.))
+            .child(note(
+                if synced {
+                    tr("Colour themes are kept on your account, so web and your other devices wear the same one.")
+                } else {
+                    tr("This computer keeps its own colour theme. Web and your other devices keep theirs.")
+                },
+                palette,
+            ))
+            .child(self.render_colour_theme_sync(synced, palette, cx))
+            .child(self.settings.shell.fields.field(
+                "colour-theme",
+                theme_cards::render_colour(account, palette, &self.settings.shell.fields, cx),
+                None,
+                cx,
+            ))
+            .children(self.row_status_tag("colour-theme", palette).map(|tag| tag.mt(px(8.))))
+            .children(
+                self.row_failure("colour-theme")
+                    .map(|why| error_line(why, palette).mt(px(8.))),
+            )
+    }
+
     pub(super) fn render_appearance(
         &self,
         account: Option<&crate::pages::Ctx>,
@@ -352,6 +480,12 @@ impl Workspace {
             ))
             .children(self.row_status_tag("theme", palette).map(|tag| tag.mt(px(8.))))
             .children(self.row_failure("theme").map(|why| error_line(why, palette).mt(px(8.))))
+            .children(
+                colour_theme::enabled()
+                    .then(colour_theme_account::known)
+                    .flatten()
+                    .map(|account| self.render_colour_themes(&account, palette, cx)),
+            )
             .child(
                 self.settings
                     .shell
@@ -632,6 +766,34 @@ impl Workspace {
     }
 
     /// Agent logos: each session row in the sidebar shows its agent's mark (`session_menu.rs`). Kept on this computer.
+    /// "Sync theme across devices": on, the account's theme; off, this computer's own. Kept on this computer.
+    fn render_colour_theme_sync(&self, on: bool, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let row = h_flex()
+            .pt(px(10.))
+            .pb(px(10.))
+            .gap(px(16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(tr("Sync theme across devices")))
+                    .child(note(
+                        tr("Off: pick a theme for this computer only. On again: your account's theme comes back."),
+                        palette,
+                    )),
+            )
+            .children(self.row_status_tag("colour-theme-sync", palette))
+            .child(
+                ui::switch("settings-colour-theme-sync", on, false, palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_colour_theme_sync(!on, cx))),
+            );
+        v_flex().child(row).children(
+            self.row_failure("colour-theme-sync")
+                .map(|why| error_line(why, palette).mt(px(6.))),
+        )
+    }
+
     fn render_agent_logos(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = crate::paths::agent_logos();
         let row = h_flex()

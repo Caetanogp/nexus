@@ -23,6 +23,24 @@ _version: 2
 "Not changed.":
   es: "No se cambió."
   pt-BR: "Não foi alterado."
+"Applied until Nexus quits, but not kept: sign in to keep it.":
+  es: "Se aplica hasta que cierres Nexus, pero no se guarda: inicia sesión para guardarlo."
+  pt-BR: "Aplicado até você fechar o Nexus, mas não foi salvo: entre na sua conta para salvar."
+"Changed on another device. Nexus now shows the theme your account has.":
+  es: "Se cambió en otro dispositivo. Nexus ahora muestra el tema de tu cuenta."
+  pt-BR: "Alterado em outro dispositivo. O Nexus agora mostra o tema da sua conta."
+"Colour themes are kept on your account, so web and your other devices wear the same one.":
+  es: "Los temas de color se guardan en tu cuenta, así que la web y tus otros dispositivos usan el mismo."
+  pt-BR: "Os temas de cores ficam salvos na sua conta, então a web e seus outros dispositivos usam o mesmo."
+"This computer keeps its own colour theme. Web and your other devices keep theirs.":
+  es: "Esta computadora guarda su propio tema de color. La web y tus otros dispositivos guardan el suyo."
+  pt-BR: "Este computador mantém o próprio tema de cores. A web e seus outros dispositivos mantêm o deles."
+"Sync theme across devices":
+  es: "Sincronizar el tema entre dispositivos"
+  pt-BR: "Sincronizar o tema entre dispositivos"
+"Off: pick a theme for this computer only. On again: your account's theme comes back.":
+  es: "Desactivado: elige un tema solo para esta computadora. Al activarlo de nuevo, vuelve el tema de tu cuenta."
+  pt-BR: "Desligado: escolha um tema só para este computador. Ao religar, o tema da sua conta volta."
 "Language":
   es: "Idioma"
   pt-BR: "Idioma"

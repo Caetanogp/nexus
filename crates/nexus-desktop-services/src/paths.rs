@@ -757,6 +757,35 @@ pub fn save_assistant_sounds(on: bool) -> Result<(), String> {
     })
 }
 
+/// Settings › Appearance's "Sync theme across devices" (`colourThemeSync`), kept on this computer only. On by default:
+/// the colour theme is the account's. Off keeps `false`, and this computer keeps its own choice (`colourTheme`).
+pub fn colour_theme_sync() -> bool {
+    stored_setting("colourThemeSync")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn save_colour_theme_sync(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.remove("colourThemeSync");
+        } else {
+            stored.insert("colourThemeSync".into(), Value::Bool(false));
+        }
+    })
+}
+
+/// This computer's own colour theme record (`{ selected, imported }`), worn while sync is off.
+pub fn local_colour_theme() -> Option<Value> {
+    stored_setting("colourTheme").filter(Value::is_object)
+}
+
+pub fn save_local_colour_theme(record: &Value) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        stored.insert("colourTheme".into(), record.clone());
+    })
+}
+
 /// Settings › Appearance's "Agent logos" (`agentLogos`): each session row shows its agent's mark. On by default; off
 /// keeps `false`. Every session row reads it while it draws, so the file is read once and the value is kept in
 /// memory; `save_agent_logos` keeps the two the same.
@@ -1249,6 +1278,27 @@ mod tests {
         })
         .unwrap();
         assert_eq!(super::update_channel(), None);
+    }
+
+    /// Theme sync is on until this computer turns it off, and its own choice is kept beside it.
+    #[test]
+    fn colour_theme_sync_and_the_local_choice_are_kept_on_this_computer() {
+        let _settings = super::IsolatedAppSettings::new();
+        assert!(super::colour_theme_sync());
+        assert_eq!(super::local_colour_theme(), None);
+        super::save_colour_theme_sync(false).expect("saved");
+        assert!(!super::colour_theme_sync());
+        let record = json!({ "selected": "harbor", "imported": [] });
+        super::save_local_colour_theme(&record).expect("saved");
+        assert_eq!(super::local_colour_theme(), Some(record));
+        super::save_colour_theme_sync(true).expect("saved");
+        assert!(super::colour_theme_sync());
+        let file = super::app_settings_file().expect("settings file");
+        let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert!(
+            stored.get("colourThemeSync").is_none(),
+            "on is the default and is not written"
+        );
     }
 
     /// A test never reaches the person's own folders: each of them resolves under the test root.
