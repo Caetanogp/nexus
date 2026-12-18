@@ -326,6 +326,8 @@ fn main() {
         gpui_kit::init(cx);
         // Tooltips wait about a second, then hand off to the next control at once (`ui/tooltip.rs`).
         ui::tooltip::install(cx);
+        // A sign-in's page opens through the system's opener, which says whether a browser came up (`external_link.rs`).
+        cx.set_global(external_link::Opener::system());
         local_providers_opt_in::start(cx);
         pages::local_providers::start(cx);
         side::file_view::init_highlighting();

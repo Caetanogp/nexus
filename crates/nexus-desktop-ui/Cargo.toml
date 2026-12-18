@@ -35,6 +35,10 @@ objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder",
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMediaTimingFunction"] }
 raw-window-handle = "0.6"
 
+[target.'cfg(windows)'.dependencies]
+# ShellExecuteW, with its result, for pages a person must reach (`system_opener.rs`). The CLI's version.
+opener = { version = "=0.8.5", default-features = false }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "=0.18.2"
 gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
