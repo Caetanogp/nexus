@@ -33,7 +33,6 @@ use crate::motion;
 use crate::pages::PageId;
 use crate::palette::Palette;
 use crate::ui::format::{compact_caps, usd_rounded_cents};
-use crate::ui::tooltip::Tip as _;
 
 /// Wide enough for a long work email beside its plan, and two meters under it.
 const WIDTH: f32 = 320.;
@@ -335,23 +334,10 @@ impl Workspace {
             None => hint,
         });
         let open = self.overlay.gauge();
-        let chip = h_flex()
-            .id("gauge")
+        // The shared chip (`usage_donut::usage_gauge`): the popover says what the tooltip does, so the tooltip rests
+        // while it is open.
+        let chip = nexus_desktop_ui::usage_donut::usage_gauge("gauge", hint, open, palette)
             .debug_selector(|| "gauge".into())
-            .role(Role::Button)
-            .aria_label(hint.clone())
-            .flex_none()
-            .h(px(26.))
-            .px(px(4.))
-            .gap(px(5.))
-            .rounded(px(6.))
-            .text_size(px(13.))
-            .text_color(palette.faint)
-            .cursor_pointer()
-            .hover(|style| style.text_color(palette.foreground))
-            .when(open, |chip| chip.bg(palette.menu_hover).text_color(palette.foreground))
-            // The popover says what the tooltip does, so the tooltip rests while it is open.
-            .when(!open, |chip| chip.tip_status(hint.clone()))
             .menu_trigger(
                 open,
                 cx,
