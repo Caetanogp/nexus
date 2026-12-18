@@ -24,9 +24,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use nexus_local_agents::codex_models::FAST_TIER;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::codex_computer_use;
-use crate::driver::{Background, Out, Protocol, Say, Start, cap};
+use crate::driver::{Background, InputOrigin, Out, Protocol, QueuedTurn, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, TaskDetail, TaskStatus, Usage, WbEvent};
 use crate::harness::Harness;
 use crate::harness::codex::{collaboration_mode, policy, reviewer, sandbox_policy};
@@ -34,10 +35,12 @@ use crate::provider_retry::Busy;
 
 mod child_turns;
 mod lead_replies;
+mod steer_echoes;
 mod tool_items;
 
 use child_turns::{ChildTurns, Item as ChildItem, Start as ChildStart};
 use lead_replies::LeadReplies;
+use steer_echoes::SteerEchoes;
 use tool_items::ToolKind;
 
 /// The arguments for one run: the model and effort as config overrides (so the host can replace the model, as it does
@@ -99,7 +102,11 @@ enum Asked {
     /// `thread/revert`, after a revert in the app: the first turn waits for it.
     Revert,
     Turn,
-    Steer(Steer),
+    Steer {
+        input: Steer,
+        client_id: Uuid,
+        turn: String,
+    },
     /// A request about one task (`Say::TaskStop`), by our request id: its answer is an `Out::Answered`.
     Task(String),
     Compact(String),
@@ -111,18 +118,31 @@ enum Asked {
 enum Steer {
     FollowUp {
         input: Value,
-        retry: crate::driver::QueuedTurn,
+        retry: QueuedTurn,
+        seq: Option<i64>,
     },
     Linked {
         input: Value,
         seq: i64,
     },
+    DenialReason(Value),
 }
 
 impl Steer {
     fn input(&self) -> &Value {
         match self {
-            Self::FollowUp { input, .. } | Self::Linked { input, .. } => input,
+            Self::FollowUp { input, .. } | Self::Linked { input, .. } | Self::DenialReason(input) => input,
+        }
+    }
+
+    fn origin(&self) -> Option<InputOrigin> {
+        match self {
+            Self::FollowUp { seq: Some(seq), .. } | Self::Linked { seq, .. } => Some(InputOrigin::Message(*seq)),
+            Self::FollowUp {
+                retry: QueuedTurn::Notice(text),
+                ..
+            } => Some(InputOrigin::Notice(text.clone())),
+            Self::FollowUp { .. } | Self::DenialReason(_) => None,
         }
     }
 }
@@ -162,6 +182,7 @@ pub struct Driver {
     turn: Turn,
     /// Messages for the turn under way, waiting for Codex to name it, each with whether it is the person's.
     steers: Vec<Steer>,
+    steer_echoes: SteerEchoes,
     /// The `turn/completed`s that came while the turn was starting: one ends the turn only if Codex then names that
     /// turn. All are held, so a late end of an earlier turn cannot push out the new turn's own.
     early_ends: Vec<Value>,
@@ -275,6 +296,7 @@ impl Driver {
             queue: VecDeque::new(),
             turn: Turn::Idle,
             steers: Vec::new(),
+            steer_echoes: SteerEchoes::default(),
             early_ends: Vec::new(),
             approvals: HashMap::new(),
             questions: HashSet::new(),
@@ -670,37 +692,96 @@ impl Driver {
         )
     }
 
-    fn steer(&mut self, turn: &str, steer: Steer) -> Out {
-        let params = json!({"threadId": self.thread, "expectedTurnId": turn, "input": steer.input()});
-        self.request(Asked::Steer(steer), "turn/steer", params)
+    fn steer(&mut self, turn: &str, steer: Steer) -> Vec<Out> {
+        let origin = steer.origin();
+        if origin.is_some() && self.steer_echoes.is_full() {
+            return self.defer_steer(steer).into_iter().collect();
+        }
+        let client_id = Uuid::new_v4();
+        let params = json!({
+            "threadId": self.thread, "expectedTurnId": turn, "input": steer.input(),
+            "clientUserMessageId": client_id.to_string(),
+        });
+        let request = self.request(
+            Asked::Steer {
+                input: steer,
+                client_id,
+                turn: turn.into(),
+            },
+            "turn/steer",
+            params,
+        );
+        if let Some(origin) = origin {
+            self.steer_echoes.sent(client_id, self.next_id, origin);
+        }
+        vec![request]
+    }
+
+    fn defer_steer(&mut self, steer: Steer) -> Option<Out> {
+        match steer {
+            Steer::FollowUp { input, retry, .. } => {
+                self.queue.push_back(input);
+                Some(Out::TurnQueued(retry))
+            }
+            Steer::Linked { seq, .. } => Some(Out::LinkedSteer { seq, taken: false }),
+            Steer::DenialReason(_) => None,
+        }
     }
 
     fn defer_steers(&mut self) -> Vec<Out> {
-        let mut out = Vec::new();
-        for steer in self.steers.drain(..) {
-            match steer {
-                Steer::FollowUp { input, retry } => {
-                    self.queue.push_back(input);
-                    out.push(Out::TurnQueued(retry));
-                }
-                Steer::Linked { seq, .. } => out.push(Out::LinkedSteer { seq, taken: false }),
+        std::mem::take(&mut self.steers)
+            .into_iter()
+            .filter_map(|steer| self.defer_steer(steer))
+            .collect()
+    }
+
+    fn steer_answer(&mut self, steer: Steer, client_id: Uuid, turn: &str, reply: Option<&Value>) -> Vec<Out> {
+        let answered_turn = reply.and_then(|result| result.get("turnId")).and_then(Value::as_str);
+        if answered_turn != Some(turn) {
+            self.steer_echoes.rejected(client_id);
+            let mut out: Vec<_> = self.defer_steer(steer).into_iter().collect();
+            if matches!(out.as_slice(), [Out::TurnQueued(_)]) {
+                out.extend(self.next_turn());
             }
+            return out;
         }
+
+        let current = self.is_current_turn(Some(turn));
+        if current {
+            self.steer_echoes.accepted(client_id);
+        }
+        // The original turn accepted the input. A linked steer can settle only while that turn is live.
+        Self::linked_steer_answer(steer, current).into_iter().collect()
+    }
+
+    fn linked_steer_answer(steer: Steer, taken: bool) -> Option<Out> {
+        match steer {
+            Steer::Linked { seq, .. } => Some(Out::LinkedSteer { seq, taken }),
+            Steer::FollowUp { .. } | Steer::DenialReason(_) => None,
+        }
+    }
+
+    fn tagged_steer(&mut self, client_id: Uuid) -> Vec<Out> {
+        let Some(echo) = self.steer_echoes.tagged(client_id) else {
+            return vec![];
+        };
+        // A recorded message proves delivery even if the request reply has yet to arrive.
+        // Retire the request so a late reply cannot settle the linked steer or queue a retry.
+        let linked = echo.request_id.and_then(|id| {
+            let Asked::Steer { input, .. } = self.asked.remove(&id)? else {
+                return None;
+            };
+            Self::linked_steer_answer(input, true)
+        });
+        let mut out: Vec<_> = linked.into_iter().collect();
+        out.push(Out::InputConfirmed {
+            origins: vec![echo.origin],
+        });
         out
     }
 
-    /// [`Driver::named`], then the turn's end if that came first ([`Driver::completed`]).
+    /// Codex named its turn in the start reply or notification, whichever came first.
     fn name(&mut self, id: &str) -> Vec<Out> {
-        let mut out = self.named(id);
-        if let Some(at) = self.early_ends.iter().position(|end| text(end.get("id")) == id) {
-            let end = self.early_ends.swap_remove(at);
-            out.extend(self.completed(&end));
-        }
-        out
-    }
-
-    /// Codex named the turn it started (in `turn/start`'s answer or `turn/started`, whichever comes first).
-    fn named(&mut self, id: &str) -> Vec<Out> {
         let Turn::Starting { interrupt } = self.turn else {
             return vec![];
         };
@@ -708,13 +789,16 @@ impl Driver {
         self.lead_replies.started();
         self.failure = None;
         let mut out = vec![Out::Cursor(id.into())];
-        if interrupt {
+        if let Some(at) = self.early_ends.iter().position(|end| text(end.get("id")) == id) {
+            let end = self.early_ends.swap_remove(at);
+            out.extend(self.completed(&end));
+        } else if interrupt {
             // Interrupted before it was named: what was meant for it runs as the next turn.
             out.extend(self.defer_steers());
             out.push(self.interrupt(id.into()));
         } else {
             let steers = std::mem::take(&mut self.steers);
-            out.extend(steers.into_iter().map(|steer| self.steer(id, steer)));
+            out.extend(steers.into_iter().flat_map(|steer| self.steer(id, steer)));
         }
         out
     }
@@ -899,6 +983,7 @@ impl Driver {
             (Asked::Turn, Some(error)) => {
                 self.turn = Turn::Idle;
                 self.lead_replies.clear_streaming();
+                self.steer_echoes.clear();
                 let mut out = self.defer_steers();
                 out.push(Out::Result {
                     total_cost_usd: None,
@@ -914,17 +999,9 @@ impl Driver {
                 Some(turn) => self.name(turn),
                 None => vec![],
             },
-            // The turn ended first, or can't be steered: the message is not lost, it runs next.
-            (Asked::Steer(Steer::FollowUp { input, retry }), Some(_)) => {
-                self.queue.push_back(input);
-                let mut out = vec![Out::TurnQueued(retry)];
-                out.extend(self.next_turn());
-                out
+            (Asked::Steer { input, client_id, turn }, error) => {
+                self.steer_answer(input, client_id, &turn, error.is_none().then_some(result))
             }
-            (Asked::Steer(Steer::Linked { seq, .. }), error) => vec![Out::LinkedSteer {
-                seq,
-                taken: error.is_none(),
-            }],
             // An interrupt that finds no turn ("no active turn to interrupt") has nothing left to do.
             _ => vec![],
         }
@@ -944,6 +1021,7 @@ impl Driver {
         }
         self.turn = Turn::Idle;
         self.lead_replies.ended(id);
+        self.steer_echoes.clear();
         // Ended before Codex named it: what was meant for it runs next.
         let mut out = self.defer_steers();
         let status = text(turn.get("status"));
@@ -1238,6 +1316,37 @@ impl Driver {
         }
     }
 
+    fn is_current_turn(&self, turn: Option<&str>) -> bool {
+        matches!(&self.turn, Turn::Running { id } if turn == Some(id.as_str()))
+    }
+
+    fn user_message_completed(&mut self, params: &Value) -> Vec<Out> {
+        match params.pointer("/item/clientId") {
+            // Older Codex versions report the content alone.
+            None | Some(Value::Null) => {
+                let texts = params
+                    .pointer("/item/content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+                    .map(|part| text(part.get("text")))
+                    .collect();
+                vec![Out::Taken { texts }]
+            }
+            Some(tag) => {
+                let thread = params.get("threadId").and_then(Value::as_str);
+                let turn = params.get("turnId").and_then(Value::as_str);
+                if thread.is_none() || thread != self.thread.as_deref() || !self.is_current_turn(turn) {
+                    return vec![];
+                }
+                tag.as_str()
+                    .and_then(|tag| Uuid::parse_str(tag).ok())
+                    .map_or_else(Vec::new, |client_id| self.tagged_steer(client_id))
+            }
+        }
+    }
+
     /// A notification about the session's own thread.
     fn main_notification(&mut self, method: &str, params: &Value) -> Vec<Out> {
         match method {
@@ -1290,15 +1399,7 @@ impl Driver {
             "item/started" => self.item(params.get("item").unwrap_or(&Value::Null), false, None),
             // One of the person's messages, recorded in the conversation: a steer only once Codex takes it in.
             "item/completed" if params.pointer("/item/type").and_then(Value::as_str) == Some("userMessage") => {
-                let texts = params
-                    .pointer("/item/content")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
-                    .map(|part| text(part.get("text")))
-                    .collect();
-                vec![Out::Taken { texts }]
+                self.user_message_completed(params)
             }
             "item/completed" if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") => {
                 self.complete_lead_reply(params)
@@ -1490,7 +1591,7 @@ impl Protocol for Driver {
         ]
     }
 
-    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, seq: Option<i64>) -> Vec<Out> {
         let ack = |request_id: String| {
             vec![Out::Ack {
                 request_id,
@@ -1579,7 +1680,7 @@ impl Protocol for Driver {
                 match &self.turn {
                     Turn::Running { id } => {
                         let id = id.clone();
-                        vec![self.steer(&id, steer)]
+                        self.steer(&id, steer)
                     }
                     Turn::Starting { .. } => {
                         self.steers.push(steer);
@@ -1595,14 +1696,18 @@ impl Protocol for Driver {
                 setup_authority,
             } => {
                 let steer = input(&text, &images);
-                let retry = crate::driver::QueuedTurn::steer(person, &text, setup_authority);
+                let follow_up = |input| Steer::FollowUp {
+                    input,
+                    retry: QueuedTurn::steer(person, &text, setup_authority),
+                    seq,
+                };
                 match &self.turn {
                     Turn::Running { id } => {
                         let id = id.clone();
-                        vec![self.steer(&id, Steer::FollowUp { input: steer, retry })]
+                        self.steer(&id, follow_up(steer))
                     }
                     Turn::Starting { .. } => {
-                        self.steers.push(Steer::FollowUp { input: steer, retry });
+                        self.steers.push(follow_up(steer));
                         vec![]
                     }
                     // No turn: one waiting for the thread takes it in; otherwise it starts one.
@@ -1691,9 +1796,8 @@ impl Protocol for Driver {
                 if let (false, Some(reason), Turn::Running { id }) =
                     (child, message.filter(|m| !m.trim().is_empty()), &self.turn)
                 {
-                    let params = json!({"threadId": self.thread, "expectedTurnId": id,
-                        "input": [{"type": "text", "text": reason, "text_elements": []}]});
-                    out.push(self.request(Asked::Other, "turn/steer", params));
+                    let id = id.clone();
+                    out.extend(self.steer(&id, Steer::DenialReason(input(&reason, &[]))));
                 }
                 out
             }
@@ -1815,6 +1919,7 @@ fn suggestions(command: bool, params: &Value) -> Vec<PermissionSuggestion> {
 #[cfg(test)]
 mod tests {
     mod child_turns;
+    mod tagged_steers;
 
     use super::*;
 
@@ -2759,11 +2864,14 @@ mod tests {
         // Codex has not named the turn yet: the steer waits for its id.
         assert!(c.say(steer("also this")).is_empty());
         let out = lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
+        let requests = written(&out);
+        let client_id = &requests[0]["params"]["clientUserMessageId"];
+        assert!(client_id.is_string());
         assert_eq!(
-            written(&out),
+            requests,
             [
                 json!({"id": 4, "method": "turn/steer", "params": {"threadId": "thr_1", "expectedTurnId": "turn_1",
-                "input": [{"type": "text", "text": "also this", "text_elements": []}]}})
+                "clientUserMessageId": client_id, "input": [{"type": "text", "text": "also this", "text_elements": []}]}})
             ]
         );
         // Named: it goes at once.

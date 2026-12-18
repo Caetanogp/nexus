@@ -243,6 +243,9 @@ export default function Sessions() {
           ) : locked && history.recoveryCode ? (
             <NavRow leading={<NavIcon name="keys" />} label="Recover history" accessibilityHint="Unlocks your sessions with your recovery code"
               onPress={() => { haptic("tap"); router.push("/recover-history"); }} />
+          ) : locked ? (
+            <NavRow leading={<NavIcon name="keys" />} label="Recover device access"
+              onPress={() => { haptic("tap"); router.push("/recover-device"); }} />
           ) : history.approver ? (
             <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button"
               accessibilityLabel={`${UNCONFIRMED_TEXT} ${confirmLabel(history.approver.name)}`}>

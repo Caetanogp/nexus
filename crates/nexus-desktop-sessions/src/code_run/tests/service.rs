@@ -459,7 +459,13 @@ pub fn a_turn_goes_on_after_quit_and_the_next_launch_takes_it_back() {
             .expect("the runner starts again")
             .expect("the service is reached, not refused");
     assert_eq!(local.running(), Some(pid), "reattached, not started over");
-    runner.send(thread.clone(), "again".into(), Default::default(), false);
+    runner.send(
+        thread.clone(),
+        crate::send_once::new_id(),
+        "again".into(),
+        Default::default(),
+        false,
+    );
     assert!(
         wait_for(Duration::from_secs(20), || turn_ends(&data, &thread) == 2),
         "a message after the take-back runs in the service: {:?}",
@@ -1666,6 +1672,7 @@ pub fn signed_out_service_finishes_a_subscription_turn_and_starts_its_mcp_server
     );
     runner.send(
         id.clone(),
+        crate::send_once::new_id(),
         "Continue while the account is pending.".into(),
         Default::default(),
         false,
@@ -1686,6 +1693,7 @@ pub fn signed_out_service_finishes_a_subscription_turn_and_starts_its_mcp_server
         .expect("sign in the service");
     runner.send(
         id.clone(),
+        crate::send_once::new_id(),
         "Continue the same subscription.".into(),
         Default::default(),
         false,
@@ -1849,6 +1857,7 @@ pub fn signed_out_gpui_finishes_a_subscription_turn_with_gateway_closed() {
         }
         runner.send(
             id.clone(),
+            crate::send_once::new_id(),
             format!("Continue during {phase}."),
             Default::default(),
             false,

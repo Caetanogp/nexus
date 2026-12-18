@@ -219,6 +219,7 @@ use nexus_desktop_composer::message_actions;
 use nexus_desktop_composer::message_editor;
 use nexus_desktop_composer::message_versions;
 use nexus_desktop_new_session::menu_side;
+use nexus_desktop_new_session::panel_state::PanelEvent;
 mod mic;
 mod mic_actions;
 use crate::voice::mic_view;
@@ -281,6 +282,7 @@ mod pane;
 mod pane_motion;
 mod panel_view;
 mod pay_bar;
+mod pending_sends;
 mod person_subsession;
 mod picker_navigation;
 mod place_links;
@@ -948,8 +950,10 @@ impl Workspace {
                 let changed = this.composer.edit(cx, |composer, _| {
                     let changed = picker_navigation::query_changed(&mut composer.picker.query, &query);
                     if changed {
+                        // The pane stays on the model in use when the search lists it, else the first match
+                        // (`panel_state.rs`, Searched): the next row sync puts the cursor there.
                         composer.picker.cursor = 0;
-                        composer.picker.cursor_on_open = false;
+                        composer.picker.cursor_on_open = true;
                         composer.picker.visible_rows.clear();
                         composer.picker.to_top();
                     }
@@ -2857,30 +2861,14 @@ impl Workspace {
                 return; // Enter activates the focused local provider or model.
             }
             self.sync_model_rows(cx);
-            let panel = self.launch_panel(cx);
-            let rows = panel.rows;
-            // The agents that can't run here follow the models: the fold, then each agent while it is open. A calm
-            // panel ends with "More models" instead.
-            let missing = self.missing_panel_rows(cx);
-            let count = rows.len() + missing.len() + usize::from(panel.calm);
+            let calm = self.launch_panel(cx).calm;
+            // The panel's state machine (`panel_state.rs`): the arrows move what the pane shows and use nothing, Enter
+            // uses it and closes, and Esc goes back to the model in use before it closes.
             match key {
-                "up" | "down" => {
-                    let next = picker_navigation::step(self.composer.state(cx).picker.cursor, count, key == "down");
-                    self.composer.edit(cx, |composer, _| composer.picker.cursor = next);
-                    self.reveal_model_cursor(cx);
-                }
-                "right" if panel.calm && self.cursor_on_all_models(cx) => self.browse_all_models(cx),
-                "enter" if panel.calm && self.cursor_on_all_models(cx) => self.browse_all_models(cx),
-                "enter" => {
-                    if let Some(row) = rows.get(self.composer.state(cx).picker.cursor).cloned() {
-                        self.pick_model_row(row, window, cx);
-                    } else if let Some(row) = self.missing_at_cursor(rows.len(), &missing, cx) {
-                        self.pick_missing_row(row, window, cx);
-                    }
-                }
-                "escape" => {
-                    self.dismiss_code_model_menu(window, cx);
-                }
+                "up" | "down" => self.run_panel_event(PanelEvent::Step { down: key == "down" }, window, cx),
+                "right" if calm && self.cursor_on_all_models(cx) => self.browse_all_models(cx),
+                "enter" => self.run_panel_event(PanelEvent::Enter, window, cx),
+                "escape" => self.run_panel_event(PanelEvent::Escape, window, cx),
                 _ => return,
             }
             cx.stop_propagation();

@@ -568,6 +568,13 @@ impl Fixture {
         Self::with_memory(false)
     }
     fn with_memory(memory: bool) -> Self {
+        Self::build(memory, false)
+    }
+    /// With the legacy mailbox loops on, for the tests of the mailbox's command pass.
+    fn mailbox() -> Self {
+        Self::build(false, true)
+    }
+    fn build(memory: bool, legacy_mailbox: bool) -> Self {
         let root = std::env::temp_dir().join(format!("nexus-session-sync-{}", uuid::Uuid::new_v4()));
         let backend = FakeBackend::new("user-a");
         let host = Arc::new(TestHost(Mutex::new(Some(backend.clone()))));
@@ -583,6 +590,7 @@ impl Fixture {
             Config {
                 scope: backend.identity.scope.clone(),
                 shell: crate::process::Shell::sh(),
+                legacy_mailbox,
                 ..Config::default()
             },
         )
@@ -1261,7 +1269,8 @@ async fn deletion_retries_durably_without_resurrecting_the_outbox() {
     assert!(!server.logs.contains_key(&sync_id));
     assert_eq!(server.attempts.len(), 1);
 }
-/// A local session announced live starts a local-children pass at once, well before its poll.
+/// A local session announced live starts a local-children pass at once, well before its poll, with the legacy mailbox
+/// off: the live stream is not mailbox.
 #[tokio::test(start_paused = true)]
 async fn a_live_session_event_reads_the_local_children_queue_before_its_poll() {
     let f = Fixture::new();
@@ -1304,7 +1313,7 @@ async fn a_live_session_event_reads_the_local_children_queue_before_its_poll() {
 /// A command announced live wakes the phone control loop at once, well before its 2 s poll.
 #[tokio::test(start_paused = true)]
 async fn a_live_command_wakes_the_control_loop_before_its_poll() {
-    let f = Fixture::new();
+    let f = Fixture::mailbox();
     f.backend.controls.store(true, Ordering::SeqCst);
     f.wb.set_code_control(true).expect("phone control on");
     let wb = f.wb.clone();

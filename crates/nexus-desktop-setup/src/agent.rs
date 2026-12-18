@@ -50,6 +50,21 @@ pub fn install_command(agent: SessionAgent, here: bool) -> Option<&'static str> 
     })
 }
 
+/// "Codex is not installed on this computer. Install it with `npm i -g @openai/codex`, then try again.": what a
+/// step says when it needs an agent that is missing. It is the launch's own sentence, so [`gap`] reads it and the
+/// places that draw a setup line offer Install.
+pub fn not_installed(agent: SessionAgent) -> String {
+    let name = nexus_workbench::driver::label(agent);
+    match install_command(agent, true) {
+        Some(command) => {
+            format!("{name} is not installed on this computer. Install it with `{command}`, then try again.")
+        }
+        None => {
+            format!("{name} is not installed on this computer. Install it in Settings › Coding agents, then try again.")
+        }
+    }
+}
+
 /// The agent's own sign-in command, run in a terminal (`agy`, `codex login`).
 pub fn login_command(agent: SessionAgent) -> Option<&'static str> {
     agent.coding().map(|coding| coding.entry().sign_in.login)
@@ -174,6 +189,16 @@ mod tests {
             None
         );
         assert_eq!(gap("Codex could not start: the folder is gone."), None);
+    }
+
+    #[test]
+    fn the_missing_agent_is_named_and_the_launch_gap_reads_it() {
+        for agent in [SessionAgent::Claude, SessionAgent::Codex] {
+            let said = not_installed(agent);
+            assert!(said.starts_with(nexus_workbench::driver::label(agent)), "{said}");
+            assert!(said.contains(install_command(agent, true).unwrap()), "{said}");
+            assert_eq!(gap(&said), Some(Gap::Missing { here: true }));
+        }
     }
 
     #[test]

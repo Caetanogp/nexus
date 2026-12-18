@@ -64,11 +64,24 @@ where
 pub const LINK_DIR: &str = "link";
 /// The direct listener's port, in `link_settings`.
 const PORT_KEY: &str = "direct_port";
+/// The person's same-network switch, in `link_settings`: `on`, or anything else for off.
+const DIRECT_KEY: &str = "direct";
 
-/// The mailbox switch (`NEXUS_LEGACY_MAILBOX`): on unless it says `0`, `false`, `no` or `off`.
+/// The mailbox switch (`NEXUS_LEGACY_MAILBOX`): off unless it says `1`, `true`, `yes` or `on`. With it off, the
+/// device link carries requests and commands, and one drain takes the commands queued for a sleeping computer.
 pub fn legacy_mailbox(env: &dyn Fn(&str) -> Option<String>) -> bool {
-    !env("NEXUS_LEGACY_MAILBOX")
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+    env("NEXUS_LEGACY_MAILBOX")
+        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+/// The same-network switch kept in `store` ([`Workbench::same_network`]): off unless it was turned on.
+pub fn same_network_in(store: &crate::store::Store) -> bool {
+    store.link_setting(DIRECT_KEY).ok().flatten().as_deref() == Some("on")
+}
+
+/// Keeps the same-network switch in `store`: for the CLI, which keeps its switches in its own stores.
+pub fn set_same_network_in(store: &crate::store::Store, on: bool) -> crate::Result<()> {
+    store.set_link_setting(DIRECT_KEY, if on { "on" } else { "off" })
 }
 
 /// Whether a link host runs for the store at `store`: another process holds the lock in its `link/` folder.
@@ -102,6 +115,19 @@ impl Workbench {
             .legacy_mailbox
     }
 
+    /// Whether phones on this network may reach this computer straight: the direct listener runs only while this and
+    /// Remote control are on. Off until the person turns it on; phones reach the computer through the relay anyway.
+    pub fn same_network(&self) -> bool {
+        same_network_in(&self.store())
+    }
+
+    /// Turns the same-network path on or off for this computer, for every account on it. The link host opens or
+    /// closes its port at its next refresh.
+    pub fn set_same_network(&self, on: bool) -> crate::Result<crate::session_sync::control::Settings> {
+        set_same_network_in(&self.store(), on)?;
+        self.code_control()
+    }
+
     /// The link folder of this store: `link/` beside its file. None for a store in memory.
     pub fn link_dir(&self) -> Option<PathBuf> {
         let file = self.store().file()?;
@@ -122,13 +148,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_mailbox_stays_on_unless_switched_off() {
+    fn the_mailbox_stays_off_unless_switched_on() {
         let with = |value: Option<&str>| legacy_mailbox(&|_| value.map(String::from));
-        assert!(with(None));
-        assert!(with(Some("1")));
-        assert!(with(Some("")));
-        for off in ["0", "false", " Off ", "no"] {
-            assert!(!with(Some(off)), "{off}");
+        for off in [None, Some(""), Some("0"), Some("false"), Some("off"), Some("maybe")] {
+            assert!(!with(off), "{off:?}");
+        }
+        for on in ["1", "true", " On ", "yes"] {
+            assert!(with(Some(on)), "{on}");
         }
     }
 }

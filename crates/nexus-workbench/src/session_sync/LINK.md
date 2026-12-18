@@ -62,9 +62,13 @@ that lands on another copy. That record is Gateway-internal and is not written p
 
 ## 3. Direct path (no Gateway in the data path)
 
-- While Remote control is on (and the content policy allows it), the link host listens on `ws://<addr>:<port>/v1/link`
-  on every non-loopback private interface: RFC 1918 IPv4, 100.64.0.0/10 (Tailscale/CGNAT), IPv6 ULA and link-local.
-  With Remote control off no port is open. Port: random once, persisted in the computer's store.
+- The relay is the default path. The direct path is an opt-in speed-up: the Devices page's "Faster on the same
+  network" switch, under Remote control (`wb_same_network_set`, `link_settings` key `direct`). It is off until the
+  person turns it on, and it applies to every account on the computer.
+- While Remote control is on (and the content policy allows it) and the switch is on, the link host listens on
+  `ws://<addr>:<port>/v1/link` on every non-loopback private interface: RFC 1918 IPv4, 100.64.0.0/10
+  (Tailscale/CGNAT), IPv6 ULA and link-local. With either off no port is open, `hello.direct` is empty, and phones
+  use the relay. The host reads the switch on each refresh (5 s). Port: random once, persisted in the computer's store.
 - The direct path carries traffic without Gateway, but identity needs the directory: a new handshake verifies the
   phone, and a linked phone is checked again every 60 s. While Gateway cannot be reached, the computer uses the last
   directory it verified for up to 10 min; after that it fails closed (drops the link, refuses new handshakes).
@@ -174,10 +178,11 @@ seen" on the Devices page). The phone no longer sends its own presence heartbeat
 
 ## 8. Compatibility
 
-Phones already installed speak only the mailbox. Computers keep the existing mailbox loops for one release, behind
-one switch (`legacy_mailbox`, default on), so they can be deleted in one follow-up once the new phone build ships. The
-new phone uses the link whenever `GET /v1/computers/connected` lists the computer or a remembered direct URL answers,
-and falls back to the mailbox only for computers that don't speak the link.
+Computers keep the mailbox loops behind one switch (`legacy_mailbox`). It is off by default:
+`NEXUS_LEGACY_MAILBOX=1` turns it back on. With it off, a computer keeps one drain of the commands queued for it while
+it slept (section 6). The phone uses the link whenever `GET /v1/computers/connected` lists the computer or a
+remembered direct URL answers. It falls back to the mailbox only for computers that don't speak the link. A phone
+that speaks only the mailbox cannot reach a computer with the switch off.
 
 ## 9. Not in v1
 
@@ -290,7 +295,7 @@ Both sides must offer the feature to use it; with either side lacking it, sectio
   directory for up to 10 min, then fails closed (drops the link, refuses new handshakes). Section 3 says this.
 - **Backpressure**: nothing the computer sends on a link may be dropped silently. Sends wait for room in a bounded
   outbox; if a watch has to end anyway it sends an `error` with `threadId` first.
-- **Direct listener** runs only while Remote control is on.
+- **Direct listener** runs only while Remote control and the same-network switch are both on (section 3).
 
 ### 10.9 Direct path over TLS (Android)
 
@@ -405,7 +410,13 @@ Callers that ask at once share one read, so an active session does not read the 
 Pairing reads it now.
 The organization's settings, which carry the content policy, stand one minute.
 
-`legacy_mailbox` is `Config::legacy_mailbox`; `NEXUS_LEGACY_MAILBOX=0` turns the mailbox loops off.
+`legacy_mailbox` is `Config::legacy_mailbox`. The mailbox loops are off by default; `NEXUS_LEGACY_MAILBOX=1` turns
+them on.
+
+`computer/controller.rs` is a desktop's side when it controls another computer. It dials
+`GET /v1/computers/{id}/link/connect` (`nexus_link::gateway::connect`), runs `channel::connect`, and sends one
+`request` or `command`. It does so only while `GET /v1/computers/connected` lists the computer. Otherwise the request
+goes through the mailbox, for an older computer.
 
 `computer/controller.rs` is a desktop's side when it controls another computer. It dials
 `GET /v1/computers/{id}/link/connect` (`nexus_link::gateway::connect`), runs `channel::connect`, and sends one

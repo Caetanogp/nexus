@@ -662,7 +662,7 @@ export function deliveryText(delivery: Delivery): string | null {
     case "queued": return delivery.waitsFor ? `Waits for ${delivery.waitsFor}. Runs when it's back, within 24 hours.` : "Waiting for the computer to receive it…";
     case "cancelled": return "Cancelled. Your message is still here.";
     case "claimed": return "The computer received it. Waiting for confirmation…";
-    case "completed": return delivery.action.kind === "send" ? "Message delivered to the session." : delivery.action.kind === "stop" ? "The session stopped." : "Your answer reached the session.";
+    case "completed": return delivery.action.kind === "send" ? "Message delivered to the session." : delivery.action.kind === "stop" ? "The session stopped." : delivery.action.kind === "model" ? "Your model change reached the session." : "Your answer reached the session.";
     case "rejected": return refusedText(delivery.reason);
     case "expired": return expiredText(delivery.action);
     case "unconfirmed": return "Stopped checking delivery. The action may already have run. Check the session before sending it again.";
@@ -686,6 +686,7 @@ function expiredText(action: CodeAction): string {
     case "send": return "The computer did not confirm this message in time. It may still have run. Check the session before sending it again. Your draft is still here.";
     case "stop": return "The computer did not confirm Stop in time. The session may have stopped. Check the session before you tap Stop again.";
     case "approve": return "The computer did not confirm your answer in time. It may still have reached the session. Check the session before answering again.";
+    case "model": return "The computer did not confirm the model change in time. It may still have run. Check the session before choosing again.";
     default: return "The computer did not confirm this command in time. It may still have run. Check the session before sending it again.";
   }
 }

@@ -1,6 +1,6 @@
 //! One model row of the model panel: the maker's mark, the model's name, the agent that runs it, the digit that picks
 //! a pinned row, and a check on the picked one. The window works out what the row shows ([`ModelRowLook`]); a click
-//! asks it to [`ModelPanelHost::pick_panel_model`].
+//! goes to [`ModelPanelHost::panel_event`], and the pointer only lightens the row.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex};
@@ -9,8 +9,9 @@ use gpui_kit::*;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip;
 
-use crate::form::{LaunchRow, PINNED_MAX, digit_badge};
+use crate::form::{PINNED_MAX, digit_badge};
 use crate::host::ModelPanelHost;
+use crate::panel_state::PanelEvent;
 
 /// What a model row shows, as the window works it out.
 pub struct ModelRowLook {
@@ -35,11 +36,19 @@ pub fn row_shortcut(ix: usize, favorite: bool) -> Option<String> {
         .map(|ix| (ix + 1).to_string())
 }
 
+/// A click on the place at `ix`: a second click in a row is a double click.
+pub fn row_click(ix: usize, event: &ClickEvent) -> PanelEvent {
+    if event.click_count() >= 2 {
+        PanelEvent::DoubleClick(ix)
+    } else {
+        PanelEvent::Click(ix)
+    }
+}
+
 /// The row at `ix` of the panel's rows.
 pub fn render_model_row<H: ModelPanelHost>(
     host: &H,
     ix: usize,
-    row: LaunchRow,
     look: ModelRowLook,
     palette: Palette,
     cx: &mut Context<H>,
@@ -57,11 +66,12 @@ pub fn render_model_row<H: ModelPanelHost>(
         .rounded(px(7.))
         .cursor_pointer()
         .text_size(px(13.))
+        // The shown row has the selected fill; the pointer only lightens the row under it (`panel_state.rs`).
         .when(cursor, |item| item.bg(palette.menu_hover))
-        .on_mouse_move(cx.listener(move |this: &mut H, _: &MouseMoveEvent, _, cx| this.hover_panel_row(ix, cx)))
-        .on_click(
-            cx.listener(move |this: &mut H, _: &ClickEvent, window, cx| this.pick_panel_model(row.clone(), window, cx)),
-        )
+        .when(!cursor, |item| item.hover(|style| style.bg(palette.hover)))
+        .on_click(cx.listener(move |this: &mut H, event: &ClickEvent, window, cx| {
+            this.panel_event(row_click(ix, event), window, cx)
+        }))
         .children(look.mark)
         .child(
             div()

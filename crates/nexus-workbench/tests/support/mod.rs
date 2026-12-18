@@ -306,6 +306,14 @@ pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
 }
 
+/// [`setup`] with the legacy mailbox loops on (`NEXUS_LEGACY_MAILBOX=1`), for the tests of those loops.
+pub fn mailbox_setup(name: &str) -> Setup {
+    setup_with(name, bounded(), true, |config| Config {
+        legacy_mailbox: true,
+        ..config
+    })
+}
+
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
     setup_with_workbench(name, limits, repository, config, open)
 }

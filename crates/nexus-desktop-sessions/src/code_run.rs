@@ -130,8 +130,11 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
-    /// Session `thread_id`, on another machine, took message `message_id` (`Runs::send`).
+    /// Session `thread_id`, here or on another machine, took message `message_id` (`Runs::send`). The UI also reads
+    /// the store again.
     Sent { thread_id: String, message_id: String },
+    /// A message to the session waits on this step before the workbench logs it. Nothing is stored.
+    SendStep(nexus_workbench::send_step::SendStep),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.
@@ -161,7 +164,7 @@ pub enum CodeEvent {
     /// The session that draft view `draft` asked for could not be made, for a person.
     StartFailed { draft: String, error: String },
     /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`. A
-    /// message to another machine names its id; one to this computer has none, as it never waits in the outbox.
+    /// message from the outbox names its id (`Runs::send`); one with none never waited there.
     Unsent {
         thread_id: String,
         message_id: Option<String>,
@@ -1562,8 +1565,17 @@ impl CodeRunner {
     /// Send a message with its attachments, as the Nexus app's `wb_send`: it starts the agent if it is not running.
     /// While a turn runs, it joins that turn at the agent's next step, or with `queued` waits for the turn to end.
     /// Files over one piece go up in pieces first (`attachments::sendable_files`). Messages to one session leave in
-    /// the order they were sent (`outbox`); one that fails comes back as [`CodeEvent::Unsent`].
-    pub fn send(&self, thread_id: String, text: String, attachments: crate::attachments::Draft, queued: bool) {
+    /// the order they were sent (`outbox`); one that went says so with [`CodeEvent::Sent`], as a server's does, and one
+    /// that fails comes back as [`CodeEvent::Unsent`]. Both name `message_id`, the message's id in the outbox
+    /// (`outgoing.rs`).
+    pub fn send(
+        &self,
+        thread_id: String,
+        message_id: String,
+        text: String,
+        attachments: crate::attachments::Draft,
+        queued: bool,
+    ) {
         let authority = self.host.mcp_setup.authority();
         let mut place = crate::outbox::join(&thread_id);
         let (api, events) = (self.api.clone(), self.host.events());
@@ -1576,10 +1588,11 @@ impl CodeRunner {
                 nexus_workbench::app_actions::mcp::with_desktop_input(authority, send).await
             };
             let event = match sent.await {
-                Ok(()) => CodeEvent::Changed,
+                // The window's message on its way ends here, even one the log never shows (a native command).
+                Ok(()) => CodeEvent::Sent { thread_id, message_id },
                 Err(error) => CodeEvent::Unsent {
                     thread_id,
-                    message_id: None,
+                    message_id: Some(message_id),
                     text,
                     attachments,
                     error,
@@ -2324,7 +2337,7 @@ impl GpuiHost {
                 crate::pr_watch::saw_links(thread);
             }
             Emit::Plan(report) => crate::plan_book::reported(report),
-            Emit::Delta(_) | Emit::Projects(_) | Emit::AppAction(_) => {}
+            Emit::Delta(_) | Emit::Projects(_) | Emit::AppAction(_) | Emit::SendStep(_) => {}
         }
     }
 }
@@ -3091,6 +3104,11 @@ impl GpuiHost {
                 let _ = self.events().unbounded_send(CodeEvent::AppAction(notice));
                 return;
             }
+            // Nothing is stored: only the now line of the session's view changes.
+            Emit::SendStep(step) => {
+                let _ = self.events().unbounded_send(CodeEvent::SendStep(step));
+                return;
+            }
             Emit::Delta(_) | Emit::Event(_) | Emit::Thread(_) | Emit::Projects(_) => {}
         }
         let _ = self.events().unbounded_send(CodeEvent::Changed);
@@ -3342,6 +3360,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
             "wb:delta" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Delta),
             "wb:plan" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Plan),
             "wb:app_action" => serde_json::from_value(push.payload.clone()).ok().map(Emit::AppAction),
+            "wb:send_step" => serde_json::from_value(push.payload.clone()).ok().map(Emit::SendStep),
             _ => None,
         };
         match emit {

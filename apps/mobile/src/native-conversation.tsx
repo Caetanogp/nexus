@@ -27,6 +27,7 @@ import { useServerThread } from "@/use-server-thread";
 import { SettingsChip } from "@/remote-settings-ui";
 import { handoffPrompt } from "@/session-handoff";
 import { SessionSettingsSheet, type SessionSettingsPage } from "@/session-settings-sheet";
+import { useCommandModel } from "@/use-command-model";
 import { composerControls } from "@/composer-controls";
 import { ProviderMark } from "@/provider-mark";
 import { Icon } from "@/icon";
@@ -144,6 +145,10 @@ export function NativeConversation({ threadId }: { threadId: string }) {
     ? { prompt: details === "handoff" ? handoffPrompt(items) : "", onOpen: openHandoffSession } : undefined,
   [ready, view.thread, view.deleted, view.missing, computerId, settingsState.settings, details, items, openHandoffSession]);
   const model = useCallback((id: string) => nameOf(models, id), [models]);
+  // The computer's settings refused this session (a run in a terminal): its model changes by command instead.
+  const refused = !settingsState.settings && !!(settingsState.error ?? remote.error);
+  const commandModel = useCommandModel({ core, threadId, reader: steerReader, computerId, agent: view.thread?.agent ?? null,
+    current: view.thread?.model ?? null, enabled: !!details && ownThread && steerable && !!computerId && refused });
 
   // The composer floats over the transcript's foot, as in Chat: the transcript scrolls under it and ends above it.
   const [dock, setDock] = useState(() => ONE_LINE_DOCK + Math.max(insets.bottom, 12));
@@ -173,7 +178,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const settings = <SessionSettingsSheet page={details} onPage={setDetails} onClose={() => setDetails(null)} session={remote.session} state={settingsState} error={remote.error}
     title={shownTitle} origin={origin} project={hiddenEntry ? undefined : title?.projectName} agent={agentName(view.thread?.agent ?? null)}
     transcriptView={transcriptView} onTranscriptView={pickTranscriptView}
-    workbench={!!computerId && view.keyHeld === true} terminal={terminal} running={running} handoff={handoff}
+    workbench={!!computerId && view.keyHeld === true} terminal={terminal} running={running} handoff={handoff} command={commandModel}
     report={teammate ? { target: sessionReportTarget(teammate, title?.title, author, viewer?.organization), hide: threadHideTarget(teammate, viewerId, author) } : undefined} />;
   const selectedModel = settingsState.settings?.models.find((m) => m.id === settingsState.settings?.model)?.name ?? settingsState.settings?.model ?? view.thread?.model ?? "Model";
   const payer = settingsState.settings?.payer;
