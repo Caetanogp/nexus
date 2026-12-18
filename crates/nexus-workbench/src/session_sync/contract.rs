@@ -141,6 +141,11 @@ pub trait Backend: Send + Sync {
     fn control_lease(&self, _thread: &str, _enabled: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
+    /// An ended run's last lease: disabled, and it lapses about a second later by Gateway's clock, so the phone reads
+    /// the session offline at once. A backend without its own publishes a disabled lease.
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.control_lease(thread, false)
+    }
     /// Decrypt only commands signed by the same person's freshly verified trusted devices.
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         Box::pin(async { Ok(Vec::new()) })

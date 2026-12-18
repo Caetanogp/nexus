@@ -855,6 +855,10 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.publish_control(&thread, enabled).await })
     }
 
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { self.end_control(thread).await })
+    }
+
     fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         let thread = thread.to_string();
         Box::pin(async move { Ok(self.read_thread_control(&thread).await?.commands) })

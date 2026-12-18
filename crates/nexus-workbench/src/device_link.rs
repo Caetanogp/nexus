@@ -26,6 +26,7 @@ use crate::Workbench;
 pub mod consent;
 pub mod consent_answer;
 mod host;
+mod leasing;
 mod machine;
 mod peer;
 mod run;
