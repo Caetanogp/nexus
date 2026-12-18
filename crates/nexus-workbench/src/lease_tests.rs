@@ -106,7 +106,8 @@ fn a_turn_waiting_for_an_approval_holds_the_machine() {
     let refused = wb
         .reserve(Reserve::Sleep)
         .expect_err("a stop would expire the approval");
-    assert_eq!(refused.0, lease);
+    // The same claims. The two reads may fall in different milliseconds.
+    assert_eq!(refused.0.claims(), lease.claims());
     assert_eq!(
         refused.to_string(),
         "busy: This machine is still in use: an agent waits for your answer."
