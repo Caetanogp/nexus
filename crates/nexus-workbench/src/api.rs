@@ -1867,6 +1867,13 @@ impl Api {
         let Ok(home) = self.machine.home() else {
             return;
         };
+        // While it clones or runs the setup script, the setup holds the machine ([`crate::lease::Work::Setup`]).
+        let setup = self.setup.clone();
+        self.wb.add_lease_source(Box::new(move || {
+            setup
+                .running()
+                .then(|| crate::lease::Claim::new("", crate::lease::Work::Setup))
+        }));
         self.setup.set_siblings(siblings);
         let Some(start) = self.setup.claim(&repo, file, token, &home) else {
             // Ready already (a wake, a restart): the repository is there, so its `.agents/resume` runs.
@@ -1954,11 +1961,6 @@ impl Api {
     /// Where the machine's own setup stands (`wb_cloud_setup`): `idle` when it has none, and the apps clone.
     pub fn cloud_setup(&self) -> cloud_setup::View {
         self.setup.view(|id| self.wb.project(id).ok())
-    }
-
-    /// Whether the machine's own setup clones the repository or runs its setup script now.
-    pub fn cloud_setup_running(&self) -> bool {
-        self.setup.running()
     }
 
     /// Setup failure for Gateway. The caller must redact the reason and any output before sending it.

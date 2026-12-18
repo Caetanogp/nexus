@@ -103,6 +103,48 @@ fn resumes_a_turn_cut_by_either_kind_of_restart() {
     );
 }
 
+/// An approval holds the machine, so a turn may wait hours for the person. A stop that expires it cuts a turn that
+/// worked until then: the turn resumes, and its agent asks again. A crash's expiry comes at the next start instead,
+/// so it does not move the turn's last work.
+#[test]
+fn a_turn_that_waited_long_for_an_approval_resumes_after_the_stop() {
+    let asked = |log: Log, minutes_ago| {
+        log.at(
+            minutes_ago,
+            WbEvent::Approval {
+                request_id: "r".into(),
+                tool_use_id: None,
+                tool: "Bash".into(),
+                input: serde_json::json!({ "command": "make" }),
+                description: None,
+                suggestions: Vec::new(),
+                parent: None,
+            },
+        )
+    };
+    let expired = WbEvent::ApprovalResolved {
+        request_id: "r".into(),
+        decision: Decision::Expired,
+        message: None,
+    };
+    let waited = || asked(Log::default().person(200).work(190), 180);
+    assert!(
+        waited()
+            .at(1, expired.clone())
+            .cut(1, MACHINE_STOP_NOTICE)
+            .decide(false)
+    );
+    assert!(waited().at(1, expired.clone()).cut(1, QUIT_NOTICE).decide(false));
+    assert!(!waited().at(0, expired.clone()).cut(0, CLOSED_NOTICE).decide(false));
+    // Answered before the stop: the turn's work is what came after.
+    let answered = WbEvent::ApprovalResolved {
+        request_id: "r".into(),
+        decision: Decision::Allow,
+        message: None,
+    };
+    assert!(!waited().at(170, answered).cut(1, MACHINE_STOP_NOTICE).decide(false));
+}
+
 #[test]
 fn never_resumes_a_turn_the_person_stopped() {
     assert!(!Log::default().person(30).work(5).cut(0, CLOSED_NOTICE).decide(true));

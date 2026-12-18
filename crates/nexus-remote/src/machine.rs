@@ -693,7 +693,8 @@ impl Inner {
             let idle = setup::idle(&connection).await;
             // The machine's own setup runs with no session open: stopping the host would cut it off.
             let setup_held = idle && setup::setup_running(&connection).await;
-            if idle && !setup_held && wait == Some(Duration::ZERO) {
+            if idle && !setup_held && wait == Some(Duration::ZERO) && setup::reserve(&connection, &host.features).await
+            {
                 drop(connection);
                 self.set_status(Status::Updating);
                 let updated = self.link.update().await;

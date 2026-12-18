@@ -13,13 +13,14 @@
 //! Nexus resumes a turn in its own name. The agent reads Continue, and the log keeps the resume's notice in its place
 //! (`SendContext::by_nexus`): the transcript never shows a message the person did not write.
 //!
-//! A resume is work from the moment the start decides it, before its turn begins ([`Workbench::starting_work`]): a
-//! cloud machine's first heartbeat says busy, so Gateway does not sleep the machine that just woke to finish it.
+//! A resume is work from the moment the start decides it, before its turn begins: it holds the machine's lease
+//! ([`crate::lease::Work::Starting`]). A cloud machine's first heartbeat says busy, so Gateway does not sleep the
+//! machine that just woke to finish it.
 
 use std::time::Duration;
 
 use crate::driver::Say;
-use crate::event::{StoredEvent, ThreadStatus, TurnStatus, WbEvent};
+use crate::event::{Decision, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
 use crate::{ByNexus, CONTINUE, SendContext, StartTurn, UpdateActivity, Workbench, now_ms};
 
 /// What `recover` says on a session that was working when the host died.
@@ -94,6 +95,8 @@ pub(crate) fn should_resume(events: &[StoredEvent], halted: bool, now: i64) -> b
     let mut ended_interrupted = false;
     let mut cut = false;
     let mut last_work = None;
+    // When a clean stop expired an approval the turn waited on.
+    let mut expired = None;
     for stored in events {
         match &stored.event {
             WbEvent::TurnEnd { status, .. } => {
@@ -102,13 +105,26 @@ pub(crate) fn should_resume(events: &[StoredEvent], halted: bool, now: i64) -> b
             }
             WbEvent::Notice { text } if cut_notice(text) => {
                 cut |= ended_interrupted;
+                // A turn that waited for the person's answer was work until the stop: an approval holds the machine
+                // ([`crate::lease::Work::Approval`]), so the wait may be long. `recover` writes its expiries at the
+                // next start, not at the stop: its turn counts from its last event.
+                if let Some(at) = expired.take()
+                    && text != CLOSED_NOTICE
+                {
+                    last_work = Some(at);
+                }
             }
-            // Other notices, expired approvals and the like come with the end, not with the agent's work.
+            WbEvent::ApprovalResolved {
+                decision: Decision::Expired,
+                ..
+            } => expired = Some(stored.at),
+            // Other notices, answered approvals and the like come with the end, not with the agent's work.
             WbEvent::Notice { .. } | WbEvent::ApprovalResolved { .. } => {}
             event => {
                 if matches!(event, WbEvent::User { .. } | WbEvent::TurnStart { .. }) {
                     ended_interrupted = false;
                     cut = false;
+                    expired = None;
                 }
                 last_work = Some(stored.at);
             }

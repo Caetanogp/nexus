@@ -1514,7 +1514,7 @@ async fn capabilities_reach_the_summary_after_init_and_leave_at_the_end() {
 /// background sub-agent runs on (Claude Code's `stop_task`). Asked again, or about a task the book never saw, the core
 /// does not ask the stand-in (it would answer with an error of its own): nothing runs under that id, so it is Ok.
 /// While a turn runs, its background shell and sub-agents are folded into the turn's hold. A cloud machine's turn
-/// that waits for the person's answer does not keep it up, so the host reads that work apart: it runs.
+/// that waits for the person's answer stops holding it after the answer wait, so the lease claims that work apart.
 #[tokio::test]
 async fn background_work_inside_a_turn_is_running_work_on_its_own() {
     let (s, id) = team_running("turn-background-work", "team slow", &[]).await;
@@ -1526,7 +1526,7 @@ async fn background_work_inside_a_turn_is_running_work_on_its_own() {
             .all(|hold| hold.activity == nexus_workbench::awake::Activity::Turn),
         "the turn's hold covers its work: {holds:?}"
     );
-    assert!(s.workbench.agent_work_running(), "the background shell runs");
+    assert!(agent_work_running(&s.workbench), "the background shell runs");
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
@@ -2252,8 +2252,18 @@ async fn idle_setup(name: &str, idle_after: Duration, background_ms: u64, text: 
     (s, id)
 }
 
-/// A cloud machine's host reads `agent_work_running` for its heartbeat: an agent's background shell keeps the machine
-/// busy until the shell ends, not until the turn that started it ends.
+/// Whether the machine's lease claims an agent's own background work: a command or a sub-agent.
+fn agent_work_running(workbench: &Workbench) -> bool {
+    use nexus_workbench::lease::Work;
+    workbench
+        .lease()
+        .claims()
+        .iter()
+        .any(|claim| matches!(claim.work, Work::Command | Work::Subagent))
+}
+
+/// A cloud machine's heartbeat reads the lease: an agent's background shell keeps the machine busy until the shell
+/// ends, not until the turn that started it ends.
 #[tokio::test]
 async fn an_agents_background_shell_is_running_work_until_it_ends() {
     let (s, id) = idle_setup(
@@ -2263,14 +2273,14 @@ async fn an_agents_background_shell_is_running_work_until_it_ends() {
         "run it in the background",
     )
     .await;
-    assert!(s.workbench.agent_work_running(), "the shell runs past its turn");
+    assert!(agent_work_running(&s.workbench), "the shell runs past its turn");
     for _ in 0..200 {
-        if !s.workbench.agent_work_running() {
+        if !agent_work_running(&s.workbench) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(!s.workbench.agent_work_running(), "the shell ended");
+    assert!(!agent_work_running(&s.workbench), "the shell ended");
     assert!(s.workbench.is_live(&id));
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -2285,10 +2295,10 @@ async fn the_idle_timeout_waits_for_background_work() {
     )
     .await;
     // The turn ended, but its background shell still runs: the agent is not idle.
-    assert!(s.workbench.has_active_work());
+    assert!(s.workbench.lease().held());
     // Changing organizations must not hide work from the desktop's inhibitor.
     s.workbench.set_scope("gw|another-org");
-    assert!(s.workbench.has_active_work());
+    assert!(s.workbench.lease().held());
     s.workbench.set_scope("gw|org");
     tokio::time::sleep(Duration::from_millis(250)).await;
     s.workbench.reap_idle();
@@ -2299,7 +2309,7 @@ async fn the_idle_timeout_waits_for_background_work() {
     s.workbench.reap_idle();
     until_stopped(&s.workbench, &id).await;
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
-    assert!(!s.workbench.has_active_work());
+    assert!(!s.workbench.lease().held());
     // Its background work had ended on its own: nothing to end with the agent.
     assert!(!background_ended(&s.workbench, &id));
     let _ = std::fs::remove_dir_all(&s.root);

@@ -415,12 +415,6 @@ impl Terminals {
             .collect()
     }
 
-    /// Whether any command runs now, in this sign-in's scope ([`Terminals::running`]'s rule).
-    pub(crate) fn any_running(&self) -> bool {
-        let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        registry.entries.iter().any(|entry| entry.info().runs())
-    }
-
     /// `changed`: the registry's [`Terminals::on_change`], passed in since a caller may hold the registry.
     fn restore(
         &self,

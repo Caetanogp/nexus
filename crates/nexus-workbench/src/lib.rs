@@ -92,6 +92,7 @@ pub mod idle_hold;
 pub mod inline_media;
 mod input_receipts;
 pub mod interrupt;
+pub mod lease;
 pub mod limit_stop;
 pub mod lines;
 pub mod link_menu;
@@ -1070,16 +1071,6 @@ impl LiveState {
         !self.reaped && !self.done && self.stop.is_none()
     }
 
-    fn has_active_work(&self) -> bool {
-        !self.initialized
-            || !self.turns.is_empty()
-            || !self.pending.is_empty()
-            || !self.unsent.is_empty()
-            || !self.background.is_empty()
-            || self.owed > 0
-            || self.steered_notices.holds()
-    }
-
     /// A sub-agent of the session's agent still runs: the book shows it running and, once the agent sends its own list
     /// of running tasks, that list still names it ([`TaskBook::agents_running_listed`]).
     fn agents_running(&self) -> bool {
@@ -1148,6 +1139,8 @@ struct Asked {
     input: Value,
     owner: Option<String>,
     tool_use_id: Option<String>,
+    /// When the agent asked, epoch ms: a cloud machine's question counts as work for the person's answer wait.
+    at: i64,
 }
 
 struct LiveState {
@@ -1543,6 +1536,10 @@ struct Inner {
     inbox_admissions: watch::Sender<HashMap<(String, i64), usize>>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
+    /// A host's reservation for a stop ([`lease`]): set under `live` and every state, as `update_restart` is.
+    reserved: Mutex<Option<lease::Reserved>>,
+    /// Work outside the sessions that the machine's lease asks about ([`lease::Source`]).
+    lease_sources: Mutex<Vec<lease::Source>>,
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
     reply_streaming: std::sync::atomic::AtomicU8,
     update_activities: std::sync::atomic::AtomicUsize,
@@ -1585,14 +1582,15 @@ struct Inner {
     agy_auto: Mutex<HashMap<Option<String>, bool>>,
 }
 
-/// Protect session preparation, setup scripts, and messages before they register a live agent.
+/// Protect session preparation, setup scripts, and messages before they register a live agent. Each one is a
+/// [`lease::Work::Starting`] claim on the machine.
 struct UpdateActivity(Arc<Inner>);
 
 impl UpdateActivity {
     fn begin(workbench: &Workbench) -> Result<Self> {
         let _lives = workbench.inner.live.lock().unwrap_or_else(|p| p.into_inner());
-        if workbench.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err("Nexus is restarting for an update. Send your message after it opens.".into());
+        if let Some(refusal) = workbench.admission_closed() {
+            return Err(refusal.into());
         }
         workbench
             .inner
@@ -2433,6 +2431,8 @@ impl Workbench {
                 shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
                 inbox_admissions: watch::channel(HashMap::new()).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
+                reserved: Mutex::new(None),
+                lease_sources: Mutex::new(Vec::new()),
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
@@ -5700,7 +5700,7 @@ impl Workbench {
         let turn_order = live.turn_order();
         let (first, first_in_line, steering, parked) = {
             let mut state = live.state();
-            if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
+            if self.admission_closed().is_some() {
                 return Ok(false);
             }
             if self.shutting_down() && user {
@@ -6556,8 +6556,8 @@ impl Workbench {
         loop {
             let existing = {
                 let mut lives = self.inner.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
-                    return Err("Nexus is restarting for an update. Send your message after it opens.".into());
+                if let Some(refusal) = self.admission_closed() {
+                    return Err(refusal.into());
                 }
                 if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
                     return Err(linked::inbox::QUIT.into());
@@ -7431,6 +7431,7 @@ impl Workbench {
                         input: input.clone(),
                         owner: parent.clone(),
                         tool_use_id: tool_use_id.clone(),
+                        at: now_ms(),
                     };
                     // A one-time answer carries no permission rules.
                     let unasked = self.record(thread_id).is_ok_and(|record| {
@@ -9555,9 +9556,11 @@ impl Workbench {
     pub fn reap_idle(&self) {
         let idle_after = self.config().idle_after;
         self.sweep_links();
+        // The machine's lease says which sessions work, as it says for the machine's sleep ([`lease`]).
+        let lease = self.lease();
         for (id, live) in self.all_live() {
             // The rule lives in `idle_hold`, so the Resources page's "stops in" reads the same one.
-            if idle_hold::hold(self.facts(&id, &live), idle_after).stops_now() {
+            if idle_hold::hold(self.facts(&id, &live, &lease), idle_after).stops_now() {
                 self.stop_live(&live, StopReason::Idle, None);
             }
         }
@@ -9575,22 +9578,6 @@ impl Workbench {
             .into_iter()
             .map(|(_, live)| live.scope.clone())
             .collect()
-    }
-
-    /// Whether agents have unfinished work in any organization, including background tasks and owed turns, or a
-    /// shared-terminal command still runs.
-    pub fn has_active_work(&self) -> bool {
-        self.all_live().iter().any(|(_, live)| {
-            let state = live.state();
-            !state.done && state.has_active_work()
-        }) || self.terminals_running()
-            || self.starting_work()
-    }
-
-    /// Whether work is on its way to an agent with no turn yet: a message being sent, or a cut turn resuming after a
-    /// boot (`restart_resume`). A cloud machine's heartbeat counts it as busy.
-    pub fn starting_work(&self) -> bool {
-        self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0
     }
 
     pub fn cancel_update_restart(&self) {

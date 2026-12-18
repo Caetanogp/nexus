@@ -249,6 +249,11 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
         };
         Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"))
     };
+    // A resume on its way holds the machine's lease before its turn starts.
+    let starting = |wb: &Workbench| {
+        wb.lease()
+            .holds("", |work| work == nexus_workbench::lease::Work::Starting)
+    };
     let resumed = |events: &[StoredEvent]| {
         events
             .iter()
@@ -257,7 +262,7 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     };
     // The app's own service leaves the turn to the person's Continue.
     let off = reopen(false);
-    assert!(!off.starting_work(), "nothing resumes, so nothing is on its way");
+    assert!(!starting(&off), "nothing resumes, so nothing is on its way");
     let cut = off.events(&id, 0).expect("events");
     assert_eq!(resumed(&cut), 0);
     assert!(
@@ -270,12 +275,9 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     // A cloud machine's host resumes it once.
     let on = reopen(true);
     // The resume counts as work at once, before its turn starts: a cloud machine's first heartbeat says busy.
-    assert!(
-        on.starting_work() && on.has_active_work(),
-        "the resume counts as work at once"
-    );
+    assert!(starting(&on), "the resume counts as work at once");
     let events = wait_for(&on, &id, |events| turn_ends(events).len() == 2).await;
-    assert!(!on.starting_work(), "the resume let go once its turn ran");
+    assert!(!starting(&on), "the resume let go once its turn ran");
     assert_eq!(resumed(&events), 1);
     // The agent read Continue and finished; no row says the person wrote it.
     let continues = events

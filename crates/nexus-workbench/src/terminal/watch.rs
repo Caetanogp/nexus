@@ -249,15 +249,21 @@ impl Terminals {
         self.watch_budget(|budget| budget.refuse(thread, limit))
     }
 
-    /// Whether session `thread` has a watched command still running: the idle reaper keeps its agent alive longer.
-    pub(crate) fn has_watched_running(&self, scope: &str, thread: &str) -> bool {
+    /// The sessions in `scope` with a watched command still running: each holds the machine, and the idle reaper
+    /// keeps its agent, whose exit notice wakes it ([`crate::lease::Work::Watch`]).
+    pub(crate) fn watched_running(&self, scope: &str) -> std::collections::HashSet<String> {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        registry.entries.iter().any(|entry| {
-            entry.scope == scope && entry.thread == thread && {
-                let state = entry.state();
-                state.watch.requested && !state.watch.done && state.info.runs()
-            }
-        })
+        registry
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.scope == scope && {
+                    let state = entry.state();
+                    state.watch.requested && !state.watch.done && state.info.runs()
+                }
+            })
+            .map(|entry| entry.thread.clone())
+            .collect()
     }
 }
 
