@@ -420,8 +420,11 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
         let mut shown: HashSet<String> = HashSet::new();
         loop {
             tokio::time::sleep(LINK_CHECK).await;
-            let asks = wb.code_control().map(|settings| settings.asks).unwrap_or_default();
-            for ask in &asks {
+            // An unreadable state shows no request: asking is display only, and a grant needs the person's command.
+            let Ok(settings) = wb.code_control() else {
+                continue;
+            };
+            for ask in &settings.asks {
                 if shown.insert(format!("{}\n{}", ask.device_id, ask.asked_at)) {
                     say(&ask_line(ask));
                 }
