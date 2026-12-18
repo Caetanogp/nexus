@@ -181,7 +181,10 @@ and falls back to the mailbox only for computers that don't speak the link.
 
 ## 9. Not in v1
 
-WebRTC/ICE/STUN/TURN hole punching, PC-controls-PC, push notifications.
+WebRTC/ICE/STUN/TURN hole punching, push notifications.
+
+A computer that controls another one ("Other computers") takes the phone's side of the link. It dials the relay only,
+one link for each request or command, and offers no `resume`.
 
 ## 10. Reliability (feature `resume`)
 
@@ -403,6 +406,11 @@ Pairing reads it now.
 The organization's settings, which carry the content policy, stand one minute.
 
 `legacy_mailbox` is `Config::legacy_mailbox`; `NEXUS_LEGACY_MAILBOX=0` turns the mailbox loops off.
+
+`computer/controller.rs` is a desktop's side when it controls another computer. It dials
+`GET /v1/computers/{id}/link/connect` (`nexus_link::gateway::connect`), runs `channel::connect`, and sends one
+`request` or `command`. It does so only while `GET /v1/computers/connected` lists the computer. Otherwise the request
+goes through the mailbox, for an older computer.
 
 ### Reliability here
 

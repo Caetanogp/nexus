@@ -926,9 +926,14 @@ impl Api {
                     thread_id: String,
                     request_id: String,
                     action: crate::session_sync::control::Action,
+                    #[serde(default)]
+                    computer_id: Option<String>,
                 }
                 let a: A = args_of(name, args)?;
-                json(self.synced_command(a.thread_id, a.request_id, a.action).await)
+                json(
+                    self.synced_command(a.thread_id, a.request_id, a.action, a.computer_id)
+                        .await,
+                )
             }
             "wb_synced_command_get" => {
                 #[derive(Deserialize)]

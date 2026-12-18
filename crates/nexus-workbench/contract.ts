@@ -1389,7 +1389,8 @@ export interface Commands {
   wb_computer_request_get: { args: { computerId: string; requestId: string }; result: import("./remote-computers").ComputerReceipt };
   wb_local_history: { args: { cursor?: string; limit?: number }; result: import("./remote-computers").LocalHistoryPage };
   wb_synced_thread_page: { args: { threadId: string; before?: number; after?: number; limit?: number }; result: import("./remote-computers").SyncedPage };
-  wb_synced_command: { args: { threadId: string; requestId: string; action: import("@nexus/kit").CodeAction }; result: import("@nexus/kit").CodeCommand };
+  /** `computerId`: the computer the session runs on. With it, the command goes over the device link when that computer is on it. */
+  wb_synced_command: { args: { threadId: string; requestId: string; action: import("@nexus/kit").CodeAction; computerId?: string }; result: import("@nexus/kit").CodeCommand };
   wb_synced_command_get: { args: { threadId: string; requestId: string }; result: import("@nexus/kit").CodeCommand };
   wb_phone_invitation_begin: { args: Record<string, never>; result: import("@nexus/kit").PhoneInvitation };
   wb_phone_invitation_poll: { args: { inviteId: string }; result: { state: "waiting" | "approving" | "connected" | "expired" | "cancelled"; deviceId: string | null; name: string | null; code: string | null } };

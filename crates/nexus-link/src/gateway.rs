@@ -147,9 +147,20 @@ pub(crate) fn valid_segment(id: &str) -> bool {
 
 /// The headers of one dial: the token, the client, and the device's proof for the `host` role.
 pub fn headers(target: &Target, issued_at_ms: i64, sign: &dyn Fn(&str) -> [u8; 64]) -> Vec<(String, String)> {
+    leg_headers(Leg::Host, target, issued_at_ms, sign)
+}
+
+/// The headers of one dial for `leg`. For [`Leg::Connect`], `target.device_id` is the dialling device, not the
+/// computer's runner.
+pub fn leg_headers(
+    leg: Leg,
+    target: &Target,
+    issued_at_ms: i64,
+    sign: &dyn Fn(&str) -> [u8; 64],
+) -> Vec<(String, String)> {
     let origin = auth::origin(&target.gateway);
     let issued_at = auth::rfc3339(issued_at_ms);
-    let proof = auth::gateway_proof(Leg::Host, &origin, &target.computer_id, &target.device_id, &issued_at);
+    let proof = auth::gateway_proof(leg, &origin, &target.computer_id, &target.device_id, &issued_at);
     vec![
         ("authorization".into(), format!("Bearer {}", target.token)),
         ("x-nexus-client".into(), target.client.clone()),
@@ -183,6 +194,22 @@ pub(crate) async fn rest(wait: Duration, stop: &mut watch::Receiver<bool>) -> bo
         () = crate::stopped(stop) => {},
     }
     *stop.borrow()
+}
+
+/// A controller's leg on the relay, `GET /v1/computers/{computerId}/link/connect`: the phone's side, taken by a
+/// desktop that controls another computer. Run [`crate::channel::connect`] on the socket. Gateway answers 409
+/// `computer_offline` when the computer has no host connection.
+pub async fn connect(
+    target: &Target,
+    now_ms: i64,
+    sign: &(dyn Fn(&str) -> [u8; 64] + Sync),
+) -> Result<Socket, DialError> {
+    if !valid_segment(&target.computer_id) {
+        return Err(DialError::network("not a computer id"));
+    }
+    let path = format!("/v1/computers/{}/link/connect", target.computer_id);
+    let url = dial::ws_url(&target.gateway, &path).map_err(DialError::network)?;
+    dial::dial(&url, &leg_headers(Leg::Connect, target, now_ms, sign)).await
 }
 
 async fn dial_as(host: &dyn Host, target: &Target, path: &str) -> Result<Socket, DialError> {

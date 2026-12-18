@@ -1051,6 +1051,7 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             crate::session_sync::control::Action::Send {
                 text: "Continue through the native remote renderer".into(),
             },
+            None,
         )
         .await
         .expect("native encrypted command");

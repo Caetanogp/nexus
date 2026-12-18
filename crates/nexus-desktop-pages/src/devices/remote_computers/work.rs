@@ -21,12 +21,15 @@ struct Peer {
     enabled: bool,
     expires_at: i64,
     capabilities: Vec<String>,
+    /// Gateway lists its device link: a computer on the link no longer renews its presence.
+    #[serde(default)]
+    linked: bool,
 }
 
 impl Peer {
     fn ready(&self) -> bool {
         self.enabled
-            && self.expires_at > nexus_workbench::now_ms()
+            && (self.linked || self.expires_at > nexus_workbench::now_ms())
             && ["projects", "start"]
                 .iter()
                 .all(|cap| self.capabilities.iter().any(|c| c == cap))
@@ -58,8 +61,15 @@ struct Line {
 
 #[derive(Clone)]
 enum OperationRequest {
-    Computer { computer_id: String, operation: Operation },
-    Command { thread_id: String, action: Action },
+    Computer {
+        computer_id: String,
+        operation: Operation,
+    },
+    Command {
+        computer_id: String,
+        thread_id: String,
+        action: Action,
+    },
 }
 
 #[derive(Clone)]
@@ -104,10 +114,14 @@ impl Pending {
                     _ => Err("The other computer did not return a verified reply.".into()),
                 }
             }
-            OperationRequest::Command { thread_id, action } => {
+            OperationRequest::Command {
+                computer_id,
+                thread_id,
+                action,
+            } => {
                 let thread_id = thread_id.clone();
                 let call = if submit {
-                    commands.synced_command(thread_id, id, action.clone())
+                    commands.synced_command(thread_id, id, action.clone(), Some(computer_id.clone()))
                 } else {
                     commands.synced_command_get(thread_id, id)
                 };
@@ -265,11 +279,15 @@ impl RemoteComputers {
     }
 
     fn session_command(&mut self, action: Action, cx: &mut Context<Self>) {
-        let Screen::Session { thread_id, .. } = &self.work.screen else {
+        let Screen::Session {
+            computer, thread_id, ..
+        } = &self.work.screen
+        else {
             return;
         };
         self.begin_request(
             OperationRequest::Command {
+                computer_id: computer.computer_id.clone(),
                 thread_id: thread_id.clone(),
                 action,
             },
