@@ -346,8 +346,16 @@ impl Runs {
         })
     }
 
-    /// Send a message (`CodeRunner::send`): `queued` waits for the running turn to end rather than joining it.
-    pub fn send(&self, thread_id: String, text: String, attachments: crate::attachments::Draft, queued: bool) {
+    /// Send a message (`CodeRunner::send`): `queued` waits for the running turn to end rather than joining it. It goes
+    /// only to a [`Route`](crate::session_key::Route): never by an id that no machine can route.
+    pub fn send(
+        &self,
+        route: &crate::session_key::Route,
+        text: String,
+        attachments: crate::attachments::Draft,
+        queued: bool,
+    ) {
+        let thread_id = route.thread().to_string();
         match self {
             Runs::Here(runner) => runner.send(thread_id, text, attachments, queued),
             Runs::There(relay) => {

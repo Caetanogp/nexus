@@ -46,7 +46,6 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_ending;
-mod cloud_ids;
 mod cloud_memory;
 mod cloud_plan_login;
 mod cloud_questions;
@@ -2354,7 +2353,7 @@ impl Workspace {
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
         cloud_asleep::follow(self, cx);
-        // The open cloud session's own id may be known or routable now (`cloud_ids.rs`).
+        // The open cloud session's own id may be known or routable now (`session_key.rs`).
         self.settle_open_id(cx);
         // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
         cloud_ending::Ending::follow(self, cx);
@@ -2405,7 +2404,8 @@ impl Workspace {
             return;
         }
         // Gateway keeps a cloud session's history under its own id: by the other (`cs_…`) it opens with no messages.
-        let id: &str = &self.change_target(id);
+        let key = self.session_key(id);
+        let id = key.id();
         if !self.journal.restoring {
             self.returns.clear();
             self.reopen_commands(id, cx);

@@ -265,7 +265,7 @@ impl Workspace {
         super::repo_groups::repo_key(std::slice::from_ref(&repo))
     }
 
-    /// The id `machine`'s session has there (`t_…`), as [`super::cloud_ids::own_thread`] finds it: its start learned
+    /// The id `machine`'s session has there (`t_…`), as [`crate::session_key::own_thread`] finds it: its start learned
     /// it, Gateway names it, or the machine lists it as its one session with no parent.
     pub(super) fn machine_thread(&self, machine: &CloudView) -> Option<&str> {
         let known = self.cloud_machines.iter().find(|one| one.id == machine.id)?;
@@ -275,7 +275,7 @@ impl Workspace {
             .flat_map(|project| &project.sessions)
             .filter(|session| session.machine.as_deref() == Some(known.id.as_str()))
             .map(|session| (session.id.as_str(), session.parent.is_none()));
-        super::cloud_ids::own_thread(
+        crate::session_key::own_thread(
             known.info.thread_id.as_deref(),
             self.gateway_session(known).and_then(|row| row.thread_id.as_deref()),
             listed,
@@ -285,7 +285,7 @@ impl Workspace {
     /// The id an unread session's row has: its own on its machine (`t_…`) once known ([`Self::machine_thread`]), so
     /// its section, its history and its row once read are the same session's. Until then Gateway's (`cs_…`), or the
     /// machine's when it has no session. A row opened by an id the machines cannot route yet neither reads nor sends
-    /// ([`Self::by_gateway_id`]) until they can.
+    /// ([`Self::session_key`]) until they can.
     fn row_id<'a>(&'a self, machine: &'a CloudView) -> &'a str {
         self.machine_thread(machine)
             .or(machine.info.session_id.as_deref())

@@ -135,19 +135,6 @@ impl Workspace {
         super::session_menu_offer::cloud_stand_in(id, machine, &super::sidebar_machines::cloud_title(machine))
     }
 
-    /// The id session `id` has on its machine, for a change to it and for its history: a cloud session not read yet may
-    /// be known by Gateway's id (`cs_…`), and its machine knows only its own (`t_…`, [`Self::machine_thread`]). Until the
-    /// machines route that one, [`Self::by_gateway_id`] holds its reads and sends, so none goes to this computer.
-    pub(super) fn change_target(&self, id: &str) -> String {
-        if self.session_by_id(id).is_some() {
-            return id.to_string();
-        }
-        self.cloud_machine_of_session(id)
-            .and_then(|machine| self.machine_thread(machine))
-            .unwrap_or(id)
-            .to_string()
-    }
-
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {
         self.session_anchor = Some(SessionAnchor {
             id: id.into(),
@@ -1798,14 +1785,21 @@ impl Workspace {
     /// goes through `archive.rs`, so every caller (the menus, the palette, a key) offers Undo.
     pub(super) fn change_session(&mut self, args: UpdateArgs, cx: &mut Context<Self>) {
         self.overlay.close_session_menu();
-        let args = UpdateArgs {
-            thread_id: self.change_target(&args.thread_id),
-            ..args
-        };
+        let key = self.session_key(&args.thread_id);
         if args.archived == Some(true) {
-            self.archive_with_undo(vec![args.thread_id], cx);
+            self.archive_with_undo(vec![key.id().to_string()], cx);
             return;
         }
+        // A cloud session no machine routes yet: by its id the change would reach no session, or this computer.
+        let Some(route) = key.route() else {
+            self.composer
+                .pass_note(super::cloud_view::STILL_OPENING.to_string(), cx);
+            return;
+        };
+        let args = UpdateArgs {
+            thread_id: route.thread().to_string(),
+            ..args
+        };
         match self.runs(&args.thread_id) {
             Some(runs) => runs.update_session(args),
             None => self.refuse_read_only(cx),

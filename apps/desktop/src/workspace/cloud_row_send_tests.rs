@@ -246,7 +246,10 @@ fn a_session_opened_by_gateways_id_reads_and_sends_only_by_its_own(cx: &mut Test
             matches!(&workspace.view, View::Code(view) if view.reading.is_some())
         })
     };
-    assert!(workspace.read_with(cx, |workspace, _| workspace.by_gateway_id("cs_1")));
+    let routed = |workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.session_key(id).route().is_some())
+    };
+    assert!(!routed(&workspace, "cs_1", cx));
     assert!(!reading(&workspace, cx), "nothing is read by Gateway's id");
 
     // The machine lists the session: the open view goes on under its own id, which reads and sends.
@@ -257,7 +260,48 @@ fn a_session_opened_by_gateways_id_reads_and_sends_only_by_its_own(cx: &mut Test
         _ => String::new(),
     });
     assert_eq!(open, "t_1");
-    assert!(workspace.read_with(cx, |workspace, _| !workspace.by_gateway_id("t_1")));
+    assert!(routed(&workspace, "t_1", cx));
+}
+
+/// A rename by Gateway's id went to the machine as `cs_…`, which has no such session, before the machine listed it.
+#[gpui_kit::test]
+fn a_change_waits_until_a_machine_routes_the_session(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let seen = calls.clone();
+    let runs = crate::workspace::runs::Runs::deferred(
+        "cm_1",
+        std::sync::Arc::new(move |_, args| {
+            seen.lock().expect("calls").push(args);
+            let (answer, answered) = futures::channel::oneshot::channel();
+            drop(answer.send(Ok(serde_json::Value::Null)));
+            answered
+        }),
+    );
+    let rename = |workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let args = nexus_workbench::api::UpdateArgs {
+                thread_id: id.into(),
+                title: Some("Fix the login redirect".into()),
+                ..Default::default()
+            };
+            workspace.change_session(args, cx);
+        });
+        cx.run_until_parked();
+    };
+    workspace.update(cx, |workspace, _| {
+        for id in ["cs_1", "t_1"] {
+            workspace.code_state.run_fixtures.insert(id.into(), runs.clone());
+        }
+    });
+    rename(&workspace, "cs_1", cx);
+    assert!(calls.lock().expect("calls").is_empty(), "no session is named cs_1");
+    // The machine lists it, and the row goes by its own id: the change goes there.
+    list(&workspace, cx, vec![idle()]);
+    rename(&workspace, "t_1", cx);
+    let sent = calls.lock().expect("calls").clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["threadId"], "t_1");
 }
 
 #[gpui_kit::test]

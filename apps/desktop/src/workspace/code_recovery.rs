@@ -95,7 +95,7 @@ impl Workspace {
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
-        // Gateway's rows may name the open cloud session's own id (`cloud_ids.rs`).
+        // Gateway's rows may name the open cloud session's own id (`session_key.rs`).
         self.settle_open_id(cx);
         self.roll_up_pulls();
         self.probe_controlled_from(cx);
@@ -303,15 +303,15 @@ impl Workspace {
 
     /// Read and reduce the event log away from the UI thread. Changes during a read coalesce into one follow-up.
     pub(super) fn read_code_transcript(&mut self, cx: &mut Context<Self>) {
-        // By Gateway's id, Gateway's history and the machine find no such session: the read waits for the session's own
-        // id (`settle_open_id`), and the view says it is opening meanwhile.
-        if matches!(&self.view, View::Code(view) if self.by_gateway_id(&view.id)) {
-            return;
-        }
+        // A read goes only where a machine routes the session (`session_key.rs`). By another id, Gateway's history and
+        // the machine find no such session: the read waits for its own (`settle_open_id`), and the view says it is
+        // opening meanwhile.
+        let route = match &self.view {
+            View::Code(view) if !view.is_draft() => self.session_key(&view.id).route().cloned(),
+            _ => None,
+        };
+        let Some(route) = route else { return };
         let View::Code(view) = &mut self.view else { return };
-        if view.is_draft() {
-            return;
-        }
         if view.reading.is_some() {
             view.read_again = true;
             return;
@@ -319,7 +319,7 @@ impl Workspace {
         let id = view.id.clone();
         let scope = self.code_scope.clone();
         let machines = self.machine_source.clone();
-        let machine = machines.machine_of(&id);
+        let machine = route.machine().map(str::to_string);
         // This computer's dev servers, or a server's or a cloud machine's through an SSH forward (`auto_preview.rs`).
         let local_preview = machine
             .as_deref()

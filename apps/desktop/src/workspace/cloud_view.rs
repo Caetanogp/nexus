@@ -25,6 +25,7 @@ use super::cloud_starts::{CloudStarts, Starting};
 use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
+use super::runs::Runs;
 use super::{SettingsSection, View, Workspace, glyph, row_exit};
 use crate::cloud::setup_line::{self, Blocker};
 use crate::cloud::waiting::{Message, Push, Waiting};
@@ -36,6 +37,7 @@ use crate::machines::{CloudView, HistoryRead, NOT_HERE};
 use crate::pages::ui;
 use crate::pages::{CloudRevision, PageId};
 use crate::palette::Palette;
+use crate::session_key::{Hold, Known, Route, SessionKey};
 use crate::ui::format::elapsed_clock;
 
 /// Why a cloud session cannot start while it has no repository.
@@ -380,6 +382,9 @@ fn now_ms() -> i64 {
 
 /// Why a sleeping cloud session's history did not show: Gateway could not be read.
 pub(super) const HISTORY_FAILED: &str = "Its history didn't load.";
+
+/// Why a message or a change to a cloud session waits: no machine routes it yet ([`SessionKey::Opening`]).
+pub(super) const STILL_OPENING: &str = "The session is still opening. Try again in a moment.";
 
 /// What a sleeping cloud session not read yet says ([`Workspace::asleep_note`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -1237,10 +1242,11 @@ impl Workspace {
     }
 
     /// A message sent in a cloud session that is still starting: it waits behind the first, and goes once the session
-    /// is made. Made already (its first events not read yet), it goes now.
-    pub(super) fn send_while_starting(&mut self, prompt: String, queued: bool, cx: &mut App) {
+    /// is made. Made already (its first events not read yet), it goes now. False when it stays in the composer: the
+    /// queue is full, or no machine routes the made session yet.
+    pub(super) fn send_while_starting(&mut self, prompt: String, queued: bool, cx: &mut App) -> bool {
         let Some(start) = self.starting_cloud() else {
-            return;
+            return false;
         };
         let (thread, waiting) = (start.thread(), start.waiting.clone());
         let mut attachments = std::mem::take(&mut self.draft);
@@ -1251,20 +1257,30 @@ impl Workspace {
             queued,
         };
         match waiting.push(message) {
-            Push::Late(message) => {
-                if let Some(thread) = thread
-                    && let Some(runs) = self.runs(&thread)
-                {
-                    runs.send(thread, message.text, message.attachments, message.queued);
+            Push::Late(message) => match thread.and_then(|thread| self.routed(&thread)) {
+                Some((runs, route)) => {
+                    runs.send(&route, message.text, message.attachments, message.queued);
+                    true
                 }
-            }
+                // No machine routes the made session yet: nothing goes to this computer in its place.
+                None => {
+                    self.draft = message.attachments;
+                    self.composer
+                        .edit(cx, |composer, _| composer.note = Some(STILL_OPENING.into()));
+                    false
+                }
+            },
             // `submit_code` stops a full queue before the composer is cleared; this is its backstop.
             Push::Full(message) => {
                 self.draft = message.attachments;
                 self.composer
                     .edit(cx, |composer, _| composer.note = Some(waiting_full_note().into()));
+                false
             }
-            Push::Queued => super::cloud_saved::SavedStarts::sync(self),
+            Push::Queued => {
+                super::cloud_saved::SavedStarts::sync(self);
+                true
+            }
         }
     }
 
@@ -1434,18 +1450,36 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether `id` names a cloud session that its machine cannot be asked about by this id yet: Gateway's id (`cs_…`),
-    /// or its own (`t_…`) before the machines route it ([`Self::change_target`]). By it, the machine finds no such
-    /// session and the routing falls back to this computer, so nothing is read or sent by it.
-    pub(super) fn by_gateway_id(&self, id: &str) -> bool {
-        if self.session_by_id(id).is_some() {
-            return false;
-        }
-        self.cloud_machine_of_session(id).is_some_and(|machine| {
-            let own = self.machine_thread(machine) == Some(id);
-            let routed = self.machine_source.machine_of(id).as_deref() == Some(machine.id.as_str());
-            !(own && routed)
-        })
+    /// Session `id` as the app can reach it now ([`SessionKey`]). Every id that comes in to read, send or change a
+    /// session is parsed here. A cloud session known by Gateway's id (`cs_…`), or by its own (`t_…`) before the machines
+    /// route it, is [`SessionKey::Opening`]: by it the machine finds no such session, and the routing would fall back
+    /// to this computer.
+    pub(super) fn session_key(&self, id: &str) -> SessionKey {
+        let routed = self.machine_source.machine_of(id);
+        let cloud = self.cloud_machine_of_session(id).map(|machine| {
+            let own = self.machine_thread(machine);
+            let own_routed =
+                own.and_then(|own| self.machine_source.machine_of(own)).as_deref() == Some(machine.id.as_str());
+            Hold {
+                machine: machine.id.as_str(),
+                own,
+                own_routed,
+            }
+        });
+        let known = Known {
+            listed: self.session_by_id(id).is_some(),
+            cloud,
+            routed: routed.as_deref(),
+        };
+        SessionKey::parse(id, known)
+    }
+
+    /// The commands of session `id` and where they go, when a machine can route it ([`Self::session_key`]).
+    pub(super) fn routed(&self, id: &str) -> Option<(Runs, Route)> {
+        let SessionKey::Routed(route) = self.session_key(id) else {
+            return None;
+        };
+        Some((self.runs(route.thread())?, route))
     }
 
     /// Whether the open session's message is on its way to its machine.

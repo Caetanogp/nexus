@@ -796,13 +796,8 @@ impl Workspace {
                 action_button("limit-continue", Some(Lucide::Play), tr("Continue now"), true, palette).on_click(
                     cx.listener(move |this, _, _, cx| {
                         // As the Nexus app's Continue: the composer's draft stays where it is.
-                        if let Some(runs) = this.runs(&now) {
-                            runs.send(
-                                now.clone(),
-                                nexus_workbench::CONTINUE.to_string(),
-                                Default::default(),
-                                false,
-                            );
+                        if let Some((runs, route)) = this.routed(&now) {
+                            runs.send(&route, nexus_workbench::CONTINUE.to_string(), Default::default(), false);
                         }
                         cx.notify();
                     }),
