@@ -127,6 +127,13 @@ pub const KEYS: &[Key] = &[
         custom: &[],
     },
     Key {
+        id: "new-design",
+        summary: "Show the new sidebar: a rail of tabs (Work, Chat, Inbox, Board, Artifacts) beside the picked tab's list.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
         id: "notifications",
         summary: "Notify on this computer when a session needs the person.",
         scope: Scope::Device,

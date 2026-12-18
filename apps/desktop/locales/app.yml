@@ -1390,6 +1390,51 @@ _version: 2
 "The machine is asleep. Wake it to open a terminal.":
   es: "La máquina está dormida. Despiértala para abrir una terminal."
   pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."
+"New design":
+  es: "Nuevo diseño"
+  pt-BR: "Novo design"
+"Split the sidebar into a rail of tabs and the picked tab's list: Work, Chat, Inbox, Board and Artifacts.":
+  es: "Divide la barra lateral en una columna de pestañas y la lista de la pestaña elegida: Trabajo, Chat, Bandeja de entrada, Tablero y Artefactos."
+  pt-BR: "Divide a barra lateral em uma coluna de abas e a lista da aba escolhida: Trabalho, Chat, Caixa de entrada, Quadro e Artefatos."
+"New":
+  es: "Nuevo"
+  pt-BR: "Novo"
+"Work":
+  es: "Trabajo"
+  pt-BR: "Trabalho"
+"Chat":
+  es: "Chat"
+  pt-BR: "Chat"
+"Board":
+  es: "Tablero"
+  pt-BR: "Quadro"
+"No chats yet.":
+  es: "Aún no hay chats."
+  pt-BR: "Ainda não há chats."
+"Sign in to chat.":
+  es: "Inicia sesión para chatear."
+  pt-BR: "Entre para conversar."
+"No boards yet.":
+  es: "Aún no hay tableros."
+  pt-BR: "Ainda não há quadros."
+"New bot":
+  es: "Nuevo bot"
+  pt-BR: "Novo bot"
+"All":
+  es: "Todo"
+  pt-BR: "Tudo"
+"Unread":
+  es: "No leídos"
+  pt-BR: "Não lidos"
+"Shared with me":
+  es: "Compartido conmigo"
+  pt-BR: "Compartilhado comigo"
+"Shared by me":
+  es: "Compartido por mí"
+  pt-BR: "Compartilhado por mim"
+"My drafts":
+  es: "Mis borradores"
+  pt-BR: "Meus rascunhos"
 "Mark a found setting":
   es: "Marcar un ajuste encontrado"
   pt-BR: "Marcar um ajuste encontrado"

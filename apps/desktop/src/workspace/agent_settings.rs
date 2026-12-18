@@ -189,6 +189,17 @@ const SETTINGS: &[Setting] = &[
         locked: never,
     },
     Setting {
+        id: "new-design",
+        get: |_, _| json!(crate::paths::new_design()),
+        set: |_, value, _, cx| {
+            crate::paths::save_new_design(flag(value)?)?;
+            // The sidebar draws in a view of its own, in every window.
+            cx.refresh_windows();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
         id: "notifications",
         get: |_, _| json!(nexus_desktop_core::notify_rules::sessions_on(&shared())),
         set: |workspace, value, _, cx| {
