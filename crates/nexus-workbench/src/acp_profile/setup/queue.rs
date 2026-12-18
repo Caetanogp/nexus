@@ -325,7 +325,11 @@ fn an_unloadable_decline_leaves_an_accepted_save_in_flight() {
     let proposal = validate(&super::tests::request().to_string()).expect("valid proposal");
     let ticket = queue.submit(owner, proposal, 1).expect("submit");
     let reservation = queue.reserve_review(owner, ticket).expect("reserve");
-    queue.state().current(owner, reservation.generation).unwrap().phase = Phase::Saving(reservation.generation);
+    queue
+        .state()
+        .current(owner, reservation.generation)
+        .expect("the reserved review is current")
+        .phase = Phase::Saving(reservation.generation);
     assert_eq!(queue.decline_unreviewable(owner, ticket), Err(SaveError::Stale));
     assert_eq!(queue.in_flight(owner), Some((ticket, 1)));
 }
