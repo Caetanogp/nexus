@@ -1,10 +1,12 @@
 //! When a machine's outdated host may be replaced. Stopping a host ends its turns, its commands and the machine's own
 //! setup, so a connect keeps a busy one ([`idle`], [`setup_running`]). The connection then watches it
-//! ([`until_replaceable`]) and drops once nothing runs: the next connect finds the host idle and updates it.
+//! ([`until_replaceable`]) and drops once nothing runs: the next connect finds the host idle, reserves it
+//! ([`reserve`]) and updates it.
 //!
 //! A new cloud machine's setup is the short case. The host clones and runs the project's setup script with no session
 //! open, and is idle from its end until Gateway starts the session's first turn. Gateway holds that turn until the host
-//! is the one the app asked for, so the update starts as soon as the setup ends.
+//! is the one the app asked for, so the update starts as soon as the setup ends. For a developer build's host, Gateway
+//! holds the setup for that host instead: the image's host runs none, so the first connect finds it idle and updates it.
 
 use std::time::Duration;
 
@@ -66,6 +68,25 @@ async fn work(connection: &Connection) -> Option<Work> {
 /// Whether nothing runs on the host. False when it does not say.
 pub(super) async fn idle(connection: &Connection) -> bool {
     work(connection).await.is_some_and(|work| work.idle)
+}
+
+/// Reserves the idle host for its replacement (`host_reserve`): the host refuses while work holds its machine, and
+/// keeps new turns out once it grants it. So a turn that starts between [`idle`] and the stop is not cut. True for an
+/// older host, which has no reservation: [`idle`] alone decides there, as before.
+pub(super) async fn reserve(connection: &Connection, features: &[String]) -> bool {
+    if !features
+        .iter()
+        .any(|feature| feature == nexus_workbench::lease::RESERVE_FEATURE)
+    {
+        return true;
+    }
+    connection
+        .call(
+            nexus_workbench::lease::RESERVE_CALL,
+            serde_json::json!({ "for": "update" }),
+        )
+        .await
+        .is_ok()
 }
 
 /// Waits until the outdated host behind `connection` may be replaced. `setup_held`: only the machine's setup keeps it,

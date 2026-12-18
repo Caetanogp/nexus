@@ -220,6 +220,17 @@ describe("computer request and reply interoperability", () => {
     expect(() => readComputerResult(withEfforts(Array.from({ length: 33 }, (_, n) => `level-${n}`)))).toThrow();
   });
 
+  it("keeps every agent a computer can run, and lets their sessions change settings", () => {
+    const route = { via: "subscription", payer: "plan", label: "Plan", detail: null, state: "usable", defaultModel: null, models: [{ id: "one", name: "One", efforts: [] }] };
+    const agents = ["antigravity", "opencode", "grok"].map((agent) => ({ agent, name: agent, routes: [route] }));
+    expect(readComputerResult({ kind: "projects", projects: [], agents })).toEqual({ kind: "projects", projects: [], agents });
+    for (const { agent } of agents) {
+      const session = { threadId: request.id, revision: "current", agent, via: "subscription", model: "one", effort: null,
+        payer: { kind: "plan", label: "Plan", detail: null }, pending: null, models: route.models, editable: true, reason: null };
+      expect(readComputerResult({ kind: "sessionSettings", session })).toEqual({ kind: "sessionSettings", session });
+    }
+  });
+
   it("leaves out routes from a newer computer and keeps the agent's other routes", () => {
     const route = { via: "subscription", payer: "plan", label: "Claude subscription", detail: null, state: "usable", defaultModel: "one", models: [{ id: "one", name: "One", efforts: ["high"] }] };
     const ori = { ...route, via: "ori", label: "OpenRouter", defaultModel: "elsewhere" };

@@ -25,6 +25,9 @@ const CLAUDE_PLAN_METHODS: [&str; 2] = ["claude.ai", "oauth_token"];
 /// Set to `1`, a Claude plan run reports no usage to its session, so Claude Code runs without telemetry.
 pub const CLAUDE_NO_USAGE_ENV: &str = "NEXUS_CLAUDE_NO_USAGE";
 
+/// Claude Code's switch for 1-hour prompt cache entries (code.claude.com/docs/en/prompt-caching).
+const PROMPT_CACHE_1H_ENV: &str = "ENABLE_PROMPT_CACHING_1H";
+
 /// Claude Code disables Artifacts by default with `-p`. The `enableArtifact: true` setting cannot turn them back on.
 const ARTIFACT_ENV: &str = "CLAUDE_CODE_ARTIFACT";
 
@@ -229,6 +232,11 @@ impl LocalAgentT for Claude {
                         // this it reports fast mode as turned off by the organization and never sends
                         // `speed: "fast"` (claude 2.1.328).
                         ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", Cow::Borrowed("1")),
+                        // Claude Code writes 1-hour cache entries only on a Claude plan; through a gateway it writes
+                        // 5-minute ones. A session whose person pauses longer than 5 minutes, or whose cloud machine
+                        // sleeps, then writes its whole conversation again at the next message. The person can still
+                        // force 5 minutes with FORCE_PROMPT_CACHING_5M, which Claude Code ranks above this.
+                        (PROMPT_CACHE_1H_ENV, Cow::Borrowed("1")),
                     ],
                     remove,
                     args: Vec::new(),

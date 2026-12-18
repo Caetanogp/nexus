@@ -2,7 +2,7 @@ import type { ComputerAgent, ComputerAgentChoices, ComputerEffort, ComputerModel
 import { object, protocolError, text, uuid } from "./computer-protocol";
 
 const EFFORTS: readonly ComputerEffort[] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
-const AGENTS: readonly ComputerAgent[] = ["claude", "codex", "nexus"];
+const AGENTS: readonly ComputerAgent[] = ["claude", "codex", "nexus", "antigravity", "opencode", "grok"];
 /** Bounds a list a newer computer may extend with agents or levels this phone does not know. */
 const MAX_FORWARD_ENTRIES = 32;
 function label(value: unknown): string {

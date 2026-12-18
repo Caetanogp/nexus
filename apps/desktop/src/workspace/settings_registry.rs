@@ -749,6 +749,13 @@ impl Dest {
                     ),
                 ];
                 if !visibility.personal {
+                    fields.push(field(
+                        "Show team in sidebar",
+                        "Show who on your team is online above your name in the sidebar.",
+                        "show-team",
+                        &["team", "presence", "teammates", "online", "sidebar", "members"],
+                        S::Appearance,
+                    ));
                     fields.push(account_field(
                         "Show when I'm online",
                         "Let teammates see when you have Nexus open, and what you are doing.",
@@ -896,6 +903,27 @@ impl Dest {
                         "Changes opens on each file the agent edits.",
                         "follow-edits",
                         &["changes", "diff", "auto open", "side pane", "follow"],
+                        app,
+                    ),
+                    field(
+                        "Watch pull requests",
+                        "Check each session's pull request in the background and tell you what needs fixing.",
+                        "watch-pull-requests",
+                        &[
+                            "pull request",
+                            "watch",
+                            "checks",
+                            "notifications",
+                            "needs you",
+                            "ci",
+                        ],
+                        app,
+                    ),
+                    field(
+                        "Settle merged sessions",
+                        "A session whose pull request merged moves to Settled on its own.",
+                        "settle-merged",
+                        &["pull request", "merged", "settle", "settled", "auto settle", "sidebar"],
                         app,
                     ),
                     field(
@@ -1707,6 +1735,7 @@ mod tests {
         "watch-notice-limit",
         "minimal-composer",
         "pin-prompt",
+        "show-team",
         "import-setup",
         "browse",
     ];

@@ -6016,7 +6016,6 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
- "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-providers",
  "nexus-workbench",
@@ -6128,6 +6127,7 @@ dependencies = [
  "block2 0.6.2",
  "bytes",
  "chrono",
+ "core-foundation 0.10.1",
  "cpal",
  "dirs 6.0.0",
  "futures",
@@ -6168,6 +6168,7 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

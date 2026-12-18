@@ -20,6 +20,8 @@
 //! - Bot page, Overview's When it runs: [`Bots::triggers`] after [`Bots::load_triggers`]; [`Bots::set_trigger_enabled`],
 //!   [`Bots::save_trigger`] and [`Bots::delete_trigger`], with [`Bots::trigger_write`] for their state
 //!   (`bots_trigger_store.rs`).
+//! - Bot page, Chat's model chip: [`Bots::pick_model`], [`Bots::picking`] for a refusal, and [`Bots::model_marks`]
+//!   for where the chat marks a change (`bots_model_pick.rs`).
 //! - Bot page, memory timeline: [`Bots::memory`] after [`Bots::load_memory`].
 //! - New bot form: the view keeps a [`NewBot`](super::bots_rows::NewBot) draft and calls [`Bots::create`].
 //!   While it sends, [`Bots::creating`] is [`WriteState::Sending`]. It ends with [`BotsEvent::Created`] or
@@ -53,6 +55,8 @@ pub use chat::Chat;
 
 #[path = "bots_edit.rs"]
 mod edit;
+#[path = "bots_model_pick.rs"]
+pub mod model_pick;
 #[path = "bots_trigger_store.rs"]
 mod trigger_store;
 
@@ -152,6 +156,8 @@ enum Call {
     Rename(String),
     Delete(String),
     Save(String),
+    /// A model, reasoning or speed pick.
+    Pick(String),
     Chat(String),
     Send(String),
     /// The wait before a live chat is read again.
@@ -179,6 +185,10 @@ pub struct Bots {
     renaming: HashMap<String, WriteState>,
     deleting: HashMap<String, WriteState>,
     saving: HashMap<String, WriteState>,
+    /// Each bot's last model pick (`bots_model_pick.rs`).
+    picking: HashMap<String, WriteState>,
+    /// Where each bot's chat marks a change of model settings.
+    model_marks: HashMap<String, Vec<model_pick::ModelMark>>,
     chats: HashMap<String, Load<Chat>>,
     sending: HashMap<String, WriteState>,
     /// Gateway has no route that takes a waiting message back.

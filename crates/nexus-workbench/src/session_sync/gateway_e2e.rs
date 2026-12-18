@@ -36,11 +36,14 @@ struct Gateway {
     schema: String,
     port: u16,
     child: Option<tokio::process::Child>,
+    /// More of Gateway's settings, as a copy beside others needs (`session_server.rs`).
+    env: Vec<(String, String)>,
 }
 
 impl Gateway {
     async fn start(&mut self) {
         let child = crate::process::async_command(&self.bin)
+            .envs(self.env.iter().cloned())
             .env("HOST", "127.0.0.1")
             .env("PORT", self.port.to_string())
             .env("DATABASE_URL", &self.database)
@@ -275,6 +278,7 @@ async fn boot() -> Option<Gateway> {
         schema: format!("session_sync_e2e_{}", uuid::Uuid::new_v4().simple()),
         port,
         child: None,
+        env: Vec::new(),
     };
     gateway.start().await;
     Some(gateway)
@@ -301,6 +305,8 @@ mod idle_keys;
 mod key_publication;
 #[path = "gateway_e2e/org_key.rs"]
 mod org_key;
+#[path = "gateway_e2e/session_server.rs"]
+mod session_server;
 #[path = "gateway_e2e/team.rs"]
 mod team;
 

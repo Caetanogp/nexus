@@ -1,8 +1,8 @@
 //! Keep awake outside Settings: a session's own choice in its menu (Follow settings, For any of its work, Never), and
-//! a card above the person row while agents' work keeps this computer awake. The card names each hold in its tooltip
-//! and opens Settings › Keep awake, where Let it sleep is.
+//! a card above the person row while agents' work keeps this computer awake. The card counts the holds and opens
+//! Settings › Keep awake, which names each hold and has Let it sleep.
 
-use gpui_kit::component::{h_flex, tooltip::Tooltip};
+use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::keep_awake::SessionAwake;
@@ -12,26 +12,11 @@ use super::overlay::OverlaySlot;
 use super::settings_registry::Dest;
 use crate::palette::Palette;
 
-/// The session menu's choices: its key, the choice saved, its name and what it does.
-pub(super) const CHOICES: [(&str, Option<SessionAwake>, &str, &str); 3] = [
-    (
-        "awake-follow",
-        None,
-        "Follow settings",
-        "The activities on in Settings › Keep awake.",
-    ),
-    (
-        "awake-always",
-        Some(SessionAwake::Always),
-        "For any of its work",
-        "Every activity of this session, even ones off in the scope. General rules and limits still apply.",
-    ),
-    (
-        "awake-never",
-        Some(SessionAwake::Never),
-        "Never",
-        "This session never keeps the computer awake.",
-    ),
+/// The session menu's choices: its key, the choice saved and its name.
+pub(super) const CHOICES: [(&str, Option<SessionAwake>, &str); 3] = [
+    ("awake-follow", None, "Follow settings"),
+    ("awake-always", Some(SessionAwake::Always), "For any of its work"),
+    ("awake-never", Some(SessionAwake::Never), "Never"),
 ];
 
 /// Session `id`'s own choice; None: it follows the settings.
@@ -111,13 +96,6 @@ impl Workspace {
         if !status.on || status.kept.is_empty() {
             return None;
         }
-        let now = nexus_workbench::now_ms();
-        let lines = status
-            .kept
-            .iter()
-            .map(|kept| crate::keep_awake::describe(kept, now))
-            .collect::<Vec<_>>()
-            .join("\n");
         Some(
             div()
                 .px(px(8.))
@@ -131,7 +109,6 @@ impl Workspace {
                         .rounded(px(10.))
                         .cursor_pointer()
                         .hover(|style| style.bg(palette.hover))
-                        .tooltip(move |window, cx| Tooltip::new(lines.clone()).build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.open_dest(Dest::KeepAwake, window, cx)))
                         .child(div().flex_none().size(px(7.)).rounded(px(4.)).bg(Palette::success()))
                         .child(

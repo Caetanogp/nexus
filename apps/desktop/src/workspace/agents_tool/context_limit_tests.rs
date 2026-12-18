@@ -124,9 +124,9 @@ fn failure_keeps_the_previous_limit_and_successful_reset_removes_it() {
 fn compaction_preserves_reports_and_an_agent_switch_discards_them() {
     let mut reports = Reports::default();
     reports.push(&reported_events());
-    reports.push(&events(vec![WbEvent::Notice {
-        text: "Claude Code compacted the conversation to fit its context window.".into(),
-    }]));
+    reports.push(&events(vec![WbEvent::notice(
+        "Claude Code compacted the conversation to fit its context window.",
+    )]));
     assert_eq!(limit(&reports), Some(400_000));
     reports.push(&events(vec![WbEvent::AgentSwitched {
         from: SessionAgent::Claude,

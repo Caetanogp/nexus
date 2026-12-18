@@ -20,7 +20,7 @@
 //!
 //! - `sleeper`: spawns a sub-agent that works on after the turn with no approval: it writes once the turn ended, and
 //!   its turn completes `FAKE_CODEX_CHILD_MS` later (default 600). A `turn/interrupt` on its thread before then ends its
-//!   turn `interrupted`. With `FAKE_CODEX_CHILD_NO_TURN`, the child's turn is never named (no `turn/started`).
+//!   turn `interrupted`. With `FAKE_CODEX_CHILD_NO_TURN`, the child's turn ID is absent until completion.
 //!
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CODEX_DIR`, it is taken, and its text comes back as a `nexus_app` `wait_sessions` call's
@@ -712,13 +712,14 @@ fn main() {
                 }
                 let sleeper = text.contains("sleeper") && !interrupted;
                 let sleeper_child = format!("{thread}-sleeper-{count}");
+                let sleeper_named = std::env::var_os("FAKE_CODEX_CHILD_NO_TURN").is_none();
                 if sleeper {
                     let spawn = json!({"type": "subAgentActivity", "id": format!("call-{count}-sleeper"), "kind": "started",
                         "model": "gpt-child", "reasoningEffort": "low", "agentThreadId": sleeper_child, "agentPath": "/root/sleeper"});
                     for event in ["item/started", "item/completed"] {
                         out(json!({"method": event, "params": {"item": spawn, "threadId": thread, "turnId": turn}}));
                     }
-                    if std::env::var_os("FAKE_CODEX_CHILD_NO_TURN").is_none() {
+                    if sleeper_named {
                         out(
                             json!({"method": "turn/started", "params": {"threadId": sleeper_child, "turn": {"id": "sleeper-turn", "rootTurnId": turn, "status": "inProgress"}}}),
                         );
@@ -849,10 +850,12 @@ fn main() {
                 }
                 // `sleeper`: the child writes after the turn, then ends on its own.
                 if sleeper {
-                    out(
-                        json!({"method": "item/completed", "params": {"threadId": sleeper_child, "turnId": "sleeper-turn", "item": {
-                        "type": "agentMessage", "id": format!("msg_{count}_sleeper"), "text": "Sleeping", "phase": "commentary"}}}),
-                    );
+                    let mut params = json!({"threadId": sleeper_child, "item": {
+                        "type": "agentMessage", "id": format!("msg_{count}_sleeper"), "text": "Sleeping", "phase": "commentary"}});
+                    if sleeper_named {
+                        params["turnId"] = json!("sleeper-turn");
+                    }
+                    out(json!({"method": "item/completed", "params": params}));
                     let ms = std::env::var("FAKE_CODEX_CHILD_MS")
                         .ok()
                         .and_then(|ms| ms.parse().ok())
@@ -867,6 +870,7 @@ fn main() {
                                 if method(&stop) == "turn/interrupt"
                                     && stop.pointer("/params/threadId") == Some(&json!(sleeper_child)) =>
                             {
+                                assert_eq!(stop["params"]["turnId"], "sleeper-turn");
                                 out(json!({"id": stop.get("id"), "result": {}}));
                                 status = "interrupted";
                                 break;

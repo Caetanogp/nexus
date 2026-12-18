@@ -5,13 +5,13 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::{Bot, BotPays};
 use nexus_cloud::desktop::BotAccounts;
 use nexus_desktop_ui::menu::{MenuTrigger as _, glass_menu_box, menu_divider, menu_label, menu_layer, menu_row};
+use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_desktop_ui::usage_donut::usage_donut;
 
 use super::BotPage;
@@ -183,9 +183,7 @@ impl BotPage {
             .child(label)
             .when(saving, |chip| chip.opacity(0.5));
         if let Some(reason) = strip.locked {
-            return chip
-                .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-                .into_any_element();
+            return chip.tip_disabled(reason).into_any_element();
         }
         let open = self.pay.pop == Some(Pop::Payer);
         let chip = chip

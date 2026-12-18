@@ -119,6 +119,8 @@ impl<'a> DraftBoundary<'a> {
             | WbEvent::Setup { .. }
             | WbEvent::QueueCancel { .. }
             | WbEvent::QueueEdit { .. }
+            | WbEvent::QueueDelivered { .. }
+            | WbEvent::QueueDropped { .. }
             | WbEvent::QueueMove { .. }
             | WbEvent::QueueSteer { .. }
             | WbEvent::QueueNoticeHold { .. }

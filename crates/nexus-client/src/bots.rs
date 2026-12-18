@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::lenient::objects;
+use crate::lenient::{lenient, objects};
 use crate::url::{search, segment};
 
 /// `GET`: the bots this person sees in the organization ([`BotList`]). `POST`: make one ([`CreateBotRequest`]),
@@ -206,6 +206,33 @@ pub struct BotGrants {
     pub deploy: bool,
 }
 
+/// How hard a bot's runs reason, as a session's effort. A level this client does not know reads as `Unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BotEffort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+    #[serde(other)]
+    Unknown,
+}
+
+impl BotEffort {
+    /// The level as Gateway names it; None for one this client does not know.
+    pub fn as_str(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+            Self::Unknown => return None,
+        })
+    }
+}
+
 /// One bot, as `GET /v1/bots` lists it. Times are RFC 3339 text, as Gateway sends them.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -221,6 +248,12 @@ pub struct Bot {
     /// The coding agent its sessions run.
     pub agent: String,
     pub model: Option<String>,
+    /// The reasoning its runs ask for; the agent's default when None. An older Gateway sends none.
+    #[serde(deserialize_with = "lenient")]
+    pub effort: Option<BotEffort>,
+    /// Whether its runs ask for the model's fast mode. An older Gateway sends none.
+    #[serde(deserialize_with = "lenient")]
+    pub fast: Option<bool>,
     pub pays: Option<BotPays>,
     pub runs_on: BotRunsOn,
     pub runner_id: Option<String>,
@@ -368,6 +401,11 @@ pub struct CreateBotRequest {
     pub avatar: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The agent's default when None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<BotEffort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     /// `Plan` for a personal bot and `Credits` for a company bot when None.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pays: Option<BotPays>,

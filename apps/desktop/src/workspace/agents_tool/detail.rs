@@ -31,7 +31,6 @@ impl Workspace {
             .ghost()
             .icon(Lucide::ArrowLeft)
             .label("Overview")
-            .tooltip("Back to Overview (Esc)")
             .h(px(32.))
             .on_click(cx.listener(|this, _, window, cx| this.back_to_agents(window, cx)));
         let bar = h_flex().h(px(48.)).flex_none().px_3().child(back);
@@ -64,10 +63,6 @@ impl Workspace {
                     bar.child(
                         agent_view::head_action("subsession-stop", "Stop", p)
                             .text_color(p.destructive)
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(super::super::subsession_view::STOP_TIP)
-                                    .build(window, cx)
-                            })
                             .on_click(cx.listener(move |this, _, _, cx| this.stop_subsession(&stop_child, cx))),
                     )
                 })

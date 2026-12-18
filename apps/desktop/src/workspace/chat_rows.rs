@@ -6,7 +6,6 @@ use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -22,6 +21,7 @@ use crate::model::SessionSummary;
 use crate::motion;
 use crate::pages::fetch;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// The chat row whose menu is open.
 #[derive(Debug, Clone, PartialEq)]
@@ -454,7 +454,7 @@ impl Workspace {
             palette,
         )
         .debug_selector(|| "archived-project-unarchive".into())
-        .tooltip(|window, cx| Tooltip::new("Unarchive project").build(window, cx))
+        .tip_icon("Unarchive project")
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.update_project(id.clone(), None, Some(false), cx);
@@ -474,7 +474,7 @@ impl Workspace {
                 palette,
             )
             .debug_selector(|| "archived-project-delete".into())
-            .tooltip(|window, cx| Tooltip::new("Delete project").build(window, cx))
+            .aria_label("Delete project")
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.ask_delete_project(&id, cx);

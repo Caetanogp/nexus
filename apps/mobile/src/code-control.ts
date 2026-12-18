@@ -122,8 +122,8 @@ export class CodeControlSession {
   private clock: CodeControl | undefined;
   /** The runner's name, by its device id: read once from the device directory. */
   private readonly names = new Map<string, string>();
-  /** The last read of the computers' presence: which runner device ids were online, and when this phone read it. */
-  private presence: { at: number; online: ReadonlySet<string> } | undefined;
+  /** The last read of the computers' presence: which runner device ids and computers were online, and when this phone read it. */
+  private presence: { at: number; online: ReadonlySet<string>; computers: ReadonlySet<string> } | undefined;
   /** This account's journal of waiting messages, once the screen knows the person. */
   private waitStore: CodeWaitStore | undefined;
 
@@ -351,6 +351,8 @@ export class CodeControlSession {
 
   /**
    * Whether the computer with `runnerDeviceId` is online: Gateway lists its presence unexpired, by Gateway's clock.
+   * A lease may name a device that this session's computer vouches for as on the same machine (the CLI, for example):
+   * then that computer's presence counts, once this phone verified the vouch (`ComputerLinks.runsOn`).
    * Read at most every `PRESENCE_MS`. A failed read, or a Gateway without computers, says no.
    */
   private async online(runnerDeviceId: string, signal: AbortSignal): Promise<boolean> {
@@ -360,13 +362,15 @@ export class CodeControlSession {
     if (!this.presence || now - this.presence.at >= PRESENCE_MS) {
       try {
         const list = await this.core.computers(signal);
-        const online = new Set(list.computers.filter((computer) => computer.expiresAt > list.serverTime).map((computer) => computer.runnerDeviceId));
-        this.presence = { at: now, online };
+        const fresh = list.computers.filter((computer) => computer.expiresAt > list.serverTime);
+        this.presence = { at: now, online: new Set(fresh.map((computer) => computer.runnerDeviceId)), computers: new Set(fresh.map((computer) => computer.computerId)) };
       } catch {
-        this.presence = { at: now, online: new Set() };
+        this.presence = { at: now, online: new Set(), computers: new Set() };
       }
     }
-    return this.presence.online.has(runnerDeviceId);
+    if (this.presence.online.has(runnerDeviceId)) return true;
+    const { links, computerId } = this;
+    return !!links && !!computerId && this.presence.computers.has(computerId) && await links.runsOn(computerId, runnerDeviceId);
   }
 
   private async refresh(signal: AbortSignal): Promise<void> {

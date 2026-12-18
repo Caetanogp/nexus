@@ -193,19 +193,25 @@ async fn the_socket_answers_pings_passes_gateways_messages_and_gives_way_when_re
         let (stream, _) = listener.accept().await.expect("accept");
         let mut headers = None;
         let mut socket = tokio_tungstenite::accept_hdr_async(stream, |request: &Request, response: Response| {
+            let header = |name: &str| {
+                request
+                    .headers()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string()
+            };
             headers = Some((
                 request.uri().path().to_string(),
-                request.headers()["x-nexus-link-proof"]
-                    .to_str()
-                    .unwrap_or_default()
-                    .to_string(),
+                header("x-nexus-link-proof"),
+                header("x-nexus-serve"),
             ));
             Ok(response)
         })
         .await
         .expect("upgrade");
-        let (path, proof) = headers.expect("headers");
-        let _ = heard.send(format!("{path} {proof}"));
+        let (path, proof, contract) = headers.expect("headers");
+        let _ = heard.send(format!("{path} {proof} {contract}"));
         socket
             .send(Frame::text(r#"{"type":"ping","t":5}"#))
             .await
@@ -235,7 +241,11 @@ async fn the_socket_answers_pings_passes_gateways_messages_and_gives_way_when_re
     let running = tokio::spawn(run(fake.clone(), stopped, waits()));
 
     let dial = from_computer.recv().await.expect("dial");
-    assert_eq!(dial, format!("/v1/computers/c1/serve {}", auth::b64(&[7; 64])));
+    assert_eq!(
+        dial,
+        format!("/v1/computers/c1/serve {} viewers-v1", auth::b64(&[7; 64])),
+        "Gateway answers a dial without the contract as an end-to-end organization's"
+    );
     let mut frames = vec![
         from_computer.recv().await.expect("first"),
         from_computer.recv().await.expect("second"),

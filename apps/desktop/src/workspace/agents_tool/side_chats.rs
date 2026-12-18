@@ -4,8 +4,8 @@ use super::super::sidebar::{hint, small_button, state_word, thread_row};
 use super::*;
 use crate::code::{self, Status};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 
@@ -90,13 +90,14 @@ impl Workspace {
     /// The Side chats head's 22 px "+", which opens a new one. While one opens, or while the session is read-only, it
     /// dims and takes no click, and a click on it never folds the section.
     fn new_side_chat_button(&self, can_open: bool, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let tip = if self.side.side_chat_busy {
-            "Opening side chat…"
-        } else {
-            "New side chat: ask about this session without adding to it"
-        };
+        let name = "New side chat: ask about this session without adding to it";
+        let busy = self.side.side_chat_busy;
         small_button("new-side-chat", Lucide::Plus, p)
-            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            // While one opens, the tooltip says why the "+" is dim.
+            .when(busy, |button| {
+                button.aria_label(name).tip_disabled("Opening side chat…")
+            })
+            .when(!busy, |button| button.tip_icon(name))
             .when(!can_open, |button| {
                 button
                     .opacity(0.4)

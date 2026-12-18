@@ -107,7 +107,7 @@ export interface ComputerProjectChoice {
   payer?: ComputerPayer;
 }
 
-export type ComputerAgent = "claude" | "codex" | "nexus";
+export type ComputerAgent = "claude" | "codex" | "nexus" | "antigravity" | "opencode" | "grok";
 export type ComputerVia = "nexus" | "subscription";
 export type ComputerEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export interface ComputerPayer {

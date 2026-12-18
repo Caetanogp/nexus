@@ -281,7 +281,7 @@ impl Driver {
         }
         let mut out = Vec::new();
         if let Err(text) = result {
-            out.push(Out::Event(WbEvent::Notice { text }));
+            out.push(Out::Event(WbEvent::notice(text)));
         }
         out.extend(self.settled());
         out

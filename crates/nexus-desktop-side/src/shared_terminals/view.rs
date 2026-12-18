@@ -451,9 +451,7 @@ impl SharedTerminals {
                             .cursor_pointer()
                             .hover(|style| style.bg(palette.hover))
                             .child(glyph(Lucide::X, palette.icon).size(px(12.)))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new("Clear search").build(window, cx)
-                            })
+                            .aria_label("Clear search")
                             .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx))),
                     )
             })

@@ -58,7 +58,7 @@ fn fixture(cx: &mut TestAppContext, machine: CloudView) -> (Entity<Workspace>, &
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.cloud_machines = vec![machine];
+        workspace.set_cloud_machines(vec![machine]);
         workspace
     });
     cx.run_until_parked();
@@ -88,7 +88,7 @@ fn open_id(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<
 fn before_and_after(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, repo: Option<&str>) -> (Pixels, Pixels) {
     let before = the_row(cx).y;
     workspace.update(cx, |workspace, cx| {
-        workspace.cloud_machines[0].read = true;
+        workspace.edit_cloud_machines(|machines| machines[0].read = true);
         workspace.projects = vec![read(repo)];
         cx.notify();
     });
@@ -157,16 +157,12 @@ fn an_open_session_takes_its_own_id_once_known(cx: &mut TestAppContext) {
                 .composer
                 .text
                 .update(cx, |state, cx| state.set_value("and the tests", window, cx));
-            workspace.cloud_machines = vec![asleep(Some("t_1"), None)];
+            workspace.set_cloud_machines(vec![asleep(Some("t_1"), None)]);
             workspace.refresh_code_overview(cx);
         });
         cx.run_until_parked();
     };
-    // A message on its way goes by the first id until its machine takes it.
-    workspace.update(cx, |workspace, _| workspace.sending_to_cloud("cs_1"));
-    learn(&workspace, cx);
-    assert_eq!(open_id(&workspace, cx).as_deref(), Some("cs_1"));
-    workspace.update(cx, |workspace, _| workspace.cloud_ui.sent("cs_1"));
+    // No message goes by Gateway's id (`code_view.rs` holds it), so the view takes the session's own id at once.
     learn(&workspace, cx);
     assert_eq!(open_id(&workspace, cx).as_deref(), Some("t_1"));
     workspace.read_with(cx, |workspace, cx| {

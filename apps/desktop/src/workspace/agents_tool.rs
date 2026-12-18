@@ -13,8 +13,6 @@ mod facts;
 mod session_fold;
 
 mod crew_status;
-mod crew_waiting;
-pub(super) use crew_waiting::CrewLine;
 
 mod commands;
 mod loading;
@@ -466,7 +464,6 @@ impl Workspace {
                     }
                     Err(error) => state.error = Some(error),
                 }
-                this.sync_crew_line(cx);
                 // The selected row may be a sub-agent now (`sync_agent_focus`).
                 this.agent_focus_changed(cx);
                 cx.notify();
@@ -927,9 +924,6 @@ mod tests;
 
 #[cfg(test)]
 mod navigation_tests;
-
-#[cfg(test)]
-mod crew_waiting_tests;
 
 #[cfg(test)]
 mod compact_tab_tests;

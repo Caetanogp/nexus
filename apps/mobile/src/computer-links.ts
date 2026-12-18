@@ -261,6 +261,17 @@ export class ComputerLinks {
     return new LinkSession({ onEnd: (error) => this.lost(slot, error) });
   }
 
+  /**
+   * Whether `deviceId` is the computer's runner device, or a device its runner vouches for as on the same machine
+   * (checked as the link checks it at `auth`). Not one of this phone's destinations, or Gateway did not answer: no.
+   */
+  async runsOn(computerId: string, deviceId: string): Promise<boolean> {
+    const peer = await this.deps.peer(computerId).catch(() => undefined);
+    if (!peer) return false;
+    if (peer.computer.runnerDeviceId === deviceId) return true;
+    return !!(await peer.computer.sameMachine?.(deviceId).catch(() => undefined));
+  }
+
   /** Keeps a link to `computerId` open (or opening) until the returned release. */
   acquire(computerId: string): () => void {
     const slot = this.slot(computerId);

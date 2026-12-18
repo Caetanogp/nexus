@@ -156,7 +156,7 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
         );
         async move {
             workbench
-                .run_thread_link(local, agent, dir.clone(), dir.join("computer.sqlite3"), stop)
+                .run_thread_link(local, agent, dir.clone(), dir.join("computer.sqlite3"), None, stop)
                 .await
         }
     });
@@ -296,6 +296,7 @@ async fn a_watch_backlog_larger_than_the_outbox_arrives_whole() {
                     Arc::new(Agent::default()),
                     dir.clone(),
                     dir.join("computer.sqlite3"),
+                    None,
                     stop,
                 )
                 .await
@@ -334,6 +335,108 @@ async fn a_watch_backlog_larger_than_the_outbox_arrives_whole() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+async fn until(what: &str, done: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} in time"));
+}
+
+/// The desktop app wins: a run hosting the CLI's link moves to the desktop app's host once that host carries the
+/// run's account, stays there while it does, and hosts the CLI's link again when the desktop's socket closes. A
+/// desktop signed in as another person never draws the run.
+#[tokio::test]
+async fn a_run_moves_to_the_desktops_host_while_it_carries_the_runs_account() {
+    let s = setup("device-link-desktop", bounded());
+    let backend = Arc::new(Phone {
+        identity: Identity {
+            scope: "gw|org".into(),
+            user: "person-a".into(),
+        },
+        heads: Mutex::default(),
+    });
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let thread = root(&s, new_root(&s.project, "Hello")).await;
+    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
+    let sync = sync_id(&backend);
+
+    let cli = std::path::PathBuf::from("/tmp").join(format!("nxl-cli-{}", std::process::id()));
+    let desktop = std::path::PathBuf::from("/tmp").join(format!("nxl-dsk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cli);
+    let _ = std::fs::remove_dir_all(&desktop);
+    // The desktop app's host runs, its `serve` socket not yet open.
+    let desktop_lock = nexus_link::local::try_lock(&desktop).expect("lock").expect("held");
+    let hub = Arc::new(Hub::default());
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
+    let serving = tokio::spawn({
+        let (hub, desktop, stop) = (hub.clone(), desktop.clone(), stop.clone());
+        async move { hub.serve(&desktop, reply, stop).await }
+    });
+    let run = tokio::spawn({
+        let (workbench, local, cli, desktop, stop) = (
+            s.workbench.clone(),
+            thread.id.clone(),
+            cli.clone(),
+            desktop.clone(),
+            stop.clone(),
+        );
+        async move {
+            workbench
+                .run_thread_link(
+                    local,
+                    Arc::new(Agent::default()),
+                    cli.clone(),
+                    cli.join("computer.sqlite3"),
+                    Some(desktop),
+                    stop,
+                )
+                .await
+        }
+    });
+    let hosts_cli = || nexus_link::local::held(&cli);
+    until("the run hosts the CLI's link", hosts_cli).await;
+
+    // Another person's desktop: the run stays on the CLI's link.
+    let hello = nexus_link::serve_message::Down::Viewers { ready: true };
+    let other = hub.carry("gw|org\nperson-b".into(), hello.clone());
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert!(
+        hosts_cli() && !hub.owns(&sync),
+        "a stranger's desktop never carries the run"
+    );
+    hub.uncarry();
+    drop(other);
+
+    // The person's own desktop: the run hands the CLI's link over and attaches there, and stays.
+    let carried = hub.carry("gw|org\nperson-a".into(), hello);
+    until("the run attaches to the desktop's host", || hub.owns(&sync)).await;
+    assert!(!hosts_cli(), "the CLI's link is free");
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert!(
+        hub.owns(&sync) && !hosts_cli(),
+        "no flapping while the desktop carries it"
+    );
+
+    // The desktop's socket closes: the run hosts the CLI's link again.
+    hub.uncarry();
+    drop(carried);
+    until("the run hosts the CLI's link again", hosts_cli).await;
+    assert!(!hub.owns(&sync));
+
+    let _ = stop_tx.send(true);
+    let _ = run.await;
+    let _ = serving.await;
+    drop(desktop_lock);
+    let _ = std::fs::remove_dir_all(&cli);
+    let _ = std::fs::remove_dir_all(&desktop);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// A `nexus claude` run that hosts the link hands it over when `nexus devices serve` wants it, and attaches to the new
 /// host as a run: the phone's requests then reach a computer that can start sessions.
 #[tokio::test]
@@ -364,6 +467,7 @@ async fn a_run_hosting_the_link_hands_it_over_and_attaches() {
                     Arc::new(Agent::default()),
                     dir.clone(),
                     dir.join("computer.sqlite3"),
+                    None,
                     stop,
                 )
                 .await

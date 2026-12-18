@@ -360,7 +360,7 @@ impl UsagePage {
             )
             .child(
                 ui::ghost_button("usage-call-close", "✕", palette)
-                    .tooltip(|window, cx| Tooltip::new("Close").build(window, cx))
+                    .aria_label("Close")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.selected = None;
                         this.detail = None;

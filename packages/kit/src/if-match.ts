@@ -31,6 +31,7 @@ export const IF_MATCH_REQUIRED: readonly (readonly [method: string, path: string
   ["PUT", "/v1/policies/teams/{slug}"],
   ["PUT", "/v1/presence/settings"],
   ["PUT", "/v1/projects/{id}/instructions"],
+  ["PUT", "/v1/theme"],
   ["PATCH", "/v1/teams/{slug}"],
   ["DELETE", "/v1/teams/{slug}"],
 ];

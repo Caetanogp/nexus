@@ -1,5 +1,5 @@
 //! What a bot page's who-pays strip reads from the window (`pages::bots::pay_strip`): whether the organization lets
-//! work run on a person's plan, the person's own budget as the sidebar's card says it, this computer's Claude plan
+//! work run on a person's plan, the person's own budget as the usage popover says it, this computer's Claude plan
 //! usage as the session's gauge shows it, and a way to open Settings.
 //! The page reads these when it draws, so the workspace does not push them.
 
@@ -10,7 +10,7 @@ use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
 
 use super::usage_meter::PlanRead;
-use super::{SettingsSection, Workspace, new_code, sidebar_budget};
+use super::{SettingsSection, Workspace, new_code, nexus_budget};
 use crate::pages::bots::{BudgetWords, PayFacts, PayLinks, PlanWords};
 
 /// The links a bot page in `workspace`'s window reads.
@@ -34,9 +34,9 @@ fn facts(workspace: &Workspace, cx: &App) -> PayFacts {
     let scope = workspace.org_scope.entity.read(cx);
     let budget = scope
         .spend()
-        .and_then(|spend| sidebar_budget::card(spend, scope.own_budget()))
+        .and_then(|spend| nexus_budget::card(spend, scope.own_budget()))
         .map(|card| {
-            let words = sidebar_budget::words(&card, chrono::Utc::now());
+            let words = nexus_budget::words(&card, chrono::Utc::now());
             BudgetWords {
                 figure: words.figure,
                 rest: words.rest,

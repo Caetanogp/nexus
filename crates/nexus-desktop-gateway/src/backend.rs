@@ -376,6 +376,8 @@ pub trait Backend: Send + Sync {
     fn set_month_report(&self, on: bool);
     /// `ColourTheme`: the colour theme on the person's account. A backend without one sends nothing.
     fn load_colour_theme(&self) {}
+    /// `ColourThemeSaved`: save `{ selected, imported }`. A backend without one sends nothing.
+    fn set_colour_theme(&self, _choice: serde_json::Value) {}
     /// `Tokens`.
     fn list_tokens(&self);
     /// `TokenCreated`, then `Tokens`.
@@ -620,6 +622,9 @@ impl Backend for Gateway {
     }
     fn load_colour_theme(&self) {
         Gateway::load_colour_theme(self)
+    }
+    fn set_colour_theme(&self, choice: serde_json::Value) {
+        Gateway::set_colour_theme(self, choice)
     }
     fn list_tokens(&self) {
         Gateway::list_tokens(self)

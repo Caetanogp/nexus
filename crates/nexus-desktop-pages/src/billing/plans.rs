@@ -1,7 +1,10 @@
 //! The plans, as cards on Billing: the catalogue Stripe prices, the plan the organization holds, and the words each
 //! card shows. Without a plan, Subscribe opens Stripe Checkout in the browser. On one, a card switches to another plan
-//! through a plan change, which first says what it charges now and when it applies. Pricing v3 plans only: a plan with
-//! no included cloud hours is a legacy one, and no card shows it.
+//! through a plan change, which first says what it charges now and when it applies. Plans with cloud hours only: a plan
+//! with no included cloud hours is a legacy one, and no card shows it.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use super::*;
 use nexus_client::billing as wire;
@@ -102,27 +105,36 @@ pub(super) fn plan_key(plan: Option<&LivePlan>) -> String {
         .unwrap_or_else(|| "none".into())
 }
 
-/// A plan's key as people read it: `Teams Plus`, `Pro`.
-pub(super) fn plan_name(plan: &str) -> String {
-    match plan {
-        "teams_free" => "Teams Free".into(),
-        "teams_plus" => "Teams Plus".into(),
-        "teams_pro" => "Teams Pro".into(),
-        other => {
-            let words = other.replace('_', " ");
-            let mut chars = words.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect())
-                .unwrap_or_default()
-        }
-    }
+/// The previous price list's plan keys.
+const PREVIOUS_PLANS: [&str; 4] = ["plus", "pro", "teams_plus", "teams_pro"];
+
+thread_local! {
+    /// The plan catalogue's names for renamed plans (`GET /v1/plans/catalog`), as this page last read them. Empty
+    /// until it reads them, and after a failed read: nothing is renamed then. The page reads, sets and renders them on
+    /// the UI thread.
+    static CATALOG_NAMES: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-/// A plan's name on a card: Stripe's product name without "Nexus " ("Nexus Teams Plus" is "Teams Plus").
-pub(super) fn plan_label(name: &str) -> String {
-    let short = name.strip_prefix("Nexus ").map(str::trim_start).unwrap_or(name);
-    if short.is_empty() { name } else { short }.to_string()
+/// Keep the plan catalogue's names for [`plan_name`]. A failed read, or an answer without `legacy_names`, keeps the
+/// names last read: none until a read succeeds.
+pub(super) fn set_plan_names(answer: Option<&Value>) {
+    let Some(answer) = answer.filter(|answer| answer["legacy_names"].is_object()) else {
+        return;
+    };
+    let names = wire::legacy_names(answer);
+    CATALOG_NAMES.with(|known| *known.borrow_mut() = names);
+}
+
+/// A plan's key as people read it, under the plan catalogue's names: `teams_pro` is "Teams Pro" until Gateway sells a
+/// new price list that renames it, and `v4_teams_max` is "Teams Max". Cards name a plan by its key, not by Stripe's
+/// product name, so every plan reads the same everywhere.
+pub(crate) fn plan_name(plan: &str) -> String {
+    CATALOG_NAMES.with(|names| wire::plan_name(plan, &names.borrow()))
+}
+
+/// A plan the page names: one of the previous price list or of the current one.
+pub(super) fn named_plan(key: &str) -> bool {
+    PREVIOUS_PLANS.contains(&key) || key.split('_').any(|word| word == "v4")
 }
 
 /// One interval's price of a catalogue plan.
@@ -145,9 +157,9 @@ pub(super) struct CatalogPlan {
 }
 
 impl CatalogPlan {
-    /// A Pricing v3 plan: it includes cloud hours. Legacy plans have none.
-    pub(super) fn v3(&self) -> bool {
-        self.included_hours > 0 && ["plus", "pro", "teams_plus", "teams_pro"].contains(&self.key.as_str())
+    /// A plan this page sells: a current or previous plan, with cloud hours. Older plans have none.
+    pub(super) fn sellable(&self) -> bool {
+        self.included_hours > 0 && named_plan(&self.key)
     }
 
     fn price(&self, interval: Interval) -> Option<&Price> {
@@ -196,7 +208,7 @@ impl Catalogue {
 
     /// The plans the cards show.
     pub(super) fn cards(&self) -> Vec<&CatalogPlan> {
-        self.plans.iter().filter(|plan| plan.v3()).collect()
+        self.plans.iter().filter(|plan| plan.sellable()).collect()
     }
 
     pub(super) fn find(&self, key: &str) -> Option<&CatalogPlan> {
@@ -311,7 +323,7 @@ pub(super) fn card_action(plan: &CatalogPlan, billed: Interval, live: Option<&Li
     let label = if current {
         format!("Switch to {}", billed.adverb())
     } else {
-        format!("Switch to {}", plan_label(&plan.name))
+        format!("Switch to {}", plan_name(&plan.key))
     };
     (false, CardAction::Switch(label))
 }

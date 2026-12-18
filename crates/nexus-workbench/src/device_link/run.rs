@@ -10,8 +10,14 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 #[cfg(unix)]
+use nexus_link::local::Serving;
+#[cfg(unix)]
 use nexus_link::message::{CommandState, Message};
+#[cfg(unix)]
+use nexus_link::serve_message::{Down, Up};
 use serde_json::Value;
+#[cfg(unix)]
+use tokio::sync::mpsc;
 use tokio::sync::watch;
 
 use super::host::{Computer, Ended, Host};
@@ -214,32 +220,80 @@ impl Computer for ThreadRun {
     }
 }
 
+/// How one try of a CLI run's link ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tried {
+    /// Nothing to do now: try again in a few seconds.
+    Waited,
+    /// The run hosted the link and handed it to a process that answers requests.
+    Yielded,
+    /// The desktop app's host carries the run's account now: go there at once.
+    Moved,
+}
+
+impl From<Ended> for Tried {
+    fn from(ended: Ended) -> Tried {
+        match ended {
+            Ended::Stopped => Tried::Waited,
+            Ended::Yielded => Tried::Yielded,
+        }
+    }
+}
+
+/// Where a CLI run finds the link hosts on this machine.
+struct Places {
+    /// The CLI's computer's link folder.
+    dir: PathBuf,
+    /// The CLI's computer's store.
+    computer: PathBuf,
+    /// The desktop app's link folder.
+    desktop: Option<PathBuf>,
+}
+
+impl Places {
+    /// The desktop's link folder, while its host carries `account`'s sessions.
+    fn desktop_for(&self, account: &str) -> Option<&std::path::Path> {
+        let desktop = self.desktop.as_deref()?;
+        (nexus_link::local::carries(desktop).as_deref() == Some(account)).then_some(desktop)
+    }
+}
+
 impl Workbench {
     /// The device link of one CLI run's thread `local`, until `stop`. The run attaches to its computer's link host in
     /// `dir` and answers its own thread's commands and watches there. When no host runs, it takes the host's lock and
     /// hosts the link itself (`computer` is the computer's store). `performer` applies its commands.
+    ///
+    /// `desktop` is the desktop app's link folder on this machine. While the desktop's host carries this run's account
+    /// on its `serve` socket (`nexus_link::local::carries`), the run attaches there instead: its session goes up as
+    /// the desktop computer's, and the phone sees one computer. A run that hosts the CLI's link hands it over then.
     pub async fn run_thread_link(
         &self,
         local: String,
         performer: Arc<dyn Performer>,
         dir: PathBuf,
         computer: PathBuf,
+        desktop: Option<PathBuf>,
         mut stop: watch::Receiver<bool>,
     ) {
+        let places = Places { dir, computer, desktop };
         let mut handed_over: Option<tokio::time::Instant> = None;
         loop {
             if *stop.borrow() {
                 return;
             }
             let may_host = handed_over.is_none_or(|at| at.elapsed() >= HANDED_OVER);
-            if self
-                .thread_link_once(&local, &performer, &dir, &computer, may_host, &mut stop)
+            match self
+                .thread_link_once(&local, &performer, &places, may_host, &mut stop)
                 .await
-                == Some(Ended::Yielded)
             {
-                handed_over = Some(tokio::time::Instant::now());
-                // Attach to the new host as soon as it serves.
-                continue;
+                Tried::Yielded => {
+                    handed_over = Some(tokio::time::Instant::now());
+                    // Attach to the new host as soon as it serves.
+                    continue;
+                }
+                // On to the desktop's host now. Back on the CLI's link it may host again at once.
+                Tried::Moved => continue,
+                Tried::Waited => {}
             }
             tokio::select! {
                 _ = tokio::time::sleep(AGAIN) => {}
@@ -253,51 +307,98 @@ impl Workbench {
         &self,
         local: &str,
         performer: &Arc<dyn Performer>,
-        dir: &std::path::Path,
-        computer: &std::path::Path,
+        places: &Places,
         may_host: bool,
         stop: &mut watch::Receiver<bool>,
-    ) -> Option<Ended> {
-        let backend = self.inner.host.session_sync()?;
-        let target = self.store().sync_target(local).ok().flatten()?;
+    ) -> Tried {
+        let Some(backend) = self.inner.host.session_sync() else {
+            return Tried::Waited;
+        };
+        let Some(target) = self.store().sync_target(local).ok().flatten() else {
+            return Tried::Waited;
+        };
         if target.identity != *backend.identity() || target.confirmed == 0 || !self.sync_current(backend.as_ref()) {
-            return None;
+            return Tried::Waited;
         }
-        #[cfg(unix)]
-        if let Ok(attachment) = nexus_link::local::attach(dir, vec![target.sync_id.clone()]).await {
-            self.serve_attachment(attachment, backend, local, &target.sync_id, performer, stop)
-                .await;
-            return None;
-        }
-        if !may_host {
-            return None;
-        }
-        let lock = nexus_link::local::try_lock(dir).ok().flatten()?;
-        let run = ThreadRun {
+        let account = super::serve::account(backend.identity());
+        let run = Arc::new(ThreadRun {
             wb: self.clone(),
             performer: performer.clone(),
             local: local.to_string(),
             sync_id: target.sync_id.clone(),
-            computer: computer.to_path_buf(),
+            computer: places.computer.clone(),
+        });
+        #[cfg(unix)]
+        if let Some(desktop) = places.desktop_for(&account)
+            && let Ok(attachment) = nexus_link::local::attach(desktop, vec![target.sync_id.clone()]).await
+        {
+            // Back to the CLI's own link once the desktop's socket closes: no one would carry the session then.
+            self.serve_attachment(attachment, backend, run, Leave::Unserved, stop)
+                .await;
+            return Tried::Waited;
+        }
+        #[cfg(unix)]
+        if let Ok(attachment) = nexus_link::local::attach(&places.dir, vec![target.sync_id.clone()]).await {
+            // On to the desktop's host once it carries this account, also from `nexus devices serve`'s.
+            let desktop = || places.desktop_for(&account).is_some();
+            self.serve_attachment(attachment, backend, run, Leave::When(&desktop), stop)
+                .await;
+            return if desktop() { Tried::Moved } else { Tried::Waited };
+        }
+        if !may_host {
+            return Tried::Waited;
+        }
+        let Some(lock) = nexus_link::local::try_lock(&places.dir).ok().flatten() else {
+            return Tried::Waited;
         };
-        let ended = Host::new(Arc::new(run)).run(dir.to_path_buf(), stop.clone()).await;
+        // The run hosts the CLI's link until the desktop's host carries its account: then it hands the link over, and
+        // it and the runs attached to it go to the desktop's.
+        let (stepped_down, hosting) = watch::channel(false);
+        let watched = async {
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(AGAIN) => {}
+                    () = nexus_link::stopped(stop) => {
+                        let _ = stepped_down.send(true);
+                        return false;
+                    }
+                }
+                if places.desktop_for(&account).is_some() {
+                    let _ = stepped_down.send(true);
+                    return true;
+                }
+            }
+        };
+        let hosted = Host::new(run).run(places.dir.clone(), hosting);
+        tokio::pin!(hosted);
+        let tried = tokio::select! {
+            ended = &mut hosted => Tried::from(ended),
+            desktop = watched => {
+                // The host saw `stepped_down` and is saying goodbye to its phones.
+                let ended = hosted.await;
+                if desktop { Tried::Moved } else { Tried::from(ended) }
+            }
+        };
         drop(lock);
-        Some(ended)
+        tried
     }
 
-    /// Answers what the host hands this run, until the host goes or `stop`.
+    /// Answers what the host hands this run, until the host goes, `leave` says so, or `stop`. While the host's `serve`
+    /// socket is open for this run's account, the run's session goes up on it ([`Carried`]).
     #[cfg(unix)]
-    async fn serve_attachment(
+    pub(super) async fn serve_attachment(
         &self,
         mut attachment: nexus_link::local::Attachment,
         backend: Arc<dyn Backend>,
-        local: &str,
-        thread: &str,
-        performer: &Arc<dyn Performer>,
+        run: Arc<ThreadRun>,
+        leave: Leave<'_>,
         stop: &mut watch::Receiver<bool>,
     ) {
+        let (local, thread, performer) = (run.local.as_str(), run.sync_id.as_str(), &run.performer);
         let replier = attachment.replier();
         let mut watches: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
+        let mut carried = Carried::default();
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + AGAIN, AGAIN);
         loop {
             let delivery = tokio::select! {
                 delivery = attachment.deliveries.recv() => match delivery {
@@ -307,6 +408,21 @@ impl Workbench {
                 gone = attachment.gone.recv() => {
                     if let Some(task) = gone.and_then(|peer| watches.remove(&peer)) {
                         task.abort();
+                    }
+                    continue;
+                }
+                serving = attachment.serving.recv() => {
+                    let Some(serving) = serving else { break };
+                    let ended = serving == Serving::Ended;
+                    carried.take(serving, &run, &backend, &replier);
+                    if matches!(leave, Leave::Unserved) && (ended || !carried.ours) {
+                        break;
+                    }
+                    continue;
+                }
+                _ = tick.tick(), if matches!(leave, Leave::When(_)) => {
+                    if let Leave::When(moved) = leave && moved() {
+                        break;
                     }
                     continue;
                 }
@@ -367,6 +483,89 @@ impl Workbench {
         }
         for task in watches.values() {
             task.abort();
+        }
+        carried.end();
+    }
+}
+
+/// When an attached run leaves its host before the host goes.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+pub(super) enum Leave<'a> {
+    /// Never.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Never,
+    /// Once the host's `serve` socket closes or serves another account: the desktop app's host, which carries the run.
+    Unserved,
+    /// Once this says so, checked every few seconds: a CLI host, left for the desktop app's.
+    When(&'a (dyn Fn() -> bool + Sync)),
+}
+
+/// An attached run's session on its host's `serve` socket: it goes up while the socket is open for the run's account.
+#[cfg(unix)]
+#[derive(Default)]
+struct Carried {
+    /// The socket is open for this run's account.
+    ours: bool,
+    /// Gateway's messages for the run's session, and the tasks that serve it.
+    serving: Option<(mpsc::UnboundedSender<Down>, [tokio::task::AbortHandle; 2])>,
+}
+
+#[cfg(unix)]
+impl Carried {
+    fn take(
+        &mut self,
+        serving: Serving,
+        run: &Arc<ThreadRun>,
+        backend: &Arc<dyn Backend>,
+        replier: &nexus_link::local::Replier,
+    ) {
+        match serving {
+            Serving::Open { account } => {
+                self.end();
+                // Another account's host never gets this run's sessions.
+                self.ours = account == super::serve::account(backend.identity());
+            }
+            Serving::Down(down) => {
+                let down = *down;
+                if self.serving.is_none() && self.ours && matches!(down, Down::Hello { .. }) {
+                    self.start(run, backend, replier);
+                }
+                if let Some((inbox, _)) = &self.serving {
+                    let _ = inbox.send(down);
+                }
+            }
+            Serving::Ended => {
+                self.end();
+                self.ours = false;
+            }
+        }
+    }
+
+    fn start(&mut self, run: &Arc<ThreadRun>, backend: &Arc<dyn Backend>, replier: &nexus_link::local::Replier) {
+        let (outbox, mut ups) = mpsc::channel::<Up>(64);
+        let (inbox, downs) = mpsc::unbounded_channel();
+        let replier = replier.clone();
+        let forward = tokio::spawn(async move {
+            while let Some(up) = ups.recv().await {
+                if !replier.serve_up(up).await {
+                    break;
+                }
+            }
+        });
+        let session = tokio::spawn(super::serve::carried(
+            run.clone(),
+            backend.clone(),
+            nexus_link::serve::Link { outbox, inbox: downs },
+        ));
+        self.serving = Some((inbox, [forward.abort_handle(), session.abort_handle()]));
+    }
+
+    fn end(&mut self) {
+        if let Some((_, tasks)) = self.serving.take() {
+            for task in tasks {
+                task.abort();
+            }
         }
     }
 }

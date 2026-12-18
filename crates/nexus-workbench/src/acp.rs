@@ -548,7 +548,7 @@ impl Driver {
             .into_iter()
             .chain(invalid_names)
             .chain(self.mcp.unavailable_notice())
-            .map(|text| Out::Event(WbEvent::Notice { text }))
+            .map(|text| Out::Event(WbEvent::notice(text)))
             .collect()
     }
 
@@ -709,9 +709,10 @@ impl Driver {
             version: self.version.clone(),
         }];
         if self.profile.is_generic() && !self.resume {
-            out.push(Out::Event(WbEvent::Notice {
-                text: format!("{} manages its own permission mode.", self.profile.name),
-            }));
+            out.push(Out::Event(WbEvent::notice(format!(
+                "{} manages its own permission mode.",
+                self.profile.name
+            ))));
         }
         out.extend(offered);
         out.extend(self.app_discovery_opened());
@@ -737,6 +738,7 @@ impl Driver {
         out.extend(settings);
         if self.reverted {
             out.push(Out::Event(WbEvent::Notice {
+                kind: None,
                 text: format!(
                     "{} keeps the reverted turns in its conversation, so it may still refer to them.",
                     self.profile.name
@@ -747,9 +749,10 @@ impl Driver {
             Some(effort) => match self.thought_level(effort) {
                 Some(value) => Some(LevelPick::Explicit(value)),
                 None => {
-                    out.push(Out::Event(WbEvent::Notice {
-                        text: format!("{} This session uses its default.", self.unsupported_level()),
-                    }));
+                    out.push(Out::Event(WbEvent::notice(format!(
+                        "{} This session uses its default.",
+                        self.unsupported_level()
+                    ))));
                     None
                 }
             },
@@ -1257,9 +1260,10 @@ impl Driver {
                         ));
                     }
                     (None, Some(error)) => {
-                        let mut out = vec![Out::Event(WbEvent::Notice {
-                            text: format!("{} did not take this session's model: {error}", self.profile.name),
-                        })];
+                        let mut out = vec![Out::Event(WbEvent::notice(format!(
+                            "{} did not take this session's model: {error}",
+                            self.profile.name
+                        )))];
                         out.extend(self.settled());
                         out
                     }
@@ -1325,16 +1329,14 @@ impl Driver {
                         if let Some(auto) = policy_notice
                             && (!opening || !self.resume)
                         {
-                            out.push(Out::Event(WbEvent::Notice {
-                                text: auto.policy_notice.to_string(),
-                            }));
+                            out.push(Out::Event(WbEvent::notice(auto.policy_notice.to_string())));
                         }
                         if opening
                             && latest
                             && !self.resume
                             && let Some(text) = self.profile.modes.and_then(|modes| (modes.opening_notice)(mode))
                         {
-                            out.push(Out::Event(WbEvent::Notice { text: text.into() }));
+                            out.push(Out::Event(WbEvent::notice(text)));
                         }
                     }
                     // Retry an unknown Auto mode with the profile's fallback if this is still the latest request.
@@ -1363,6 +1365,7 @@ impl Driver {
                     }
                     (Some(request_id), error) => out.push(Out::Ack { request_id, error }),
                     (None, Some(error)) => out.push(Out::Event(WbEvent::Notice {
+                        kind: None,
                         text: format!(
                             "{} did not take this session's permission mode: {error}",
                             self.profile.name

@@ -192,8 +192,31 @@ impl BotPage {
     }
 
     /// The bot's mark, name and job: an empty chat, and the Overview until it has its own page.
-    fn render_intro(&self, bot: &Bot, detail: Option<&'static str>, palette: Palette) -> Div {
+    fn render_intro(&self, bot: &Bot, detail: Option<&'static str>, palette: Palette, selectable_job: bool) -> Div {
         let look = Look::of(bot.avatar.as_deref(), &bot.id);
+        let summary = if selectable_job {
+            v_flex()
+                .items_center()
+                .py(px(8.))
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.strong)
+                        .child(bot.name.clone()),
+                )
+                .child(
+                    div()
+                        .max_w(px(420.))
+                        .text_center()
+                        .text_size(px(13.))
+                        .text_color(palette.faint)
+                        .child(ui::selectable_note("bot-overview-job", bot.job.clone(), palette)),
+                )
+        } else {
+            ui::empty(bot.name.clone(), bot.job.clone(), palette).py(px(8.))
+        };
         v_flex()
             .items_center()
             .pt(px(72.))
@@ -205,7 +228,7 @@ impl BotPage {
                 palette.foreground,
                 false,
             ))
-            .child(ui::empty(bot.name.clone(), bot.job.clone(), palette).py(px(8.)))
+            .child(summary)
             .children(detail.map(|line| ui::note(line, palette)))
     }
 
@@ -240,6 +263,7 @@ impl BotPage {
                     bot,
                     Some("Message it, or wait for a trigger. Each message starts a run."),
                     palette,
+                    false,
                 )
                 .into_any_element(),
             // The session's transcript: oldest run at the top, as a conversation reads.

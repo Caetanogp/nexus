@@ -81,7 +81,7 @@ pub fn file_card(card: FileCard, trailing: Option<AnyElement>, palette: Palette)
                         .text_size(px(13.))
                         .line_height(px(18.))
                         .text_color(palette.foreground)
-                        .child(card.name),
+                        .child(nexus_desktop_ui::tooltip::truncated("file-card-name", card.name)),
                 )
                 .child(
                     div()

@@ -6,7 +6,6 @@
 //! session paid by the Claude plan gets the same chip and menu, with each account's cloud state (`cloud_ready.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -18,10 +17,11 @@ use super::code_dock::{menu_label, menu_row};
 use super::new_code::{DROP, LaunchMenu, UsageParts, menu_under_box};
 use super::overlay::OverlaySlot as _;
 use super::{MenuTrigger, Workspace, menu_item_hover, status_glyph};
-use crate::motion::{self, TweenExt as _};
+use crate::motion;
 use crate::pages::subscriptions::{self, LOW_LEFT};
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// Wide enough for a long work email beside its plan, and two meters under it.
 const MENU_WIDTH: f32 = 320.;
@@ -125,10 +125,9 @@ impl Workspace {
         }
     }
 
-    /// The plan chip at the end of the New session strip, "[ring] 36% ⌄": the usage donut and its number. Its tooltip
-    /// names the account new sessions start on. It opens the accounts' menu; Usage details there opens the usage
-    /// popover. A narrow box drops the chevron (`composer_strip::StripTier`). None while the agent has one account
-    /// here: the plain usage donut stands in.
+    /// The plan chip at the end of the New session strip, "[ring] 36%": the usage donut and its number, a plain button
+    /// with no chevron. Its tooltip names the account new sessions start on. It opens the accounts' menu; Usage details
+    /// there opens the usage popover. None while the agent has one account here: the plain usage donut stands in.
     pub(super) fn render_plan_chip(
         &self,
         usage: Option<UsageParts>,
@@ -137,7 +136,6 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let accounts = self.chip_accounts();
         let current = accounts.iter().find(|plan| plan.active).or(accounts.first())?;
-        let tier = self.composer.state(cx).layout.strip;
         let open = self.overlay.launch_menu() == Some(LaunchMenu::Account);
         let login = subscriptions::login_name(current);
         let low = left(current).filter(|left| *left <= LOW_LEFT);
@@ -173,9 +171,8 @@ impl Workspace {
             .hover(|style| style.text_color(palette.foreground))
             .when(open, |chip| chip.bg(palette.menu_hover).text_color(palette.foreground))
             .aria_label(tip.clone())
-            .when(!open, |chip| {
-                chip.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
+            // The donut and its number show usage without words: kind 4.
+            .when(!open, |chip| chip.tip_status(tip.clone()))
             .menu_trigger(
                 open,
                 cx,
@@ -183,20 +180,7 @@ impl Workspace {
                 |this, window, cx| this.toggle_launch_menu(LaunchMenu::Account, window, cx),
             )
             .child(mark)
-            .children(text)
-            .when(tier.plan_chevron, |chip| {
-                chip.child(
-                    Icon::new(Lucide::ChevronDown)
-                        .size(px(14.))
-                        .text_color(palette.faint)
-                        .with_tween(
-                            "launch-account-chevron",
-                            if open { 1. } else { 0. },
-                            motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                            |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                        ),
-                )
-            });
+            .children(text);
         // The menu opens as the model panel does: it drops from the chip on `MENU_IN`, and leaves faster on `MENU_OUT`.
         let menu = motion::presence("launch-account-menu", open, cx).map(|phase| {
             let menu = self.render_account_menu(&accounts, palette, cx);

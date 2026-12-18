@@ -211,11 +211,14 @@ mod tests {
         assert_eq!(of(Agent::Opencode), (None, None));
     }
 
-    /// Claude Code and Codex keep a session log: their transcripts have readers. Antigravity's conversations are
-    /// databases.
+    /// Claude Code, Codex, Antigravity and OpenCode keep a session log: their transcripts have readers (agy's is its
+    /// conversation database, and OpenCode's is its server).
     #[test]
     fn session_logs_follow_the_transcript_readers() {
-        assert_eq!(agent_ids(|capabilities| capabilities.session_log, "|"), "claude|codex");
+        assert_eq!(
+            agent_ids(|capabilities| capabilities.session_log, "|"),
+            "claude|codex|antigravity|opencode"
+        );
     }
 
     /// These launchers accept the prompt that Review hands off.

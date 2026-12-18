@@ -66,15 +66,15 @@ fn a_start_leaves_the_strip_its_home_showed() {
 #[test]
 fn a_wide_box_names_every_chip() {
     let tier = strip_tier(760.);
-    assert!(!tier.where_icons && tier.plan_chevron && tier.effort);
+    assert!(!tier.where_icons && tier.effort);
     assert!(!tier.short_project && !tier.two_rows);
     assert_eq!(strip_tier(600.), tier);
 }
 
 #[test]
-fn a_medium_box_keeps_icons_for_section_and_machine() {
+fn a_medium_box_keeps_an_icon_for_the_machine() {
     let tier = strip_tier(560.);
-    assert!(tier.where_icons && !tier.plan_chevron);
+    assert!(tier.where_icons);
     assert!(tier.effort && !tier.short_project);
 }
 

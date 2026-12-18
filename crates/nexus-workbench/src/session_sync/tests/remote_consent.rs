@@ -90,6 +90,75 @@ async fn an_end_to_end_organization_is_not_asked_and_does_not_serve() {
     assert!(!asks(&f), "never asked in an end-to-end organization");
 }
 
+/// A CLI's or a server's answer: kept in its own store, and Gateway hears it before the call returns.
+#[tokio::test]
+async fn a_process_without_the_app_keeps_the_answer_and_tells_gateway_before_it_returns() {
+    use crate::device_link::consent::{FRESH_SIGN_IN_MS, SIGN_IN_AGAIN};
+    use crate::device_link::consent_answer::{Answerer, Standing};
+    let backend = FakeBackend::new("user_cli");
+    let store = Store::in_memory().expect("store");
+    let answerer = Answerer::new(&store, backend.as_ref());
+    let identity = backend.identity.clone();
+
+    assert!(
+        answerer.standing().await.is_err(),
+        "nobody is asked before Gateway said"
+    );
+    *backend.end_to_end.lock().expect("e2e") = Some(false);
+    assert_eq!(answerer.standing().await, Ok(Standing::Unanswered));
+
+    let now = crate::now_ms();
+    let stale = answerer.answer(true, Some(now - FRESH_SIGN_IN_MS - 1)).await;
+    assert_eq!(stale.err().as_deref(), Some(SIGN_IN_AGAIN));
+    assert_eq!(answerer.kept(), Ok(None), "a refused yes keeps nothing");
+
+    answerer.answer(true, Some(now - 1000)).await.expect("yes");
+    assert_eq!(answerer.standing().await, Ok(Standing::Answered(true)));
+    assert!(
+        store.control_enabled(&identity).expect("switch"),
+        "a yes turns Remote control on"
+    );
+    *backend.end_to_end.lock().expect("e2e") = None;
+    assert_eq!(
+        answerer.standing().await,
+        Ok(Standing::Answered(true)),
+        "Gateway down: the answer here stands"
+    );
+
+    assert_eq!(answerer.withdraw().await, Ok(true));
+    assert_eq!(answerer.withdraw().await, Ok(false), "nothing left to take back");
+    assert_eq!(answerer.kept(), Ok(Some(false)));
+    answerer.answer(true, Some(now)).await.expect("yes again");
+    answerer.sign_out().await.expect("signed out");
+    assert_eq!(answerer.kept(), Ok(None), "the next sign-in asks again");
+    assert_eq!(
+        *backend.consents.lock().expect("consents"),
+        [true, false, true, false],
+        "Gateway hears each yes and each withdrawal"
+    );
+
+    *backend.end_to_end.lock().expect("e2e") = Some(true);
+    answerer.answer(true, Some(now)).await.expect("yes");
+    assert_eq!(
+        answerer.standing().await,
+        Ok(Standing::EndToEnd),
+        "an end-to-end organization wins"
+    );
+}
+
+#[test]
+fn nexus_devices_serve_follows_the_answer_the_cli_keeps() {
+    use crate::device_link::consent_answer::follow;
+    let identity = FakeBackend::new("user_cli").identity.clone();
+    let (log, served) = (Store::in_memory().expect("log"), Store::in_memory().expect("served"));
+    log.set_remote_control_consent(&identity, true, 1).expect("yes");
+    follow(&log, &served, &identity).expect("follow");
+    assert_eq!(served.remote_control_consent(&identity), Ok(Some(true)));
+    log.forget_remote_control_consent(&identity).expect("signed out");
+    follow(&log, &served, &identity).expect("follow");
+    assert_eq!(served.remote_control_consent(&identity), Ok(None));
+}
+
 #[tokio::test]
 async fn another_accounts_end_to_end_answer_does_not_hold_this_one_back() {
     let f = Fixture::new();

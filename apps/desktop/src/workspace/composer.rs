@@ -10,6 +10,7 @@
 //! and an arc turning on Stop's ring while there is something to stop (`Activity`). The box itself stays neutral.
 
 use crate::ui::format;
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -17,7 +18,6 @@ use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, OutdentInline, Textarea};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -342,23 +342,6 @@ impl Workspace {
                     ))
                     // Passages of answers with their replies, sent ahead of the text (`stacked_replies.rs`).
                     .child(section("composer-replies", replies))
-                    .child({
-                        // The note's words stay while it closes. Dictation's note may end with a link (`mic.rs`).
-                        let shown = note.is_some();
-                        let link = self
-                            .render_mic_note_link(palette, cx)
-                            .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx))
-                            .or_else(|| self.render_github_setup_link(note.as_ref(), palette, cx));
-                        let note = motion::presence_of("composer-note", note, cx).map(|(_, note)| {
-                            // Let long refusal text use the whole line. A setup link goes below it.
-                            let refusal = self.is_start_refusal(&note);
-                            composer_note_line(note, link, palette)
-                                .when(refusal, |line| line.flex_col().items_stretch())
-                                .debug_selector(|| "composer-note-line".into())
-                                .into_any_element()
-                        });
-                        motion::reveal("composer-note", shown, note)
-                    })
                     // Classic: a chat's follow-ups queued behind its answer (`chat_queue.rs`), and a Code session's
                     // messages the agent has not read yet (`code_dock.rs`), at the box's top as the Nexus app's.
                     .child(section("composer-chat-queue", classic_chat_queue))
@@ -745,11 +728,37 @@ impl Workspace {
             ))
             .w_full()
             .child(motion::reveal("composer-tray", tray_shown, Some(tray)));
+        // Over the box and its tray, outside its ring: the note (a refused send, a lost machine, dictation's line), as a
+        // chat app shows a send error over its field. Its words stay while it closes; it opens and closes in height
+        // under the conversation's own id, as the box's rows. Dictation's note may end with a link (`mic.rs`).
+        let note = {
+            let shown = note.is_some();
+            let link = self
+                .render_mic_note_link(palette, cx)
+                .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx))
+                .or_else(|| self.render_github_setup_link(note.as_ref(), palette, cx));
+            let note = motion::presence_of("composer-note", note, cx).map(|(_, note)| {
+                // Let long refusal text use the whole line. A setup link goes below it.
+                let refusal = self.is_start_refusal(&note);
+                composer_note_line(note, link, palette)
+                    .when(refusal, |line| line.flex_col().items_stretch())
+                    .debug_selector(|| "composer-note-line".into())
+                    .into_any_element()
+            });
+            div()
+                .id(ElementId::NamedInteger(
+                    "composer-note-slot".into(),
+                    self.composer.state(cx).owner,
+                ))
+                .w_full()
+                .child(motion::reveal("composer-note", shown, note))
+        };
         self.move_launch_composer(
             v_flex()
                 .debug_selector(|| "composer-stack".into())
                 .w_full()
                 .child(motion::reveal("composer-pay", pay.is_some(), pay))
+                .child(note)
                 .child(tray)
                 .child(composer)
                 .children(strip),
@@ -816,10 +825,10 @@ impl Workspace {
         let narrow = self.composer.state(cx).layout.control_icons;
         // The label stays English in `Activity` (it is `Copy`, and tests read it); it is translated here, where shown.
         let label = tr(activity.label);
-        let tip = label.clone();
+        // Narrow, the dot shows the state without words: the tooltip names it.
         let status = h_flex()
             .id("composer-activity")
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .when(narrow, |pill| pill.tip_status(label.clone()))
             .h(px(28.))
             .px(px(6.))
             .gap(px(7.))
@@ -950,11 +959,7 @@ impl Workspace {
         let open = self.overlay.attach_menu();
         let button = attach_ring("attach", open, palette)
             .debug_selector(|| "composer-attach".into())
-            .when(!open, |button| {
-                button.tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tr("Add files and more")).build(window, cx)
-                })
-            })
+            .when(!open, |button| button.tip_icon(tr("Add files and more")))
             // This press only opens the menu. While it is open, the window's menu backdrop covers this button, so a
             // second press closes the menu there, and `motion::presence` plays its exit.
             .on_mouse_down(
@@ -1057,18 +1062,18 @@ impl Workspace {
     /// Send (`.composer-send`): a 28px filled circle with an arrow, faded while there is nothing to send.
     fn render_send(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.composer_send_enabled(cx);
-        let title: SharedString = self
-            .budget_line(cx)
-            .unwrap_or_else(|| {
-                if self.code_running() {
-                    tr("Queue: sent when this turn ends ({keys})").replace("{keys}", "Enter")
-                } else {
-                    tr("Send").to_string()
-                }
-            })
-            .into();
+        let running = self.code_running();
+        let budget = self.budget_line(cx);
+        // The arrow says Send on its own. While a turn runs it queues instead, which the arrow does not say; a spent
+        // budget says why it is off.
         send_circle("send", enabled, palette)
-            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+            .map(|button| match budget {
+                Some(why) => button.aria_label(tr("Send")).tip_disabled(why),
+                None if running => {
+                    button.tip_icon(tr("Queue: sent when this turn ends ({keys})").replace("{keys}", "Enter"))
+                }
+                None => button.aria_label(tr("Send")),
+            })
             .on_click(self.composer.ask(ComposerEvent::Send { now: false }))
     }
 
@@ -1077,18 +1082,11 @@ impl Workspace {
         let enabled = (!self.composer.state(cx).empty || !self.draft.is_empty())
             && self.composer.state(cx).attaching == 0
             && self.budget_line(cx).is_none();
-        let now = if cfg!(target_os = "macos") {
-            "⌘↩"
-        } else {
-            "Ctrl+Enter"
-        };
-        let title: SharedString = self
-            .budget_line(cx)
-            .unwrap_or_else(|| tr("Queue: sent when this answer ends (Enter). Send now: {keys}").replace("{keys}", now))
-            .into();
+        // Labelled: a tooltip only while a spent budget turns it off, to say why.
+        let budget = self.budget_line(cx);
         h_flex()
             .id("queue")
-            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+            .when_some(budget, |button, why| button.tip_disabled(why))
             .h(px(28.))
             .ml(px(4.))
             .pl(px(10.))
@@ -1135,7 +1133,7 @@ impl Workspace {
         };
         let marks = self.composer.marks.overlaid().then_some(&self.composer.marks);
         stop_ring("stop", tone, still, marks, palette)
-            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+            .tip_icon(title)
             .on_click(self.composer.ask(ComposerEvent::Stop))
             .into_any_element()
     }
@@ -1310,7 +1308,7 @@ impl Workspace {
             .id("lead-code-chips")
             .relative()
             .opacity(0.6)
-            .tooltip(|window, cx| Tooltip::new(tr("The lead's model and effort")).build(window, cx))
+            .tip_disabled(tr("The lead's model and effort"))
             .child(chips)
             .child(div().absolute().inset_0().occlude())
             .into_any_element()
@@ -1514,9 +1512,10 @@ mod note_tests {
         });
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.simulate_mouse_down(point(px(17.), px(18.)), MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(point(px(380.), px(18.)), Some(MouseButton::Left), Modifiers::none());
-        cx.simulate_mouse_up(point(px(380.), px(18.)), MouseButton::Left, Modifiers::none());
+        // The note's first line: the line has no padding over it.
+        cx.simulate_mouse_down(point(px(17.), px(8.)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(px(380.), px(8.)), Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(point(px(380.), px(8.)), MouseButton::Left, Modifiers::none());
         let selected = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             gpui_kit::base::TextSelection::selected_text(window, cx)

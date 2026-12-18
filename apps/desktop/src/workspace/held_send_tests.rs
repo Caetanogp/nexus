@@ -140,8 +140,14 @@ fn send_while_an_attachment_is_read_goes_once_it_is(cx: &mut TestAppContext) {
         assert!(Instant::now() < deadline, "the held send never went");
         std::thread::sleep(Duration::from_millis(10));
     }
+    let mut sent = sends(&calls);
+    let id = sent[0].as_object_mut().and_then(|send| send.remove("messageId"));
+    assert!(
+        id.as_ref().and_then(Value::as_str).is_some_and(|id| !id.is_empty()),
+        "the send has an id: {id:?}"
+    );
     assert_eq!(
-        sends(&calls),
+        sent,
         [json!({ "threadId": "held", "text": "look at this", "images": [], "files": [], "queued": true })]
     );
     workspace.read_with(cx, |workspace, cx| {

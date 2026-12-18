@@ -46,6 +46,25 @@ fn a_bot_reads_as_the_contract_sends_it() {
     assert_eq!(read.paused_reason, Some(BotPauseReason::Quota));
     assert!(!BotPauseReason::Quota.by_hand());
     assert_eq!(read.skipped_count, 3);
+    // An older Gateway sends no effort and no fast.
+    assert_eq!((read.effort, read.fast), (None, None));
+}
+
+#[test]
+fn effort_and_fast_read_leniently() {
+    let mut newer = bot("bot_1");
+    newer["effort"] = json!("xhigh");
+    newer["fast"] = json!(true);
+    let read = read_bot(&newer).expect("a bot");
+    assert_eq!((read.effort, read.fast), (Some(BotEffort::Xhigh), Some(true)));
+    // A level this client does not know, or a value of the wrong type, never drops the bot.
+    newer["effort"] = json!("ultra");
+    newer["fast"] = json!("yes");
+    let read = read_bot(&newer).expect("a bot");
+    assert_eq!((read.effort, read.fast), (Some(BotEffort::Unknown), None));
+    assert_eq!(BotEffort::Unknown.as_str(), None);
+    newer["effort"] = json!(3);
+    assert_eq!(read_bot(&newer).expect("a bot").effort, None);
 }
 
 #[test]
@@ -100,6 +119,13 @@ fn a_new_bot_sends_only_what_was_set() {
         json!({ "name": "Triage", "job": "Sort new issues", "ownerKind": "company", "agent": "claude",
                 "runsOn": "cloud", "pays": "credits" })
     );
+    let request = CreateBotRequest {
+        effort: Some(BotEffort::High),
+        fast: Some(false),
+        ..request
+    };
+    let sent = serde_json::to_value(&request).expect("serializes");
+    assert_eq!((&sent["effort"], &sent["fast"]), (&json!("high"), &json!(false)));
 }
 
 #[test]

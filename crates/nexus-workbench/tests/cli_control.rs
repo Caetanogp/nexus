@@ -663,14 +663,14 @@ async fn a_live_event_is_logged_and_keeps_the_transcript_s_mark() {
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, _) = cli_thread(&s, &backend, "conversation").await;
-    let notice = WbEvent::Notice {
-        text: "Your phone sent a message.".into(),
-    };
+    let notice = WbEvent::notice("Your phone sent a message.");
     s.workbench
         .cli_events(&local, &[(nexus_workbench::now_ms(), notice)])
         .expect("live event");
     let events = s.workbench.events(&local, 0).expect("events");
-    assert!(matches!(&events.last().expect("one").event, WbEvent::Notice { text } if text.starts_with("Your phone")));
+    assert!(
+        matches!(&events.last().expect("one").event, WbEvent::Notice { text, .. } if text.starts_with("Your phone"))
+    );
     let cwd = s.root.join("repo");
     let again = s
         .workbench
@@ -953,9 +953,7 @@ async fn a_logged_event_uploads_before_the_next_tick() {
     let head = || backend.heads.lock().expect("heads").get(&sync).copied();
     let before = head();
     let started = tokio::time::Instant::now();
-    let notice = WbEvent::Notice {
-        text: "Your phone sent a message.".into(),
-    };
+    let notice = WbEvent::notice("Your phone sent a message.");
     s.workbench
         .cli_events(&local, &[(nexus_workbench::now_ms(), notice)])
         .expect("live event");

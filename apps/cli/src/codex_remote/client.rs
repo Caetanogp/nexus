@@ -1,7 +1,8 @@
 //! The CLI's own client of the run's Codex app-server. The person's TUI is the other client of the same server. This
 //! one attaches to the TUI's thread (`thread/resume`) and applies a phone's commands to it: a message starts a turn
 //! (`turn/start`, or `turn/steer` while one runs), Stop interrupts it (`turn/interrupt`), and an approval answers
-//! Codex's request. Codex sends each approval request to both clients. The first answer wins, and Codex tells the other
+//! Codex's request. A question Codex asks (`item/tool/requestUserInput`) is an approval of the `AskUserQuestion` tool,
+//! which the phone answers. Codex sends each request to both clients. The first answer wins, and Codex tells the other
 //! client with `serverRequest/resolved`. The client never answers a request the phone did not answer: the TUI does.
 //!
 //! What it reads becomes the session log's events ([`WbEvent::Approval`], [`WbEvent::ApprovalResolved`] and the
@@ -27,12 +28,16 @@ use crate::session_log::Performed;
 const REQUEST: Duration = Duration::from_secs(10);
 const COMMAND: &str = "item/commandExecution/requestApproval";
 const EDIT: &str = "item/fileChange/requestApproval";
+const QUESTION: &str = "item/tool/requestUserInput";
+/// The tool the phone shows a question as.
+const QUESTION_TOOL: &str = "AskUserQuestion";
 
-/// One of Codex's approval requests, open until it is resolved.
+/// One of Codex's requests, open until it is resolved.
 struct Asked {
     /// Codex's own request id, for the answer.
     raw: Value,
     item: String,
+    /// `Bash`, `Edit`, or [`QUESTION_TOOL`].
     tool: String,
     /// Whether Codex offers "for this session".
     session: bool,
@@ -200,7 +205,7 @@ impl Client {
     fn asks(&self, method: &str, raw: Value, params: &Value) {
         let command = match method {
             COMMAND => true,
-            EDIT => false,
+            EDIT | QUESTION => false,
             _ => return,
         };
         let mut state = self.lock();
@@ -213,6 +218,30 @@ impl Client {
             "{item}#{}",
             raw.as_u64().map_or_else(|| text(Some(&raw)), |n| n.to_string())
         );
+        if method == QUESTION {
+            // The questions go to the phone as Codex asks them: each has an id, which keys its answer.
+            let questions = params.get("questions").cloned().unwrap_or(Value::Null);
+            state.asked.insert(
+                request_id.clone(),
+                Asked {
+                    raw,
+                    item: item.clone(),
+                    tool: QUESTION_TOOL.into(),
+                    session: false,
+                    answered: None,
+                },
+            );
+            drop(state);
+            return self.emit(WbEvent::Approval {
+                request_id,
+                tool_use_id: Some(item),
+                tool: QUESTION_TOOL.into(),
+                input: json!({"questions": questions}),
+                description: None,
+                suggestions: vec![],
+                parent: None,
+            });
+        }
         let (tool, input) = if command {
             ("Bash", json!({"command": text(params.get("command"))}))
         } else {
@@ -280,6 +309,8 @@ impl Client {
             };
             let decision = match (asked.answered, &state.turn) {
                 (Some(decision), _) => decision,
+                // The person answered the question in the TUI.
+                (None, Some(_)) if asked.tool == QUESTION_TOOL => Decision::Allow,
                 // The TUI answered while the turn runs: the item's end says how.
                 (None, Some(_)) => {
                     state.elsewhere.insert(asked.item, request_id);
@@ -331,9 +362,7 @@ impl Client {
         };
         match action {
             Action::Send { text } => {
-                self.emit(WbEvent::Notice {
-                    text: notices::SENT.into(),
-                });
+                self.emit(WbEvent::notice(notices::SENT));
                 let input = json!([{"type": "text", "text": text, "text_elements": []}]);
                 match turn {
                     Some(turn) => {
@@ -349,9 +378,7 @@ impl Client {
             }
             // As the desktop's Stop: the turn ends, and Codex keeps the conversation. Nothing to stop is no error.
             Action::Stop => {
-                self.emit(WbEvent::Notice {
-                    text: notices::STOPPED.into(),
-                });
+                self.emit(WbEvent::notice(notices::STOPPED));
                 if let Some(turn) = turn {
                     self.request("turn/interrupt", json!({"threadId": thread, "turnId": turn}))
                         .await?;
@@ -359,7 +386,10 @@ impl Client {
                 Ok(())
             }
             Action::Approve {
-                request_id, decision, ..
+                request_id,
+                decision,
+                answers,
+                ..
             } => {
                 let (raw, tool, decision, answer) = {
                     let mut state = self.lock();
@@ -368,6 +398,24 @@ impl Client {
                         .get_mut(&request_id)
                         .filter(|asked| asked.answered.is_none())
                         .ok_or("That request was already answered, or Codex withdrew it.")?;
+                    if asked.tool == QUESTION_TOOL {
+                        let result = question_result(decision, answers)?;
+                        let decision = if decision == Decision::Deny {
+                            Decision::Deny
+                        } else {
+                            Decision::Allow
+                        };
+                        asked.answered = Some(decision);
+                        let raw = asked.raw.clone();
+                        drop(state);
+                        self.emit(WbEvent::notice(notices::approval_notice(
+                            QUESTION_TOOL,
+                            decision,
+                            false,
+                        )));
+                        self.send(json!({"id": raw, "result": result}));
+                        return Ok(());
+                    }
                     // With no session answer to keep, the call is allowed once, and the session says so.
                     let (decision, answer) = match decision {
                         Decision::AllowSession if asked.session => (Decision::AllowSession, "acceptForSession"),
@@ -378,9 +426,11 @@ impl Client {
                     asked.answered = Some(decision);
                     (asked.raw.clone(), asked.tool.clone(), decision, answer)
                 };
-                self.emit(WbEvent::Notice {
-                    text: notices::approval_notice(&tool, decision, decision == Decision::AllowSession),
-                });
+                self.emit(WbEvent::notice(notices::approval_notice(
+                    &tool,
+                    decision,
+                    decision == Decision::AllowSession,
+                )));
                 self.send(json!({"id": raw, "result": {"decision": answer}}));
                 Ok(())
             }
@@ -396,6 +446,31 @@ impl Performer for Client {
     fn perform<'a>(&'a self, _: &'a str, _: Option<i64>, action: Action) -> Performed<'a> {
         Box::pin(self.run(action))
     }
+}
+
+/// Codex's result for a question: each answer under its question's id, as a list (`{"answers": {id: {"answers":
+/// [...]}}}`). The phone sends a list, or one string. A declined question gets no answers, as the desktop sends.
+fn question_result(decision: Decision, answers: Option<serde_json::Map<String, Value>>) -> Result<Value, String> {
+    match decision {
+        Decision::Expired => return Err("An expired answer is never sent.".into()),
+        Decision::Deny => return Ok(json!({"answers": {}})),
+        Decision::Allow | Decision::AllowSession => {}
+    }
+    let answers = answers
+        .filter(|answers| !answers.is_empty())
+        .ok_or("Answer the question before you allow it.")?;
+    let answers: serde_json::Map<String, Value> = answers
+        .into_iter()
+        .map(|(id, value)| {
+            let values: Vec<Value> = match value {
+                Value::Array(values) => values.into_iter().filter(Value::is_string).collect(),
+                Value::String(value) => vec![Value::String(value)],
+                _ => vec![],
+            };
+            (id, json!({"answers": values}))
+        })
+        .collect();
+    Ok(json!({"answers": answers}))
 }
 
 fn text(value: Option<&Value>) -> String {

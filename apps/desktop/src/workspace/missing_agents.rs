@@ -3,7 +3,6 @@
 //! right pane, and Install runs its command in the side pane's Terminal, where the person sees it.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -15,6 +14,7 @@ use super::model_menu::maker_mark;
 use super::new_code::agent_maker;
 use super::{Workspace, menu_item_hover};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 pub(super) use nexus_desktop_new_session::missing_agents::{
     MissingRow, MissingView, Runs, fold_label, install_label, matched_model, missing_rows, runs_label, terminal_command,
 };
@@ -359,7 +359,7 @@ impl Workspace {
                         .rounded(px(5.))
                         .cursor_pointer()
                         .hover(|style| menu_item_hover(style, palette))
-                        .tooltip(|window, cx| Tooltip::new("Copy the command").build(window, cx))
+                        .tip_icon("Copy the command")
                         .child(Icon::new(Lucide::Copy).size(px(13.)).text_color(palette.icon))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));

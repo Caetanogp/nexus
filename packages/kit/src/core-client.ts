@@ -162,6 +162,8 @@ import type {
   PresenceHeartbeat,
   PresenceList,
   PresenceSettings,
+  AccountTheme,
+  ThemeChoice,
   ReportedActivity,
   ReviewStatus,
   WriteGrantsSet,
@@ -239,6 +241,7 @@ import type {
   VoiceToken,
   Whoami,
 } from "./api";
+import { readSessionEncryption, type SessionEncryption } from "./held-sessions";
 import { Etags, needsIfMatch, readPathOf } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
 import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
@@ -745,6 +748,14 @@ export function createCoreClient(options: CoreClientOptions) {
     setOrgSettings: (settings: { chatRetentionDays?: number | null; agentSubscriptions?: boolean | null; hiddenMobilePlaces?: OrgSettings["hiddenMobilePlaces"] | null } & Record<string, unknown>) => call<OrgSettings>("PUT", "/v1/orgs/settings", settings),
     /** Rust gateway: the organization's recovery key and its fingerprint, or `key: null`; every member reads it. */
     orgRecoveryKey: () => call<OrgRecoveryKeyState>("GET", "/v1/orgs/recovery-key"),
+    /**
+     * Whether Gateway holds the organization's Remote control sessions, and the notice about it (`held-sessions.ts`).
+     * Every member reads it. `undefined` for an answer that is not one.
+     */
+    sessionEncryption: async (): Promise<SessionEncryption | undefined> =>
+      readSessionEncryption(await call<unknown>("GET", "/v1/orgs/session-encryption")),
+    /** Owners and admins: `true` keeps end-to-end encryption, `false` lets Gateway hold the sessions now. */
+    setSessionEncryption: (endToEnd: boolean) => call<unknown>("PUT", "/v1/orgs/session-encryption", { endToEnd }),
     /** an internal decision: chat counts (never content): the organization's for owners and admins, your own otherwise. */
     chatUsage: (days?: number) => call<ChatUsageReport>("GET", `/v1/analytics/chat${search({ days })}`),
     /** `GET /v1/analytics/agents` (Rust gateway only): agent adoption per day, by route: through Nexus Gateway or on their own subscription. */
@@ -974,6 +985,11 @@ export function createCoreClient(options: CoreClientOptions) {
      */
     connectedComputers: (signal?: AbortSignal) => call<ConnectedComputers>("GET", "/v1/computers/connected", undefined, undefined, signal),
     /**
+     * The devices that each computer's runner vouches for as on the same machine, unchecked: read them with
+     * `machine-devices.ts`, which verifies each row. A person token only. An older Gateway answers 404.
+     */
+    machineDevices: (signal?: AbortSignal) => call<unknown>("GET", "/v1/computers/machine-devices", undefined, undefined, signal),
+    /**
      * Device link v1: the phone's leg of a link to one of your computers through Gateway's blind relay
      * (`GET /v1/computers/{id}/link/connect`, a WebSocket). `proof` is the device's signed headers
      * (`link/gateway-leg.ts`). `open` makes the platform's WebSocket from the address and the headers.
@@ -1012,12 +1028,14 @@ export function createCoreClient(options: CoreClientOptions) {
      * answer that is not one.
      */
     readServerConsent: async (proof: Record<string, string>): Promise<ServerConsent | undefined> =>
-      readServerConsent(await call<unknown>("GET", "/v1/computers/consent", undefined, undefined, undefined, proof)),
+      readServerConsent(
+        await call<unknown>("GET", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
+      ),
     recordServerConsent: (proof: Record<string, string>) =>
       call<unknown>("PUT", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
     /** The session server: the person withdrew Remote control on this device. */
     withdrawServerConsent: (proof: Record<string, string>) =>
-      call<unknown>("DELETE", "/v1/computers/consent", undefined, undefined, undefined, proof),
+      call<unknown>("DELETE", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
     /** The session server: deletes a session and its events. */
     deleteServerSession: (proof: Record<string, string>, computerId: string, sessionId: string) =>
       call<Record<string, never>>("DELETE", serverSessionPath(computerId, sessionId), undefined, undefined, undefined, proof),
@@ -1077,6 +1095,10 @@ export function createCoreClient(options: CoreClientOptions) {
     presenceHeartbeat: (activity?: ReportedActivity) => call<PresenceSettings>("POST", "/v1/presence", activity ? ({ activity } satisfies PresenceHeartbeat) : {}),
     presenceSettings: () => call<PresenceSettings>("GET", "/v1/presence/settings"),
     setPresenceSettings: (settings: PresenceSettings) => call<PresenceSettings>("PUT", "/v1/presence/settings", settings),
+    /** The colour theme on your account, which every device that syncs it wears. */
+    myTheme: () => call<AccountTheme>("GET", "/v1/theme"),
+    /** Keeps `choice` on your account, at the version last read (`If-Match`): a save from another device since is a 412. */
+    setMyTheme: (choice: ThemeChoice) => call<AccountTheme>("PUT", "/v1/theme", choice),
     recoverMember: (userId: string, options: { dryRun?: boolean } = {}) =>
       call<MemberRecovered>("POST", `/v1/orgs/members/${encodeURIComponent(userId)}/recover`, options),
     /**
@@ -1202,6 +1224,8 @@ export function createCoreClient(options: CoreClientOptions) {
     billingOperation: (operationId: string) => call<BillingOperation>("GET", `/v1/billing/operations/${encodeURIComponent(operationId)}`),
     /** Rust gateway, owners: the card on file and the Stripe mode (the TypeScript gateway answers 404). */
     billing: () => call<BillingResponse>("GET", "/v1/billing"),
+    /** Everyone, no sign-in needed: the plan catalogue. Read only for `legacyPlanNames`; a Gateway without it answers 404. */
+    plansCatalog: (signal?: AbortSignal) => call<unknown>("GET", "/v1/plans/catalog", undefined, undefined, signal),
     /** Rust gateway, everyone: your referral code and the people who joined through it, a page at a time (a Gateway without it answers 404). */
     referrals: (cursor?: string) => call<ReferralList>("GET", `/v1/referrals${search({ cursor })}`),
     /** Rust gateway, owners: a Stripe Checkout link that saves a card; open `url` before `expiresAt`. */

@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BACKGROUND_IDLE_FACTOR, Workbench, now_ms, wake};
+use crate::{BACKGROUND_IDLE_FACTOR, Workbench};
 
 /// What one live session's state says, read under its lock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
-    /// A turn runs, a message waits, or a steered notice holds it.
+    /// The machine's lease holds it for a turn: one that starts, runs or waits for an approval, a message lined up,
+    /// or a steered notice ([`crate::lease::Work::is_turn`]).
     pub busy: bool,
     /// A wake-up the agent set may still come.
     pub waking: bool,
@@ -96,26 +97,25 @@ impl Workbench {
     /// The hold of each live session, by session id.
     pub fn idle_holds(&self) -> HashMap<String, Hold> {
         let idle_after = self.config().idle_after;
+        let lease = self.lease();
         self.all_live()
             .into_iter()
             .map(|(id, live)| {
-                let facts = self.facts(&id, &live);
+                let facts = self.facts(&id, &live, &lease);
                 (id, hold(facts, idle_after))
             })
             .collect()
     }
 
-    /// What `live`'s state says now. Crew and the watched command are asked after its lock is let go.
-    pub(crate) fn facts(&self, id: &str, live: &crate::Live) -> Facts {
-        let (now, grace) = (now_ms(), self.config().wake_timing.grace);
+    /// What the machine's lease and `live`'s state say now. The lease decides whether a turn, a wake-up or a watched
+    /// command holds the session, as it decides for the machine. Crew is asked after the state's lock is let go.
+    pub(crate) fn facts(&self, id: &str, live: &crate::Live, lease: &crate::lease::Lease) -> Facts {
+        use crate::lease::Work;
         let mut facts = {
             let state = live.state();
             Facts {
-                busy: state.steered_notices.holds() || !state.turns.is_empty() || !state.pending.is_empty(),
-                waking: state
-                    .wake
-                    .as_ref()
-                    .is_some_and(|pending| wake::may_come(pending.wake.at, now, grace)),
+                busy: lease.holds(id, Work::is_turn),
+                waking: lease.holds(id, |work| work == Work::Wakeup),
                 background: state.background.len(),
                 quiet: state.last_activity.elapsed(),
                 ..Facts::default()
@@ -123,7 +123,7 @@ impl Workbench {
         };
         if !facts.busy && !facts.waking {
             facts.crew = self.holds_crew(id);
-            facts.watched = self.inner.terminals.has_watched_running(&self.config().scope, id);
+            facts.watched = lease.holds(id, |work| work == Work::Watch);
         }
         facts
     }

@@ -1,0 +1,250 @@
+use nexus_workbench::event::WbEvent;
+
+use super::*;
+use crate::code_run::fixture_host;
+
+static LOCAL_DRAFT_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const SCOPE: &str = "gateway|draft-admission";
+const THREAD: &str = "t-draft-admission";
+
+fn delta(id: &str, text: &str, offset: Option<u64>) -> Delta {
+    Delta {
+        thread_id: THREAD.into(),
+        id: id.into(),
+        text: text.into(),
+        parent: None,
+        offset,
+    }
+}
+
+#[test]
+fn scope_lookup_retries_and_keeps_suffixes_and_boundaries_in_order() {
+    let _serial = LOCAL_DRAFT_TEST.blocking_lock();
+    let host = fixture_host(Arc::new(|| None));
+    host.swap_draft_scope(SCOPE);
+    let source = &DraftSource::InProcess;
+
+    host.admit_draft(source, &delta("first", "Unverified", None));
+    let failed = host.next_draft_scope().expect("first full draft needs a lookup");
+    host.admit_draft(source, &delta("first", " pending", Some(10)));
+    host.finish_draft_scope(failed, None);
+    assert!(
+        host.next_draft_scope().is_none(),
+        "a staged suffix cannot schedule a retry"
+    );
+    host.admit_draft(source, &delta("first", " suffix", Some(10)));
+    assert!(host.next_draft_scope().is_none(), "a suffix cannot start a retry");
+
+    host.admit_draft(source, &delta("first", "New full draft", None));
+    let retry = host.next_draft_scope().expect("next full draft retries the lookup");
+    host.settle_draft(
+        source,
+        &StoredEvent {
+            thread_id: THREAD.into(),
+            seq: 1,
+            at: 1,
+            event: WbEvent::Text {
+                id: "first".into(),
+                text: "Final".into(),
+                parent: None,
+            },
+        },
+    );
+    host.admit_draft(source, &delta("second", "🦀", None));
+    host.admit_draft(source, &delta("second", " kept", Some(2)));
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+    host.finish_draft_scope(retry, Some(SessionScope::from(SCOPE)));
+    assert_eq!(
+        crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
+        Some("🦀 kept")
+    );
+    host.stop_draft_admission();
+}
+
+#[test]
+fn a_failed_lookup_keeps_a_new_prefix_and_its_suffix() {
+    use nexus_workbench::{Emit, Host as _};
+
+    let _serial = LOCAL_DRAFT_TEST.blocking_lock();
+    let host = fixture_host(Arc::new(|| None));
+    host.swap_draft_scope(SCOPE);
+
+    host.emit(Emit::Delta(delta("first", "Unverified", None)));
+    let old = host.next_draft_scope().expect("first full draft needs a lookup");
+    host.emit(Emit::Event(StoredEvent {
+        thread_id: THREAD.into(),
+        seq: 1,
+        at: 1,
+        event: WbEvent::Text {
+            id: "first".into(),
+            text: "Final".into(),
+            parent: None,
+        },
+    }));
+    host.emit(Emit::Delta(delta("second", "🦀", None)));
+    host.emit(Emit::Delta(delta("second", " kept", Some(2))));
+
+    host.finish_draft_scope(old, None);
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+    let retry = host.next_draft_scope().expect("new prefix needs a fresh lookup");
+    host.finish_draft_scope(retry, Some(SessionScope::from(SCOPE)));
+    assert_eq!(
+        crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
+        Some("🦀 kept")
+    );
+    assert!(host.next_draft_scope().is_none());
+    host.stop_draft_admission();
+}
+
+#[test]
+fn a_scope_round_trip_fences_an_in_flight_lookup() {
+    let _serial = LOCAL_DRAFT_TEST.blocking_lock();
+    let host = fixture_host(Arc::new(|| None));
+    host.swap_draft_scope(SCOPE);
+    let source = &DraftSource::InProcess;
+    host.admit_draft(source, &delta("reply", "Old", None));
+    let old = host.next_draft_scope().expect("old draft lookup");
+    host.swap_draft_scope("gateway|other");
+    host.swap_draft_scope(SCOPE);
+    host.admit_draft(source, &delta("reply", "Current", None));
+    let current = host.next_draft_scope().expect("current draft lookup");
+
+    host.finish_draft_scope(old, Some(SessionScope::from(SCOPE)));
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+    host.finish_draft_scope(current, Some(SessionScope::from(SCOPE)));
+    assert!(!host.swap_draft_scope(SCOPE));
+    assert_eq!(
+        crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
+        Some("Current")
+    );
+    host.stop_draft_admission();
+}
+
+#[test]
+fn scope_switch_hides_drafts_and_keeps_their_prefixes_for_return() {
+    let _serial = LOCAL_DRAFT_TEST.blocking_lock();
+    let host = fixture_host(Arc::new(|| None));
+    host.swap_draft_scope(SCOPE);
+    let source = &DraftSource::InProcess;
+    let scope = SessionScope::from(SCOPE);
+
+    host.admit_draft(source, &delta("reply", "Prefix", None));
+    let lookup = host.next_draft_scope().expect("first lookup");
+    host.finish_draft_scope(lookup, Some(scope.clone()));
+
+    assert!(host.swap_draft_scope("gateway|other"));
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+    let lookup = host.next_draft_scope().expect("scope recheck while away");
+    host.finish_draft_scope(lookup, Some(scope.clone()));
+    host.admit_draft(source, &delta("reply", " and", Some(6)));
+    host.admit_draft(&DraftSource::BackgroundService, &delta("reply", "", None));
+    host.admit_draft(source, &delta("withdrawn", "Discarded", None));
+    host.admit_draft(source, &delta("withdrawn", "", None));
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+
+    host.swap_draft_scope(SCOPE);
+    let lookup = host.next_draft_scope().expect("scope recheck on return");
+    host.admit_draft(source, &delta("reply", " suffix", Some(10)));
+    host.finish_draft_scope(lookup, Some(scope));
+    assert_eq!(
+        crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
+        Some("Prefix and suffix")
+    );
+    host.stop_draft_admission();
+}
+
+#[test]
+fn shutdown_revokes_queued_and_in_flight_lookups() {
+    let _serial = LOCAL_DRAFT_TEST.blocking_lock();
+    let host = fixture_host(Arc::new(|| None));
+    host.swap_draft_scope(SCOPE);
+    let source = &DraftSource::InProcess;
+    let scope = SessionScope::from(SCOPE);
+
+    host.admit_draft(source, &delta("reply", "In flight", None));
+    let in_flight = host.next_draft_scope().expect("in-flight lookup");
+    let mut queued = delta("reply", "Queued", None);
+    queued.thread_id = "t-draft-admission-queued".into();
+    host.admit_draft(source, &queued);
+
+    host.stop_draft_admission();
+    host.admit_draft(source, &delta("reply", "Late callback", None));
+    assert!(host.next_draft_scope().is_none());
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+
+    // An update that cannot relaunch reopens admission on the same host.
+    host.resume_draft_admission();
+    assert!(host.next_draft_scope().is_none(), "shutdown discarded both prefixes");
+    host.admit_draft(source, &delta("reply", "After resume", None));
+    let current = host.next_draft_scope().expect("lookup after resume");
+    host.finish_draft_scope(in_flight, Some(scope.clone()));
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+    host.finish_draft_scope(current, Some(scope));
+    assert_eq!(
+        crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
+        Some("After resume")
+    );
+    host.stop_draft_admission();
+}
+
+#[tokio::test]
+async fn dropping_the_host_wakes_a_parked_reader() {
+    let host = Arc::new(fixture_host(Arc::new(|| None)));
+    let worker = read_draft_scopes(Arc::downgrade(&host), host.draft_admission.wake.clone());
+    futures::pin_mut!(worker);
+    assert!(futures::poll!(&mut worker).is_pending());
+    drop(host);
+    assert!(futures::poll!(&mut worker).is_ready());
+}
+
+#[tokio::test]
+async fn the_producer_callback_publishes_a_verified_draft_through_the_reader() {
+    use futures::StreamExt as _;
+    use nexus_workbench::store::{Store, ThreadRecord};
+    use nexus_workbench::{Emit, Host as _};
+    use serde_json::json;
+
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(&data.path().join(nexus_workbench::reader::STORE_FILE)).unwrap();
+    let project = store.add_project(data.path(), 1).unwrap();
+    store
+        .insert_thread(&ThreadRecord {
+            summary: serde_json::from_value(json!({
+                "id": THREAD, "projectId": project.id, "title": "Draft", "agent": "claude",
+                "model": null, "permissionMode": "default", "via": "nexus", "status": "idle",
+                "costUsd": 0.0, "nexusSessions": [], "createdAt": 1, "updatedAt": 1, "archived": false
+            }))
+            .unwrap(),
+            native_id: "draft-admission-fixture".into(),
+            native_started: false,
+            scope: SCOPE.into(),
+            fork_from: None,
+            seed: None,
+            automatic_title: false,
+            delivered_seq: 0,
+            halt: None,
+        })
+        .unwrap();
+    drop(store);
+
+    let mut host = fixture_host(Arc::new(|| None));
+    host.data = data.path().to_path_buf();
+    host.swap_draft_scope(SCOPE);
+    let (send, mut events) = futures::channel::mpsc::unbounded();
+    host.events = Mutex::new(send);
+    let host = Arc::new(host);
+    host.start_draft_admission(&tokio::runtime::Handle::current());
+
+    host.emit(Emit::Delta(delta("reply", "Verified", None)));
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
+        .await
+        .expect("the background reader publishes the draft");
+    assert!(matches!(event, Some(crate::code_run::CodeEvent::Streamed)));
+    assert_eq!(
+        crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
+        Some("Verified")
+    );
+    host.stop_draft_admission();
+}

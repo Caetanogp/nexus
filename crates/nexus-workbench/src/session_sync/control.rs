@@ -460,7 +460,7 @@ impl Workbench {
     }
 
     /// The content policy Phone control last read for `backend`'s account.
-    fn read_policy(&self, backend: &dyn super::Backend) -> Option<super::ContentPolicy> {
+    pub(crate) fn read_policy(&self, backend: &dyn super::Backend) -> Option<super::ContentPolicy> {
         self.inner
             .control_policy
             .lock()
@@ -644,7 +644,7 @@ impl Workbench {
     /// Each action leaves a notice that names it, then runs as the person's own on this computer would. `waited`: when
     /// the phone sent a message that waited for this computer to wake.
     async fn perform_control(&self, local: &str, waited: Option<i64>, action: Action) -> Result<()> {
-        let notice = |text: String| self.append(local, WbEvent::Notice { text }).map(|_| ());
+        let notice = |text: String| self.append(local, WbEvent::notice(text)).map(|_| ());
         match action {
             Action::Send { text } => {
                 notice(waited.map_or_else(|| answer::SENT.into(), answer::waited_notice))?;

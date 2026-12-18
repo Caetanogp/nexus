@@ -187,9 +187,7 @@ impl Render for PageCommentComposer {
                     .child(
                         send_circle(SharedString::from(format!("{stem}-send")), enabled, palette)
                             .debug_selector(move || format!("{stem}-send"))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new("Send (Enter)").build(window, cx)
-                            })
+                            .aria_label("Send")
                             .when(enabled, |button| {
                                 button.on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Send)))
                             }),

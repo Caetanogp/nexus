@@ -108,7 +108,7 @@
       "capabilities": {
         "gateway": null,
         "usageReporting": "conversation_db",
-        "sessionLog": false,
+        "sessionLog": true,
         "promptArgument": false
       }
     },
@@ -138,14 +138,14 @@
         ]
       },
       "executable": "opencode",
-      "cliLauncher": false,
+      "cliLauncher": true,
       "configuredProvider": "OpenCode provider",
       "logout": "opencode auth logout",
       "resume": "--session",
       "capabilities": {
         "gateway": null,
         "usageReporting": null,
-        "sessionLog": false,
+        "sessionLog": true,
         "promptArgument": false
       }
     },

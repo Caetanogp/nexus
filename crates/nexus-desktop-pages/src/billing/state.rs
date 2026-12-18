@@ -147,13 +147,26 @@ impl BillingPage {
 
     /// A member's read of billing: only its free period shows, and a refusal shows nothing.
     fn read_member_billing(&mut self, cx: &mut Context<Self>) {
+        self.read_plan_names(cx);
         super::super::read(cx, self.ctx.gateway.query(wire::SUMMARY.into()), |this, answer, _| {
             this.member_billing = answer.ok().and_then(|answer| parse_billing(&answer));
         });
     }
 
+    /// The plan catalogue's names for renamed plans, which need no sign-in. A failed read renames nothing.
+    fn read_plan_names(&mut self, cx: &mut Context<Self>) {
+        super::super::read(
+            cx,
+            self.ctx.gateway.query(wire::PLANS_CATALOG.into()),
+            |_, answer, _| {
+                plans::set_plan_names(answer.ok().as_ref());
+            },
+        );
+    }
+
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         let gateway = self.ctx.gateway.clone();
+        self.read_plan_names(cx);
         super::super::read(cx, gateway.query(wire::PLANS.into()), |this, answer, _| {
             this.catalogue = answer
                 .ok()

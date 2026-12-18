@@ -66,7 +66,7 @@ impl Machines {
         let data = tools.data.as_path();
         let taken = take(
             &(tools.scope)(),
-            |args| async move { self.caller(machine)?.call(MEMORY_CHANGES_CALL, args).await },
+            |args| async move { Ok(self.caller(machine)?.call(MEMORY_CHANGES_CALL, args).await?) },
             |change| self.apply_here(machine, data, change),
         )
         .await;

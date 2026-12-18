@@ -194,6 +194,13 @@ fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
             cloud: cloud.then(|| AgentFiles::new(root.clone())),
         }),
     );
+    let shells = nexus_workbench::shell_pty::Shells::new(
+        nexus_workbench::process::Shell::sh(),
+        Arc::new(String::new),
+        nexus_workbench::shell_pty::Limits::default(),
+    );
+    // As the host does: a job in the person's shells holds the machine.
+    shells.claim_in(api.workbench());
     let server = Arc::new(Server {
         api: api.clone(),
         hub: hub.clone(),
@@ -210,11 +217,7 @@ fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
                 .chain([nexus_workbench::shell_pty::FEATURE.to_string()])
                 .collect(),
         },
-        shells: Some(nexus_workbench::shell_pty::Shells::new(
-            nexus_workbench::process::Shell::sh(),
-            Arc::new(String::new),
-            nexus_workbench::shell_pty::Limits::default(),
-        )),
+        shells: Some(shells),
         local: None,
         provision: Some(nexus_host::provision::Places::with_vars(
             root.clone(),

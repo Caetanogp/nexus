@@ -264,7 +264,15 @@ impl BillingPage {
                 h_flex()
                     .flex_wrap()
                     .gap(px(10.))
-                    .child(cell("Mode", billing.plan_name.unwrap_or(mode).to_string(), mode_detail))
+                    .child(cell(
+                        "Mode",
+                        billing
+                            .plan_key
+                            .as_deref()
+                            .map(plans::plan_name)
+                            .unwrap_or_else(|| mode.to_string()),
+                        mode_detail,
+                    ))
                     .child(cell(
                         words::CREDITS,
                         credits.map(|(_, left)| money(left)).unwrap_or_else(|| "–".into()),

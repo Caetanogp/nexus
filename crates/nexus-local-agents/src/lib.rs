@@ -1075,15 +1075,15 @@ mod tests {
         let shell_path = root.path().join("shell-bin");
         std::fs::create_dir(&path).expect("PATH folder");
         std::fs::create_dir(&shell_path).expect("login PATH folder");
-        let missing_launcher = Agent::Claude;
+        let missing_launchers = [Agent::Claude, Agent::Opencode];
         let stand_in = "#!/bin/sh\nprintf '2.5.1\\n'\n";
         for agent in Agent::ALL
             .into_iter()
-            .filter(|agent| agent.entry().session.has_cli_launcher() && *agent != missing_launcher)
+            .filter(|agent| agent.entry().session.has_cli_launcher() && !missing_launchers.contains(agent))
         {
             crate::output::write_fake_script(&path.join(agent.command()), stand_in);
         }
-        for agent in [missing_launcher, Agent::Opencode] {
+        for agent in missing_launchers {
             crate::output::write_fake_script(&shell_path.join(agent.command()), stand_in);
         }
         let shell = root.path().join("shell");
@@ -1106,15 +1106,26 @@ mod tests {
 
         let retried = detect_all(&env);
         assert_eq!(shell_lookups.get(), 1);
-        assert!(retried.iter().any(|agent| agent.agent == "claude" && agent.installed));
-        assert!(!retried.iter().any(|agent| agent.agent == "opencode"));
+        for agent in missing_launchers {
+            assert!(
+                retried
+                    .iter()
+                    .any(|local| local.agent == agent.as_str() && local.installed)
+            );
+        }
 
-        crate::output::write_fake_script(&path.join(missing_launcher.command()), stand_in);
+        for agent in missing_launchers {
+            crate::output::write_fake_script(&path.join(agent.command()), stand_in);
+        }
         let launchers = detect_all(&env);
         assert_eq!(shell_lookups.get(), 1);
-        assert!(!launchers.iter().any(|agent| agent.agent == "opencode"));
-        assert!(launchers.iter().all(|agent| agent.installation.is_none()));
+        assert!(
+            launchers
+                .iter()
+                .all(|agent| agent.installed && agent.installation.is_none())
+        );
 
+        std::fs::remove_file(path.join(Agent::Opencode.command())).expect("remove OpenCode from PATH");
         let setup = detect_setup_agents(&env);
         assert_eq!(shell_lookups.get(), 2);
         assert!(
@@ -1122,7 +1133,6 @@ mod tests {
                 .iter()
                 .any(|agent| agent.agent == "opencode" && agent.installed && agent.installation.is_some())
         );
-        assert!(!Agent::commands("|").split('|').any(|command| command == "opencode"));
     }
 
     #[cfg(unix)]

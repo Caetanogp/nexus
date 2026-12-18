@@ -39,6 +39,7 @@ pub fn agent_row(
         .to_string();
     let row_id: SharedString = format!("agent-{}", row.call_id).into();
     let inspect_id: SharedString = format!("inspect-agent-{}", row.call_id).into();
+    let title_id: SharedString = format!("agent-title-{}", row.call_id).into();
     let word = |color: Hsla, text: SharedString| div().flex_none().whitespace_nowrap().text_color(color).child(text);
     h_flex()
         .id(row_id)
@@ -64,7 +65,7 @@ pub fn agent_row(
                 .min_w(px(0.))
                 .truncate()
                 .text_color(palette.foreground)
-                .child(title),
+                .child(nexus_desktop_ui::tooltip::truncated(title_id, title)),
         )
         .when(row.status == AgentStatus::Needs, |line| {
             line.child(word(palette.foreground, row.state_word().into()))
