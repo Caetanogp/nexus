@@ -2787,6 +2787,7 @@ impl Workspace {
 
     /// The composer; the question the agent waits on, in its place; or why it is read-only.
     fn render_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // Keep the dock's availability in sync with acp_review::Dock::for_workspace.
         if let Some(switch) = &view.agent_switch {
             return self.render_agent_switch(switch, palette, cx);
         }

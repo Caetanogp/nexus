@@ -378,17 +378,3 @@ fn an_unloadable_decline_only_removes_its_ticket_and_records_the_decision() {
     assert!(matches!(f.status(&second), Outcome::Declined));
     assert!(matches!(f.submit(second, proposal("Second")), Outcome::Conflict));
 }
-
-#[test]
-fn an_unloadable_decline_cannot_cross_an_account_epoch() {
-    let f = Fixture::new();
-    let surface = f.surface();
-    let first = fixture_run("first", "run", |_| true);
-    assert!(matches!(f.submit(first, proposal("First")), Outcome::Pending));
-    let (_, stale) = f.adapter.pending_decline(surface).unwrap().unwrap();
-    f.account("b");
-    let second = fixture_run("second", "run", |_| true);
-    assert!(matches!(f.submit(second.clone(), proposal("Second")), Outcome::Pending));
-    assert_eq!(f.adapter.decline_pending(surface, stale), Err(STALE));
-    assert!(matches!(f.status(&second), Outcome::Pending));
-}

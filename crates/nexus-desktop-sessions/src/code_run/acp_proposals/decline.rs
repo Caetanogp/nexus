@@ -47,9 +47,6 @@ impl Adapter {
             return Err(STALE);
         }
         if let Ok(authority) = self.surface_authority(surface) {
-            if owner_epoch(&authority) != pending.owner {
-                return Err(STALE);
-            }
             let review = self.resolve_review(&authority, surface, pending.ticket)?;
             return self.decline(&authority, surface, pending.ticket, || {
                 self.proposals.decline(pending.owner, &review)
@@ -59,8 +56,8 @@ impl Adapter {
         // The policy or installation can prevent a review. A decline still needs the exact pending ticket.
         let _auth = super::SESSION_AUTH_TRANSITION.read().map_err(|_| UNAVAILABLE)?;
         let control = self.control.lock().map_err(|_| UNAVAILABLE)?;
-        let (authority, active) = control.current().ok_or(STALE)?;
-        if active.id != surface || owner_epoch(&authority) != pending.owner {
+        let (_, active) = control.current().ok_or(STALE)?;
+        if active.id != surface {
             return Err(STALE);
         }
         let run = self

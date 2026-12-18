@@ -1,7 +1,6 @@
 use super::*;
 use crate::workspace::action_card::tests::{draw, with_runner};
 use core::prelude::v1::test;
-
 use gpui_kit::component::input::{Input, InputState};
 
 struct Fixture(Entity<InputState>, Entity<ReviewCard>, CardInput);
@@ -42,20 +41,24 @@ fn mount(cx: &mut TestAppContext) -> (Entity<Fixture>, &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn a_review_keeps_composer_focus_and_escape_only_protects_its_origin(cx: &mut TestAppContext) {
+fn escape_only_protects_the_origin_of_the_review_card(cx: &mut TestAppContext) {
     with_runner(cx, false, |workspace, cx, sent| {
         workspace.update_in(cx, |workspace, window, cx| {
             for session in &mut workspace.projects[0].sessions {
                 session.action_requests.clear();
                 session.status = crate::code::Status::Running;
             }
-            workspace.composer.text.focus_handle(cx).focus(window, cx);
             crate::windows::acp_review::show_test_card(workspace, window, cx);
         });
         draw(cx);
         workspace.update_in(cx, |workspace, window, cx| {
-            assert!(crate::windows::acp_review::card(window.window_handle().window_id(), cx).unwrap().0.read(cx).presented);
-            assert!(workspace.composer.text.focus_handle(cx).is_focused(window));
+            assert!(
+                crate::windows::acp_review::card(window.window_handle().window_id(), cx)
+                    .unwrap()
+                    .0
+                    .read(cx)
+                    .presented
+            );
             let escape = Keystroke::parse("escape").unwrap();
             workspace.on_keystroke(&escape, window, cx);
             assert!(sent().is_empty(), "Esc keeps the proposing turn running");
@@ -67,6 +70,15 @@ fn a_review_keeps_composer_focus_and_escape_only_protects_its_origin(cx: &mut Te
             workspace.on_keystroke(&escape, window, cx);
             assert_eq!(sent(), [serde_json::json!({"threadId": "other"})]);
         });
+    });
+}
+
+#[gpui_kit::test]
+fn a_ready_review_keeps_focus_in_the_text_field(cx: &mut TestAppContext) {
+    let (fixture, cx) = mount(cx);
+    fixture.update_in(cx, |fixture, window, cx| {
+        assert!(fixture.1.read(cx).presented);
+        assert!(fixture.0.read(cx).focus_handle(cx).is_focused(window));
     });
 }
 
@@ -136,6 +148,10 @@ fn only_an_available_origin_dock_replaces_the_composer() {
         },
         Dock {
             agent_switch: true,
+            ..open()
+        },
+        Dock {
+            editing: true,
             ..open()
         },
         Dock { ide: true, ..open() },

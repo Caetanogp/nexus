@@ -329,3 +329,20 @@ fn an_unloadable_decline_leaves_an_accepted_save_in_flight() {
     assert_eq!(queue.decline_unreviewable(owner, ticket), Err(SaveError::Stale));
     assert_eq!(queue.in_flight(owner), Some((ticket, 1)));
 }
+
+#[test]
+fn an_unloadable_decline_checks_the_owner_epoch_for_the_same_ticket() {
+    use super::{LocalScope, validate};
+    let scope = LocalScope {
+        installation: Uuid::new_v4(),
+        user: Uuid::new_v4(),
+    };
+    let previous = OwnerEpoch::new(scope, Uuid::new_v4());
+    let current = OwnerEpoch::new(scope, Uuid::new_v4());
+    let queue = Proposals::default();
+    queue.set_owner(Some(current));
+    let proposal = validate(&super::tests::request().to_string()).expect("valid proposal");
+    let ticket = queue.submit(current, proposal, 1).expect("submit");
+    assert_eq!(queue.decline_unreviewable(previous, ticket), Err(SaveError::Stale));
+    assert_eq!(queue.decline_unreviewable(current, ticket), Ok(1));
+}

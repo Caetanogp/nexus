@@ -169,6 +169,7 @@ struct Dock<'a> {
     local_runner: bool,
     agent_view: bool,
     agent_switch: bool,
+    editing: bool,
     ide: bool,
     session_start: bool,
     action: bool,
@@ -183,6 +184,7 @@ fn use_dock(dock: Dock<'_>, origin: Option<&str>, ready: bool) -> bool {
         && dock.local_runner
         && !dock.agent_view
         && !dock.agent_switch
+        && !dock.editing
         && !dock.ide
         && !dock.session_start
         && !dock.action
@@ -202,6 +204,7 @@ impl<'a> Dock<'a> {
             local_runner: workspace.runner.is_some(),
             agent_view: workspace.agent_view_open(),
             agent_switch: view.agent_switch.is_some(),
+            editing: view.editing.is_some(),
             ide: workspace.ide_active(),
             session_start: session.is_some_and(|session| !session.start_choices.is_empty()),
             action: session.is_some_and(|session| !session.action_requests.is_empty()),
