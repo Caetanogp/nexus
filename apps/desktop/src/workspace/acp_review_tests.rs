@@ -38,3 +38,10 @@ fn a_ready_review_keeps_focus_in_the_text_field(cx: &mut TestAppContext) {
         assert!(fixture.0.read(cx).focus_handle(cx).is_focused(window));
     });
 }
+
+#[test]
+fn escape_keeps_the_proposing_turn_running_without_protecting_another_session() {
+    assert!(protects_session(Some("origin"), Some("origin")));
+    assert!(!protects_session(Some("other"), Some("origin")));
+    assert!(!protects_session(None, None));
+}

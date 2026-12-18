@@ -938,7 +938,7 @@ fn arrived(arrival: Arrival, cx: &mut App) {
 pub fn focused(cx: &mut App, id: WindowId) {
     if cx.has_global::<Shell>() {
         cx.global_mut::<Shell>().order.focused(id);
-        acp_review::route_changed(cx);
+        acp_review::window_focused(id, cx);
     }
 }
 

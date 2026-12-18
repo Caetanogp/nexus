@@ -1,7 +1,7 @@
 //! Decisions available at each stage of a local ACP proposal review.
 
 use crate::code_run::{
-    AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError, AcpProposalSurface,
+    AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError, AcpProposalSurface,
 };
 
 #[derive(Clone, Copy)]
@@ -11,23 +11,22 @@ pub(crate) enum Decision {
     Retry,
 }
 
-pub(super) enum State<R, S, D> {
+pub(super) enum State<R, S> {
     Ready(S),
     Blocked(R),
     PreparationFailed(R),
     SaveFailed(S),
-    LoadFailed(Option<D>),
+    LoadFailed,
 }
 
-pub(super) struct Pending<R = AcpProposalReview, S = AcpProposalSave, D = AcpProposalDecline> {
+pub(super) struct Pending<R = AcpProposalReview, S = AcpProposalSave> {
     pub(super) origin: Option<AcpProposalOrigin>,
-    pub(super) state: State<R, S, D>,
+    pub(super) state: State<R, S>,
 }
 
 pub(super) trait Surface {
     type Review;
     type Save: Clone;
-    type Dismiss;
 
     async fn origin(&self) -> Result<Option<AcpProposalOrigin>, String>;
     async fn has_pending(&self) -> bool;
@@ -37,12 +36,10 @@ pub(super) trait Surface {
     async fn save(&self, save: Self::Save) -> Result<(), AcpProposalSaveError>;
     async fn decline(&self, review: Self::Review) -> bool;
     async fn decline_prepared(&self, save: Self::Save) -> bool;
-    async fn pending_decline(&self) -> Option<(AcpProposalOrigin, Self::Dismiss)>;
-    async fn decline_pending(&self, pending: Self::Dismiss) -> bool;
 }
 
-impl<R, S: Clone, D> Pending<R, S, D> {
-    pub(super) async fn load(surface: &impl Surface<Review = R, Save = S, Dismiss = D>) -> Option<Self> {
+impl<R, S: Clone> Pending<R, S> {
+    pub(super) async fn load(surface: &impl Surface<Review = R, Save = S>) -> Option<Self> {
         let origin = surface.origin().await;
         let state = match surface.review().await {
             Some(review) if !surface.preparable(&review) => State::Blocked(review),
@@ -50,34 +47,25 @@ impl<R, S: Clone, D> Pending<R, S, D> {
                 Some(save) => State::Ready(save),
                 None => match surface.review().await {
                     Some(fresh) => State::PreparationFailed(fresh),
-                    None => State::LoadFailed(None),
+                    None => State::LoadFailed,
                 },
             },
-            None => State::LoadFailed(None),
+            None => State::LoadFailed,
         };
         let current_origin = surface.origin().await;
         // A run can end and another session can propose while a review loads.
         let same_origin = matches!((&origin, &current_origin), (Ok(before), Ok(after)) if before == after);
-        let state = if same_origin { state } else { State::LoadFailed(None) };
-        let mut origin = current_origin.ok().flatten();
-        let state = match state {
-            State::LoadFailed(_) if surface.has_pending().await => {
-                State::LoadFailed(surface.pending_decline().await.map(|(session, ticket)| {
-                    origin = Some(session);
-                    ticket
-                }))
-            }
-            State::LoadFailed(_) => return None,
-            state => state,
-        };
-        Some(Self { origin, state })
+        let state = if same_origin { state } else { State::LoadFailed };
+        if matches!(state, State::LoadFailed) && !surface.has_pending().await {
+            return None;
+        }
+        Some(Self {
+            origin: current_origin.ok().flatten(),
+            state,
+        })
     }
 
-    pub(super) async fn answer(
-        self,
-        surface: &impl Surface<Review = R, Save = S, Dismiss = D>,
-        decision: Decision,
-    ) -> Option<Self> {
+    pub(super) async fn answer(self, surface: &impl Surface<Review = R, Save = S>, decision: Decision) -> Option<Self> {
         let Self { origin, state } = self;
         match (state, decision) {
             (State::Ready(save) | State::SaveFailed(save), Decision::Approve) => {
@@ -106,17 +94,10 @@ impl<R, S: Clone, D> Pending<R, S, D> {
                     Self::load(surface).await
                 }
             }
-            (State::LoadFailed(Some(ticket)), Decision::Decline) => {
-                if surface.decline_pending(ticket).await {
-                    None
-                } else {
-                    Self::load(surface).await
-                }
-            }
-            (State::PreparationFailed(_) | State::LoadFailed(_), Decision::Retry) => Self::load(surface).await,
+            (State::PreparationFailed(_) | State::LoadFailed, Decision::Retry) => Self::load(surface).await,
             (state @ (State::Ready(_) | State::SaveFailed(_) | State::Blocked(_)), Decision::Retry)
-            | (state @ (State::Blocked(_) | State::PreparationFailed(_) | State::LoadFailed(_)), Decision::Approve)
-            | (state @ State::LoadFailed(None), Decision::Decline) => Some(Self { origin, state }),
+            | (state @ (State::Blocked(_) | State::PreparationFailed(_) | State::LoadFailed), Decision::Approve)
+            | (state @ State::LoadFailed, Decision::Decline) => Some(Self { origin, state }),
         }
     }
 }
@@ -124,7 +105,6 @@ impl<R, S: Clone, D> Pending<R, S, D> {
 impl Surface for AcpProposalSurface {
     type Review = AcpProposalReview;
     type Save = AcpProposalSave;
-    type Dismiss = AcpProposalDecline;
 
     async fn origin(&self) -> Result<Option<AcpProposalOrigin>, String> {
         self.pending_origin().await
@@ -157,12 +137,7 @@ impl Surface for AcpProposalSurface {
     async fn decline_prepared(&self, save: Self::Save) -> bool {
         AcpProposalSurface::decline_prepared(self, save).await.is_ok()
     }
-
-    async fn pending_decline(&self) -> Option<(AcpProposalOrigin, Self::Dismiss)> {
-        AcpProposalSurface::pending_decline(self).await
-    }
-
-    async fn decline_pending(&self, pending: Self::Dismiss) -> bool {
-        AcpProposalSurface::decline_pending(self, pending).await.is_ok()
-    }
 }
+
+#[cfg(test)]
+mod tests;

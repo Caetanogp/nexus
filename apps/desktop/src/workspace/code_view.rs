@@ -2815,7 +2815,6 @@ impl Workspace {
         }
     }
 
-    /// What the dock holds: a secret request, the question or approval the agent waits on, or the composer.
     pub(super) fn dock_column(&self) -> Div {
         div()
             .w_full()
@@ -2825,6 +2824,7 @@ impl Workspace {
             .pb(px(28.))
     }
 
+    /// What the dock holds: a secret request, the question or approval the agent waits on, or the composer.
     fn render_code_dock_card(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(session) = self.code_session()
             && let Some(choice) = session.start_choices.first()
@@ -2854,10 +2854,11 @@ impl Workspace {
             Some(Block::Approval { tool, input, .. }) if tool == PLAN_TOOL => {
                 self.render_plan(view, input, palette, cx)
             }
-            _ => super::acp_review::dock_card(self, cx).map_or_else(
-                || self.render_code_composer(view, palette, cx).into_any_element(),
-                |card| card.into_any_element(),
-            ),
+            _ => v_flex()
+                .w_full()
+                .gap(px(8.))
+                .child(self.render_code_composer(view, palette, cx))
+                .into_any_element(),
         }
     }
 }

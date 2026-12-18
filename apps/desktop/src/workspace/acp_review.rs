@@ -40,6 +40,10 @@ impl ReviewCard {
         }
     }
 
+    pub(crate) fn rearm_keys(&mut self) {
+        self.keys.shown();
+    }
+
     fn answer(&mut self, target: &Rc<ActionTarget>, decision: Decision, window: &Window, cx: &mut Context<Self>) {
         if self.action.send(target) {
             if !crate::windows::acp_review::answer(
@@ -154,35 +158,17 @@ pub(crate) fn session(workspace: &Workspace) -> Option<&str> {
     }
 }
 
-/// Use the dock only where the proposing session's primary composer is visible.
-fn use_dock(workspace: &Workspace, content: &CardContent) -> bool {
-    let View::Code(view) = &workspace.view else {
-        return false;
-    };
-    content.in_dock()
-        && content.origin.as_deref() == Some(&view.id)
-        && workspace.runner.is_some()
-        && workspace
-            .code_session()
-            .is_none_or(|session| session.start_choices.is_empty() && session.action_requests.is_empty())
-        && workspace.open_secret_request().is_none()
-        && !matches!(
-            crate::code::pending_approval(&view.blocks),
-            Some(crate::code::Block::Approval { .. })
-        )
-        && view.agent_switch.is_none()
-        && !workspace.agent_view_open()
-        && !workspace.ide_active()
+pub(super) fn window_card(workspace: &Workspace, cx: &App) -> Option<Entity<ReviewCard>> {
+    crate::windows::acp_review::card(workspace.window_handle.window_id(), cx).map(|(card, _)| card)
 }
 
-pub(super) fn dock_card(workspace: &Workspace, cx: &App) -> Option<Entity<ReviewCard>> {
-    let (card, content) = crate::windows::acp_review::card(workspace.window_handle.window_id(), cx)?;
-    use_dock(workspace, content).then_some(card)
+pub(super) fn protects_turn(workspace: &Workspace, cx: &App) -> bool {
+    crate::windows::acp_review::card(workspace.window_handle.window_id(), cx)
+        .is_some_and(|(_, content)| protects_session(session(workspace), content.origin.as_deref()))
 }
 
-pub(super) fn window_card(workspace: &Workspace, center_shown: bool, cx: &App) -> Option<Entity<ReviewCard>> {
-    let (card, content) = crate::windows::acp_review::card(workspace.window_handle.window_id(), cx)?;
-    (!center_shown || !use_dock(workspace, content)).then_some(card)
+fn protects_session(session: Option<&str>, origin: Option<&str>) -> bool {
+    session.is_some() && session == origin
 }
 
 pub(crate) fn input(workspace: &Workspace) -> CardInput {

@@ -223,6 +223,13 @@ fn listen(
     })
 }
 
+pub(super) fn window_focused(id: WindowId, cx: &mut App) {
+    if let Some((card, _)) = card(id, cx) {
+        card.update(cx, |card, _| card.rearm_keys());
+    }
+    route_changed(cx);
+}
+
 pub(crate) fn route_changed(cx: &mut App) {
     if cx.try_global::<ReviewHost>().is_some_and(|host| host.pending.is_some()) {
         cx.defer(route);
@@ -290,10 +297,6 @@ pub(crate) fn card(window: WindowId, cx: &App) -> Option<(Entity<ReviewCard>, &C
     (shown.window == window).then(|| (shown.entity.clone(), content))
 }
 
-fn matches_presentation<W: Eq, E: Eq>(current: (Uuid, W, E), sent: (Uuid, W, E)) -> bool {
-    current == sent
-}
-
 pub(crate) fn answer(id: Uuid, entity: EntityId, window: WindowId, decision: Decision, cx: &App) -> bool {
     let Some(host) = cx.try_global::<ReviewHost>().filter(|host| host.account.current()) else {
         return false;
@@ -302,6 +305,6 @@ pub(crate) fn answer(id: Uuid, entity: EntityId, window: WindowId, decision: Dec
         return false;
     };
     let Some(shown) = &host.presentation else { return false };
-    matches_presentation((*current, shown.window, shown.entity.entity_id()), (id, window, entity))
+    (*current, shown.window, shown.entity.entity_id()) == (id, window, entity)
         && host.answers.unbounded_send(Message::Answer(id, decision)).is_ok()
 }
