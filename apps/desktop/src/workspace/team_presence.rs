@@ -7,6 +7,7 @@ use super::folder_motion::Transition;
 use super::overlay::{Overlay, OverlaySlot};
 use super::sidebar::{ROW, ROW_TEXT};
 use super::{Auth, SettingsSection, View, Workspace, disclosure, glyph};
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::MenuTrigger as _;
 use crate::{
     gateway::Verb,
@@ -16,7 +17,7 @@ use crate::{
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::{
-    component::{h_flex, tooltip::Tooltip, v_flex},
+    component::{h_flex, v_flex},
     prelude::*,
     *,
 };
@@ -580,7 +581,7 @@ impl Workspace {
                     }
                 }))
                 .child(disc_stack("presence-stack", discs, more, spread, palette))
-                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                .tip_status(label)
                 .into_any_element(),
         )
     }
@@ -791,7 +792,6 @@ impl Workspace {
             None
         };
         let label = presence::display_name(member).to_string();
-        let email = member.email.clone().unwrap_or_else(|| label.clone());
         let online = member.online;
         let linked = link.is_some();
         h_flex()
@@ -819,7 +819,10 @@ impl Workspace {
                                     .truncate()
                                     .when(!online, |name| name.text_color(palette.faint))
                                     .when(linked, |name| name.group_hover("team-row", |style| style.underline()))
-                                    .child(label),
+                                    .child(crate::ui::tooltip::truncated(
+                                        SharedString::from(format!("presence-name-{}", member.user_id)),
+                                        label,
+                                    )),
                             )
                             .when(is_self, |name| {
                                 name.child(
@@ -845,7 +848,6 @@ impl Workspace {
                     cx.listener(move |this, _, window, cx| this.open_team_sessions(Some(person.clone()), window, cx)),
                 )
             })
-            .tooltip(move |window, cx| Tooltip::new(email.clone()).build(window, cx))
             .into_any_element()
     }
 

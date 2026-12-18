@@ -14,7 +14,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::prompt_stash::{self, Key, Stash, StashDraft};
@@ -23,13 +22,15 @@ use super::code_dock::{menu_box, menu_label};
 use super::{View, Workspace, menu_item_hover};
 use crate::attachments::Attachment;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 actions!(workspace, [StashPrompt]);
 
 /// Mod+S, as the Nexus app's `stash-prompt`.
 pub const STASH_KEY: &str = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
-/// The width of a menu row's snippet, in characters (`snippet`'s default).
-const SNIPPET: usize = 80;
+/// The most of a draft a menu row lays out, in characters. The row cuts it to its width, and its tooltip shows the
+/// rest only then (`tooltip::truncated`).
+const SNIPPET: usize = 2_000;
 
 /// A stashed draft: the composer's text and what was attached to it.
 #[derive(Clone, Default)]
@@ -298,7 +299,6 @@ impl Workspace {
         let open = self.overlay.stash_menu() && !disabled;
         let phase = crate::motion::presence("stash-menu", open, cx);
         let list = entries(cx);
-        let tooltip = crate::shortcut_label::with_hint("Stashed drafts", STASH_KEY);
         let button = h_flex()
             .id("stash")
             .h(px(28.))
@@ -322,8 +322,13 @@ impl Workspace {
                         cx.notify();
                     }))
             })
-            .when(!open, |button| {
-                button.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            // No tooltip over its own open menu.
+            .map(|button| {
+                if open {
+                    button.aria_label("Stashed drafts")
+                } else {
+                    button.tip_icon_keys("Stashed drafts", STASH_KEY)
+                }
             })
             .child(Icon::new(Lucide::Bookmark).size(px(15.)))
             .child(div().text_size(px(12.)).child(list.len().to_string()));
@@ -363,7 +368,10 @@ impl Workspace {
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
-                                .child(prompt_stash::snippet(&entry.draft, SNIPPET)),
+                                .child(crate::ui::tooltip::truncated(
+                                    ("stash-entry-text", ix),
+                                    prompt_stash::snippet(&entry.draft, SNIPPET),
+                                )),
                         )
                         .when(images > 0 && !entry.draft.text.trim().is_empty(), |row| {
                             row.child(
@@ -390,7 +398,7 @@ impl Workspace {
                                     delete.invisible().group_hover("stash-entry", |s| s.visible())
                                 })
                                 .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                                .tooltip(|window, cx| Tooltip::new("Delete this stashed draft").build(window, cx))
+                                .aria_label("Delete this stashed draft")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.drop_stashed(&delete_id, cx);

@@ -11,17 +11,17 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::sharing::Audience;
 
 use super::page_share::Tab;
-use super::share_ui::{share_face, share_tip};
+use super::share_ui::share_face;
 use super::{View, Workspace, bar_button};
 use crate::library::{Action, Open};
 use crate::palette::Palette;
+use crate::ui::tooltip::{ButtonTip as _, Tip as _};
 
 /// How many of the newest versions the title's menu lists; Version history… has them all.
 const VERSIONS_LISTED: u32 = 10;
@@ -83,8 +83,12 @@ impl Workspace {
                         palette,
                     )
                     .debug_selector(|| "page-full-view".into())
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(if full { "Leave full view (Esc)" } else { "Full view" }).build(window, cx)
+                    .map(|button| {
+                        if full {
+                            button.tip_icon_keys("Leave full view", "escape")
+                        } else {
+                            button.tip_icon("Full view")
+                        }
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if media && !full {
@@ -115,7 +119,6 @@ impl Workspace {
             .w(px(28.))
             .h(px(28.))
             .accessibility_label("Back to all artifacts")
-            .tooltip("All artifacts")
             .debug_selector(|| "artifact-list-back".into())
             .on_click(cx.listener(|this, _, window, cx| this.show_artifact_list(window, cx)))
             .into_any_element()
@@ -131,7 +134,6 @@ impl Workspace {
                 .label("Open in session")
                 .ghost()
                 .flex_none()
-                .tooltip("Go to the session that made this page")
                 .debug_selector(|| "page-open-in-session".into())
                 .on_click(cx.listener(|this, _, window, cx| this.open_page_in_session(window, cx)))
                 .into_any_element(),
@@ -160,7 +162,6 @@ impl Workspace {
             .max_w_full()
             .text_size(px(14.))
             .font_weight(FontWeight::MEDIUM)
-            .tooltip(title.clone())
             .accessibility_label(format!("{title}. Versions and actions"))
             .debug_selector(|| "page-title".into())
             // The menu is built when it opens, not on every frame: it walks the session's blocks.
@@ -265,15 +266,22 @@ impl Workspace {
         let (shown, newest) = self.page_version_steps().filter(|(_, newest)| *newest > 1)?;
         let (back, forward) = super::artifact_switcher::steps(shown, newest);
         let arrow = |id: &'static str, icon: Lucide, to: Option<u32>, forward: bool, cx: &mut Context<Self>| {
-            let tip: SharedString = match to {
+            let name: SharedString = match to {
                 Some(version) => format!("Version {version}").into(),
-                None if forward => "This is the newest version".into(),
-                None => "This is the first version".into(),
+                None if forward => "Newer version".into(),
+                None => "Older version".into(),
+            };
+            let why = if forward {
+                "This is the newest version"
+            } else {
+                "This is the first version"
             };
             bar_button(id, icon, palette)
                 .debug_selector(move || id.into())
-                .when(to.is_none(), |button| button.opacity(0.4).cursor_default())
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .aria_label(name)
+                .when(to.is_none(), |button| {
+                    button.opacity(0.4).cursor_default().tip_disabled(why)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.step_page_version(forward, cx)))
         };
         Some(
@@ -342,7 +350,7 @@ impl Workspace {
                         .bg(palette.status_info),
                 )
             })
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tip_icon(tip)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_page_comment_mode(cx)));
         let workspace = cx.entity().downgrade();
         let (open, shown) = (state.open.unwrap_or(0), state.shown);
@@ -353,8 +361,7 @@ impl Workspace {
             .w(px(18.))
             .rounded_r(px(crate::tokens::radius::CONTROL))
             .icon(Icon::new(Lucide::ChevronDown).size(px(12.)).text_color(palette.icon))
-            .accessibility_label("More comment options")
-            .tooltip("More comment options")
+            .tip_icon("More comment options")
             .debug_selector(|| "page-comments-more".into())
             .dropdown_menu(move |menu, _, _| {
                 let workspace = workspace.clone();
@@ -408,7 +415,7 @@ impl Workspace {
                     .when(!narrow, |button| button.label("Remix"))
                     .flex_none()
                     .accessibility_label("Remix")
-                    .tooltip("Make a copy of your own and open a chat on it")
+                    .when(narrow, |button| button.tip_icon("Remix"))
                     .debug_selector(|| "page-remix".into())
                     .on_click(cx.listener(|this, _, _, cx| this.remix_page(cx)))
                     .into_any_element(),
@@ -428,7 +435,7 @@ impl Workspace {
                 .when(!narrow, |button| button.label("Share"))
                 .flex_none()
                 .accessibility_label("Share")
-                .tooltip(share_tip(shared))
+                .when(narrow, |button| button.tip_icon("Share"))
                 .debug_selector(|| "page-share".into())
                 .on_click(cx.listener(|this, _, window, cx| this.open_page_share(Tab::Share, window, cx)))
                 .into_any_element(),

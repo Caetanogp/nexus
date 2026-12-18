@@ -65,7 +65,14 @@ pub fn chip(id: &'static str, maker: Option<&str>, label: SharedString, open: bo
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .when(open, |chip| chip.bg(palette.hover))
-        .child(div().min_w_0().max_w(px(160.)).truncate().child(label))
+        // Cut at 160px; the full name shows in a tooltip only then.
+        .child(
+            div()
+                .min_w_0()
+                .max_w(px(160.))
+                .truncate()
+                .child(nexus_desktop_ui::tooltip::truncated("chip-label", label)),
+        )
 }
 
 pub fn menu_row_with_mark(

@@ -61,6 +61,13 @@ pub const PULSE: Duration = Duration::from_millis(2400);
 /// The brand's calm working mark (`motion.breathe` in brand v5's `tokens.json`): opacity 1 to .62 and back, in-out.
 pub const BREATHE: Duration = Duration::from_millis(3200);
 
+/// How long the pointer rests on a control before its tooltip shows: about a second, so a pass over the window shows
+/// none (`tooltip.rs`).
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(1000);
+/// While a tooltip shows, and this long after it hides, the next control's tooltip shows at once, as a native toolbar
+/// hands off from one button to the next (`tooltip.rs`).
+pub const TOOLTIP_HANDOFF: Duration = Duration::from_millis(500);
+
 /// How long a loop for a short wait holds off before it starts (a stopping command's shimmer): a wait that ends
 /// sooner shows no loop, so it never flickers.
 pub const HOLD_OFF: Duration = Duration::from_millis(400);

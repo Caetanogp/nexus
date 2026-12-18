@@ -29,6 +29,7 @@ use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
 use crate::snooze;
+use crate::ui::tooltip::Tip as _;
 
 /// One retained handle keeps the original More button focusable after its dialog closes.
 pub(super) struct SessionAnchor {
@@ -341,7 +342,7 @@ impl Workspace {
                             button.track_focus(focus).tab_index(0)
                         })
                         .focus(|style| style.bg(palette.selected))
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx))
+                        .tip_icon(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.return_session_to_list(&id, aside, cx);
@@ -461,7 +462,7 @@ impl Workspace {
                     super::sidebar::state_slot(None)
                         .id(SharedString::from(selector.clone()))
                         .debug_selector(move || selector)
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
+                        .tip_status(name)
                         .child(super::model_menu::maker_mark(
                             super::new_code::agent_maker(session.agent),
                             12.,
@@ -849,7 +850,7 @@ impl Workspace {
             .map(|candidate| candidate.id.as_str());
         let source = nexus_workbench::send_back::source_id(&session.id, session.source.as_deref(), available)
             .and_then(|id| self.session_by_id(id))
-            .map(|source| (source.id.clone(), source.title.clone()));
+            .map(|source| source.id.clone());
 
         let supported = match &session.machine {
             Some(machine) => crate::machines::get().offers(machine, nexus_workbench::moving::FEATURE),
@@ -1187,14 +1188,10 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                if let Some((source_id, title)) = source.filter(|_| offer.read) {
+                if let Some(source_id) = source.filter(|_| offer.read) {
                     let fork = id.clone();
                     branch_out.push(
                         item("send-back", None, "Send back to source".into())
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(nexus_workbench::send_back::hint(&title))
-                                    .build(window, cx)
-                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.send_back_to_source(fork.clone(), source_id.clone(), window, cx);
@@ -1206,12 +1203,7 @@ impl Workspace {
                     branch_out.push(
                         item("move-worktree", None, "Move to a new worktree…".into())
                             .opacity(if move_blocked.is_some() { 0.45 } else { 1.0 })
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    move_blocked.unwrap_or("Its own branch and folder, with the uncommitted changes"),
-                                )
-                                .build(window, cx)
-                            })
+                            .when_some(move_blocked, |item, why| item.tip_disabled(why))
                             .when(move_blocked.is_none(), |item| {
                                 item.on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
@@ -1290,10 +1282,7 @@ impl Workspace {
                     let id = id.clone();
                     remove.push(
                         item("archive-tree", None, "Archive with subsessions".into())
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(super::archive::ARCHIVE_TREE_TIP)
-                                    .build(window, cx)
-                            })
+                            .aria_description(super::archive::ARCHIVE_TREE_TIP)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.archive_with_subsessions(id.clone(), window, cx);
@@ -1694,13 +1683,10 @@ impl Workspace {
                     )),
                 );
                 let current = super::sidebar_awake::choice(&id);
-                for (key, choice, label, detail) in super::sidebar_awake::CHOICES {
+                for (key, choice, label) in super::sidebar_awake::CHOICES {
                     let id = id.clone();
                     body = body.child(
                         item(key, None, label.into())
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(detail).build(window, cx)
-                            })
                             .when(current == choice, |item| {
                                 item.child(glyph(Lucide::Check, palette.foreground).size(px(14.)))
                             })
@@ -2114,9 +2100,7 @@ fn pull_marks(thread_id: &str, pulls: &nexus_pull_requests::aggregate::Aggregate
         .items_center()
         .gap(px(4.))
         .child(mark)
-        .when_some(tip, |marks, tip| {
-            marks.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        })
+        .when_some(tip, |marks, tip| marks.tip_status(tip))
         .into_any_element()
 }
 

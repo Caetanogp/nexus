@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::text::CodeBlock;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::motion::{self, Tween, TweenExt as _};
 use crate::palette::Palette;
+use crate::tooltip::Tip as _;
 
 /// How long "Copied" shows, as Nexus UI's `COPIED_MS`.
 const COPIED_FOR: Duration = Duration::from_millis(2000);
@@ -129,7 +129,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Lucide, tip: &'static str, pa
             RADIUS,
         ))
         .child(Icon::new(icon).size(px(ICON)).text_color(palette.icon))
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .tip_icon(tip)
 }
 
 /// Copy's icon in its own 24 square: the copy glyph, or the check while "Copied" shows. One shrinks out as the other
@@ -188,7 +188,7 @@ pub fn copy_button(code: SharedString, palette: Palette) -> impl IntoElement {
         .child(motion::hover_fill("code-copy-fill", palette.hover, RADIUS))
         .child(motion::reveal_width("code-copied-word", done, said))
         .child(copy_glyph(done, palette))
-        .tooltip(move |window, cx| Tooltip::new(if done { "Copied" } else { "Copy" }).build(window, cx))
+        .tip_icon("Copy")
         .debug_selector(|| "code-copy".into())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -228,7 +228,6 @@ pub fn actions(block: &CodeBlock, palette: Palette, run: Option<&RunCommand>) ->
         .children(run.map(|run| {
             run_button(palette)
                 .debug_selector(|| "code-run".into())
-                .tooltip(|window, cx| Tooltip::new("Run command in Terminal").build(window, cx))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     run(command.clone(), window, cx);

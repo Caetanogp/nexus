@@ -9,6 +9,7 @@ pub(super) use crate::ui::fold_rows::tool_icon;
 use crate::ui::format;
 pub(super) use crate::ui::glass::jump_circle;
 use crate::ui::short_links::short_links;
+use crate::ui::tooltip::Tip as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::TextViewState;
@@ -31,7 +32,6 @@ pub(super) use nexus_desktop_sessions::now_line::{
 };
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 #[cfg(test)]
 use nexus_workbench::event::PermissionMode;
 use nexus_workbench::event::{Decision, TurnStatus};
@@ -1383,7 +1383,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .tip_icon(tip)
                 .child(glyph(icon, palette.faint))
         };
         let live = |button: Stateful<Div>| {
@@ -1452,13 +1452,11 @@ impl Workspace {
                 .or_default()
                 .update(shown, Instant::now(), cx.reduce_motion());
         let time = (at > 0).then(|| {
-            let exact: SharedString = code::message_time_exact(at).into();
             let time = div()
                 .id(("user-time", seq as u64))
                 .text_size(px(12.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
                 .child(code::message_time(at, code::now_ms()));
             super::message_actions::fade("user-time-fade", time, frame)
         });
@@ -2245,7 +2243,6 @@ impl Workspace {
         // Hidden, the time takes no room, so "Stopped" or "Failed" starts at the answer's edge. On hover it widens
         // in and the words slide right to make room. The slot carries its own gap and gives back the row's.
         let time = (at > 0).then(|| {
-            let exact: SharedString = code::message_time_exact(at).into();
             let time = div()
                 .id(("turn-time", seq as u64))
                 .flex_none()
@@ -2254,7 +2251,6 @@ impl Workspace {
                 .line_height(px(16.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
                 .child(code::message_time(at, code::now_ms()));
             div().flex_none().ml(px(-TURN_GAP)).child(crate::motion::reveal_width(
                 ("turn-time-slot", seq as u64),

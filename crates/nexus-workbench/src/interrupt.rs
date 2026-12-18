@@ -8,10 +8,6 @@ use crate::event::{StoredEvent, TurnStatus, WbEvent};
 /// What the Continue row says.
 pub const CONTINUE_TEXT: &str = "The agent stopped before it finished this turn.";
 
-/// The tooltip on "Stop all".
-pub const STOP_ALL_HINT: &str =
-    "End the agent and everything it still runs. Your next message resumes the conversation.";
-
 /// A turn ended interrupted since the person's last message. A turn the agent starts by itself, to answer a sub-agent
 /// that reported back, is not the person's: an Interrupt before it still counts until they send a message.
 pub fn interrupted_since_message(events: &[StoredEvent]) -> bool {

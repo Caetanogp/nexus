@@ -443,7 +443,7 @@ impl Workspace {
                 .text_color(palette.muted)
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tip_status(tip)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| this.follow_workbench(cx)))
                 .child(label)

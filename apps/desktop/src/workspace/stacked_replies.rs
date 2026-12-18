@@ -6,7 +6,6 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,6 +16,7 @@ use super::glass::FloatingGround;
 use super::{View, Workspace};
 pub(super) use crate::models::stacked_replies::{Reply, chip_fill, chip_label, message};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// The reply box open over a passage: its session, the passage, and where it opened.
 struct Composing {
@@ -294,9 +294,7 @@ impl Workspace {
                             if listening { Lucide::MicOff } else { Lucide::Mic },
                             if listening { palette.foreground } else { palette.muted },
                         )
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(if listening { "Stop dictating" } else { "Dictate" }).build(window, cx)
-                        })
+                        .tip_icon(if listening { "Stop dictating" } else { "Dictate" })
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.reply_dictating() {
                                 this.stop_dictation(cx);
@@ -307,7 +305,7 @@ impl Workspace {
                     )
                     .child(
                         icon("reply-add", Lucide::MessageCirclePlus, palette.muted)
-                            .tooltip(|window, cx| Tooltip::new("Add to message (Enter)").build(window, cx))
+                            .tip_icon_keys("Add to message", "enter")
                             .on_click(cx.listener(|this, _, window, cx| this.add_reply(window, cx))),
                     ),
             )

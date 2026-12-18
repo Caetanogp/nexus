@@ -4,7 +4,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_sessions::code::THIS_COMPUTER;
@@ -12,6 +11,7 @@ use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::menu::MenuTrigger;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::Tip as _;
 
 use crate::chips::{context_chip, hinted_chip};
 use crate::focus_hint::FocusHint;
@@ -222,7 +222,7 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
                     .text_size(px(13.))
                     .text_color(palette.faint)
                     .aria_label(reason)
-                    .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+                    .tip_disabled(reason)
                     .child(glyph(Lucide::Laptop, palette.faint).size(px(14.)))
                     .when(!icon_only, |label| label.child(THIS_COMPUTER)),
             )

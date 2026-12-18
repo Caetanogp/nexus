@@ -94,13 +94,11 @@ impl Workspace {
             bar_row("still-running", palette)
                 .child(div().flex_1().min_w(px(0.)).child(text))
                 .child(
-                    action_button("stop-all", Some(Lucide::CircleStop), "Stop all", false, palette)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(interrupt::STOP_ALL_HINT).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    action_button("stop-all", Some(Lucide::CircleStop), "Stop all", false, palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             this.emit_code_view(super::code_view::CodeViewEvent::Stop { thread: id.clone() }, cx);
-                        })),
+                        }),
+                    ),
                 )
                 .into_any_element(),
         )

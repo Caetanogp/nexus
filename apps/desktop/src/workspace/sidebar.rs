@@ -22,6 +22,7 @@ use crate::code;
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 #[cfg(test)]
 #[path = "cloud_child_tree_tests.rs"]
@@ -1004,15 +1005,11 @@ impl Workspace {
                         .on_click(|_, _, cx| cx.stop_propagation())
                 } else {
                     let ready = ready.clone();
-                    button
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.groups.section_pending = None;
-                            this.open_new_in_gateway(&lead, ready.clone(), window, cx);
-                        }))
+                    button.tip_icon(tip).on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.groups.section_pending = None;
+                        this.open_new_in_gateway(&lead, ready.clone(), window, cx);
+                    }))
                 }
             });
             let ready = if gateway { None } else { ready };
@@ -1038,9 +1035,7 @@ impl Workspace {
                             Lucide::Plus,
                             palette,
                         )
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                        })
+                        .tip_icon(tip)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             // A project's "+" files nothing in a section, even with New session open from one's.

@@ -564,13 +564,6 @@ impl Workspace {
                             cx.listener(move |this, _, _, cx| this.pull_action(id.clone(), PullAction::Auto(!on), cx)),
                         )
                     })
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            "When a check fails, a review asks for changes or a conflict appears, the agent gets the \
-                             same message on its own.",
-                        )
-                        .build(window, cx)
-                    })
                     .child(ui::switch("pull-card-switch", on, busy, p))
                     .child(div().min_w(px(0.)).child("Send on its own")),
             );

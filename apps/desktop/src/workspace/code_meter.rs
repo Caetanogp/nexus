@@ -6,15 +6,15 @@
 //!
 //! Context shares use the shared rules; the loaded log supplies estimates, never exact billing figures.
 //!
-//! A Claude Code session's next turn costs less while its prompt cache is warm, so the tooltip and the card also say
-//! how long it stays warm ("Cache warm · 4:12 left", then "Cache cold"), by `nexus_workbench::prompt_cache`'s rules.
+//! A Claude Code session's next turn costs less while its prompt cache is warm, so the card also says how long
+//! it stays warm ("Cache warm · 4:12 left", then "Cache cold"), by `nexus_workbench::prompt_cache`'s rules.
 //! Codex and the Nexus agent report no cache lifetime and show no timer.
 
 use crate::ui::format::{compact_caps, count, usd_rounded_cents};
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::MenuTrigger;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -41,14 +41,6 @@ pub(super) fn cache_line(clock: &CacheClock, now: i64) -> Option<String> {
     Some(match clock.at(now)? {
         Warmth::Warm { left_ms } => format!("Cache warm · {} left", countdown(left_ms)),
         Warmth::Cold => "Cache cold".into(),
-    })
-}
-
-/// The same, as a part of the pill's tooltip: "cache warm, 4:12 left", or "cache cold".
-fn cache_tip(clock: &CacheClock, now: i64) -> Option<String> {
-    Some(match clock.at(now)? {
-        Warmth::Warm { left_ms } => format!("cache warm, {} left", countdown(left_ms)),
-        Warmth::Cold => "cache cold".into(),
     })
 }
 
@@ -84,7 +76,7 @@ impl Workspace {
     }
 
     /// The meter's card is open on a session whose cache clock still counts down (or just went cold): the working
-    /// tick repaints it each second. The tooltip reads the clock when it opens, so it needs no repaint.
+    /// tick repaints it each second.
     pub(in crate::workspace) fn cache_clock_ticking(&self) -> bool {
         let View::Code(view) = &self.view else {
             return false;
@@ -122,10 +114,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = matches!(self.overlay.code_top(), Some(TopPanel::Meter(id)) if *id == session.id);
-        let share = share(session.context);
         let id = session.id.clone();
+        let share = share(session.context);
+        // The bar is a status without words (and the percent has no label): the tooltip names what it measures.
         let tip = meter_tip(share, session.plan_billed());
-        let clock = self.cache_clock(session);
         let pill = h_flex()
             .id("code-meter")
             .debug_selector(|| "code-meter".into())
@@ -140,16 +132,7 @@ impl Workspace {
             .text_color(palette.muted)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-            .when(!open, |pill| {
-                pill.tooltip(move |window, cx| {
-                    // Read when the tooltip opens, so the time left is current without a repaint.
-                    let tip: SharedString = match clock.and_then(|clock| cache_tip(&clock, crate::code::now_ms())) {
-                        Some(cache) => format!("{tip} · {cache}").into(),
-                        None => tip.clone().into(),
-                    };
-                    Tooltip::new(tip).build(window, cx)
-                })
-            })
+            .when(!open, |pill| pill.tip_status(tip))
             .menu_trigger(
                 open,
                 cx,
@@ -280,9 +263,6 @@ impl Workspace {
                     .id("code-meter-cache")
                     .text_size(px(12.))
                     .text_color(palette.faint)
-                    .tooltip(|window, cx| {
-                        Tooltip::new("The next turn costs less while the prompt cache is warm.").build(window, cx)
-                    })
                     .child(line),
             );
         }
@@ -378,7 +358,7 @@ fn meter_bar(share: f32, width: impl Into<Length>, palette: Palette) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{cache_line, cache_tip, meter_tip, meter_words, share};
+    use super::{cache_line, meter_tip, meter_words, share};
     use crate::code::Transcript;
     use nexus_workbench::event::{CacheWrites, WbEvent};
     use nexus_workbench::prompt_cache::{FIVE_MINUTES_MS, ONE_HOUR_MS};
@@ -409,10 +389,6 @@ mod tests {
             Some("Cache warm · 4:12 left")
         );
         assert_eq!(
-            cache_tip(&read.cache, start + 48_000).as_deref(),
-            Some("cache warm, 4:12 left")
-        );
-        assert_eq!(
             cache_line(&read.cache, start + FIVE_MINUTES_MS).as_deref(),
             Some("Cache cold")
         );
@@ -436,7 +412,6 @@ mod tests {
         // Codex reports cached input, but no cache lifetime.
         let read = Transcript::of(vec![(1, 1_000_000, usage(11_520, None))]);
         assert_eq!(cache_line(&read.cache, 1_000_000), None);
-        assert_eq!(cache_tip(&read.cache, 1_000_000), None);
     }
 
     #[test]

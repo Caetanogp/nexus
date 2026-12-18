@@ -18,6 +18,7 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_pull_requests::badge::Badge;
 use nexus_pull_requests::pull_page::{ErrorKind, MergeAction, PullError, PullPage, ReviewThread, Session};
 use nexus_pull_requests::pull_request::PullRequestStatus;
@@ -456,11 +457,8 @@ impl PullRequestPage {
                 }))
             } else {
                 let tip: SharedString = page.merge.blocked.join(" ").into();
-                ui::disabled_button("pull-merge", label, palette).when(!tip.is_empty(), |button| {
-                    button.tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                    })
-                })
+                ui::disabled_button("pull-merge", label, palette)
+                    .when(!tip.is_empty(), |button| button.tip_disabled(tip))
             };
             let methods = (page.details.methods.len() > 1).then(|| {
                 h_flex()
@@ -576,7 +574,6 @@ impl PullRequestPage {
                 let current = pull.url == here;
                 let url = pull.url.clone();
                 let open = self.open_other.clone();
-                let tip: SharedString = pull.title.clone().into();
                 strip = strip.child(
                     h_flex()
                         .id(("pull-other", ix))
@@ -601,10 +598,7 @@ impl PullRequestPage {
                             div()
                                 .text_color(palette.faint)
                                 .child(nexus_pull_requests::chip::word(pull).0),
-                        )
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                        }),
+                        ),
                 );
                 ix += 1;
             }

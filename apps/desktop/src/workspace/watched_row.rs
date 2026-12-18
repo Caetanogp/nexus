@@ -5,7 +5,6 @@
 //! Commands list.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -89,7 +88,6 @@ impl Workspace {
         let row = if opens {
             let id = notice.id.clone();
             row.cursor_pointer()
-                .tooltip(|window, cx| Tooltip::new("Show in Commands").build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_command(id.clone(), window, cx)))
                 .into_any_element()
         } else {

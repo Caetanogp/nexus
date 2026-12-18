@@ -557,7 +557,6 @@ impl Workspace {
                 .role(Role::Button)
                 .aria_label(label)
                 .cursor_pointer()
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx))
                 .child(glyph)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.code_form.blocker_index = to;

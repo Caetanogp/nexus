@@ -3,11 +3,11 @@
 //! asks it to [`NewSessionHost::pick_panel_model`].
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip;
 
 use crate::form::{LaunchRow, PINNED_MAX, digit_badge};
 use crate::host::NewSessionHost;
@@ -24,14 +24,6 @@ pub struct ModelRowLook {
     pub favorite: bool,
     /// The model the session runs, or the one the new session will.
     pub picked: bool,
-}
-
-/// The row's hover: its name, and the agent that runs it.
-pub fn row_tip(name: &str, runs_by: Option<&str>) -> String {
-    match runs_by {
-        Some(agent) => format!("{name} · {agent}"),
-        None => name.to_owned(),
-    }
 }
 
 /// The digit that picks the row at `ix`: pinned rows list only with an empty search, where the bare digit picks
@@ -54,11 +46,9 @@ pub fn render_model_row<H: NewSessionHost>(
 ) -> AnyElement {
     let cursor = ix == host.picker_cursor(cx);
     let shortcut = row_shortcut(ix, look.favorite);
-    let tip = SharedString::from(row_tip(&look.name, look.runs_by.as_deref()));
     h_flex()
         .id(("launch-row", ix))
         .debug_selector(move || format!("launch-row-{ix}"))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .flex_none()
         .w_full()
         .h(px(28.))
@@ -73,7 +63,13 @@ pub fn render_model_row<H: NewSessionHost>(
             cx.listener(move |this: &mut H, _: &ClickEvent, window, cx| this.pick_panel_model(row.clone(), window, cx)),
         )
         .children(look.mark)
-        .child(div().flex_1().min_w(px(0.)).truncate().child(look.name))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .child(tooltip::truncated(("launch-row-name", ix), look.name)),
+        )
         .when_some(look.runs_by, |item, agent| {
             item.child(
                 div()

@@ -9,12 +9,12 @@
 //! does, in this build's own settings file.
 
 use crate::agents::modes::{MODES, local_plan_agent, mode_for_agent};
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -651,11 +651,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|style| style.text_color(palette.foreground))
             // The popover says what the tooltip does, so the tooltip rests while it is open.
-            .when(!open, |gauge| {
-                gauge.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
-                })
-            })
+            .when(!open, |gauge| gauge.tip_status(hint))
             .menu_trigger(
                 open,
                 cx,
@@ -1700,8 +1696,7 @@ impl Workspace {
             .min_w_0()
             .max_w(px(260.))
             .flex_shrink(1.)
-            .aria_label(tip.clone())
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tip_status(tip)
             .menu_trigger(
                 model_open,
                 cx,
@@ -2243,11 +2238,8 @@ impl Workspace {
     /// The pin in a model's details pane: on when the model is pinned. A full Pinned says so instead of pinning.
     pub(super) fn pin_button(&self, row: LaunchRow, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let pinned = self.code_form.favorites().contains(&row);
-        let tip = match (pinned, self.code_form.pins_full()) {
-            (true, _) => "Unpin",
-            (false, true) => "Pinned holds 9 models. Unpin one to add another.",
-            (false, false) => "Pin",
-        };
+        let full = !pinned && self.code_form.pins_full();
+        let name = if pinned { "Unpin" } else { "Pin" };
         div()
             .id("launch-detail-pin")
             .flex_none()
@@ -2255,7 +2247,12 @@ impl Workspace {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|style| menu_item_hover(style, palette))
-            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .when(!full, |button| button.tip_icon(name))
+            .when(full, |button| {
+                button
+                    .aria_label(name)
+                    .tip_disabled("Pinned holds 9 models. Unpin one to add another.")
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(&row, cx)))
             .child(Icon::new(Lucide::Pin).size(px(15.)).text_color(if pinned {
                 palette.foreground

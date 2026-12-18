@@ -10,7 +10,6 @@ use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -20,6 +19,7 @@ use super::glass::FloatingGround;
 use crate::attachments::{self, Attachment};
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// The share of the window the image may take, across and down; the bar sits under it.
 const ACROSS: f32 = 0.9;
@@ -209,7 +209,7 @@ impl Workspace {
                 .text_color(palette.muted)
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                .aria_label(label)
                 .child(Icon::new(icon).size(px(16.)))
         };
         let detail = if many {
@@ -231,21 +231,21 @@ impl Workspace {
             )
             .when(many, |bar| {
                 bar.child(
-                    button("image-previous", Lucide::ChevronLeft, "Previous (←)")
+                    button("image-previous", Lucide::ChevronLeft, "Previous")
                         .on_click(cx.listener(|this, _, _, cx| this.step_image(-1, cx))),
                 )
                 .child(
-                    button("image-next", Lucide::ChevronRight, "Next (→)")
+                    button("image-next", Lucide::ChevronRight, "Next")
                         .on_click(cx.listener(|this, _, _, cx| this.step_image(1, cx))),
                 )
             })
             .child(
                 button("image-download", Lucide::Download, "Download")
+                    .tip_icon("Download")
                     .on_click(cx.listener(|this, _, _, cx| this.download_image(cx))),
             )
             .child(
-                button("image-close", Lucide::X, "Close (Esc)")
-                    .on_click(cx.listener(|this, _, _, cx| this.close_image(cx))),
+                button("image-close", Lucide::X, "Close").on_click(cx.listener(|this, _, _, cx| this.close_image(cx))),
             );
         let image = div()
             .id("image-viewer-stage")

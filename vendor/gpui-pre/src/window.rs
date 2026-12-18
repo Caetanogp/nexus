@@ -1341,6 +1341,8 @@ pub struct Window {
     next_hitbox_id: HitboxId,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
+    // Nexus: the start of the first frame after one that showed a tooltip (`tooltip_hidden_for`).
+    last_tooltip_frame: Option<Instant>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     // Nexus: passive work before an already requested draw creates no frame demand.
     before_draw_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
@@ -2493,6 +2495,7 @@ impl Window {
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
+            last_tooltip_frame: None,
             dirty_views: FxHashSet::default(),
             focus_listeners: SingleSubscriberSet::new(),
             focus_lost_listeners: SingleSubscriberSet::new(),
@@ -4033,9 +4036,21 @@ impl Window {
         self.refresh();
     }
 
+    /// Nexus: how long ago this window last showed a tooltip: zero while one shows, `None` if none ever did.
+    /// `TooltipTiming` hands off to the next trigger within its window.
+    pub fn tooltip_hidden_for(&self) -> Option<Duration> {
+        // An empty tooltip (a view that drew nothing) does not count.
+        if self.tooltip_bounds.as_ref().is_some_and(|tooltip| !tooltip.bounds.size.is_zero()) {
+            return Some(Duration::ZERO);
+        }
+        self.last_tooltip_frame.map(|at| at.elapsed())
+    }
+
     fn draw_roots(&mut self, cx: &mut App) {
         self.invalidator.set_phase(DrawPhase::Prepaint);
-        self.tooltip_bounds.take();
+        if self.tooltip_bounds.take().is_some_and(|tooltip| !tooltip.bounds.size.is_zero()) {
+            self.last_tooltip_frame = Some(Instant::now());
+        }
 
         self.a11y.sync_active_flag();
         if self.a11y.is_active() {

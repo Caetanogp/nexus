@@ -109,29 +109,6 @@ pub(crate) fn folder(path: &str, home: Option<&str>) -> String {
     }
 }
 
-/// A command as a hover tooltip shows it: at most 6 lines of at most 120 characters, each cut with "…", and a last
-/// "…" line when more follow. The whole command is in the row's details, where it scrolls.
-pub(super) fn tooltip(command: &str) -> String {
-    const LINES: usize = 6;
-    const WIDTH: usize = 120;
-    let mut lines = command.trim().lines();
-    let mut shown: Vec<String> = lines
-        .by_ref()
-        .take(LINES)
-        .map(|line| {
-            if line.chars().count() > WIDTH {
-                format!("{}…", line.chars().take(WIDTH).collect::<String>())
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    if lines.next().is_some() {
-        shown.push("…".into());
-    }
-    shown.join("\n")
-}
-
 /// The search's words, lower case. Every word must match somewhere in a command for it to show.
 pub(super) fn words(query: &str) -> Vec<String> {
     query.split_whitespace().map(str::to_lowercase).collect()
@@ -323,16 +300,6 @@ mod tests {
     fn a_shell_without_a_name_is_called_shell() {
         assert_eq!(shell_name("Rig\n stream"), "Rig stream");
         assert_eq!(shell_name("  "), "Shell");
-    }
-
-    #[test]
-    fn a_long_command_is_cut_down_for_its_tooltip() {
-        assert_eq!(tooltip("cargo test"), "cargo test");
-        let wide = "x".repeat(200);
-        assert_eq!(tooltip(&wide), format!("{}…", "x".repeat(120)));
-        let tall = (1..=10).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
-        assert_eq!(tooltip(&tall), "1\n2\n3\n4\n5\n6\n…");
-        assert_eq!(tooltip("1\n2\n3\n4\n5\n6"), "1\n2\n3\n4\n5\n6");
     }
 
     #[test]

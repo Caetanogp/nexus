@@ -178,10 +178,6 @@ pub fn source_id<'a>(
     available.into_iter().any(|id| id == source).then_some(source)
 }
 
-pub fn hint(title: &str) -> String {
-    format!("Queue this fork's latest answer, its branch and where its changes are in “{title}”")
-}
-
 #[cfg(test)]
 mod menu_tests {
     #[test]
@@ -193,9 +189,5 @@ mod menu_tests {
         assert_eq!(super::source_id("source", None, ["fork", "source"]), None);
         assert_eq!(super::source_id("fork", Some("gone"), ["fork"]), None);
         assert_eq!(super::source_id("fork", Some("fork"), ["fork"]), None);
-        assert_eq!(
-            super::hint("Fix the login"),
-            "Queue this fork's latest answer, its branch and where its changes are in “Fix the login”"
-        );
     }
 }
