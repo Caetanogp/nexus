@@ -2,6 +2,7 @@
 
 mod codex_child_stop;
 mod receipts;
+mod send_now;
 
 use super::Partial;
 use crate::driver::{Out, Protocol, Say};

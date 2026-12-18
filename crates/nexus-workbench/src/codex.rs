@@ -42,7 +42,7 @@ mod tool_items;
 use approvals::{ApprovalKind, ApprovalRequest};
 use child_turns::{ChildTurns, Item as ChildItem, Start as ChildStart};
 use lead_replies::LeadReplies;
-use steer_echoes::SteerEchoes;
+use steer_echoes::{SteerBoundary, SteerEchoes};
 use tool_items::ToolKind;
 
 /// The arguments for one run: the model and effort as config overrides (so the host can replace the model, as it does
@@ -771,6 +771,9 @@ impl Driver {
             Self::linked_steer_answer(input, true)
         });
         let mut out: Vec<_> = linked.into_iter().collect();
+        if let SteerBoundary::WithdrawDrafts = echo.boundary {
+            self.lead_replies.withdraw_at_steer(&mut out);
+        }
         out.push(Out::InputConfirmed {
             origins: vec![echo.origin],
         });

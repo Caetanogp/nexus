@@ -1307,7 +1307,11 @@ export interface SearchHit {
   snippet: string;
 }
 
-/** Streamed text of the assistant message `id` so far (`wb:delta`). Never stored: the `text` event with that id replaces it. */
+/**
+ * Streamed text of the assistant message `id` so far (`wb:delta`). The durable `text` event with that ID replaces it.
+ * A draft may end without a `text` event. An empty whole completion or a confirmed Send Now can withdraw it.
+ * A turn or task boundary can also retire it. A later durable `text` event with the same ID is authoritative.
+ */
 export interface Delta {
   threadId: string;
   id: string;
@@ -1317,7 +1321,7 @@ export interface Delta {
   /**
    * Absent: `text` is the whole text so far. A number: `text` follows that many UTF-16 units (a string's length) of
    * the text before. An empty whole replacement withdraws the draft. An empty suffix leaves it unchanged.
-   * The core sends whole text first and after a log read (`wb_thread_events`). A later durable text event still appears.
+   * The core sends whole text first and after a log read (`wb_thread_events`).
    */
   offset?: number;
 }
