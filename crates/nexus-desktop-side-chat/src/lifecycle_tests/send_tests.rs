@@ -93,9 +93,9 @@ fn a_sent_message_shows_at_once_and_the_landed_send_reads_it(cx: &mut TestAppCon
         .answer
         .send(Ok(serde_json::to_value(vec![user]).unwrap()))
         .unwrap();
-    rpc.take("wb_overview")
+    rpc.take("wb_threads")
         .answer
-        .send(Ok(json!({"threads":[summary("send-side","parent")]})))
+        .send(Ok(json!([summary("send-side", "parent")])))
         .unwrap();
     cx.run_until_parked();
     chat.read_with(cx, |chat, _| {
