@@ -4,7 +4,8 @@
 //!
 //! A new cloud machine's setup is the short case. The host clones and runs the project's setup script with no session
 //! open, and is idle from its end until Gateway starts the session's first turn. Gateway holds that turn until the host
-//! is the one the app asked for, so the update starts as soon as the setup ends.
+//! is the one the app asked for, so the update starts as soon as the setup ends. For a developer build's host, Gateway
+//! holds the setup for that host instead: the image's host runs none, so the first connect finds it idle and updates it.
 
 use std::time::Duration;
 
