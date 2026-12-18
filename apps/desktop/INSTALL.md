@@ -8,10 +8,10 @@ Each row says what works today and what is coming.
 
 | System | How | Today |
 | --- | --- | --- |
-| macOS 11 or later, Apple silicon or Intel | `.dmg`, or `curl -fsSL https://nexus.inc/install \| sh` | Works. Signed and notarized. |
+| macOS 11 or later, Apple silicon or Intel | `.dmg`, or the one-line installer under [macOS](#macos) | Works. Signed and notarized. |
 | macOS, with Homebrew | `brew install --cask nexus-xyz/tap/nexus-desktop` | Coming, when the tap is public. |
 | Windows 10 and 11, 64-bit | `.exe` installer, or `$env:NEXUS_INSTALL_APP = 'desktop'; irm https://api.nexus.inc/install.ps1 \| iex` | Works. Not code-signed yet. |
-| Linux x86_64, glibc 2.35 or later | `.tar.xz`, or `curl -fsSL https://nexus.inc/install \| sh` | Works. |
+| Linux x86_64, glibc 2.35 or later | `.tar.xz`, or the one-line installer under [Linux](#linux) | Works. |
 | Linux: Debian, Ubuntu, Fedora, openSUSE, any distribution | `.deb`, `.rpm`, AppImage | Coming. |
 | Arch Linux | AUR `nexus-desktop-bin` | Coming, with an AUR account. |
 | The CLI, macOS and Linux | `curl -fsSL https://nexus.inc/install.sh \| bash` | Works. |
@@ -36,6 +36,15 @@ The CLI has builds for macOS (arm64, x86_64), Linux (arm64, x86_64) and Windows 
 2. Open it and drag Nexus to Applications.
 3. Open Nexus from Applications.
 
+Or install it with one command. It downloads the newest stable release, checks its SHA-256, its signature and its
+notarization, copies Nexus to Applications and opens it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.sh | sh
+```
+
+`https://nexus.inc/install` and `https://nexus.inc/install.sh` install the CLI, not the app: see [The CLI](#the-cli).
+
 With Homebrew, once the tap is public:
 
 ```sh
@@ -58,9 +67,10 @@ The installer installs for your user only, in `%LOCALAPPDATA%\Programs\Nexus`. I
 ## Linux
 
 ```sh
-curl -fsSL https://nexus.inc/install | sh
+curl -fsSL https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.sh | sh
 ```
 
+This is the desktop app's installer. `https://nexus.inc/install` installs the CLI, not the app.
 The script installs the tarball in `~/.local/share/nexus-desktop-gpui` and adds Nexus to the app menu.
 To install the tarball by hand:
 
