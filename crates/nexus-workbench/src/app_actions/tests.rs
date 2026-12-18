@@ -174,11 +174,17 @@ fn the_palette_and_shortcuts_read_one_entry_per_action() {
     }
     assert!(by_shortcut("no-such-key").is_none());
     let bare: Vec<&str> = bare().map(|(action, _)| action.id).collect();
-    assert_eq!(bare, ["side_pane.toggle"]);
+    assert_eq!(bare, ["side_pane.toggle", "layout.theme"]);
     let side_pane = action("side_pane.toggle").expect("in the catalog");
     assert_eq!(
         window::bare_command(side_pane),
         Some(Ok(WindowCommand::SidePane { open: None }))
+    );
+    // With nothing filled in, the theme layout action is the palette's Reset layout to default.
+    let layout = action("layout.theme").expect("in the catalog");
+    assert_eq!(
+        window::bare_command(layout),
+        Some(Ok(WindowCommand::ThemeLayout { on: false }))
     );
     // A store action has no window command, and a runner that needs a target finds none.
     assert_eq!(window::bare_command(action("session.archive").expect("archive")), None);

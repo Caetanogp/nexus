@@ -356,6 +356,18 @@ pub const CATALOG: &[Action] = &[
         ),
     },
     Action {
+        id: "layout.theme",
+        summary: "Arrange the person's Nexus window as Nexus does (default), or as their theme says (on).",
+        args: window::theme_layout_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::theme_layout),
+        ui: Ui::row(
+            "Reset layout to default",
+            "theme layout default reset arrangement",
+            "Workbench",
+        ),
+    },
+    Action {
         id: "setting.set",
         summary: "Change a Nexus setting from setting.get, as its Settings control does.",
         args: settings::set_args,

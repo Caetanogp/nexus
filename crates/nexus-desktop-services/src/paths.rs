@@ -1162,7 +1162,7 @@ pub fn save_page_comment_sides(page: &str, sides: Value) {
     });
 }
 
-fn stored_setting(key: &str) -> Option<Value> {
+pub(crate) fn stored_setting(key: &str) -> Option<Value> {
     app_settings_file()
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -1176,7 +1176,7 @@ fn update_app_settings(change: impl FnOnce(&mut serde_json::Map<String, Value>))
 }
 
 /// [`update_app_settings`], answering why a write failed, for a setting whose row says so.
-fn try_update_app_settings(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
+pub(crate) fn try_update_app_settings(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
     let Some(file) = app_settings_file() else {
         return Err("This computer has no config folder.".into());
     };
