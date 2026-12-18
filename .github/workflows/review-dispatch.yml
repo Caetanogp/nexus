@@ -12,21 +12,26 @@ name: Review dispatch
 # A comment on an open pull request by its author or a member, not a bot, is forwarded as a reply.
 # The reviewer then looks again only if the comment answers its latest review of that commit, and
 # that review did not approve. The bot's own comments are never forwarded.
+#
+# A pull request to any branch is dispatched, a stacked one too: the reviewer reviews it and approves
+# only a pull request to main. `edited` dispatches only when the base changed, as when a parent merges.
 on:
+  # No `branches:` filter. GitHub still runs main's copy of this file and checks the environment
+  # against main for a pull request to another branch.
   pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review, review_requested]
+    types: [opened, reopened, synchronize, ready_for_review, review_requested, edited]
   issue_comment:
     types: [created]
 
 # One run per pull request: a new push replaces the one still starting. A review requested from
-# someone else gets a group of its own, so it cannot cancel that run. Each comment gets a group of
-# its own too: a comment never cancels a push's run or another comment's. Keep the bot's login here
-# in step with the job's `if:`.
+# someone else gets a group of its own, so it cannot cancel that run, and so does an edit that keeps
+# the base. Each comment gets a group of its own too: a comment never cancels a push's run or another
+# comment's. Keep the bot's login here in step with the job's `if:`.
 concurrency:
   group: >-
     review-dispatch-${{ github.event.pull_request.number || github.event.issue.number }}${{
     (github.event_name == 'issue_comment' ||
+    (github.event.action == 'edited' && !github.event.changes.base) ||
     (github.event.action == 'review_requested' &&
     github.event.requested_reviewer.login != 'nexus-coding-agent')) &&
     format('-other-{0}', github.run_id) || '' }}
@@ -37,9 +42,11 @@ permissions: {}
 jobs:
   dispatch:
     # The dependency bots are not reviewed. Drafts are: the reviewer reviews a draft it is sent.
+    # An edit dispatches only when it changed the base: a title or body edit needs no review.
     if: >-
       (github.event_name == 'pull_request_target' &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
+      (github.event.action != 'edited' || github.event.changes.base) &&
       (github.event.action != 'review_requested' ||
       github.event.requested_reviewer.login == 'nexus-coding-agent')) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
