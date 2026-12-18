@@ -42,6 +42,7 @@ mod plan_accounts;
 pub mod project_secrets;
 pub mod provision;
 pub mod relay;
+pub mod remote_control;
 mod saved_mcp;
 mod secrets;
 pub mod server;
