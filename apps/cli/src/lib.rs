@@ -68,6 +68,7 @@ pub mod provider_keys;
 pub mod publish;
 pub mod recipes;
 pub mod recordings;
+pub mod remote_control;
 pub mod routines;
 pub mod runner;
 pub mod safe_text;

@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 use crate::Workbench;
 
 pub mod consent;
+pub mod consent_answer;
 mod host;
 mod peer;
 mod run;
