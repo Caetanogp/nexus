@@ -49,6 +49,8 @@ pub enum OnCloud {
     NotSetUp,
     /// Its approval waits in the browser.
     SettingUp,
+    /// Its approval failed, for this reason: its row says why and offers Set up again.
+    Failed(String),
 }
 
 /// A plan login's usage: the session's gauge, in the same numbers.

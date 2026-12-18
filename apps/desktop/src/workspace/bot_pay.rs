@@ -127,6 +127,7 @@ fn logins(workspace: &Workspace, cx: &App) -> Option<Vec<BotLogin>> {
     let setup = workspace.cloud_ui.account.as_ref()?.as_ref().ok()?;
     let held = cloud_ready::held(workspace, cx);
     let held = held.as_ref().map(|(account, failed)| (account.as_deref(), *failed));
+    let failed = cloud_ready::failed(workspace, cx);
     let now = crate::code::now_ms();
     let logins = account_choices(plans, SessionAgent::Claude)
         .into_iter()
@@ -137,7 +138,11 @@ fn logins(workspace: &Workspace, cx: &App) -> Option<Vec<BotLogin>> {
                 None if cloud_ready::on_cloud(setup, plan, held) == cloud_ready::OnCloud::SettingUp => {
                     OnCloud::SettingUp
                 }
-                None => OnCloud::NotSetUp,
+                // A failed approval says why in the row, which offers Set up again.
+                None => match &failed {
+                    Some((account, why)) if *account == plan.account => OnCloud::Failed(why.clone()),
+                    _ => OnCloud::NotSetUp,
+                },
             },
             gauge: plan_words(plan, now),
         })
