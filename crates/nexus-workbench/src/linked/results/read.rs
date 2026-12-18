@@ -11,10 +11,33 @@ use crate::TurnPhase;
 use crate::event::{StoredEvent, WbEvent};
 use crate::linked::Halt;
 use crate::orchestra::{ResultPageAccess, tools::READ_SESSION_RESULT};
-use crate::store::ThreadRecord;
+use crate::session_results::ResultAvailability;
+use crate::store::{Reader, ThreadRecord};
 
 /// Raw UTF-8 bytes per page. Even JSON control escapes fit under the tool output cap.
 pub const MAX_RESULT_PAGE_BYTES: usize = 4 * 1024;
+
+/// The original positive sequence of a child's TurnEnd.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "i64", into = "i64")]
+pub struct ResultTurnEnd(i64);
+
+impl TryFrom<i64> for ResultTurnEnd {
+    type Error = &'static str;
+
+    fn try_from(seq: i64) -> Result<Self, Self::Error> {
+        if seq <= 0 {
+            return Err("Use a positive child turn-end sequence.");
+        }
+        Ok(Self(seq))
+    }
+}
+
+impl From<ResultTurnEnd> for i64 {
+    fn from(seq: ResultTurnEnd) -> Self {
+        seq.0
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SessionResultPage {
@@ -32,6 +55,24 @@ fn retrieval_marker(access: ResultPageAccess) -> String {
     format!("\n[Cut here: {instruction} with this result's session as session_id and seq as turn_end_seq.]")
 }
 
+/// A legacy cut marker is a hint. Only the reader can prove the matching preview was delivered.
+pub(crate) fn preview_prefix(text: &str) -> Option<&str> {
+    let bounded = |prefix: &str, marker: &str| {
+        let len = prefix.chars().map(super::escaped_len).sum::<usize>() + marker.len();
+        (super::MAX_MESSAGE.saturating_sub(5)..=super::MAX_MESSAGE).contains(&len)
+    };
+    [
+        ResultPageAccess::Unavailable,
+        ResultPageAccess::Granted,
+        ResultPageAccess::AwaitingLaunch,
+    ]
+    .into_iter()
+    .find_map(|access| {
+        let marker = retrieval_marker(access);
+        text.strip_suffix(&marker).filter(|prefix| bounded(prefix, &marker))
+    })
+}
+
 impl Workbench {
     pub(super) fn result_preview(
         &self,
@@ -40,15 +81,16 @@ impl Workbench {
         end: &End,
         status: ResultStatus,
         text: String,
-    ) -> crate::Result<String> {
+    ) -> crate::Result<(String, ResultAvailability)> {
         let Some(generic) = cut_preview(&text, CUT_MARK) else {
-            return Ok(text);
+            return Ok((text, ResultAvailability::Complete));
         };
+        let unavailable = (generic, ResultAvailability::Truncated);
         let Some(parent_id) = parent_id else {
-            return Ok(generic);
+            return Ok(unavailable);
         };
         let Some(parent) = self.reader().thread(parent_id)? else {
-            return Ok(generic);
+            return Ok(unavailable);
         };
         if child.scope != parent.scope
             || !self.in_scope(&parent.scope)
@@ -56,26 +98,32 @@ impl Workbench {
             || Halt::of(&parent).is_some()
             || status != ResultStatus::of(end.status)
         {
-            return Ok(generic);
+            return Ok(unavailable);
+        }
+        // A diagnostic or composed preview cannot identify a page of the original turn.
+        if Self::readable_answer(self.reader(), child, parent_id, end)?.as_deref() != Some(text.as_str()) {
+            return Ok(unavailable);
         }
         let access = self.result_page_access(&parent.summary);
-        // A diagnostic or composed preview cannot identify a page of the original turn.
-        if matches!(access, ResultPageAccess::Unavailable)
-            || self.readable_answer(child, parent_id, end)?.as_deref() != Some(text.as_str())
-        {
-            return Ok(generic);
-        }
-        Ok(cut_preview(&text, &retrieval_marker(access)).unwrap_or(generic))
+        Ok((
+            cut_preview(&text, &retrieval_marker(access)).unwrap_or(unavailable.0),
+            ResultAvailability::Pageable,
+        ))
     }
 
-    fn readable_answer(&self, child: &ThreadRecord, parent_id: &str, end: &End) -> crate::Result<Option<String>> {
+    fn readable_answer(
+        reader: &Reader,
+        child: &ThreadRecord,
+        parent_id: &str,
+        end: &End,
+    ) -> crate::Result<Option<String>> {
         if end.error.is_some() {
             return Ok(None);
         }
-        let Some(start) = self.parent_answer_start(child, parent_id, end)? else {
+        let Some(start) = Self::parent_answer_start(reader, child, parent_id, end)? else {
             return Ok(None);
         };
-        self.reader().last_text(&child.summary.id, start, end.seq)
+        reader.last_text(&child.summary.id, start, end.seq)
     }
 
     /// Reads a page of the final answer at the original positive turn-end sequence.
@@ -93,11 +141,32 @@ impl Workbench {
         turn_end_seq: i64,
         offset: usize,
     ) -> Result<SessionResultPage, OrchError> {
-        let Some(parent) = self
-            .reader()
-            .thread(parent_id)?
-            .filter(|parent| self.in_scope(&parent.scope))
-        else {
+        let text = self.verified_session_result(parent_id, child_id, turn_end_seq)?;
+        if offset > text.len() {
+            return refuse(OrchCode::BadInput, "The byte offset is past the end of the answer.");
+        }
+        if !text.is_char_boundary(offset) {
+            return refuse(
+                OrchCode::BadInput,
+                "Use a byte offset on a UTF-8 character boundary in the answer.",
+            );
+        }
+        let end = text.floor_char_boundary(offset.saturating_add(MAX_RESULT_PAGE_BYTES).min(text.len()));
+        Ok(SessionResultPage {
+            text: text[offset..end].to_owned(),
+            next_offset: (end < text.len()).then_some(end),
+        })
+    }
+
+    /// Checks the original child turn and the parent's receipt before returning the stored answer.
+    pub(crate) fn verified_session_result(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        turn_end_seq: i64,
+    ) -> Result<String, OrchError> {
+        let reader = self.reader().read_snapshot()?;
+        let Some(parent) = reader.thread(parent_id)?.filter(|parent| self.in_scope(&parent.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -109,7 +178,7 @@ impl Workbench {
         if let Some(halt) = Halt::of(&parent) {
             return refuse(OrchCode::Halted, crate::linked::halts::refusal(halt));
         }
-        let child = self.direct_child(parent_id, child_id)?;
+        let child = Self::direct_child_in(&reader, parent_id, child_id)?;
         if child.scope != parent.scope {
             return refuse(
                 OrchCode::NotYourSession,
@@ -121,12 +190,10 @@ impl Workbench {
             return Err(unavailable());
         }
 
-        let reader = self.reader();
-        let end = self
-            .turn_end_through(child_id, turn_end_seq)?
+        let end = Self::turn_end_in(&reader, child_id, turn_end_seq)?
             .filter(|end| end.seq == turn_end_seq)
             .ok_or_else(unavailable)?;
-        let text = self.readable_answer(&child, parent_id, &end)?.ok_or_else(unavailable)?;
+        let text = Self::readable_answer(&reader, &child, parent_id, &end)?.ok_or_else(unavailable)?;
         if super::fits_result_message(&text) {
             return Err(unavailable());
         }
@@ -190,26 +257,23 @@ impl Workbench {
             }
         }
 
-        if offset > text.len() {
-            return refuse(OrchCode::BadInput, "The byte offset is past the end of the answer.");
-        }
-        if !text.is_char_boundary(offset) {
+        if !self.in_scope(&parent.scope) {
             return refuse(
-                OrchCode::BadInput,
-                "Use a byte offset on a UTF-8 character boundary in the answer.",
+                OrchCode::OrgMismatch,
+                "That session is not in the organization Nexus is signed in to.",
             );
         }
-        let end = text.floor_char_boundary(offset.saturating_add(MAX_RESULT_PAGE_BYTES).min(text.len()));
-        Ok(SessionResultPage {
-            text: text[offset..end].to_owned(),
-            next_offset: (end < text.len()).then_some(end),
-        })
+        Ok(text)
     }
 
     /// A frame proves delivery, but first results and subscriptions can include a person's turn.
-    fn parent_answer_start(&self, record: &ThreadRecord, parent: &str, end: &End) -> crate::Result<Option<i64>> {
+    fn parent_answer_start(
+        reader: &Reader,
+        record: &ThreadRecord,
+        parent: &str,
+        end: &End,
+    ) -> crate::Result<Option<i64>> {
         let id = &record.summary.id;
-        let reader = self.reader();
         let events = reader.events_after(id, 0)?;
         let spans = crate::reverted_spans(&events);
         let Some(start) = events

@@ -8,11 +8,49 @@
 
 use crate::branch_changes::{ChangedFile, DiffStat};
 use crate::event::SessionAgent;
-use crate::linked::results::{RESULTS_HEADER, ResultStatus};
+use crate::linked::results::{RESULTS_HEADER, ResultStatus, ResultTurnEnd, preview_prefix};
 use crate::turn_files::FileStatus;
+
+pub mod snapshot;
 
 #[cfg(test)]
 mod tests;
+
+/// What the producing Workbench knows about the text saved in a frame.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultAvailability {
+    Complete,
+    Truncated,
+    Pageable,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl ResultAvailability {
+    pub(crate) fn is_unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
+
+    pub(crate) fn attribute(self) -> Option<&'static str> {
+        match self {
+            Self::Unknown => None,
+            Self::Complete => Some("complete"),
+            Self::Truncated => Some("truncated"),
+            Self::Pageable => Some("pageable"),
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        match raw {
+            "complete" => Self::Complete,
+            "truncated" => Self::Truncated,
+            "pageable" => Self::Pageable,
+            _ => Self::Unknown,
+        }
+    }
+}
 
 /// One linked session's report in a batch. Everything after `text` is read from what newer cores add to a frame
 /// ([`crate::linked::results::SessionResult::frame`]): absent (None, empty) in an older one.
@@ -24,6 +62,8 @@ pub struct ReadResult {
     pub status: ResultStatus,
     /// Its last message.
     pub text: String,
+    pub turn_end: Option<ResultTurnEnd>,
+    pub availability: ResultAvailability,
     /// A report it sent on its own (`report_to_parent`), not the end of a turn.
     pub report: bool,
     pub branch: Option<String>,
@@ -40,6 +80,33 @@ pub struct ReadResult {
 }
 
 impl ReadResult {
+    /// A hint to ask the owning Workbench. Its reader still proves the exact turn and preview delivery.
+    pub fn page_request(&self) -> Option<(ResultTurnEnd, &str)> {
+        if self.session_id.is_empty()
+            || self.report
+            || !matches!(
+                self.availability,
+                ResultAvailability::Pageable | ResultAvailability::Unknown
+            )
+        {
+            return None;
+        }
+        Some((self.turn_end?, preview_prefix(&self.text)?))
+    }
+
+    pub fn is_preview(&self) -> bool {
+        match self.availability {
+            ResultAvailability::Complete => false,
+            ResultAvailability::Truncated | ResultAvailability::Pageable => true,
+            ResultAvailability::Unknown => !self.report && preview_prefix(&self.text).is_some(),
+        }
+    }
+
+    /// The saved text of a preview, without its generated retrieval instruction.
+    pub fn preview_text(&self) -> &str {
+        preview_prefix(&self.text).unwrap_or(&self.text)
+    }
+
     /// How its status reads on its card.
     pub fn status_label(&self) -> &'static str {
         match self.status {
@@ -124,11 +191,11 @@ fn frame(text: &str) -> Option<(ReadResult, &str)> {
     let rest = rest.strip_prefix(" seq=\"")?;
     let (seq, rest) = value(rest)?;
     // A report's is negative: its queue id, negated.
-    let seq = seq.strip_prefix('-').unwrap_or(seq);
-    let digits = seq.bytes().all(|byte| byte.is_ascii_digit());
-    if seq.is_empty() || seq.starts_with('0') || !digits {
+    let digits = seq.strip_prefix('-').unwrap_or(seq);
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
+    let seq = seq.parse::<i64>().ok()?;
     // The attributes added after the first five, each optional; one this reader does not know is skipped.
     let mut result = ReadResult {
         session_id: decode(session_id),
@@ -136,7 +203,9 @@ fn frame(text: &str) -> Option<(ReadResult, &str)> {
         agent,
         status,
         text: String::new(),
-        report: false,
+        report: seq < 0,
+        turn_end: ResultTurnEnd::try_from(seq).ok(),
+        availability: ResultAvailability::Unknown,
         branch: None,
         base: None,
         stat: None,
@@ -147,6 +216,7 @@ fn frame(text: &str) -> Option<(ReadResult, &str)> {
     let mut rest = rest;
     let mut stat = DiffStat::default();
     let mut counted = false;
+    let mut availability_seen = false;
     while let Some(after) = rest.strip_prefix(' ') {
         let (name, after) = after.split_once("=\"")?;
         if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_') {
@@ -155,7 +225,14 @@ fn frame(text: &str) -> Option<(ReadResult, &str)> {
         let (raw, after) = value(after)?;
         let number = || raw.parse::<u32>().ok();
         match name {
-            "report" => result.report = raw == "true",
+            "report" => result.report |= raw == "true",
+            "availability" => {
+                if availability_seen {
+                    return None;
+                }
+                availability_seen = true;
+                result.availability = ResultAvailability::parse(raw);
+            }
             "branch" => result.branch = Some(decode(raw)),
             "base" => result.base = Some(decode(raw)),
             "tests" => result.tests = Some(decode(raw)),
@@ -184,6 +261,9 @@ fn frame(text: &str) -> Option<(ReadResult, &str)> {
     };
     let rest = rest.strip_prefix("</nexus-session-result>")?;
     result.text = decode(body);
+    if result.report {
+        result.turn_end = None;
+    }
     Some((result, rest))
 }
 

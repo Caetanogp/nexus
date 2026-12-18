@@ -13,6 +13,7 @@ fn host(gateway: &str, client: crate::backend::SessionClient) -> GpuiHost {
         })),
         scope: Arc::new(RwLock::new(format!("{gateway}|org").into())),
         source_generation: std::sync::atomic::AtomicU64::new(0),
+        result_revisions: Default::default(),
         data: PathBuf::new(),
         prices: Arc::default(),
         agent_models: Arc::default(),

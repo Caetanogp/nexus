@@ -27,6 +27,7 @@ pub struct Host {
     pub setup: Vec<Value>,
     /// How many `wb_cloud_setup_retry` calls came.
     pub setup_retries: u32,
+    pub result_reads: usize,
     /// Project `p1`'s commands (`wb_project_scripts`, as a JSON list) and its setup script.
     pub scripts: Value,
     pub project_setup: Option<String>,
@@ -327,6 +328,10 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         }
         // An older host: it does not know a project's pin and archive.
         "wb_project_update" => Err("Unknown command wb_project_update.".into()),
+        nexus_workbench::session_results::snapshot::CALL => {
+            host.result_reads += 1;
+            Err(format!("Unknown command {call}."))
+        }
         "wb_cloud_setup_retry" if !host.setup.is_empty() => {
             host.setup_retries += 1;
             Ok(host.setup[0].clone())

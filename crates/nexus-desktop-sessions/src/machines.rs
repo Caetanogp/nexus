@@ -114,6 +114,7 @@ pub type Links = Arc<dyn Fn(&MachineSetting) -> Arc<dyn Link> + Send + Sync>;
 /// The servers, their connections and what the windows read of them.
 pub struct Machines {
     state: Mutex<State>,
+    result_revisions: crate::result_revisions::Revisions,
     listeners: Mutex<Vec<UnboundedSender<Changed>>>,
     logins: Logins,
     links: Links,
@@ -335,6 +336,8 @@ impl Sink for MachineSink {
             if let Status::Connected { host, .. } = status {
                 machines.known_features.keep(&self.machine, &host.features);
                 machines.connected(&self.machine);
+            } else {
+                machines.result_revisions.disconnected(&self.machine);
             }
             if matches!(status, Status::Unreachable { .. } | Status::Closed) {
                 machines.close_previews(Some(&self.machine));
@@ -348,6 +351,7 @@ impl Machines {
     pub fn new(links: Links, backoff: Backoff, runtime: tokio::runtime::Handle) -> Arc<Machines> {
         Arc::new_cyclic(|me| Machines {
             state: Mutex::new(State::default()),
+            result_revisions: Default::default(),
             listeners: Mutex::new(Vec::new()),
             logins: Logins::default(),
             links,
@@ -938,6 +942,7 @@ impl Machines {
                 let Ok(stored) = serde_json::from_value::<StoredEvent>(push.payload.clone()) else {
                     return false;
                 };
+                let invalidated = self.result_revisions.event(machine, &stored);
                 if let Some(message) =
                     crate::notify::message(&stored.event, agents.read(&stored.thread_id, &stored.event).as_deref())
                     && let Some(moment) = crate::notify::moment_of(&stored.event)
@@ -953,7 +958,7 @@ impl Machines {
                         followed.events.insert(stored.seq, (stored.at, stored.event));
                         true
                     }
-                    None => false,
+                    None => invalidated,
                 }
             }
             "wb:delta" => {
@@ -976,6 +981,20 @@ impl Machines {
         if known == Some(true) {
             self.changed(machine);
         }
+    }
+
+    pub(crate) fn result_revision(
+        &self,
+        machine: &str,
+        thread: &str,
+        seq: i64,
+    ) -> crate::services::browser_calls::Guard {
+        self.result_revisions.watch(machine, thread, seq)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn result_event_for_test(&self, machine: &str, event: &StoredEvent) {
+        self.result_revisions.event(machine, event);
     }
 
     /// Session `thread` on machine `machine`, as last read.

@@ -1,0 +1,23 @@
+# CodeQL configuration for the Rust analysis (advanced setup).
+# Loaded by the CodeQL workflow through `config-file: ./.github/codeql/codeql-config.yml`.
+#
+# Trade-off: the paths below are not extracted or analysed, so CodeQL no longer
+# reports security alerts inside them. That includes the Nexus patches carried in
+# `vendor/` (listed in `vendor/README.md`). Review changes to those files by hand,
+# and re-check this list when a new third-party or generated directory is added.
+#
+# This file only narrows what is analysed. It does not change the query suite.
+name: nexus-codeql-rust
+
+paths-ignore:
+  # Patched copies of the GPUI crates (gpui-pre, gpui-pre-apple, gpui-pre-linux,
+  # gpui-pre-macos, gpui-pre-wgpu, gpui-pre-windows) and of global-hotkey, taken from
+  # crates.io and used through `[patch.crates-io]`. Third-party code (about 5% of the
+  # Rust files, about 14% of the Rust lines), kept in the repo only to carry a small set
+  # of Nexus changes.
+  - vendor/**
+
+  # Semgrep rule test cases for the OSS leak gate. The files hold synthetic
+  # "ruleid:" / "ok:" examples (deliberately bad patterns, made-up credentials)
+  # that never build and never ship.
+  - .github/oss-leak-gate/**
