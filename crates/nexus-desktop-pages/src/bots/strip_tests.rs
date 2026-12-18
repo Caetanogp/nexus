@@ -4,6 +4,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use nexus_desktop_new_session::form::LaunchRow;
+use nexus_desktop_new_session::host::ModelPanelHost as _;
+use nexus_desktop_new_session::model_detail::DetailPick;
 use nexus_desktop_services::gateway_call::Verb;
 use nexus_desktop_ui::gauge_popover::GaugeBody;
 use nexus_workbench::event::SessionAgent;
@@ -43,6 +46,8 @@ fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut Tes
         "the session's panel opens"
     );
     assert!(cx.debug_bounds("launch-mode-default").is_none(), "no permission modes");
+    // The panel leaves at once, rather than over its exit animation.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     click(cx, "launch-row-0");
     assert_eq!(patches(&gateway), [json!({ "model": "claude-opus-5-5" })]);
     let model = page.read_with(cx, |page, cx| {
@@ -149,6 +154,35 @@ fn one_login_shows_its_limits(cx: &mut TestAppContext) {
     click(cx, "bot-pay-gauge");
     assert!(cx.debug_bounds("bot-account-0").is_none(), "no list");
     assert_eq!(limits.borrow().last(), Some(&Some("a_2".to_string())));
+}
+
+/// Speed picked on another agent's row moves the bot to that agent and model in the same PATCH, so one answer keeps
+/// or undoes all three.
+#[gpui_kit::test]
+fn speed_on_another_agents_row_moves_the_bot_in_one_patch(cx: &mut TestAppContext) {
+    let (page, gateway, cx) = linked(cx, bot(None), vec![]);
+    let mut on_codex = bot(None);
+    on_codex["agent"] = json!("codex");
+    on_codex["model"] = json!("gpt-6.3-astra");
+    on_codex["fast"] = json!(true);
+    gateway.set(BOT, on_codex);
+    let row = LaunchRow {
+        agent: SessionAgent::Codex,
+        model: Some("gpt-6.3-astra".into()),
+    };
+    page.update(cx, |page, cx| page.pick_detail(row, DetailPick::Fast(true), cx));
+    draw(cx);
+    assert_eq!(
+        patches(&gateway),
+        [json!({ "agent": "codex", "model": "gpt-6.3-astra", "fast": true })]
+    );
+    let saved = page.read_with(cx, |page, cx| {
+        page.bots
+            .read(cx)
+            .bot("bot_a")
+            .map(|bot| (bot.agent.clone(), bot.model.clone(), bot.fast))
+    });
+    assert_eq!(saved, Some(("codex".into(), Some("gpt-6.3-astra".into()), Some(true))));
 }
 
 /// Who pays sits at the top of the gauge's popover, as the bots' two-option switch; a pick saves it.
