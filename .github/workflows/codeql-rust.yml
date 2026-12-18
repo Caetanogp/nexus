@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, "test/codeql-rust-bisect-*"]
   schedule:
     - cron: "17 4 * * 1" # weekly, Monday
 
