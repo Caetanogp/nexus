@@ -1,0 +1,37 @@
+{
+  "suite": "layout",
+  "about": "A theme's layout of the desktop workspace.",
+  "cases": [
+    {
+      "name": "a research layout",
+      "input": {
+        "focus": { "tool": "browser", "width": 0.6, "url": "https://arxiv.org/list/cs.AI/recent" },
+        "sidePane": { "tabs": ["browser", "files", "artifacts", "agents", "side-chat"] },
+        "sidebar": ["new-session", "search", "inbox", "assistant", "more"]
+      },
+      "expect": { "ok": true, "focus": "browser", "tools": ["browser", "files", "artifacts", "agents", "side-chat"] }
+    },
+    { "name": "a focus that does not open on start", "input": { "focus": { "tool": "terminal", "openOnStart": false } }, "expect": { "ok": true, "focus": "terminal" } },
+    { "name": "an empty layout keeps Nexus's own", "input": {}, "expect": { "ok": true } },
+    { "name": "CSS", "input": { "css": "body { display: none }" }, "expect": { "ok": false, "code": "unknown_field" } },
+    { "name": "inbox is essential", "input": { "sidebar": ["assistant", "new-session", "search", "artifacts", "more"] }, "expect": { "ok": false, "code": "essential_hidden" } },
+    { "name": "agents and side chat may not be hidden", "input": { "sidePane": { "tabs": ["changes", "files", "browser", "terminal", "artifacts"] } }, "expect": { "ok": false, "code": "essential_hidden" } },
+    { "name": "an unknown tab", "input": { "sidePane": { "tabs": ["changes", "files", "browser", "terminal", "artifacts", "agents", "side-chat", "radio"] } }, "expect": { "ok": false, "code": "unknown_id" } },
+    { "name": "a tab twice", "input": { "sidePane": { "tabs": ["agents", "agents", "artifacts", "side-chat"] } }, "expect": { "ok": false, "code": "duplicate_id" } },
+    { "name": "a key beside the tabs", "input": { "sidePane": { "tabs": ["artifacts", "agents", "side-chat"], "width": 3 } }, "expect": { "ok": false, "code": "unknown_field" } },
+    { "name": "tabs that are not a list", "input": { "sidePane": { "tabs": "browser" } }, "expect": { "ok": false, "code": "bad_list" } },
+    { "name": "the side chat cannot open on start", "input": { "focus": { "tool": "side-chat" } }, "expect": { "ok": false, "code": "bad_focus_tool" } },
+    { "name": "too wide", "input": { "focus": { "tool": "browser", "width": 0.9 } }, "expect": { "ok": false, "code": "bad_width" } },
+    { "name": "too narrow", "input": { "focus": { "tool": "browser", "width": 0.1 } }, "expect": { "ok": false, "code": "bad_width" } },
+    { "name": "open on start is a boolean", "input": { "focus": { "tool": "browser", "openOnStart": "yes" } }, "expect": { "ok": false, "code": "bad_open_on_start" } },
+    { "name": "http", "input": { "focus": { "tool": "browser", "url": "http://arxiv.org" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "credentials in the address", "input": { "focus": { "tool": "browser", "url": "https://user:pass@arxiv.org" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a script address", "input": { "focus": { "tool": "browser", "url": "javascript:alert(1)" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a page for a tool that is not the browser", "input": { "focus": { "tool": "terminal", "url": "https://arxiv.org" } }, "expect": { "ok": false, "code": "url_not_browser" } },
+    {
+      "name": "a focused tool the layout hides",
+      "input": { "focus": { "tool": "browser" }, "sidePane": { "tabs": ["artifacts", "agents", "side-chat"] } },
+      "expect": { "ok": false, "code": "focus_hidden" }
+    }
+  ]
+}
