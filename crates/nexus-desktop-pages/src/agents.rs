@@ -949,7 +949,6 @@ impl AgentsPage {
     ) -> Div {
         let palette = palette(cx);
         let can_connect = blocked.is_none();
-        let done = steps.iter().filter(|step| step.done == Some(true)).count();
         let mut rows: Vec<Option<AnyElement>> = Vec::new();
         for (n, step) in steps.iter().enumerate() {
             let finished = step.done == Some(true);
@@ -1052,7 +1051,7 @@ impl AgentsPage {
                         div()
                             .text_size(px(12.))
                             .text_color(palette.faint)
-                            .child(format!("{done} of {} done", steps.len())),
+                            .child(checklist::progress(steps)),
                     )
                     // Beside the steps, so a person who just signed an agent in does not scroll up to the page's
                     // button. The negative margin keeps the 12 px head line at its height.
