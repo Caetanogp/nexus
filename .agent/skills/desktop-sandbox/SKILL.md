@@ -78,8 +78,8 @@ app actions (#949 to #991, merged or included) and open it:
 `call NAME do_app_action '{"id":"session.open","args":{"session_id":"t_..."}}'`. `find_app_action` lists the
 others, such as `window.read` and `side_pane.toggle`.
 
-Outside access is pre-approved for the `nexus CLI` client. No Allow prompt appears, and the person's own CLI token
-is never touched. `start_session` answers the session id. `show_session` gives its latest turns and status, so poll
+Outside access is pre-approved for the `nexus CLI` client, and for `nexus CLI in a session`, the client the CLI
+names inside a session. No Allow prompt appears, and the person's own CLI token is never touched. `start_session` answers the session id. `show_session` gives its latest turns and status, so poll
 it rather than wait on a screenshot.
 
 ## A test, step by step

@@ -9,9 +9,9 @@ person's app a sandbox takes, by copy or by link, never by writing to it:
 - the account choices and this build's look (`settings.json` keys);
 - the `nexus` CLI's config, so the CLI in the sandbox is signed in too.
 
-It also pre-approves outside access for the `nexus CLI` client: a grant with a token hash in the sandbox's data
-folder, and the token in the sandbox's CLI folder. No consent prompt appears, and the person's CLI token is never
-touched.
+It also pre-approves outside access for the `nexus CLI` client and for `nexus CLI in a session`, the client the CLI
+names inside a session: a grant each with a token hash in the sandbox's data folder, and the tokens in the sandbox's
+CLI folder. No consent prompt appears, and the person's CLI token is never touched.
 """
 
 import hashlib
@@ -28,6 +28,8 @@ APP_ID = "xyz.nexus.desktop"
 OWN_ID = "nexus-desktop-gpui"
 DEFAULT_GATEWAY = "https://api.nexus.inc"
 CLI_CLIENT = "nexus CLI"
+# The client name the CLI asks with when it runs inside a session (`client_name` in apps/cli/src/sessions.rs).
+SESSION_CLI_CLIENT = "nexus CLI in a session"
 # The shared settings keys a sandbox copies: which plan account each agent uses, and the organization's accounts.
 ACCOUNT_KEYS = ("chosenAccounts", "claudeAccount", "rotateAccounts", "rotateCodexAccounts", "orgAccounts")
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
@@ -220,27 +222,31 @@ def import_cli(profile, source):
 
 
 def grant_cli(profile, now=None):
-    """Pre-approves outside access with act scope for the `nexus CLI` client. Keeps a grant already made."""
+    """Pre-approves outside access with act scope for the `nexus CLI` client, and for the client the CLI names when it
+    runs in a session, so a session's agent can run `nexus sessions` in the sandbox. Keeps a grant already made.
+    Answers the `nexus CLI` token. Sandbox only: the person's app still asks the person for each client."""
     tokens_path = profile.path("cli", "desktop-access.json")
     grants_path = profile.path("data", APP_ID, "outside-access.json")
-    saved = read_json(tokens_path) or {}
-    token = (saved.get("tokens") or {}).get(CLI_CLIENT)
+    tokens = dict((read_json(tokens_path) or {}).get("tokens") or {})
     grants = (read_json(grants_path) or {}).get("grants") or []
-    digest = hashlib.sha256(token.encode()).hexdigest() if token else None
-    if token and any(grant.get("tokenHash") == digest for grant in grants):
-        return token
-    token = "nxo_" + secrets.token_urlsafe(32)
-    grants = [grant for grant in grants if grant.get("client") != CLI_CLIENT]
-    grants.append({
-        "id": uuid.uuid4().hex,
-        "client": CLI_CLIENT,
-        "scope": "act",
-        "tokenHash": hashlib.sha256(token.encode()).hexdigest(),
-        "createdAt": int(now if now is not None else time.time()),
-    })
+    for client in (CLI_CLIENT, SESSION_CLI_CLIENT):
+        token = tokens.get(client)
+        digest = hashlib.sha256(token.encode()).hexdigest() if token else None
+        if token and any(grant.get("tokenHash") == digest for grant in grants):
+            continue
+        token = "nxo_" + secrets.token_urlsafe(32)
+        grants = [grant for grant in grants if grant.get("client") != client]
+        grants.append({
+            "id": uuid.uuid4().hex,
+            "client": client,
+            "scope": "act",
+            "tokenHash": hashlib.sha256(token.encode()).hexdigest(),
+            "createdAt": int(now if now is not None else time.time()),
+        })
+        tokens[client] = token
     write_json(grants_path, {"grants": grants}, private=True)
-    write_json(tokens_path, {"tokens": {CLI_CLIENT: token}}, private=True)
-    return token
+    write_json(tokens_path, {"tokens": tokens}, private=True)
+    return tokens[CLI_CLIENT]
 
 
 def prepare(profile, source, sign_in=True):

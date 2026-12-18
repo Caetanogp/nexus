@@ -12,8 +12,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import sandbox_client  # noqa: E402
-from sandbox_profile import (APP_ID, CLI_CLIENT, OWN_ID, Fail, Profile, Source, check_name, grant_cli,  # noqa: E402
-                             marks, parse_env, prepare, read_json, saved_token, started_by, trust_project)
+from sandbox_profile import (APP_ID, CLI_CLIENT, OWN_ID, SESSION_CLI_CLIENT, Fail, Profile, Source,  # noqa: E402
+                             check_name, grant_cli, marks, parse_env, prepare, read_json, saved_token, started_by, trust_project)
 
 
 def write(path, value):
@@ -100,13 +100,26 @@ class ProfileTests(unittest.TestCase):
         prepare(self.profile, self.person.source)
         token = saved_token(self.profile)
         grants = read_json(self.profile.path("data", APP_ID, "outside-access.json"))["grants"]
-        self.assertEqual(len(grants), 1)
-        self.assertEqual(grants[0]["client"], CLI_CLIENT)
+        self.assertEqual([grant["client"] for grant in grants], [CLI_CLIENT, SESSION_CLI_CLIENT])
         self.assertEqual(grants[0]["scope"], "act")
         self.assertEqual(grants[0]["tokenHash"], hashlib.sha256(token.encode()).hexdigest())
         prepare(self.profile, self.person.source)
         self.assertEqual(saved_token(self.profile), token)
         self.assertEqual(read_json(self.profile.cli_config()), {"apiKey": "nx_cli"})
+
+    def test_the_cli_in_a_session_has_a_grant_of_its_own_that_survives_a_second_prepare(self):
+        prepare(self.profile, self.person.source)
+        tokens = read_json(self.profile.path("cli", "desktop-access.json"))["tokens"]
+        token = tokens[SESSION_CLI_CLIENT]
+        self.assertNotEqual(token, tokens[CLI_CLIENT])
+        grants = read_json(self.profile.path("data", APP_ID, "outside-access.json"))["grants"]
+        grant = next(grant for grant in grants if grant["client"] == SESSION_CLI_CLIENT)
+        self.assertEqual(grant["scope"], "act")
+        self.assertEqual(grant["tokenHash"], hashlib.sha256(token.encode()).hexdigest())
+        prepare(self.profile, self.person.source)
+        again = read_json(self.profile.path("cli", "desktop-access.json"))["tokens"]
+        self.assertEqual(again, tokens)
+        self.assertEqual(len(read_json(self.profile.path("data", APP_ID, "outside-access.json"))["grants"]), 2)
 
     def test_a_lost_grant_is_made_again(self):
         self.profile.make()
