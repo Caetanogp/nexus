@@ -68,6 +68,7 @@ pub mod bots;
 /// A Code session's pull request page: not a page of Nexus UI, so it has no [`PageId`].
 pub mod pull_request;
 pub mod schedule_editor;
+mod trigger_sheet;
 
 mod agents;
 pub use agents::{CLAUDE_ROUTING, CODEX_ROUTING};

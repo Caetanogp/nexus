@@ -1,11 +1,11 @@
-//! A bot's triggers on its Overview: read them, turn one on or off, save a changed one or a new one, and delete one.
-//! Each answer replaces the trigger in the list read, so the page shows what Gateway kept. One write per bot runs at a
-//! time; [`Bots::trigger_write`] has its state and the line a failure shows.
+//! A bot's triggers on its Overview: read them, turn one on or off, add one, change one, and delete one. Each answer
+//! replaces the trigger in the list read, so the page shows what Gateway kept. One write per bot runs at a time;
+//! [`Bots::trigger_write`] has its state and the line a failure shows.
 //!
 //! A GitHub trigger on several repositories is several Gateway triggers shown as one row
-//! ([`crate::bot_github::groups`]): its switch and its Delete write them all, in one call ([`Bots::write_triggers`]).
-//! The first read of a bot's triggers rewrites its GitHub triggers saved in the old shape, once
-//! ([`crate::bot_github::upgrade`]).
+//! ([`crate::bot_github::groups`]): its switch, its Delete and its Save write them all, in one call
+//! ([`Bots::write_triggers`]; a Save's writes come from [`crate::bot_trigger_edit::writes`]). The first read of a bot's
+//! triggers rewrites its GitHub triggers saved in the old shape, once ([`crate::bot_github::upgrade`]).
 
 use gpui_kit::Context;
 use nexus_client::bot_triggers::{self, BotTrigger, BotTriggerRequest};
@@ -13,17 +13,7 @@ use nexus_desktop_services::gateway_call::Verb;
 
 use super::{Bots, BotsEvent, Call, Load, WriteState};
 use crate::bot_github::{Upgrade, upgrade};
-
-/// One write of [`Bots::write_triggers`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum TriggerWrite {
-    /// Replace trigger `.0`.
-    Put(String, BotTriggerRequest),
-    /// Add a trigger.
-    Post(BotTriggerRequest),
-    /// Delete trigger `.0`.
-    Delete(String),
-}
+use crate::bot_trigger_edit::TriggerWrite;
 
 /// What a write left: the trigger saved, or the one deleted.
 enum Done {

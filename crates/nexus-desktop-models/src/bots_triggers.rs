@@ -1,6 +1,10 @@
-//! The New bot form's "When it runs": a trigger as the person sets it in its small sheet, the requests it saves
-//! (`POST /v1/bots/{id}/triggers`), and the two lines its row shows. Messaging a bot always works, so a bot may have
-//! no trigger at all. A GitHub trigger on several repositories saves one request per repository ([`crate::bot_github`]).
+//! "When it runs", in New bot and in a bot's Overview: a trigger as the person sets it in the trigger form, the
+//! requests it saves (`POST /v1/bots/{id}/triggers`), and the two lines its row shows in New bot. Messaging a bot
+//! always works, so a bot may have no trigger at all. A GitHub trigger on several repositories saves one request per
+//! repository ([`crate::bot_github`]).
+//!
+//! The Add menu offers only kinds that can run. Gateway takes no webhook calls, so it offers no webhook; a mention and
+//! a run by hand are never triggers to add ([`crate::bot_trigger_edit::never_line`] says so under old ones).
 
 use nexus_client::bot_triggers::{BotTriggerRequest, TriggerKind};
 use serde_json::json;
@@ -15,28 +19,25 @@ pub enum AddKind {
     Schedule,
     Github,
     Slack,
-    Webhook,
 }
 
 impl AddKind {
-    pub const ALL: [AddKind; 4] = [AddKind::Schedule, AddKind::Github, AddKind::Slack, AddKind::Webhook];
+    pub const ALL: [AddKind; 3] = [AddKind::Schedule, AddKind::Github, AddKind::Slack];
 
     pub fn label(self) -> &'static str {
         match self {
             AddKind::Schedule => "Schedule",
             AddKind::Github => "GitHub event",
             AddKind::Slack => "Slack channel",
-            AddKind::Webhook => "Webhook",
         }
     }
 
-    /// The menu row's second line.
+    /// The menu row's second line. GitHub's names the four events Gateway records.
     pub fn detail(self) -> &'static str {
         match self {
             AddKind::Schedule => "Presets or a cron line",
-            AddKind::Github => "PR, check, issue, push",
-            AddKind::Slack => "New message in a channel",
-            AddKind::Webhook => "A URL that wakes it",
+            AddKind::Github => "Check, push, comment, review",
+            AddKind::Slack => "A message in a channel",
         }
     }
 }
@@ -59,9 +60,6 @@ pub enum TriggerDraft {
     },
     Slack {
         channel: String,
-        prompt: String,
-    },
-    Webhook {
         prompt: String,
     },
 }
@@ -110,7 +108,6 @@ impl TriggerDraft {
                 channel: String::new(),
                 prompt: String::new(),
             },
-            AddKind::Webhook => TriggerDraft::Webhook { prompt: String::new() },
         }
     }
 
@@ -119,7 +116,6 @@ impl TriggerDraft {
             TriggerDraft::Schedule { .. } => AddKind::Schedule,
             TriggerDraft::Github { .. } => AddKind::Github,
             TriggerDraft::Slack { .. } => AddKind::Slack,
-            TriggerDraft::Webhook { .. } => AddKind::Webhook,
         }
     }
 
@@ -127,15 +123,19 @@ impl TriggerDraft {
         match self {
             TriggerDraft::Schedule { prompt, .. }
             | TriggerDraft::Github { prompt, .. }
-            | TriggerDraft::Slack { prompt, .. }
-            | TriggerDraft::Webhook { prompt } => prompt,
+            | TriggerDraft::Slack { prompt, .. } => prompt,
         }
     }
 
-    /// The requests to save, or the one thing to fix. A schedule carries its own time zone. A GitHub trigger saves
-    /// one request per repository: the ones picked, else `every` (the repositories of the projects the bot works in),
-    /// else one for any repository.
+    /// [`TriggerDraft::requests_at`] for a new bot, whose schedules may run [`RUNS_PER_HOUR`] times an hour.
     pub fn requests(&self, every: &[String]) -> Result<Vec<BotTriggerRequest>, TriggerError> {
+        self.requests_at(every, RUNS_PER_HOUR)
+    }
+
+    /// The requests to save, or the one thing to fix. A schedule carries its own time zone, and may run at most `cap`
+    /// times an hour (the bot's runs an hour). A GitHub trigger saves one request per repository: the ones picked,
+    /// else `every` (the repositories of the projects the bot works in), else one for any repository.
+    pub fn requests_at(&self, every: &[String], cap: usize) -> Result<Vec<BotTriggerRequest>, TriggerError> {
         let prompt = self.prompt().trim();
         if prompt.is_empty() {
             return Err(TriggerError::NoPrompt);
@@ -147,11 +147,7 @@ impl TriggerDraft {
         };
         Ok(match self {
             TriggerDraft::Schedule { schedule, .. } => vec![BotTriggerRequest {
-                schedule: Some(
-                    schedule
-                        .schedule(RUNS_PER_HOUR)
-                        .map_err(|_| TriggerError::BadSchedule)?,
-                ),
+                schedule: Some(schedule.schedule(cap).map_err(|_| TriggerError::BadSchedule)?),
                 ..base(TriggerKind::Time)
             }],
             TriggerDraft::Github {
@@ -178,7 +174,6 @@ impl TriggerDraft {
                     ..base(TriggerKind::Slack)
                 }]
             }
-            TriggerDraft::Webhook { .. } => vec![base(TriggerKind::Webhook)],
         })
     }
 
@@ -196,7 +191,6 @@ impl TriggerDraft {
             TriggerDraft::Slack { channel, .. } => {
                 format!("A message in #{}", channel.trim().trim_start_matches('#'))
             }
-            TriggerDraft::Webhook { .. } => "A webhook call".into(),
         }
     }
 
@@ -208,8 +202,6 @@ impl TriggerDraft {
                 format!("GitHub · {} · {what}", repos_line(repos))
             }
             TriggerDraft::Schedule { schedule, .. } => format!("Schedule · {} · {what}", schedule.timezone),
-            // Gateway's trigger answer has no URL or secret yet, so promise none (`bot_new.rs` says so too).
-            TriggerDraft::Webhook { .. } => format!("Webhook · no URL yet · {what}"),
             _ => format!("{} · {what}", self.kind().label().split(' ').next().unwrap_or_default()),
         }
     }

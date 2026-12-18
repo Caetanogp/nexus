@@ -1,28 +1,36 @@
 //! The bot page's Overview (canvas 04): who the bot is, then "When it runs", its triggers. Each trigger has a switch
-//! and a Delete that asks once more. A schedule opens in its row to change it, with the same editor as New bot; Add
-//! schedule opens an empty one under the list. Under them, what happens to missed runs. The times come from Gateway's
-//! `nextRunAt` when it sends one ([`bot_trigger_rows::when`]).
+//! and a Delete that asks once more. "+ Add" opens the same menu and trigger form as New bot ([`crate::trigger_sheet`])
+//! under the list; a click on a row opens that form in the row, filled from the saved trigger, and Save replaces it.
+//! A GitHub row is one trigger per repository: its Save adds, replaces and deletes them in one batch
+//! ([`bot_trigger_edit::writes`]). A row that can never run (a webhook, a manual or mention trigger, an old GitHub
+//! shape) says why in red under it ([`bot_trigger_edit::never_line`]) and does not open. Under the list, what happens
+//! to missed runs. The times come from Gateway's `nextRunAt` when it sends one ([`bot_trigger_rows::when`]).
+//!
+//! [`bot_trigger_edit::writes`]: nexus_desktop_models::bot_trigger_edit::writes
+//! [`bot_trigger_edit::never_line`]: nexus_desktop_models::bot_trigger_edit::never_line
+//! [`bot_trigger_rows::when`]: nexus_desktop_models::bot_trigger_rows::when
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_client::bot_triggers::{BotTrigger, BotTriggerRequest, TriggerKind};
+use nexus_client::bot_triggers::{BotTrigger, TriggerKind};
 use nexus_client::bots::Bot;
-use nexus_desktop_models::bot_github::{Upgrade, groups, repos_line, repos_of, upgrade};
-use nexus_desktop_models::bot_schedule::ScheduleDraft;
+use nexus_desktop_models::bot_github::{groups, repos_line, repos_of};
+use nexus_desktop_models::bot_trigger_edit::{TriggerWrite, draft_of, never_line, writes};
 use nexus_desktop_models::bot_trigger_rows::{MISSED_RUNS, title, when};
 use nexus_desktop_models::bots::{Bots, BotsEvent, Load, WriteState};
-use nexus_desktop_models::bots_triggers::TriggerError;
+use nexus_desktop_models::bots_triggers::{AddKind, TriggerDraft};
 
 use super::BotPage;
-use crate::bot_new::{field_frame, local_timezone};
+use crate::bot_new::{ProjectChoice, field_frame, local_timezone};
 use crate::palette::Palette;
-use crate::schedule_editor::ScheduleEditor;
-use crate::{palette, tokens, ui};
+use crate::trigger_sheet::add_menu::{AddsTriggers, add_button};
+use crate::trigger_sheet::repos::RepoOffer;
+use crate::trigger_sheet::{TriggerSheet, TriggerSheetEvent};
+use crate::{palette, ui};
 
-/// The open schedule form: a new schedule, or the trigger it changes.
+/// The open trigger form: a new trigger, or the row it changes (by its first trigger's id).
 #[derive(Clone, PartialEq)]
 enum Form {
     New,
@@ -34,163 +42,144 @@ pub struct BotSchedules {
     bots: Entity<Bots>,
     id: String,
     local: String,
-    editor: Entity<ScheduleEditor>,
-    prompt: Entity<InputState>,
+    /// The organization's projects, for the GitHub trigger's repositories.
+    projects: Vec<ProjectChoice>,
+    sheet: Entity<TriggerSheet>,
     form: Option<Form>,
+    menu_open: bool,
     /// The trigger whose Delete was pressed once.
     deleting: Option<String>,
-    /// The form's own check.
-    error: Option<String>,
     /// Save was pressed: the form closes once the write lands.
     saving: bool,
-    _watch: Subscription,
+    _watch: [Subscription; 2],
 }
 
 impl BotSchedules {
-    pub fn new(bots: Entity<Bots>, id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        bots: Entity<Bots>,
+        id: String,
+        projects: Vec<ProjectChoice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let local = local_timezone();
-        let editor = cx.new(|cx| ScheduleEditor::new(&local, window, cx));
-        let prompt = cx.new(|cx| InputState::new(window, cx).placeholder("What it should do then"));
+        let sheet = cx.new(|cx| TriggerSheet::new("bot", &local, window, cx));
         let watch = cx.subscribe(&bots, |this: &mut Self, bots, event: &BotsEvent, cx| match event {
             BotsEvent::Triggers(id) if *id == this.id => {
-                if this.saving && *bots.read(cx).trigger_write(id) == WriteState::Idle {
+                let write = bots.read(cx).trigger_write(id).clone();
+                if this.saving && write == WriteState::Idle {
                     this.form = None;
                 }
-                if *bots.read(cx).trigger_write(id) != WriteState::Sending {
+                if write != WriteState::Sending {
                     this.saving = false;
+                    this.sheet.update(cx, |sheet, cx| sheet.set_busy(false, cx));
                 }
                 cx.notify();
             }
             BotsEvent::Reset => cx.notify(),
             _ => {}
         });
+        let answers = cx.subscribe(
+            &sheet,
+            |this: &mut Self, _, event: &TriggerSheetEvent, cx| match event {
+                TriggerSheetEvent::Submit(draft) => this.save(draft, cx),
+                TriggerSheetEvent::Cancel => {
+                    this.form = None;
+                    cx.notify();
+                }
+            },
+        );
         bots.update(cx, |bots, cx| bots.load_triggers(&id, cx));
         Self {
             bots,
             id,
             local,
-            editor,
-            prompt,
+            projects,
+            sheet,
             form: None,
+            menu_open: false,
             deleting: None,
-            error: None,
             saving: false,
-            _watch: watch,
+            _watch: [watch, answers],
         }
     }
 
-    /// Open the form for `trigger`, or for a new schedule.
-    fn open(&mut self, trigger: Option<&BotTrigger>, cap: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = trigger
-            .and_then(|trigger| trigger.schedule.as_ref())
-            .map(ScheduleDraft::from_schedule)
-            .unwrap_or_else(|| ScheduleDraft::new(&self.local));
-        self.editor.update(cx, |editor, cx| {
-            editor.set_cap(cap);
-            editor.set(draft, window, cx);
+    /// The organization's projects, read again.
+    pub fn set_projects(&mut self, projects: Vec<ProjectChoice>, cx: &mut Context<Self>) {
+        self.projects = projects;
+        cx.notify();
+    }
+
+    /// The bot's runs an hour, which caps a schedule.
+    fn cap(&self, cx: &App) -> usize {
+        self.bots
+            .read(cx)
+            .bot(&self.id)
+            .map_or(nexus_desktop_models::bot_schedule::RUNS_PER_HOUR, |bot| {
+                bot.limits.runs_per_hour as usize
+            })
+    }
+
+    /// The repositories of the projects the bot works in. None known: only "Every repository it works in".
+    fn offer(&self, cx: &App) -> RepoOffer {
+        let works_in = self
+            .bots
+            .read(cx)
+            .bot(&self.id)
+            .map(|bot| bot.projects.clone())
+            .unwrap_or_default();
+        RepoOffer::new(&self.projects, &works_in, false)
+    }
+
+    /// Ready the form for the bot: its cap and its repositories.
+    fn ready_sheet(&mut self, cx: &mut Context<Self>) {
+        let (cap, offer) = (self.cap(cx), self.offer(cx));
+        self.sheet.update(cx, |sheet, cx| {
+            sheet.set_cap(cap, cx);
+            sheet.set_offer(offer, cx);
         });
-        let prompt = trigger.map(|trigger| trigger.prompt.clone()).unwrap_or_default();
-        self.prompt.update(cx, |state, cx| state.set_value(prompt, window, cx));
-        self.form = Some(match trigger {
-            Some(trigger) => Form::Edit(trigger.id.clone()),
-            None => Form::New,
-        });
-        self.error = None;
+        self.menu_open = false;
         self.deleting = None;
         cx.notify();
     }
 
-    /// Save the open form: the schedule and prompt over the trigger's other settings, or a new schedule trigger.
-    fn save(&mut self, cap: usize, cx: &mut Context<Self>) {
+    /// Open the form for one row, filled from its saved triggers.
+    fn open(&mut self, group: &[BotTrigger], draft: &TriggerDraft, window: &mut Window, cx: &mut Context<Self>) {
+        self.ready_sheet(cx);
+        self.sheet.update(cx, |sheet, cx| sheet.fill(draft, true, window, cx));
+        self.form = group.first().map(|first| Form::Edit(first.id.clone()));
+    }
+
+    /// Save the form: a new trigger's requests, or the writes that make its row what the form says, in one batch.
+    fn save(&mut self, draft: &TriggerDraft, cx: &mut Context<Self>) {
         let Some(form) = self.form.clone() else {
             return;
         };
-        let schedule = match self.editor.read(cx).draft(cx).schedule(cap) {
-            Ok(schedule) => schedule,
-            Err(_) => {
-                self.error = Some(TriggerError::BadSchedule.line().into());
-                cx.notify();
-                return;
-            }
-        };
-        let prompt = self.prompt.read(cx).value().trim().to_string();
-        if prompt.is_empty() {
-            self.error = Some(TriggerError::NoPrompt.line().into());
-            cx.notify();
+        let (cap, every) = (self.cap(cx), self.offer(cx).every);
+        let Ok(requests) = draft.requests_at(&every, cap) else {
             return;
-        }
-        let (trigger, request) = match &form {
-            Form::Edit(trigger) => {
+        };
+        let batch = match form {
+            Form::New => requests.into_iter().map(TriggerWrite::Post).collect(),
+            Form::Edit(first) => {
                 let bots = self.bots.read(cx);
-                let Some(old) = bots
-                    .triggers(&self.id)
-                    .ready()
-                    .and_then(|list| list.iter().find(|old| old.id == *trigger))
+                let Some(triggers) = bots.triggers(&self.id).ready() else {
+                    return;
+                };
+                let Some(group) = groups(triggers)
+                    .into_iter()
+                    .map(|row| row.into_iter().map(|at| triggers[at].clone()).collect::<Vec<_>>())
+                    .find(|row| row[0].id == first)
                 else {
                     return;
                 };
-                let mut request = old.request();
-                request.schedule = Some(schedule);
-                request.prompt = prompt;
-                (Some(trigger.clone()), request)
+                writes(&group, requests)
             }
-            Form::New => (
-                None,
-                BotTriggerRequest {
-                    kind: TriggerKind::Time,
-                    prompt,
-                    schedule: Some(schedule),
-                    ..Default::default()
-                },
-            ),
         };
-        self.error = None;
         self.saving = true;
+        self.sheet.update(cx, |sheet, cx| sheet.set_busy(true, cx));
         let id = self.id.clone();
-        self.bots
-            .update(cx, |bots, cx| bots.save_trigger(&id, trigger.as_deref(), request, cx));
-    }
-
-    fn render_form(&self, cap: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let save = if self.form == Some(Form::New) {
-            "Add schedule"
-        } else {
-            "Save"
-        };
-        let busy = self.saving;
-        v_flex()
-            .id("bot-schedule-form")
-            .p(px(12.))
-            .gap(px(12.))
-            .rounded(px(tokens::ROW_RADIUS))
-            .border_1()
-            .border_color(palette.border)
-            .child(self.editor.clone())
-            .child(ui::field(
-                "Ask it to",
-                field_frame(ui::input_box(&self.prompt, palette), palette),
-                palette,
-            ))
-            .children(self.error.clone().map(|line| ui::error_line(line, palette)))
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        ui::button("bot-schedule-cancel", "Cancel", palette).on_click(cx.listener(|this, _, _, cx| {
-                            this.form = None;
-                            this.error = None;
-                            cx.notify();
-                        })),
-                    )
-                    .child(if busy {
-                        ui::disabled_button("bot-schedule-save", "Saving…", palette)
-                    } else {
-                        ui::primary_button("bot-schedule-save", save, palette)
-                            .on_click(cx.listener(move |this, _, _, cx| this.save(cap, cx)))
-                    }),
-            )
-            .into_any_element()
+        self.bots.update(cx, |bots, cx| bots.write_triggers(&id, batch, cx));
     }
 
     /// One row: `group` is one trigger, or the GitHub triggers that differ only in repository
@@ -199,7 +188,7 @@ impl BotSchedules {
         &self,
         at: usize,
         group: Vec<BotTrigger>,
-        cap: usize,
+        every: &[String],
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -212,10 +201,8 @@ impl BotSchedules {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        let never = match upgrade(&trigger) {
-            Some(Upgrade::Never(line)) => Some(line),
-            _ => None,
-        };
+        let never = never_line(&trigger);
+        let draft = never.is_none().then(|| draft_of(&group, every)).flatten();
         let enabled = group.iter().all(|trigger| trigger.enabled);
         let switch = ui::switch(("bot-trigger-switch", at), enabled, false, palette).on_click(cx.listener({
             let group = group.clone();
@@ -249,6 +236,7 @@ impl BotSchedules {
         }));
         let row = field_frame(h_flex(), palette)
             .id(("bot-trigger", at))
+            .debug_selector(move || format!("bot-trigger-{at}"))
             .h(px(44.))
             .px(px(10.))
             .gap(px(10.))
@@ -259,17 +247,16 @@ impl BotSchedules {
             })
             .child(delete)
             .child(switch);
-        // Only a schedule opens here; the other kinds change in New bot for now.
-        let row = if trigger.kind == TriggerKind::Time {
-            row.cursor_pointer()
+        let row = match draft {
+            Some(draft) => row
+                .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.open(Some(&trigger), cap, window, cx)))
-                .into_any_element()
-        } else {
-            row.into_any_element()
+                .on_click(cx.listener(move |this, _, window, cx| this.open(&group, &draft, window, cx)))
+                .into_any_element(),
+            None => row.into_any_element(),
         };
         match never {
-            // A trigger saved for an event Gateway never records: say so under it, where Delete is.
+            // A trigger that can never run: say so under it, where Delete is.
             Some(line) => v_flex()
                 .gap(px(4.))
                 .child(row)
@@ -277,6 +264,27 @@ impl BotSchedules {
                 .into_any_element(),
             None => row,
         }
+    }
+}
+
+impl AddsTriggers for BotSchedules {
+    fn add_prefix(&self) -> &'static str {
+        "bot"
+    }
+
+    fn add_menu_open(&self) -> bool {
+        self.menu_open
+    }
+
+    fn set_add_menu(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.menu_open = open;
+        cx.notify();
+    }
+
+    fn add_kind(&mut self, kind: AddKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.ready_sheet(cx);
+        self.sheet.update(cx, |sheet, cx| sheet.open_new(kind, window, cx));
+        self.form = Some(Form::New);
     }
 }
 
@@ -294,37 +302,31 @@ fn kind_icon(kind: TriggerKind) -> Lucide {
 impl Render for BotSchedules {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
+        let every = self.offer(cx).every;
         let bots = self.bots.read(cx);
-        let cap = bots
-            .bot(&self.id)
-            .map_or(nexus_desktop_models::bot_schedule::RUNS_PER_HOUR, |bot| {
-                bot.limits.runs_per_hour as usize
-            });
         let list = bots.triggers(&self.id).clone();
         let write = bots.trigger_write(&self.id).clone();
-        let add = ui::button("bot-schedule-add", "Add schedule", palette)
-            .on_click(cx.listener(move |this, _, window, cx| this.open(None, cap, window, cx)));
         let head = h_flex()
             .child(div().flex_1().child(ui::label("When it runs", palette)))
-            .when(self.form.is_none(), |head| head.child(add));
+            .when(self.form.is_none(), |head| head.child(add_button(self, palette, cx)));
         let body: Vec<AnyElement> = match &list {
             Load::Idle | Load::Loading => vec![ui::footnote("Reading its triggers…", palette).into_any_element()],
             Load::Failed(line) => vec![ui::error_line(line.clone(), palette).into_any_element()],
             Load::Ready(triggers) if triggers.is_empty() && self.form.is_none() => {
-                vec![ui::footnote("Nothing wakes it yet. Add a schedule, or message it.", palette).into_any_element()]
+                vec![ui::footnote("Nothing wakes it yet. Add a trigger, or message it.", palette).into_any_element()]
             }
             Load::Ready(triggers) => {
                 let mut rows = Vec::new();
                 for (at, group) in groups(triggers).into_iter().enumerate() {
                     let group: Vec<BotTrigger> = group.into_iter().map(|at| triggers[at].clone()).collect();
                     if self.form == Some(Form::Edit(group[0].id.clone())) {
-                        rows.push(self.render_form(cap, palette, cx));
+                        rows.push(self.sheet.clone().into_any_element());
                     } else {
-                        rows.push(self.render_row(at, group, cap, palette, cx));
+                        rows.push(self.render_row(at, group, &every, palette, cx));
                     }
                 }
                 if self.form == Some(Form::New) {
-                    rows.push(self.render_form(cap, palette, cx));
+                    rows.push(self.sheet.clone().into_any_element());
                 }
                 rows
             }
@@ -353,8 +355,8 @@ impl BotPage {
         let schedules = match &self.schedules {
             Some(schedules) => schedules.clone(),
             None => {
-                let (bots, id) = (self.bots.clone(), self.id.clone());
-                let schedules = cx.new(|cx| BotSchedules::new(bots, id, window, cx));
+                let (bots, id, projects) = (self.bots.clone(), self.id.clone(), self.projects.clone());
+                let schedules = cx.new(|cx| BotSchedules::new(bots, id, projects, window, cx));
                 self.schedules = Some(schedules.clone());
                 schedules
             }
@@ -386,3 +388,7 @@ impl BotPage {
 
 /// The Overview's column: Who pays and When it runs.
 const COLUMN: f32 = 620.;
+
+#[cfg(test)]
+#[path = "bots/overview_tests.rs"]
+mod tests;

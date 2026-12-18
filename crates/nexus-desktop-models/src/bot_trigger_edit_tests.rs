@@ -1,0 +1,160 @@
+use super::*;
+use nexus_client::bot_triggers::{TriggerNotify, TriggerSchedule};
+use serde_json::json;
+
+use crate::bot_github::{GithubEvent, NO_PR_OPENS, filter};
+
+fn trigger(id: &str, kind: TriggerKind, filter: Option<Value>) -> BotTrigger {
+    BotTrigger {
+        id: id.into(),
+        kind,
+        prompt: "Look".into(),
+        filter,
+        enabled: true,
+        ..Default::default()
+    }
+}
+
+fn github(id: &str, repo: &str) -> BotTrigger {
+    trigger(
+        id,
+        TriggerKind::Github,
+        Some(filter(GithubEvent::Push, "main", Some(repo))),
+    )
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|name| name.to_string()).collect()
+}
+
+#[test]
+fn only_triggers_that_cannot_run_get_a_line() {
+    let line = |kind, filter| never_line(&trigger("t", kind, filter));
+    assert_eq!(line(TriggerKind::Webhook, None), Some(WEBHOOK_NEVER));
+    assert_eq!(line(TriggerKind::Manual, None), Some(MANUAL_NEVER));
+    assert_eq!(line(TriggerKind::Mention, None), Some(MENTION_NEVER));
+    assert_eq!(
+        line(TriggerKind::Github, Some(json!({ "event": "pull_request" }))),
+        Some(NO_PR_OPENS),
+        "an old GitHub shape that never fired"
+    );
+    assert_eq!(line(TriggerKind::Github, Some(json!({ "kind": "push" }))), None);
+    assert_eq!(line(TriggerKind::Time, None), None);
+    assert_eq!(line(TriggerKind::Slack, Some(json!({ "channel": "ci" }))), None);
+}
+
+#[test]
+fn a_schedule_reads_back_into_the_schedule_it_saves() {
+    let schedule = TriggerSchedule {
+        cron: Some("30 9 * * 1-5".into()),
+        timezone: "Europe/Lisbon".into(),
+        ..Default::default()
+    };
+    let saved = BotTrigger {
+        schedule: Some(schedule.clone()),
+        ..trigger("t", TriggerKind::Time, None)
+    };
+    let draft = draft_of(std::slice::from_ref(&saved), &[]).expect("opens");
+    let [request] = &draft.requests(&[]).expect("checks out")[..] else {
+        panic!("one request");
+    };
+    assert_eq!(request.schedule, Some(schedule));
+    assert_eq!(request.prompt, "Look");
+    let no_schedule = trigger("t", TriggerKind::Time, None);
+    assert_eq!(draft_of(&[no_schedule], &[]), None);
+}
+
+#[test]
+fn a_github_row_reads_back_its_repositories_and_every_repository_reads_as_none_picked() {
+    let row = [github("a", "acme/web"), github("b", "acme/api")];
+    let Some(TriggerDraft::Github {
+        event, branch, repos, ..
+    }) = draft_of(&row, &names(&["acme/other"]))
+    else {
+        panic!("a GitHub form");
+    };
+    assert_eq!((event, branch.as_str()), (GithubEvent::Push, "main"));
+    assert_eq!(repos, names(&["acme/web", "acme/api"]));
+    let Some(TriggerDraft::Github { repos, .. }) = draft_of(&row, &names(&["acme/api", "acme/web"])) else {
+        panic!("a GitHub form");
+    };
+    assert!(repos.is_empty(), "every repository it works in");
+    let other = trigger("c", TriggerKind::Github, Some(json!({ "kind": "deploy" })));
+    assert_eq!(draft_of(&[other], &[]), None, "a filter this app never writes");
+}
+
+#[test]
+fn a_slack_row_reads_its_channel_and_other_kinds_do_not_open() {
+    let slack = trigger("s", TriggerKind::Slack, Some(json!({ "channel": "ci" })));
+    assert_eq!(
+        draft_of(&[slack], &[]),
+        Some(TriggerDraft::Slack {
+            channel: "ci".into(),
+            prompt: "Look".into()
+        })
+    );
+    let more = trigger("s", TriggerKind::Slack, Some(json!({ "channel": "ci", "user": "U1" })));
+    assert_eq!(draft_of(&[more], &[]), None, "the form would drop the user");
+    for kind in [
+        TriggerKind::Webhook,
+        TriggerKind::Manual,
+        TriggerKind::Mention,
+        TriggerKind::Linear,
+    ] {
+        assert_eq!(draft_of(&[trigger("t", kind, None)], &[]), None, "{kind:?}");
+    }
+}
+
+#[test]
+fn saving_a_github_row_replaces_kept_repositories_adds_new_ones_and_deletes_dropped_ones() {
+    let mut web = github("a", "acme/web");
+    web.notify = Some(TriggerNotify::OnChange);
+    web.enabled = false;
+    let row = [web, github("b", "acme/api")];
+    let form = TriggerDraft::Github {
+        event: GithubEvent::CheckFails,
+        branch: "dev".into(),
+        repos: names(&["acme/api", "acme/docs"]),
+        prompt: "Fix it".into(),
+    };
+    let requests = form.requests(&[]).expect("checks out");
+    let writes = writes(&row, requests.clone());
+    let put = BotTriggerRequest {
+        enabled: Some(true),
+        ..requests[0].clone()
+    };
+    let post = BotTriggerRequest {
+        notify: Some(TriggerNotify::OnChange),
+        enabled: Some(false),
+        ..requests[1].clone()
+    };
+    assert_eq!(
+        writes,
+        vec![
+            TriggerWrite::Put("b".into(), put),
+            TriggerWrite::Post(post),
+            TriggerWrite::Delete("a".into()),
+        ],
+        "the new repository takes the row's first trigger's settings"
+    );
+}
+
+#[test]
+fn saving_a_schedule_replaces_it_and_keeps_its_other_settings() {
+    let mut old = trigger("t", TriggerKind::Time, None);
+    old.notify = Some(TriggerNotify::Digest);
+    let mut schedule = ScheduleDraft::new("UTC");
+    schedule.at = "08:00".into();
+    let form = TriggerDraft::Schedule {
+        schedule,
+        prompt: "Report".into(),
+    };
+    let requests = form.requests(&[]).expect("checks out");
+    let [TriggerWrite::Put(id, request)] = &writes(&[old], requests.clone())[..] else {
+        panic!("one replace");
+    };
+    assert_eq!(id, "t");
+    assert_eq!(request.schedule, requests[0].schedule);
+    assert_eq!(request.prompt, "Report");
+    assert_eq!(request.notify, Some(TriggerNotify::Digest));
+}
