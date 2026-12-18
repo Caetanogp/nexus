@@ -1609,6 +1609,24 @@ export interface PresenceSettings {
   showOnline: boolean;
 }
 
+/** A colour theme the person keeps on their account: `custom-…`, and the theme as Nexus UI wrote it. */
+export interface AccountThemeEntry {
+  id: string;
+  /** Untrusted: check it before it reaches the screen. */
+  theme: unknown;
+}
+
+/** `PUT /v1/theme`: which colour theme the person wears (`nexus`, a built-in's id or an entry's), and their themes. */
+export interface ThemeChoice {
+  selected: string;
+  imported: AccountThemeEntry[];
+}
+
+/** `GET` and `PUT /v1/theme`: the choice and its version, 0 when the person never chose on any device. */
+export interface AccountTheme extends ThemeChoice {
+  version: number;
+}
+
 /** One member in `GET /v1/presence`. */
 export interface PresenceMember {
   userId: string;

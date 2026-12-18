@@ -162,6 +162,8 @@ import type {
   PresenceHeartbeat,
   PresenceList,
   PresenceSettings,
+  AccountTheme,
+  ThemeChoice,
   ReportedActivity,
   ReviewStatus,
   WriteGrantsSet,
@@ -1079,6 +1081,10 @@ export function createCoreClient(options: CoreClientOptions) {
     presenceHeartbeat: (activity?: ReportedActivity) => call<PresenceSettings>("POST", "/v1/presence", activity ? ({ activity } satisfies PresenceHeartbeat) : {}),
     presenceSettings: () => call<PresenceSettings>("GET", "/v1/presence/settings"),
     setPresenceSettings: (settings: PresenceSettings) => call<PresenceSettings>("PUT", "/v1/presence/settings", settings),
+    /** The colour theme on your account, which every device that syncs it wears. */
+    myTheme: () => call<AccountTheme>("GET", "/v1/theme"),
+    /** Keeps `choice` on your account, at the version last read (`If-Match`): a save from another device since is a 412. */
+    setMyTheme: (choice: ThemeChoice) => call<AccountTheme>("PUT", "/v1/theme", choice),
     recoverMember: (userId: string, options: { dryRun?: boolean } = {}) =>
       call<MemberRecovered>("POST", `/v1/orgs/members/${encodeURIComponent(userId)}/recover`, options),
     /**
