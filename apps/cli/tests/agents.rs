@@ -2193,6 +2193,7 @@ fn nexus_agents_lists_antigravity_with_its_gateway_route_unavailable() {
             "claude",
             "codex",
             "antigravity",
+            "opencode",
             #[cfg(feature = "grok")]
             "grok"
         ]

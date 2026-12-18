@@ -14,10 +14,13 @@ use crate::palette::Palette;
 use crate::setup::agent as agent_setup;
 use crate::setup::{self, SetupLine};
 
+/// Whether the launcher scan decides this agent's readiness. An agent on a provider the person configures (OpenCode)
+/// has no plan sign-in, and Desktop sets it up on its own page.
 fn uses_launcher_readiness(agent: SessionAgent) -> bool {
-    agent
-        .coding()
-        .is_none_or(|agent| agent.entry().session.has_cli_launcher())
+    agent.coding().is_none_or(|agent| {
+        let entry = agent.entry();
+        entry.session.has_cli_launcher() && entry.billing.configured_provider.is_none()
+    })
 }
 
 #[derive(Clone)]

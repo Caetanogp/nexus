@@ -1,11 +1,11 @@
-//! `nexus claude`, `nexus codex` and `nexus agy` sessions in Nexus UI: a numbered session log of the agent's events,
-//! synced end-to-end encrypted with the desktop app's own client core.
+//! `nexus claude`, `nexus codex`, `nexus agy` and `nexus opencode` sessions in Nexus UI: a numbered session log of the
+//! agent's events, synced end-to-end encrypted with the desktop app's own client core.
 //!
 //! The log is `nexus-workbench`'s store and its session-sync engine (`session_sync.rs`, `GatewayBackend`), opened by
 //! this process in the CLI's config folder (`session-log.sqlite3`, `session-sync-keys.sqlite3`). The desktop app keeps
 //! its own, so the two never write one SQLite file from two processes. The agent runs in the terminal unchanged, so the
-//! events come from its own transcript (`readers.rs`, or Antigravity's database in `antigravity.rs`), read while it
-//! runs and once more when it exits.
+//! events come from its own transcript (`readers.rs`, Antigravity's database in `antigravity.rs`, or OpenCode's server
+//! in `opencode.rs`), read while it runs and once more when it exits.
 //!
 //! On by default, as in the desktop app. `NEXUS_SESSION_SYNC=0` turns it off. It also needs this computer's device key
 //! and the managed `AllowLocalCache` (`allow_local_cache`). Signing in makes the key when Gateway trusts the person's
@@ -18,10 +18,12 @@
 
 mod antigravity;
 mod control;
+mod opencode;
 mod readers;
 
 use antigravity::Antigravity;
 pub use control::Performed;
+use opencode::Opencode;
 
 use nexus_workbench::device_link::LinkState;
 use std::collections::HashMap;
@@ -98,10 +100,11 @@ pub fn log_path(ctx: &Context) -> PathBuf {
     dir(ctx).join(LOG_FILE)
 }
 
-/// The workbench's agent for a client agent: whose transcript `readers.rs` or `antigravity.rs` reads. `None` for an
-/// agent that keeps no transcript (`LocalAgentT::keeps_transcript`). Its runs keep no session log.
+/// The workbench's agent for a client agent: whose transcript `readers.rs` or `antigravity.rs` reads, or OpenCode,
+/// whose conversation the run's server serves. `None` for an agent that keeps no transcript
+/// (`LocalAgentT::keeps_transcript`). Its runs keep no session log.
 pub fn workbench_agent(agent: Agent) -> Option<SessionAgent> {
-    if !local(agent).keeps_transcript() {
+    if agent != Agent::Opencode && !local(agent).keeps_transcript() {
         return None;
     }
     SessionAgent::try_from(agent).ok()
@@ -168,6 +171,11 @@ pub struct Start {
     pub version: String,
     /// The run's Codex app-server socket (`codex_remote.rs`): the phone can then direct the run. None: read-only.
     pub codex: Option<PathBuf>,
+    /// The run's OpenCode server (`opencode_remote.rs`): the log reads the conversation from it. None: an OpenCode run
+    /// keeps no log.
+    pub opencode: Option<crate::opencode_remote::Api>,
+    /// Whether the phone may direct the OpenCode run through its server: Phone control is on.
+    pub opencode_control: bool,
     /// The run's Claude Code phone control (`claude_remote.rs`): the phone can then direct the run. None: read-only.
     #[cfg(unix)]
     pub claude: Option<crate::claude_remote::control::Control>,
@@ -315,7 +323,8 @@ async fn open(start: &Start) -> Result<(Workbench, bool, Prices), String> {
     Ok((workbench, trusted, prices(&client).await))
 }
 
-/// The conversation's id and transcript, once the agent has written it.
+/// The conversation's id and transcript, once the agent has written it. OpenCode's conversation has no file: its
+/// server serves it, so only its id is found.
 fn locate(start: &Start, since: SystemTime, told: Option<&str>) -> Option<(String, PathBuf)> {
     let agent = local(start.agent);
     let id = start
@@ -323,6 +332,9 @@ fn locate(start: &Start, since: SystemTime, told: Option<&str>) -> Option<(Strin
         .clone()
         .or_else(|| told.map(String::from))
         .or_else(|| agent.newest_conversation(&start.agent_home, &start.cwd, since))?;
+    if start.agent == Agent::Opencode {
+        return Some((id, PathBuf::new()));
+    }
     let path = agent.transcript(&start.agent_home, &start.cwd, &id)?;
     Some((id, path))
 }
@@ -334,11 +346,12 @@ struct Tail {
     source: Source,
 }
 
-/// How a transcript is read. The thread's mark (`read_to`) is a byte offset in a JSON-lines file, and the next step's
-/// `idx` in Antigravity's database.
+/// How a transcript is read. The thread's mark (`read_to`) is a byte offset in a JSON-lines file, the next step's
+/// `idx` in Antigravity's database, and the number of messages read from OpenCode's server.
 enum Source {
     Lines(Box<dyn Reader>),
     Steps(Antigravity),
+    Messages(Opencode),
 }
 
 fn now_ms() -> i64 {
@@ -350,9 +363,19 @@ fn now_ms() -> i64 {
 impl Tail {
     /// Reads what the agent wrote after the thread's mark and logs its events with the new mark, in one transaction.
     /// `ended`: the agent exited, so a step it left unsettled is read as it stands.
-    fn read(&mut self, workbench: &Workbench, ended: bool) -> Result<(), String> {
+    async fn read(&mut self, workbench: &Workbench, ended: bool) -> Result<(), String> {
         let reader = match &mut self.source {
             Source::Lines(reader) => reader,
+            Source::Messages(opencode) => {
+                let (out, taken) = opencode.read(self.thread.read_to, now_ms(), ended).await?;
+                if taken == 0 && out.is_empty() {
+                    return Ok(());
+                }
+                let read_to = self.thread.read_to + taken;
+                workbench.cli_append(&self.thread.id, &out, read_to)?;
+                self.thread.read_to = read_to;
+                return Ok(());
+            }
             Source::Steps(agy) => {
                 let from = i64::try_from(self.thread.read_to).map_err(|_| "the transcript could not be read")?;
                 let steps = nexus_workbench::antigravity_steps::read(&self.path, from, ended)?;
@@ -424,6 +447,7 @@ async fn run(
     let performer = control::performer(
         start.codex.as_deref(),
         claude,
+        start.opencode.clone().filter(|_| start.opencode_control),
         &workbench,
         thread_id.clone(),
         conversation,
@@ -470,12 +494,13 @@ async fn run(
                                 start.model.as_deref(),
                             )))),
                             SessionAgent::Antigravity => Some(Source::Steps(Antigravity::new(path.clone()))),
+                            SessionAgent::Opencode => start
+                                .opencode
+                                .clone()
+                                .map(|api| Source::Messages(Opencode::new(api, id.clone()))),
                             SessionAgent::Nexus => None,
-                            // nexus-workbench's `opencode` and `grok` features add variants; neither keeps a
-                            // transcript. This crate leaves `opencode` off (turning it on changes `nexus help` and so
-                            // commands.json) and turns `grok` on with its own `grok` feature, but a workspace that also
-                            // builds the desktop app unifies them on (the open-source repo, whose CI tests the CLI
-                            // with `-p`).
+                            // nexus-workbench's `grok` feature adds a variant that keeps no transcript yet. This crate
+                            // turns it on with its own `grok` feature.
                             #[allow(unreachable_patterns)]
                             _ => None,
                         };
@@ -495,7 +520,7 @@ async fn run(
             }
         }
         if let Some(tail) = &mut tail
-            && let Err(why) = tail.read(&workbench, false)
+            && let Err(why) = tail.read(&workbench, false).await
         {
             refused = Some(why);
         }
@@ -508,11 +533,12 @@ async fn run(
         }
     };
     if let Some(tail) = &mut tail {
-        let _ = tail.read(&workbench, true);
+        let _ = tail.read(&workbench, true).await;
         let mut out = Vec::new();
         match &mut tail.source {
             Source::Lines(reader) => reader.finish(now_ms(), finish.status, &mut out),
             Source::Steps(agy) => agy.finish(now_ms(), finish.status, &mut out),
+            Source::Messages(opencode) => opencode.finish(now_ms(), finish.status, &mut out),
         }
         if !out.is_empty() {
             let _ = workbench.cli_append(&tail.thread.id, &out, tail.thread.read_to);

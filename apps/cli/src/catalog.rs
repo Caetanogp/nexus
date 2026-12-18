@@ -1193,6 +1193,10 @@ const ENVIRONMENT: &[(&str, &str)] = &[
         "NEXUS_ANTIGRAVITY_AUTH",
         "subscription, its only route: the route nexus agy takes in this shell (Antigravity runs on your Google AI plan)",
     ),
+    (
+        "NEXUS_OPENCODE_AUTH",
+        "subscription, its only route: run nexus opencode on the provider you configured in OpenCode",
+    ),
     #[cfg(feature = "grok")]
     ("NEXUS_GROK_AUTH", "subscription: run nexus grok on your Grok plan"),
     (
@@ -1982,6 +1986,15 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     (
         "agy --model",
         "agy's own flag: the model it runs, by its id (auto is not available)",
+    ),
+    ("opencode --json", "A JSON summary on stdout when OpenCode exits"),
+    (
+        "opencode --subscription",
+        "Run on the provider you configured in OpenCode, the default (also NEXUS_OPENCODE_AUTH=subscription)",
+    ),
+    (
+        "opencode --team",
+        "The team this session is attributed to (also NEXUS_TEAM)",
     ),
     #[cfg(feature = "grok")]
     ("grok --json", "A JSON summary on stdout when Grok exits"),
@@ -2997,11 +3010,11 @@ pub fn command_catalog(version: &str) -> Value {
             )
         }),
     ];
-    for entry in Agent::ALL
+    for launcher in Agent::ALL
         .into_iter()
         .filter(|&agent| crate::agents::launch_available(agent))
-        .map(Agent::entry)
     {
+        let entry = launcher.entry();
         // Named by its command (`agy`), not its id.
         let (agent, label, plan) = (entry.identity.executable, entry.identity.name, entry.identity.plan);
         let example = format!("nexus {agent} {}", entry.session.example);
@@ -3010,11 +3023,19 @@ pub fn command_catalog(version: &str) -> Value {
             commands.push(command(Literal {
                 name: agent,
                 usage: format!("nexus {agent} [--json] [--subscription] [--team <slug>] [--] [{agent} args…]"),
-                description: format!(
-                    "{label} on your own {plan} plan: its calls go straight to {}, and Nexus records the session",
-                    entry.identity.vendor
-                ),
-                flags: Some(flags_of("--json --subscription --team <slug> --model <id>", agent)),
+                description: {
+                    let (own, _, to) = crate::agents::plan_route(launcher);
+                    format!("{label} on {own}: its calls go straight to {to}, and Nexus records the session")
+                },
+                // OpenCode's TUI takes no model flag.
+                flags: Some(flags_of(
+                    if entry.billing.configured_provider.is_some() {
+                        "--json --subscription --team <slug>"
+                    } else {
+                        "--json --subscription --team <slug> --model <id>"
+                    },
+                    agent,
+                )),
                 examples: vec![
                     example,
                     format!("nexus {agent} --team web"),

@@ -211,13 +211,13 @@ mod tests {
         assert_eq!(of(Agent::Opencode), (None, None));
     }
 
-    /// Claude Code, Codex and Antigravity keep a session log: their transcripts have readers (agy's is its conversation
-    /// database).
+    /// Claude Code, Codex, Antigravity and OpenCode keep a session log: their transcripts have readers (agy's is its
+    /// conversation database, and OpenCode's is its server).
     #[test]
     fn session_logs_follow_the_transcript_readers() {
         assert_eq!(
             agent_ids(|capabilities| capabilities.session_log, "|"),
-            "claude|codex|antigravity"
+            "claude|codex|antigravity|opencode"
         );
     }
 

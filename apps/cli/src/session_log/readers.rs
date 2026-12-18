@@ -118,7 +118,7 @@ impl Turns {
         ));
     }
 
-    fn spent(&mut self, usd: f64) {
+    pub(super) fn spent(&mut self, usd: f64) {
         if let Some(turn) = &mut self.open {
             turn.cost += usd;
         }

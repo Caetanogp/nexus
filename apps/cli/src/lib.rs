@@ -57,6 +57,7 @@ pub mod module_status;
 pub mod notice;
 pub mod notices;
 pub mod notifications;
+pub mod opencode_remote;
 pub mod org;
 pub mod pages;
 pub mod phone_control;

@@ -2116,7 +2116,7 @@ fn home_launcher_rows(platform: Option<Platform>) -> impl Iterator<Item = (&'sta
             let text = if entry.billing.gateway.is_some() {
                 format!("{name} on your saved Gateway or {plan}-plan route")
             } else {
-                format!("{name} on your {plan} plan")
+                format!("{name} on {}", crate::agents::plan_route(agent).1)
             };
             (agent.command(), text)
         })
@@ -3121,10 +3121,14 @@ mod tests {
         let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
         let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
         #[cfg(feature = "grok")]
-        let expected = ["claude", "codex", "agy", "grok"];
+        let expected = ["claude", "codex", "agy", "opencode", "grok"];
         #[cfg(not(feature = "grok"))]
-        let expected = ["claude", "codex", "agy"];
+        let expected = ["claude", "codex", "agy", "opencode"];
         assert_eq!(commands, expected);
+        assert_eq!(
+            rows[3],
+            ("opencode", "OpenCode on the provider you configured in OpenCode".into())
+        );
         assert_eq!(
             rows[0],
             (

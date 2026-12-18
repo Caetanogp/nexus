@@ -1030,15 +1030,20 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         }
     };
     // The conversation's own id, so Nexus UI can show the command that resumes it.
-    let conversation = match agent {
+    let mut conversation = match agent {
         Agent::Claude => claude_conversation(&forwarded),
         Agent::Codex => codex_resumed(&forwarded),
         Agent::Antigravity => antigravity_resumed(&forwarded),
         Agent::Grok => claude_conversation(&forwarded),
-        Agent::Opencode => Conversation::Unknown,
+        Agent::Opencode => crate::opencode_remote::conversation(&forwarded),
     };
     if let Conversation::New(id) = &conversation {
-        forwarded.splice(0..0, ["--session-id".to_string(), id.clone()]);
+        let flag = if agent == Agent::Opencode {
+            "--session"
+        } else {
+            "--session-id"
+        };
+        forwarded.splice(0..0, [flag.to_string(), id.clone()]);
     }
     let session_team = s(&session, "team").filter(|t| !t.is_empty()).map(String::from);
     // Codex through Gateway searches when the organization lets it. A settings read that fails keeps search off.
@@ -1183,11 +1188,48 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Some(host) => (host.args(&launch_args), Some(launch_args)),
         None => (launch_args, None),
     };
+    // OpenCode's TUI runs as a client of a server the run owns, so the log can read it and the phone can direct it.
+    // Otherwise it runs on its own private server: the background service would not take this run's environment.
+    let opencode_server = if agent == Agent::Opencode && log_start.is_some() {
+        crate::opencode_remote::for_run(ctx, &bin, &launch_args, &launch_env, &cwd, |line| {
+            if !args.json {
+                ctx.io.err(&style.dim(line));
+            }
+        })
+    } else {
+        None
+    };
+    let (launch_args, launch_env) = match &opencode_server {
+        Some(server) => {
+            let mut tui = launch_args;
+            if crate::opencode_remote::continues(&tui)
+                && let Some(id) = opencode_latest(&server.api(), &cwd)
+            {
+                tui = crate::opencode_remote::continue_session(&tui, &id);
+                conversation = Conversation::Known(id);
+            }
+            (
+                crate::opencode_remote::tui_args(Some(server.url()), &tui),
+                server.client_env(&launch_env),
+            )
+        }
+        None if agent == Agent::Opencode && crate::opencode_remote::starts_tui(&launch_args) => {
+            (crate::opencode_remote::tui_args(None, &launch_args), launch_env)
+        }
+        None => (launch_args, launch_env),
+    };
     if let Some(start) = log_start.as_mut() {
         start.codex = codex_socket;
         #[cfg(unix)]
         {
             start.claude = claude_host.as_ref().map(|host| host.control());
+        }
+        if let Some(server) = &opencode_server {
+            start.opencode = Some(server.api());
+            start.opencode_control = crate::phone_control::on(&core, ctx, &config.url);
+            if let Conversation::Known(id) = &conversation {
+                start.conversation = Some(id.clone());
+            }
         }
     }
     let log = log_start.map(session_log::Log::start);
@@ -1328,6 +1370,8 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             })
         })
         .unzip();
+    // The log has read the rest of OpenCode's conversation from its server.
+    drop(opencode_server);
     let link_state = link_state.flatten();
     if let Some(error) = launch_error {
         return Err(error.into());
@@ -1586,9 +1630,21 @@ fn session_log_start(
         device,
         version: crate::VERSION.to_string(),
         codex: None,
+        opencode: None,
+        opencode_control: false,
         #[cfg(unix)]
         claude: None,
     })
+}
+
+/// The session `opencode --continue` continues in `cwd`, from the run's server. None when there is none, or the server
+/// does not say.
+fn opencode_latest(api: &crate::opencode_remote::Api, cwd: &Path) -> Option<String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?
+        .block_on(api.latest_session(cwd))
 }
 
 fn sync_json(outcome: &session_log::Outcome) -> Value {
@@ -2256,19 +2312,37 @@ fn launcher_help(
     lines
 }
 
+/// Where an agent without a Gateway route runs (`your own Google AI plan`, then `your Google AI plan`), and where its
+/// calls go. An agent on the provider the person configured in it (OpenCode) names that provider instead.
+pub(crate) fn plan_route(agent: Agent) -> (String, String, &'static str) {
+    let entry = agent.entry();
+    match entry.billing.configured_provider {
+        Some(_) => {
+            let on = format!("the provider you configured in {}", entry.identity.name);
+            (on.clone(), on, "that provider")
+        }
+        None => (
+            format!("your own {} plan", entry.identity.plan),
+            format!("your {} plan", entry.identity.plan),
+            entry.identity.vendor,
+        ),
+    }
+}
+
 /// `nexus <agent> --help` for an agent without a Gateway route: what runs and what does not, with no Gateway flags, no
 /// policy and no `auto` model.
 fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<String> {
     let entry = agent.entry();
     let (label, executable) = (entry.identity.name, entry.identity.executable);
     let command = agent.command();
+    let (own, on, to) = plan_route(agent);
     let route = match access {
         Some(access) if s(access, "route") == Some("gateway") => format!(
             "  {}  {}",
             style.dim("Route"),
             style.dim("none: subscription mode is off for your organization")
         ),
-        Some(_) => format!("  {}  your {} plan", style.dim("Route"), entry.identity.plan),
+        Some(_) => format!("  {}  {on}", style.dim("Route")),
         None => format!(
             "  {}",
             style.dim("Sign in (nexus auth login) to see whether your organization allows your own plan.")
@@ -2278,21 +2352,36 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
         format!(
             "{} {}",
             style.bold(&format!("nexus {command}")),
-            style.dim(&format!("· {label} on your own {} plan", entry.identity.plan))
+            style.dim(&format!("· {label} on {own}"))
         ),
         String::new(),
         format!("{}  {}", style.bold("Usage"), usage(agent)),
         String::new(),
         format!(
-            "  Starts {} on your {} plan: its calls go straight to {}. Nexus records the session, not its usage.",
+            "  Starts {} on {on}: its calls go straight to {to}. Nexus records the session, not its usage.",
             style.cyan(executable),
-            entry.identity.plan,
-            entry.identity.vendor
         ),
         "  --api, --via gateway, --model auto and --recording are not available.".to_string(),
-        format!("  {} are not passed to it.", entry.billing.plan_overrides.join(", ")),
     ];
-    if agent == Agent::Grok {
+    if !entry.billing.plan_overrides.is_empty() {
+        lines.push(format!(
+            "  {} are not passed to it.",
+            entry.billing.plan_overrides.join(", ")
+        ));
+    }
+    if agent == Agent::Opencode {
+        lines.extend([
+            format!(
+                "  Set up a provider with `{}`. The TUI connects to a server this run starts.",
+                entry.sign_in.login
+            ),
+            format!(
+                "  Arguments after Nexus's own flags (or after --) go to {label} unchanged; {}",
+                style.cyan(&format!("nexus {command} -- --help"))
+            ),
+            format!("  shows {label}'s own help."),
+        ]);
+    } else if agent == Agent::Grok {
         lines.extend([
             "  Run `grok login` on this computer. Nexus checks for credential and model endpoint overrides.".into(),
             "  Use -p for a single prompt, --model <id>, --resume [id], or --continue.".into(),
@@ -2315,19 +2404,22 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
         String::new(),
         format!("  {}A JSON summary on stdout when {label} exits", pad_end("--json", 16)),
         format!(
-            "  {}Run on your {} plan (the default; sign in with `{}`)",
+            "  {}Run on {on} (the default; sign in with `{}`)",
             pad_end("--subscription", 16),
-            entry.identity.plan,
             entry.sign_in.login
         ),
         format!(
             "  {}The team this session is attributed to (also NEXUS_TEAM); default: your default team",
             pad_end("--team <slug>", 16)
         ),
-        format!(
+    ]);
+    if agent != Agent::Opencode {
+        lines.push(format!(
             "  {}{label}'s own flag: the model {executable} runs, by its id",
             pad_end("--model <id>", 16)
-        ),
+        ));
+    }
+    lines.extend([
         String::new(),
         route,
         String::new(),

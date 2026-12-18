@@ -41,15 +41,24 @@ pub type Claude = std::convert::Infallible;
 /// The run's performer. With a Codex app-server socket, the CLI's client of that server (`codex_remote::client`): it
 /// attaches to the conversation once the log knows it, and its live events go to the run's thread. With Claude Code's
 /// phone control, that control (`claude_remote::control`), whose approvals go to the run's thread. Otherwise, or when
-/// the server is not reachable, the run is read-only from the phone.
+/// the server is not reachable, the run is read-only from the phone. With OpenCode's server, the CLI's control of it
+/// (`opencode_remote::control`), which follows the conversation once the log knows it.
 pub async fn performer(
     socket: Option<&std::path::Path>,
     claude: Option<Claude>,
+    opencode: Option<crate::opencode_remote::Api>,
     workbench: &Workbench,
     thread: watch::Receiver<Option<String>>,
     conversation: watch::Receiver<Option<String>>,
     stop: watch::Receiver<bool>,
 ) -> Arc<dyn Performer> {
+    if let Some(api) = opencode {
+        let (events, live) = tokio::sync::mpsc::unbounded_channel();
+        let control = crate::opencode_remote::control::Control::new(api, events);
+        tokio::spawn(log_live(workbench.clone(), thread, live));
+        tokio::spawn(control.clone().run(conversation, stop));
+        return control;
+    }
     #[cfg(unix)]
     if let Some(claude) = claude {
         let (events, live) = tokio::sync::mpsc::unbounded_channel();
@@ -72,7 +81,6 @@ pub async fn performer(
 }
 
 /// Logs the performer's live events on the run's thread, once the log knows it.
-#[cfg(unix)]
 async fn log_live(
     workbench: Workbench,
     thread: watch::Receiver<Option<String>>,
