@@ -321,6 +321,7 @@ mod first_connection;
 mod handoff_card;
 mod held_send;
 mod pull_rollup;
+mod refused_enter;
 mod run_place;
 mod runs;
 mod search;

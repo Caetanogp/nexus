@@ -337,14 +337,7 @@ impl Workspace {
             if !self.hold_for_key(cx) {
                 let note = self.blocked_send_note(cx);
                 self.composer.edit(cx, |composer, _| composer.note = Some(note.into()));
-                // The Enter that tried to send is not part of the draft: it leaves the text as it was typed.
-                let typed = self.composer.text.read(cx).value().to_string();
-                if let Some(kept) = typed.strip_suffix('\n') {
-                    let kept = kept.to_string();
-                    self.composer
-                        .text
-                        .update(cx, |state, cx| state.set_value(kept, window, cx));
-                }
+                super::refused_enter::drop_refused_enter(&self.composer.text, window, cx);
             }
             cx.notify();
             return;
