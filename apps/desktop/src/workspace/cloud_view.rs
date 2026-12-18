@@ -25,6 +25,7 @@ use super::cloud_starts::{CloudStarts, Starting};
 use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
+use super::queued_edit::WaitingPlace;
 use super::runs::Runs;
 use super::{SettingsSection, View, Workspace, glyph, row_exit};
 use crate::cloud::setup_line::{self, Blocker};
@@ -1267,41 +1268,44 @@ impl Workspace {
         }
     }
 
-    /// The pencil on waiting message `id`: it leaves the queue for the composer, before what is typed there.
-    pub(super) fn edit_waiting(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(message) = self.starting_cloud().and_then(|start| start.waiting.take_back(id)) {
-            let edit = super::drafts::ParkedDraft {
-                text: message.text,
-                images: message.attachments.images,
-                files: message.attachments.files,
-                problem: None,
-            };
-            let typed = self.capture_draft(cx);
-            let draft = nexus_desktop_composer::parked_draft::carried(edit, typed);
-            self.replace_draft(draft, window, cx);
-            super::cloud_saved::SavedStarts::sync(self);
+    /// The pencil on waiting message `id` of `place`: it is rewritten in the composer, in its place, as a queued
+    /// message is (`queued_edit.rs`).
+    pub(super) fn edit_waiting(&mut self, place: WaitingPlace, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_waiting_message(place, id, window, cx);
+    }
+
+    /// ✕ on waiting message `id` of `place`: it is not sent.
+    pub(super) fn drop_waiting(&mut self, place: WaitingPlace, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(waiting) = self.waiting_queue(place) {
+            waiting.take_back(id);
         }
+        self.waiting_changed(place, cx);
+        self.follow_queued_edit(window, cx);
         self.focus_composer(window, cx);
         cx.notify();
     }
 
-    /// ✕ on waiting message `id`: it is not sent.
-    pub(super) fn drop_waiting(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(start) = self.starting_cloud() {
-            start.waiting.take_back(id);
+    /// Send now on waiting message `id` of `place`: it goes first once nothing is ahead of it, and joins the running
+    /// turn.
+    pub(super) fn send_waiting_now(&mut self, place: WaitingPlace, id: u64, cx: &mut Context<Self>) {
+        if let Some(waiting) = self.waiting_queue(place) {
+            waiting.send_now(id);
         }
-        super::cloud_saved::SavedStarts::sync(self);
-        self.focus_composer(window, cx);
+        self.waiting_changed(place, cx);
         cx.notify();
     }
 
-    /// Send now on waiting message `id`: it goes first once the machine is ready, and joins the running turn.
-    pub(super) fn send_waiting_now(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(start) = self.starting_cloud() {
-            start.waiting.send_now(id);
+    /// A queue on this computer changed: a start keeps it on disk; the one behind a message on its way may go on.
+    fn waiting_changed(&mut self, place: WaitingPlace, cx: &mut Context<Self>) {
+        match place {
+            WaitingPlace::Start => super::cloud_saved::SavedStarts::sync(self),
+            WaitingPlace::Machine => {
+                if let View::Code(view) = &self.view {
+                    let session = view.id.clone();
+                    self.flush_held_outgoing(&session, cx);
+                }
+            }
         }
-        super::cloud_saved::SavedStarts::sync(self);
-        cx.notify();
     }
 
     /// The cloud machine of the open session: a new one coming up, or one whose machine sleeps or wakes. A wake

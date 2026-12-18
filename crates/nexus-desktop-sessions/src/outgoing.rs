@@ -17,15 +17,22 @@
 //! The machine's log can show a message before the send is answered: while it wakes, the answer waits for the whole
 //! wake. The row goes as soon as the log has the message ([`Outgoing::unseen`]), so it never shows twice. The log's
 //! own message takes its place: at the transcript's end, or as the machine's queued row.
+//!
+//! Messages sent behind one on its way stay on this computer ([`Outgoing::hold_back`]), each as a waiting message
+//! (`cloud/waiting.rs`) the person can rewrite, take back or send now, until nothing is on its way: then the next goes
+//! ([`Outgoing::next_held`]). A message whose files go in pieces is not held: it goes at once, as before.
 
 use std::collections::HashMap;
 
+use crate::cloud::waiting::{self, Push, Waiting};
 use crate::code::Block;
 
 /// The messages on their way, by session, oldest first.
 #[derive(Default)]
 pub struct Outgoing {
     by_session: HashMap<String, Vec<Message>>,
+    /// The messages behind those on their way, by session: still on this computer.
+    held: HashMap<String, Waiting>,
 }
 
 struct Message {
@@ -94,9 +101,50 @@ impl Outgoing {
         }
     }
 
-    /// `session` is gone: nothing is on its way to it.
+    /// `session` is gone: nothing is on its way to it, and nothing waits for it here.
     pub fn forget(&mut self, session: &str) {
         self.by_session.remove(session);
+        if let Some(held) = self.held.remove(session) {
+            held.end();
+        }
+    }
+
+    /// Whether a message sent to `session` now stays here ([`Self::hold_back`]): one is on its way, or others wait
+    /// here already.
+    pub fn holds_back(&self, session: &str) -> bool {
+        self.waiting(session).next().is_some() || self.held.get(session).is_some_and(|held| !held.messages().is_empty())
+    }
+
+    /// The messages to `session` held on this computer behind those on their way.
+    pub fn held(&self, session: &str) -> Option<&Waiting> {
+        self.held.get(session)
+    }
+
+    /// Keep `message` to `session` here, behind the others: it goes once nothing is on its way ([`Self::next_held`]).
+    /// A full queue gives it back.
+    pub fn hold_back(&mut self, session: &str, message: waiting::Message) -> Push {
+        self.held.entry(session.to_string()).or_default().push(message)
+    }
+
+    /// The next held message to send to `session`, taken off its queue, once nothing is on its way. None while one is,
+    /// while the next is being rewritten, or when none waits.
+    pub fn next_held(&mut self, session: &str) -> Option<waiting::Message> {
+        if self.waiting(session).next().is_some() {
+            return None;
+        }
+        let held = self.held.get(session)?;
+        if held.holds() {
+            return None;
+        }
+        // An empty queue is dropped before `next` would close it: the next message behind one on its way opens another.
+        if held.messages().is_empty() {
+            self.held.remove(session);
+            return None;
+        }
+        let next = held.next();
+        // It goes now, as any message: it no longer waits here.
+        held.answered();
+        next
     }
 
     /// The messages still on their way to `session`, oldest first.
@@ -224,5 +272,54 @@ mod tests {
         outgoing.answered("s1", "m_1");
         assert!(outgoing.unseen_at("s1", &[], Place::Transcript).is_empty());
         assert_eq!(outgoing.unseen_at("s1", &[], Q), ["second"]);
+    }
+
+    fn held(text: &str) -> waiting::Message {
+        waiting::Message {
+            text: text.into(),
+            ..waiting::Message::default()
+        }
+    }
+
+    /// Messages behind one on its way stay here, in order, and go one at a time once nothing is on its way. One being
+    /// rewritten holds those after it.
+    #[test]
+    fn messages_behind_one_on_its_way_wait_here_and_go_in_order() {
+        let mut outgoing = Outgoing::default();
+        assert!(!outgoing.holds_back("s1"));
+        outgoing.sent("s1", "m_1".into(), "first".into(), None, Place::Transcript);
+        assert!(outgoing.holds_back("s1"));
+        for text in ["second", "third"] {
+            assert!(matches!(outgoing.hold_back("s1", held(text)), Push::Queued));
+        }
+        assert!(outgoing.next_held("s1").is_none(), "first is on its way");
+        outgoing.answered("s1", "m_1");
+        let ids: Vec<u64> = outgoing
+            .held("s1")
+            .expect("held")
+            .texts()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let (hold, _) = waiting::Hold::new(outgoing.held("s1").cloned().expect("held"), ids[0]).expect("second waits");
+        assert!(outgoing.next_held("s1").is_none(), "second is being rewritten");
+        assert!(outgoing.holds_back("s1"), "a new message goes behind it");
+        assert!(hold.save("second, rewritten".into(), Default::default()));
+        let next = outgoing.next_held("s1").expect("second goes");
+        assert_eq!(next.text, "second, rewritten");
+        outgoing.sent("s1", next.send_id.clone(), next.text, None, Q);
+        assert!(outgoing.next_held("s1").is_none(), "second is on its way");
+        outgoing.answered("s1", &next.send_id);
+        assert_eq!(
+            outgoing.next_held("s1").map(|message| message.text).as_deref(),
+            Some("third")
+        );
+        assert!(outgoing.next_held("s1").is_none());
+        assert!(outgoing.held("s1").is_none(), "an empty queue is dropped");
+        // A queue dropped empty opens again for the next message behind one on its way.
+        outgoing.sent("s1", "m_4".into(), "fourth".into(), None, Place::Transcript);
+        assert!(matches!(outgoing.hold_back("s1", held("fifth")), Push::Queued));
+        outgoing.forget("s1");
+        assert!(outgoing.held("s1").is_none());
     }
 }

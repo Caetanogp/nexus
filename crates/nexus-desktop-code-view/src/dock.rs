@@ -117,9 +117,14 @@ impl Dock {
         }
     }
 
-    /// The queued message being rewritten, if one is.
+    /// The machine-queued message being rewritten, if one is.
     pub fn rewriting(&self) -> Option<i64> {
-        self.queued_edit.as_ref().map(|edit| edit.seq())
+        self.queued_edit.as_ref().and_then(|edit| edit.seq())
+    }
+
+    /// The message still on this computer being rewritten, if one is, with its queue.
+    pub fn rewriting_waiting(&self) -> Option<(u64, crate::queued_edit::WaitingPlace)> {
+        self.queued_edit.as_ref().and_then(|edit| edit.waiting())
     }
 
     /// Follow the request the session waits on: a new one starts the picks again, and a plan gets its Markdown view.

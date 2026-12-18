@@ -344,6 +344,32 @@ impl Workspace {
         self.sync_working();
     }
 
+    /// Once nothing is on its way to `session`'s machine, the next message held here behind it goes, on the queue as it
+    /// showed (`outgoing.rs`).
+    pub(super) fn flush_held_outgoing(&mut self, session: &str, cx: &mut Context<Self>) {
+        let Some((runs, route)) = self.routed(session) else {
+            return;
+        };
+        let Some(message) = self.cloud_ui.outgoing.next_held(session) else {
+            return;
+        };
+        let after = match &self.view {
+            View::Code(view) if view.id == session => crate::outgoing::last_logged(view.loaded, &view.blocks),
+            _ => None,
+        };
+        self.sending_to_cloud(session, cx);
+        // It keeps the id it was given while it waited here, so the answer that names it ends it (`outgoing.rs`).
+        let message_id = match message.send_id.as_str() {
+            "" => nexus_desktop_sessions::send_once::new_id(),
+            id => id.to_string(),
+        };
+        let place = super::cloud_outgoing::Place::Queue;
+        let outgoing = &mut self.cloud_ui.outgoing;
+        outgoing.sent(session, message_id.clone(), message.text.clone(), after, place);
+        runs.send(&route, message_id, message.text, message.attachments, message.queued);
+        cx.notify();
+    }
+
     /// What this build's Code sessions report: read the store again, open a new session, or show a problem.
     pub(crate) fn on_code_events(&mut self, events: Vec<CodeEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let _span = crate::watchdog::span("Workspace::on_code_events");
@@ -358,10 +384,11 @@ impl Workspace {
                 CodeEvent::Changed => self.queue_actions_answered(),
                 CodeEvent::Streamed => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
-                // (`outgoing.rs`).
+                // (`outgoing.rs`). The next message held here behind it goes.
                 CodeEvent::Sent { thread_id, message_id } => {
                     self.cloud_ui.outgoing.answered(&thread_id, &message_id);
-                    self.cloud_event(crate::session_model::Event::Taken(thread_id), cx);
+                    self.cloud_event(crate::session_model::Event::Taken(thread_id.clone()), cx);
+                    self.flush_held_outgoing(&thread_id, cx);
                 }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
@@ -448,7 +475,9 @@ impl Workspace {
                     }
                     self.code_state.voice.unsent(&thread_id, cx);
                     self.cloud_event(crate::session_model::Event::Refused(thread_id.clone()), cx);
-                    self.unsent(&thread_id, text, attachments, error, window, cx)
+                    self.unsent(&thread_id, text, attachments, error, window, cx);
+                    // Those held behind it go on, as they would have had they gone with it.
+                    self.flush_held_outgoing(&thread_id, cx);
                 }
                 CodeEvent::StartFailed { draft, error } => {
                     // A spoken first prompt hears that its session did not start (`session_voice.rs`).
