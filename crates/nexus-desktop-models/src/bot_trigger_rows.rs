@@ -26,7 +26,15 @@ pub fn title(trigger: &BotTrigger) -> String {
                 })
                 .unwrap_or_else(|| "Schedule".into());
         }
-        TriggerKind::Github => "A GitHub event",
+        TriggerKind::Github => {
+            return match trigger.filter.as_ref().and_then(crate::bot_github::read) {
+                Some(watch) if watch.event.has_branch() && !watch.branch.is_empty() => {
+                    format!("{} on {}", watch.event.label(), watch.branch)
+                }
+                Some(watch) => watch.event.label().into(),
+                None => "A GitHub event".into(),
+            };
+        }
         TriggerKind::Slack => "A Slack message",
         TriggerKind::Linear => "A Linear event",
         TriggerKind::Manual => "By hand",

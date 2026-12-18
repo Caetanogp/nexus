@@ -127,6 +127,7 @@ fn new_thread(project: &str, text: &str, worktree: bool) -> NewThread {
         worktree: worktree.then(NewWorktree::default),
         parent: None,
         orchestration: false,
+        fast: false,
     }
 }
 

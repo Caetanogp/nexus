@@ -1,17 +1,11 @@
 // Not `super::*`: that brings GPUI's `test` macro in over the standard one.
-use super::{ModelRowLook, render_model_row, row_shortcut, row_tip};
+use super::{ModelRowLook, render_model_row, row_shortcut};
 use crate::form::{LaunchRow, PINNED_MAX};
 use crate::test_host::FakeHost;
 use core::prelude::v1::test;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
-
-#[test]
-fn the_tip_names_the_agent_that_runs_the_model() {
-    assert_eq!(row_tip("Opus 5.5", Some("Claude Code")), "Opus 5.5 · Claude Code");
-    assert_eq!(row_tip("Opus 5.5", None), "Opus 5.5");
-}
 
 #[test]
 fn only_the_first_pinned_rows_take_a_digit() {

@@ -458,7 +458,7 @@ fn a_drawer_leaves_the_conversation_its_room_and_a_docked_pane_takes_its_width(c
 }
 
 #[gpui_kit::test]
-fn fresh_primary_activity_stays_in_the_background_until_explicitly_opened(cx: &mut TestAppContext) {
+fn fresh_primary_activity_stays_in_the_background(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, "navigation-starts-closed");
     workspace.update_in(cx, |this, window, cx| {
@@ -476,11 +476,7 @@ fn fresh_primary_activity_stays_in_the_background_until_explicitly_opened(cx: &m
         assert!(!this.side.open);
         assert!(!this.navigation("navigation-starts-closed").manual);
         let target = Target::Changes("src/edited.rs".into());
-        assert_eq!(this.navigation("navigation-starts-closed").unread, vec![target.clone()]);
-        this.view_workbench_once(target, window, cx);
-        assert!(this.side.open);
-        assert_eq!(this.side.tool, Tool::Changes);
-        assert!(this.navigation("navigation-starts-closed").manual);
+        assert_eq!(this.navigation("navigation-starts-closed").unread, vec![target]);
     });
 }
 
@@ -501,7 +497,7 @@ fn pending_automatic_pages_respect_a_sessions_default_closed_pane(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn navigation_controls_stay_inside_the_workbench_and_hidden_activity_stays_in_conversation(cx: &mut TestAppContext) {
+fn navigation_controls_stay_inside_the_workbench(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, "navigation-control-placement");
     workspace.update_in(cx, |this, _, cx| {
@@ -510,18 +506,15 @@ fn navigation_controls_stay_inside_the_workbench_and_hidden_activity_stays_in_co
             this.sidebar.open = sidebar_open;
             this.side.open = false;
             assert!(this.render_navigation(palette, cx).is_none());
-            assert!(this.render_background_workbench(palette, cx).is_none());
         }
         this.navigation("navigation-control-placement")
             .offer(Target::Changes("src/agent.rs".into()), true, 0);
         assert!(this.render_navigation(palette, cx).is_none());
-        assert!(this.render_background_workbench(palette, cx).is_some());
         this.side.open = true;
         assert!(
             this.render_navigation(palette, cx).is_none(),
             "following the agent shows no control"
         );
-        assert!(this.render_background_workbench(palette, cx).is_none());
         // A click inside the Workbench pauses it: the head offers Resume following.
         this.manual_workbench();
         assert!(this.render_navigation(palette, cx).is_some());

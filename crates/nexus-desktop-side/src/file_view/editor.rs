@@ -389,6 +389,17 @@ impl FileView {
         }
     }
 
+    /// The editor of a file the person can change and save: the one vim's keys drive (`files/vim_keys.rs`).
+    pub(crate) fn editable_code(&self) -> Option<&Entity<EditorState>> {
+        match &self.state {
+            State::Ready {
+                body: Body::Code { editor, local: Some(_) },
+                ..
+            } => Some(editor),
+            _ => None,
+        }
+    }
+
     pub(super) fn local_document(&self) -> Option<&LocalDocument> {
         match &self.state {
             State::Ready {

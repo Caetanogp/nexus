@@ -81,6 +81,7 @@ impl CodeRunner {
                             .call(secret_files::REVOKE, serde_json::json!(target))
                             .await
                             .map(|_| ())
+                            .map_err(String::from)
                     }
                     _ => Err("The runner is unavailable. Reconnect to confirm removal.".into()),
                 }

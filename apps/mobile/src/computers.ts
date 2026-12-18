@@ -90,10 +90,6 @@ export async function verifiedPresence(core: CoreClient, account: Account, compu
   return again.computers.find((computer) => computer.computerId === computerId);
 }
 
-/** Online: a live link, or Gateway lists the computer's link host; or, for a computer that does not speak the link, a fresh presence. */
-export function computerOnline(computer: ComputerPresence, links: ComputerLinks | undefined, gatewayTime: number): boolean {
-  return !!links?.online(computer.computerId) || computer.expiresAt > gatewayTime;
-}
 
 /** The Gateways that answered Remove from list with no such route, this run of the app. */
 const noListRemoval = new Set<string>();
@@ -188,9 +184,9 @@ export function useComputers({ poll = false }: { poll?: boolean } = {}) {
   // A link opening or closing, or a new connected list, changes who is online.
   useLinksVersion(links);
   const visible = state.owner === owner ? state : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0, error: undefined, needsPairing: false, gateway: undefined, approver: undefined, approvedBy: undefined };
-  // Gateway's clock now: its last answer's time, plus the time since.
-  const now = () => visible.serverTime + (Date.now() - visible.at);
-  const online = (computer: ComputerPresence) => computerOnline(computer, links, now());
+  // Online: a live link, or Gateway lists the computer's link host. A presence's expiry says nothing: a computer
+  // sends it again only when it changes.
+  const online = (computerId: string) => !!links?.online(computerId);
   return {
     ...visible,
     refresh,
@@ -203,10 +199,10 @@ export function useComputers({ poll = false }: { poll?: boolean } = {}) {
       setWaits(false);
       void refresh();
     },
-    awake: (computer: ComputerPresence) => computer.enabled && online(computer),
+    awake: (computer: ComputerPresence) => computer.enabled && online(computer.computerId),
     // Not online: Remove from list can take it off. Before the first read, or with no presence known, it reads as online.
     offline: (computer: { computerId?: string; expiresAt?: number }) => visible.at > 0 && computer.expiresAt !== undefined
-      && !(computer.computerId && links?.online(computer.computerId)) && computer.expiresAt <= now(),
+      && !(computer.computerId && online(computer.computerId)),
   };
 }
 function parseSaved(value: unknown): ComputerSaved | undefined {
@@ -231,11 +227,8 @@ function parseSaved(value: unknown): ComputerSaved | undefined {
     if (!held || typeof held !== "object" || !("threadId" in held) || typeof held.threadId !== "string" || !/^[0-9a-f-]{36}$/.test(held.threadId) || !("origin" in held)) return;
     created = { threadId: held.threadId, origin: readExecutionOrigin(held.origin) };
   }
-  if (!("pending" in value) || value.pending === undefined) return { ...saved, created };
-  const pending = value.pending;
-  if (!pending || typeof pending !== "object" || !("kind" in pending) || !("envelope" in pending) || (pending.kind !== "describeProjects" && pending.kind !== "describeBranches" && pending.kind !== "describeHandoff" && pending.kind !== "startSession" && pending.kind !== "describeSession" && pending.kind !== "updateSession" && pending.kind !== "readSessionChanges" && pending.kind !== "compactSession")) return;
-  if (created) return;
-  return { ...saved, pending: { kind: pending.kind, envelope: parseComputerRequestEnvelope(pending.envelope) } };
+  // A request an older build kept for the mailbox is dropped: its receipt route is gone, and the draft stays.
+  return { ...saved, created };
 }
 /**
  * This phone as a sender over Gateway's session server, trusted or not: Gateway checks its device on the socket, and
@@ -261,7 +254,7 @@ export async function servedComputers(core: CoreClient, gateway: string, signal?
   return { computers, issues, serverTime: list.serverTime };
 }
 async function acquire(core: CoreClient, gateway: string, computerId: string, threadId?: string) {
-  // A phone that is not trusted yet steers over the session server only: its mailbox and device links still refuse it.
+  // A phone that is not trusted yet steers over the session server only: its device links still refuse it.
   const account = await computerAccount(core, gateway).catch((e: unknown) => {
     if (e instanceof PairingError && remoteControlOn()) return servedAccount(core, gateway);
     throw e;
@@ -307,7 +300,7 @@ export function useComputerSession(computerId: string, threadId?: string) {
   useFocusEffect(useCallback(() => {
     const activate = (active: boolean) => {
       session?.setActive(active);
-      if (active && threadId && session?.snapshot().settings && !session.snapshot().pending) void session.describe();
+      if (active && threadId && session?.snapshot().settings) void session.describe();
     };
     activate(AppState.currentState === "active");
     const subscription = AppState.addEventListener("change", (state) => activate(state === "active"));

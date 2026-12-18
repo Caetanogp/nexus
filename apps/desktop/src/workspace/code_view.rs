@@ -9,6 +9,7 @@ pub(super) use crate::ui::fold_rows::tool_icon;
 use crate::ui::format;
 pub(super) use crate::ui::glass::jump_circle;
 use crate::ui::short_links::short_links;
+use crate::ui::tooltip::Tip as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::TextViewState;
@@ -31,7 +32,6 @@ pub(super) use nexus_desktop_sessions::now_line::{
 };
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 #[cfg(test)]
 use nexus_workbench::event::PermissionMode;
 use nexus_workbench::event::{Decision, TurnStatus};
@@ -74,7 +74,7 @@ pub(in crate::workspace) use nexus_desktop_code_view::prompt_stops::{
     focused_minimap_preview, focused_minimap_rows, minimap_preview, minimap_rows,
 };
 use nexus_desktop_code_view::transcript_parts::{
-    render_agent_end, render_receipt, render_restore_confirm, render_rewind_confirm,
+    render_agent_end, render_receipt, render_restore_confirm, render_rewind_confirm, render_waiting_receipt,
 };
 #[cfg(test)]
 use nexus_desktop_code_view::view::retain_texts;
@@ -347,7 +347,10 @@ impl Workspace {
                 return;
             }
             self.cancel_dictation();
-            self.send_while_starting(prompt, queued, cx);
+            if !self.send_while_starting(prompt, queued, cx) {
+                cx.notify();
+                return;
+            }
             if let View::Code(view) = &self.view {
                 let id = view.id.clone();
                 self.replies_sent(&id);
@@ -391,21 +394,63 @@ impl Workspace {
                 self.hold_send(Blocker::Starting, queued, cx);
                 return;
             }
+            // No machine routes the session by any id known yet (`session_key.rs`): the message stays in the composer,
+            // and the machine wakes so it lists the session.
+            View::Code(view) if self.session_key(&view.id).route().is_none() => {
+                super::cloud_asleep::wake(self, cx);
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some(super::cloud_view::STILL_OPENING.into())
+                });
+                cx.notify();
+                return;
+            }
             View::Code(view) => {
-                let id = view.id.clone();
-                let after = super::cloud_outgoing::last_logged(view.loaded, &view.blocks);
-                if let Some(runs) = self.runs(&id) {
+                let after = crate::outgoing::last_logged(view.loaded, &view.blocks);
+                if let Some((runs, route)) = self.routed(&view.id) {
+                    let id = route.thread().to_string();
                     // To a sleeping cloud machine, the send wakes it and waits: the session shows as working.
-                    self.sending_to_cloud(&id);
+                    self.sending_to_cloud(&id, cx);
                     let mut draft = std::mem::take(&mut self.draft);
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
-                    self.begin_upload(&mut draft, &prompt, window, cx);
-                    // On a server or cloud machine, the message shows in the queue until the machine takes it.
-                    if matches!(runs, super::runs::Runs::There(_)) {
-                        self.cloud_ui.outgoing.sent(&id, prompt.clone(), after);
+                    let there = matches!(runs, super::runs::Runs::There(_));
+                    // On a cloud machine, behind a message on its way, it stays here, where it can still be
+                    // rewritten, and goes once nothing is ahead of it (`outgoing.rs`). Files in pieces go at
+                    // once, as does any message to a server, which answers at once.
+                    let mut send = Some((prompt, draft));
+                    if there
+                        && self.cloud_delivering(&id)
+                        && send.as_ref().is_some_and(|(_, draft)| !draft.sends_in_pieces())
+                        && self.cloud_ui.outgoing.holds_back(&id)
+                        && let Some((text, attachments)) = send.take()
+                    {
+                        let message = crate::cloud::waiting::Message {
+                            id: 0,
+                            text,
+                            attachments,
+                            queued,
+                            ..Default::default()
+                        };
+                        // A full queue: this one goes now, behind the others on their way.
+                        if let crate::cloud::waiting::Push::Full(message) | crate::cloud::waiting::Push::Late(message) =
+                            self.cloud_ui.outgoing.hold_back(&id, message)
+                        {
+                            send = Some((message.text, message.attachments));
+                        }
                     }
-                    runs.send(id.clone(), prompt, draft, queued);
+                    if let Some((prompt, mut draft)) = send {
+                        self.begin_upload(&mut draft, &prompt, window, cx);
+                        // On a server or cloud machine, the message shows until the machine answers it, by the id its
+                        // sends carry: in the transcript when it starts the next turn, else on the queue
+                        // (`outgoing.rs`).
+                        let message_id = nexus_desktop_sessions::send_once::new_id();
+                        if there {
+                            let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
+                            let outgoing = &mut self.cloud_ui.outgoing;
+                            outgoing.sent(&id, message_id.clone(), prompt.clone(), after, place);
+                        }
+                        runs.send(&route, message_id, prompt, draft, queued);
+                    }
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
                     self.replies_sent(&id);
@@ -452,7 +497,7 @@ impl Workspace {
     }
 
     /// Open the session view at once for a new session, its message showing, and have the runner make it.
-    fn start_pending(
+    pub(super) fn start_pending(
         &mut self,
         new: NewSession,
         submitted: Option<&super::drafts::Submission>,
@@ -475,6 +520,11 @@ impl Workspace {
             self.local_mode.starts.insert(view.id.clone(), provider_start);
         }
         self.code_form.starting = Some(view.id.clone());
+        // New session's Speed Fast goes to the session once it is made (`runs.rs`).
+        let fast = matches!(self.view, View::NewCode) && self.form_fast();
+        self.code_form.fast_start = fast.then(|| view.id.clone());
+        // Fast is for this session only: the next one starts at Standard.
+        self.code_form.fast = false;
         self.hold_section_start(&view.id, Some(&new.project_id));
         // The organization's API for one session: the next one asks again.
         self.code_form.api_once = false;
@@ -542,6 +592,8 @@ impl Workspace {
     /// Back to New session with the message that failed to start in the composer, to change it. A cloud session's
     /// messages that waited behind it come back too, after it.
     pub(super) fn edit_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A waiting message being rewritten goes back as it was, with the others: the person's draft comes back first.
+        self.cancel_queued_edit(window, cx);
         let View::Code(view) = &mut self.view else {
             return;
         };
@@ -654,14 +706,13 @@ impl Workspace {
     }
 
     /// The open cloud session was opened by Gateway's id (`cs_…`), and its own (`t_…`) is known now: the view goes on
-    /// under that one, with its draft, and reads its history. A message on its way goes by the first id, so it lands
-    /// first.
+    /// under that one, with its draft, and reads its history. Called whenever the machines or Gateway's rows change.
     pub(super) fn settle_open_id(&mut self, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else {
             return;
         };
-        let (from, to) = (view.id.clone(), self.change_target(&view.id));
-        if from == to || self.cloud_delivering(&from) {
+        let (from, to) = (view.id.clone(), self.session_key(&view.id).id().to_string());
+        if from == to {
             return;
         }
         if let View::Code(view) = &mut self.view {
@@ -1253,9 +1304,7 @@ impl Workspace {
                 column.pt(top).child(self.render_agent_error(gap, palette, cx))
             }
             // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
-            Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
-                column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
-            }
+            Some(Block::Watched(watch)) => column.pt(top).child(self.render_watched(ix, watch, palette, cx)),
             // The commands the agent left running, and a watched one that went silent: steps too, with their state now
             // (`leftover_row.rs`).
             Some(Block::Notice(text)) if let Some(left) = nexus_workbench::terminal::leftover_notice(text) => {
@@ -1369,7 +1418,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .tip_icon(tip)
                 .child(glyph(icon, palette.faint))
         };
         let live = |button: Stateful<Div>| {
@@ -1438,13 +1487,11 @@ impl Workspace {
                 .or_default()
                 .update(shown, Instant::now(), cx.reduce_motion());
         let time = (at > 0).then(|| {
-            let exact: SharedString = code::message_time_exact(at).into();
             let time = div()
                 .id(("user-time", seq as u64))
                 .text_size(px(12.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
                 .child(code::message_time(at, code::now_ms()));
             super::message_actions::fade("user-time-fade", time, frame)
         });
@@ -2122,9 +2169,17 @@ impl Workspace {
     /// Ask the agent to fix a failed step: a message to the session, which waits behind a running turn.
     fn ask_to_fix(&mut self, message: String, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else { return };
-        let id = view.id.clone();
-        match self.runs(&id) {
-            Some(runs) => runs.send(id, message, Default::default(), true),
+        match self.routed(&view.id) {
+            Some((runs, route)) => runs.send(
+                &route,
+                nexus_desktop_sessions::send_once::new_id(),
+                message,
+                Default::default(),
+                true,
+            ),
+            None if self.session_key(&view.id).route().is_none() => self
+                .composer
+                .set_note(Some(super::cloud_view::STILL_OPENING.into()), cx),
             None => self.composer.set_note(Some(self.read_only_note()), cx),
         }
         cx.notify();
@@ -2229,7 +2284,6 @@ impl Workspace {
         // Hidden, the time takes no room, so "Stopped" or "Failed" starts at the answer's edge. On hover it widens
         // in and the words slide right to make room. The slot carries its own gap and gives back the row's.
         let time = (at > 0).then(|| {
-            let exact: SharedString = code::message_time_exact(at).into();
             let time = div()
                 .id(("turn-time", seq as u64))
                 .flex_none()
@@ -2238,7 +2292,6 @@ impl Workspace {
                 .line_height(px(16.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
                 .child(code::message_time(at, code::now_ms()));
             div().flex_none().ml(px(-TURN_GAP)).child(crate::motion::reveal_width(
                 ("turn-time-slot", seq as u64),
@@ -2396,20 +2449,25 @@ impl Workspace {
                     Some(self.artifact_actions(cx)),
                     Some(self.sent_file_opener(cx)),
                 ))
+                // One check: Nexus has it, the agent doesn't yet. Waiting for the machine also says how long a start
+                // usually takes.
                 .when(waits, |message| {
+                    let words = if sends_when == crate::cloud::words::SENDS_WHEN_READY {
+                        super::cloud_view::sends_when_ready(pending.cloud.as_ref())
+                    } else {
+                        sends_when.to_string()
+                    };
                     message.child(
                         h_flex()
                             .w_full()
                             .justify_end()
-                            .text_size(px(12.))
-                            .text_color(palette.faint)
                             .debug_selector(|| "pending-sends-when-ready".into())
-                            // Waiting for the machine also says how long a start usually takes.
-                            .child(if sends_when == crate::cloud::words::SENDS_WHEN_READY {
-                                super::cloud_view::sends_when_ready(pending.cloud.as_ref())
-                            } else {
-                                sends_when.to_string()
-                            }),
+                            .child(render_waiting_receipt(
+                                "pending-receipt",
+                                words.into(),
+                                crate::i18n::tr(super::cloud_outgoing::NOT_READ_YET),
+                                palette,
+                            )),
                     )
                 });
             tail.push(if self.launch_owns_arrival(cx) {
@@ -2418,16 +2476,22 @@ impl Workspace {
                 motion::arrive(message, ElementId::Name(format!("arrive-{}", view.id).into()), 12.).into_any_element()
             });
         }
+        // A message on its way to a machine that is asleep, starting or reconnecting, which starts the next turn: at the
+        // transcript's end with one check, until the log's own message takes its place (`cloud_outgoing.rs`).
+        if self.cloud_delivering(&view.id) {
+            let outgoing =
+                self.cloud_ui
+                    .outgoing
+                    .unseen_at(&view.id, &view.blocks, super::cloud_outgoing::Place::Transcript);
+            for (ix, text) in outgoing.into_iter().enumerate() {
+                tail.push(self.render_outgoing_message(&view.id, ix, text, palette, cx));
+            }
+        }
         // Cloud startup has its own status line.
         if !cloud {
-            // While the lead waits on its sub-agents, the crew's line takes the working line's place (`CrewWaiting`).
-            let working = self
-                .render_working(view, palette)
-                .map(|working| self.launch_part(super::launch_motion::Part::Working, working));
-            let approval = code::pending_approval(&view.blocks).is_some();
             tail.extend(
-                self.render_crew_waiting(working.is_some(), approval, palette, cx)
-                    .or(working),
+                self.render_working(view, palette)
+                    .map(|working| self.launch_part(super::launch_motion::Part::Working, working)),
             );
             // Other sessions' messages still waiting: the tail's last part, 8 px under the working line.
             let after = !tail.is_empty();
@@ -2480,6 +2544,44 @@ impl Workspace {
             );
         }
         (!tail.is_empty()).then(|| v_flex().gap(px(14.)).children(tail).into_any_element())
+    }
+
+    /// A message on its way to session `session`'s machine that starts its next turn: the person's bubble, with one
+    /// check and what it waits for (`cloud_outgoing.rs`). It arrives as a sent message does.
+    fn render_outgoing_message(
+        &self,
+        session: &str,
+        ix: usize,
+        text: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let message = v_flex()
+            .w_full()
+            .items_end()
+            .gap(px(4.))
+            .pt(px(10.))
+            .debug_selector(move || format!("outgoing-message-{ix}"))
+            .child(user_prompt(
+                text.to_string(),
+                Vec::new(),
+                None,
+                palette,
+                Some(self.artifact_actions(cx)),
+                Some(self.sent_file_opener(cx)),
+            ))
+            .child(render_waiting_receipt(
+                ("outgoing-receipt", ix),
+                crate::i18n::tr(super::cloud_outgoing::WAITING_WORDS),
+                crate::i18n::tr(super::cloud_outgoing::NOT_READ_YET),
+                palette,
+            ));
+        motion::arrive(
+            message,
+            ElementId::Name(format!("arrive-outgoing-{session}-{ix}").into()),
+            12.,
+        )
+        .into_any_element()
     }
 
     /// The now line at the end of the transcript: the one spinner for the session's
@@ -2568,15 +2670,10 @@ impl Workspace {
             None => super::cloud_asleep::row(self, view, palette, cx),
             Some(_) => None,
         };
-        let notices: Vec<_> = [
-            start,
-            asleep,
-            self.render_background_workbench(palette, cx),
-            self.render_browser_permission(&view.id, palette, cx),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let notices: Vec<_> = [start, asleep, self.render_browser_permission(&view.id, palette, cx)]
+            .into_iter()
+            .flatten()
+            .collect();
         if notices.is_empty() {
             view.dock.tray_layout.clear_notices();
         }

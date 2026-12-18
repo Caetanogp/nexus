@@ -168,5 +168,5 @@ fn a_turns_end_says_how_long_it_took_or_why_it_stopped() {
     );
     // The person stopped it themselves.
     assert_eq!(said(end(TurnStatus::Interrupted, 1, None)), None);
-    assert_eq!(said(WbEvent::Notice { text: "x".into() }), None);
+    assert_eq!(said(WbEvent::notice("x")), None);
 }

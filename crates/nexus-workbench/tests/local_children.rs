@@ -241,7 +241,7 @@ async fn grok_bind_failure_reports_the_error_to_gateway_after_progress_text() {
     let notice = events
         .iter()
         .find_map(|event| match &event.event {
-            WbEvent::Notice { text } if text.starts_with("Grok could not set up its session") => Some(text),
+            WbEvent::Notice { text, .. } if text.starts_with("Grok could not set up its session") => Some(text),
             _ => None,
         })
         .expect("the Grok setup failure notice");

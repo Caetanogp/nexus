@@ -17,10 +17,14 @@ mod answer;
 
 /// The notices each phone command leaves in the session, in the same words on every runner (the CLI's too).
 pub mod notices {
-    pub use super::answer::{Rejection, SENT, STOPPED, approval_notice, rejected_notice};
+    pub use super::answer::{
+        Rejection, SENT, STOPPED, approval_notice, model_notice, next_model_notice, rejected_notice,
+    };
 }
 
 pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
+/// The longest model id a phone may name.
+const MAX_MODEL_BYTES: usize = 256;
 /// The longest a phone's message may wait for this computer while it sleeps.
 pub const WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 /// The normal life of a phone command: Stop and approval answers older than this never run, even when they waited.
@@ -105,7 +109,7 @@ impl Command {
         };
         let longest = match self.action {
             Action::Send { .. } => WAIT_MS,
-            Action::Stop | Action::Approve { .. } => SHORT_MS,
+            Action::Stop | Action::Approve { .. } | Action::Model { .. } => SHORT_MS,
         };
         sent_at <= now.saturating_add(SKEW_MS) && now <= sent_at.saturating_add(longest + SKEW_MS)
     }
@@ -130,6 +134,11 @@ pub enum Action {
         message: Option<String>,
         answers: Option<Map<String, Value>>,
     },
+    /// The model the session's next turns run on: an id from the computer's offers for the session's agent. A runner
+    /// that predates it refuses it as an unknown action.
+    Model {
+        model: String,
+    },
 }
 
 impl Action {
@@ -137,6 +146,12 @@ impl Action {
         match self {
             Action::Send { text } => !text.trim().is_empty() && text.len() <= MAX_COMMAND_BYTES,
             Action::Stop => true,
+            Action::Model { model } => {
+                // A model id is one word: a runner may type it into a terminal after `/model`.
+                !model.is_empty()
+                    && model.len() <= MAX_MODEL_BYTES
+                    && !model.chars().any(|c| c.is_control() || c.is_whitespace())
+            }
             Action::Approve {
                 request_id,
                 decision,
@@ -460,7 +475,7 @@ impl Workbench {
     }
 
     /// The content policy Phone control last read for `backend`'s account.
-    fn read_policy(&self, backend: &dyn super::Backend) -> Option<super::ContentPolicy> {
+    pub(crate) fn read_policy(&self, backend: &dyn super::Backend) -> Option<super::ContentPolicy> {
         self.inner
             .control_policy
             .lock()
@@ -644,7 +659,7 @@ impl Workbench {
     /// Each action leaves a notice that names it, then runs as the person's own on this computer would. `waited`: when
     /// the phone sent a message that waited for this computer to wake.
     async fn perform_control(&self, local: &str, waited: Option<i64>, action: Action) -> Result<()> {
-        let notice = |text: String| self.append(local, WbEvent::Notice { text }).map(|_| ());
+        let notice = |text: String| self.append(local, WbEvent::notice(text)).map(|_| ());
         match action {
             Action::Send { text } => {
                 notice(waited.map_or_else(|| answer::SENT.into(), answer::waited_notice))?;
@@ -678,6 +693,17 @@ impl Workbench {
                 self.queue_denial_reason(local, &request_id, decision, message.as_deref())
                     .await?;
                 self.answer_approval(local, &request_id, decision, message, remember, answers)
+            }
+            // As the desktop's model picker: a running agent takes it, or the next turn starts on it.
+            Action::Model { model } => {
+                self.update(
+                    local,
+                    crate::ThreadPatch {
+                        model: Some(Some(model.clone())),
+                        ..crate::ThreadPatch::default()
+                    },
+                )?;
+                notice(answer::model_notice(&model))
             }
         }
     }

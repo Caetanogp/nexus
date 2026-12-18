@@ -516,10 +516,7 @@ impl SideChat {
                 return queued_edit_look::editing_row(("side-queued", ix), classic, p)
                     .child(
                         crate::ui::buttons::small_icon_button(("side-queued-cancel", ix), Lucide::X, p)
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(crate::i18n::tr("Cancel the edit"))
-                                    .build(window, cx)
-                            })
+                            .aria_label(crate::i18n::tr("Cancel the edit"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.rewrite.as_ref().is_some_and(|edit| !edit.saving) {
                                     this.end_rewrite(false, window, cx);
@@ -547,9 +544,7 @@ impl SideChat {
                 );
                 grip(("side-queued-grip", ix), drag, p)
                     .debug_selector(move || format!("side-grip-{seq}"))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Drag to reorder").build(window, cx)
-                    })
+                    .aria_label("Drag to reorder")
                     .into_any_element()
             });
             let target = p.hover;
@@ -582,12 +577,6 @@ impl SideChat {
                                 p,
                             )
                             .debug_selector(move || format!("side-steer-{seq}"))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Send now: the agent reads it at its next step",
-                                )
-                                .build(window, cx)
-                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.command(
                                     "wb_queue_steer",

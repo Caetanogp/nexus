@@ -20,18 +20,29 @@ pub(super) enum Entry {
     NewTerminal,
 }
 
-/// The entries, in the strip's default order: each tool that `available` says can open here, Side chat when
-/// `side_chat`, then New terminal while `terminal_open`.
-pub(super) fn entries(available: impl Fn(Tool) -> bool, side_chat: bool, terminal_open: bool) -> Vec<Entry> {
-    let mut entries: Vec<Entry> = Tool::ALL
+/// The entries, in the strip's default order or the theme's (`order`, `theme_layout.rs`): each tool that `available`
+/// says can open here, Side chat when `side_chat`, then New terminal while `terminal_open`. A tool the theme hides is
+/// not offered; the palette still opens it.
+pub(super) fn entries(
+    available: impl Fn(Tool) -> bool,
+    side_chat: bool,
+    terminal_open: bool,
+    order: Option<&[String]>,
+) -> Vec<Entry> {
+    let mut tabs: Vec<Entry> = Tool::ALL
         .into_iter()
         .filter(|tool| available(*tool))
         .map(|tool| Entry::Tab(Tab::Tool(tool)))
         .collect();
     if side_chat {
-        entries.push(Entry::Tab(Tab::SideChat));
+        tabs.push(Entry::Tab(Tab::SideChat));
     }
-    if terminal_open && available(Tool::Terminal) {
+    let arranged = nexus_desktop_ui::theme_layout::arrange(tabs.iter().map(|entry| entry.slug()), order);
+    let mut entries: Vec<Entry> = arranged
+        .into_iter()
+        .filter_map(|slug| tabs.iter().find(|entry| entry.slug() == slug).copied())
+        .collect();
+    if terminal_open && entries.contains(&Entry::Tab(Tab::Tool(Tool::Terminal))) {
         entries.push(Entry::NewTerminal);
     }
     entries
@@ -52,12 +63,7 @@ impl Entry {
     /// Its name in selectors and tests.
     pub(super) fn slug(self) -> &'static str {
         match self {
-            Entry::Tab(Tab::Tool(Tool::Changes)) => "changes",
-            Entry::Tab(Tab::Tool(Tool::Files)) => "files",
-            Entry::Tab(Tab::Tool(Tool::Terminal)) => "terminal",
-            Entry::Tab(Tab::Tool(Tool::Browser)) => "browser",
-            Entry::Tab(Tab::Tool(Tool::Artifacts)) => "artifacts",
-            Entry::Tab(Tab::Tool(Tool::Agents)) => "agents",
+            Entry::Tab(Tab::Tool(tool)) => tool.id(),
             Entry::Tab(Tab::SideChat) => "side-chat",
             Entry::NewTerminal => "new-terminal",
         }
@@ -81,10 +87,12 @@ impl Entry {
 impl Workspace {
     /// The entries for the screen on show.
     pub(super) fn workbench_entries(&self) -> Vec<Entry> {
+        let layout = super::super::theme_layout::worn();
         entries(
             |tool| self.can_pick_tool(tool),
             self.side_chat_offered(),
             self.side.has_terminal(),
+            layout.as_ref().and_then(|layout| layout.tools.as_deref()),
         )
     }
 
@@ -202,7 +210,7 @@ mod tests {
     fn a_session_lists_its_tools_in_the_strips_order_then_side_chat_then_new_terminal() {
         let session = |tool: Tool| tool != Tool::Artifacts;
         assert_eq!(
-            entries(session, true, true),
+            entries(session, true, true, None),
             vec![
                 tool(Tool::Changes),
                 tool(Tool::Files),
@@ -219,13 +227,52 @@ mod tests {
     fn new_terminal_waits_for_a_terminal_since_the_terminal_entry_starts_the_first() {
         let home = |tool: Tool| matches!(tool, Tool::Browser | Tool::Terminal);
         assert_eq!(
-            entries(home, false, false),
+            entries(home, false, false, None),
             vec![tool(Tool::Browser), tool(Tool::Terminal)]
         );
         assert_eq!(
-            entries(home, false, true),
+            entries(home, false, true, None),
             vec![tool(Tool::Browser), tool(Tool::Terminal), Entry::NewTerminal]
         );
+    }
+
+    #[test]
+    fn a_theme_orders_the_entries_and_a_hidden_terminal_takes_new_terminal_with_it() {
+        let session = |tool: Tool| tool != Tool::Artifacts;
+        let research: Vec<String> = ["browser", "files", "agents", "side-chat"].map(String::from).to_vec();
+        assert_eq!(
+            entries(session, true, true, Some(&research)),
+            vec![
+                tool(Tool::Browser),
+                tool(Tool::Files),
+                tool(Tool::Agents),
+                Entry::Tab(Tab::SideChat),
+            ]
+        );
+    }
+
+    /// A tool a theme may hide is one the palette still opens, so hiding never takes it away.
+    #[test]
+    fn every_tool_a_theme_may_hide_has_a_palette_row() {
+        use super::super::super::search::{Go, entries as palette};
+        let rows = palette("Workbench");
+        for id in nexus_desktop_ui::theme_layout::HIDEABLE_TOOLS {
+            let tool = Tool::from_id(id).expect("a tool");
+            let command = match tool {
+                Tool::Changes => Command::Changes,
+                Tool::Files => Command::Files,
+                Tool::Browser => Command::Browser,
+                Tool::Terminal => Command::NewTerminal,
+                Tool::Artifacts | Tool::Agents => panic!("{id} has no palette row"),
+            };
+            assert!(rows.iter().any(|row| row.go == Go::Workbench(command)), "{id}");
+        }
+        for id in nexus_desktop_ui::theme_layout::TOOLS {
+            assert!(
+                Tool::from_id(id).is_some() || *id == Entry::Tab(Tab::SideChat).slug(),
+                "{id}"
+            );
+        }
     }
 
     #[test]
@@ -233,7 +280,7 @@ mod tests {
         let home = |tool: Tool| matches!(tool, Tool::Browser | Tool::Terminal);
         let tabs = [Tab::Tool(Tool::Terminal)];
         assert_eq!(
-            offered(entries(home, false, true), &tabs),
+            offered(entries(home, false, true, None), &tabs),
             vec![tool(Tool::Browser), Entry::NewTerminal]
         );
         let session = |tool: Tool| tool != Tool::Artifacts;
@@ -244,14 +291,14 @@ mod tests {
             Tab::Tool(Tool::Agents),
         ];
         assert_eq!(
-            offered(entries(session, true, true), &tabs),
+            offered(entries(session, true, true, None), &tabs),
             vec![tool(Tool::Browser), Entry::Tab(Tab::SideChat), Entry::NewTerminal]
         );
     }
 
     #[test]
     fn every_entry_has_its_own_slug_and_new_terminal_is_the_only_action() {
-        let all = entries(|_| true, true, true);
+        let all = entries(|_| true, true, true, None);
         let mut slugs: Vec<_> = all.iter().map(|entry| entry.slug()).collect();
         slugs.sort_unstable();
         slugs.dedup();

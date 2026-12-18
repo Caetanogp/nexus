@@ -155,6 +155,8 @@ pub(super) struct ProjectPage {
     here_setup: computer_setup::HereSetup,
     /// When This computer's folder arrived while the tab showed: its sections rise then.
     arrival: computer_choices::FolderArrival,
+    /// When a minimized set-up ended with no folder while the tab showed: the two choices fade back in then.
+    choices_back: computer_choices::FolderArrival,
     /// General's name field.
     pub name_field: Entity<InputState>,
     /// The name General last sent, and when the project first showed it saved: its Saved mark counts from there.
@@ -226,6 +228,7 @@ impl ProjectPage {
             instructions_editor: None,
             here_setup: computer_setup::HereSetup::default(),
             arrival: computer_choices::FolderArrival::default(),
+            choices_back: computer_choices::FolderArrival::default(),
             name_field,
             name_sent: None,
             host,
@@ -294,6 +297,7 @@ impl ProjectPage {
     pub fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if tab != self.tab {
             self.arrival.forget();
+            self.choices_back.forget();
         }
         self.tab = tab;
         self.menu = None;

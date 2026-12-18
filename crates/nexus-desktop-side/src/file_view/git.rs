@@ -6,7 +6,6 @@ use file_watch::{RecommendedWatcher, RecursiveMode, Watcher as _};
 use futures::channel::mpsc;
 use futures::{FutureExt as _, SinkExt as _, StreamExt as _};
 use gpui_kit::component::input::{EditorState, GutterDecoration, GutterDecorationCollection, Rope};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::{git::editor as git, output_files::MAX_TEXT};
@@ -14,6 +13,7 @@ use nexus_workbench::{git::editor as git, output_files::MAX_TEXT};
 use super::super::{file_lifetime::Permit, files::status_color};
 use super::{Body, FileView, INSET, State};
 use crate::palette::Palette;
+use crate::ui::tooltip;
 
 mod diff;
 use diff::{Blame, Snapshot};
@@ -183,30 +183,24 @@ impl GitView {
         (*revision == self.revision).then(|| snapshot.blame.get(line)).flatten()
     }
 
-    pub(super) fn footer(&self) -> Option<(String, Option<String>)> {
+    pub(super) fn footer(&self) -> Option<String> {
         self.shown.as_ref()?;
         let label = match self.blame_at(self.line) {
             Some(Blame::Committed(commit)) => {
                 let date = chrono::DateTime::from_timestamp(commit.time, 0)
                     .map(|date| date.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
                     .unwrap_or_default();
-                return Some((
-                    format!("{} · {} · {}", commit.author, date, commit.summary),
-                    Some(format!(
-                        "{} · {}\n{}\n{}",
-                        commit.author, date, commit.summary, commit.id
-                    )),
-                ));
+                return Some(format!("{} · {} · {}", commit.author, date, commit.summary));
             }
             Some(Blame::Uncommitted) => "Uncommitted changes",
             Some(Blame::Unavailable) => "Blame unavailable",
             None => "",
         };
-        Some((label.into(), None))
+        Some(label.into())
     }
 
     pub(super) fn render(&self, palette: Palette) -> Option<AnyElement> {
-        let (label, detail) = self.footer()?;
+        let label = self.footer()?;
         Some(
             div()
                 .id("editor-git-blame")
@@ -220,10 +214,12 @@ impl GitView {
                 .items_center()
                 .text_size(px(11.))
                 .text_color(palette.muted)
-                .child(div().truncate().child(label))
-                .when_some(detail, |row, detail| {
-                    row.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
-                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(tooltip::truncated("editor-git-blame-text", label)),
+                )
                 .into_any_element(),
         )
     }

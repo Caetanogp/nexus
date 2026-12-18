@@ -53,6 +53,39 @@ pub(super) struct Here {
     pub pinned: bool,
     /// A Gateway project hidden on this computer; None for a local project.
     pub hidden: Option<bool>,
+    /// Its set-up dialog, minimized while it clones: what the Folder section shows in place of the two choices.
+    pub setting_up: Option<SettingUp>,
+}
+
+/// A minimized set-up, as This computer shows it (design `pag_Lylhs3qxxqnE`, board C3).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SettingUp {
+    /// "Cloning owner/name", or the setup's step.
+    pub now: String,
+    /// How many repositories are in, of how many.
+    pub done: usize,
+    pub total: usize,
+    /// A clone failed: Open shows why.
+    pub failed: bool,
+}
+
+impl SettingUp {
+    /// The row's line under its name.
+    pub(super) fn line(&self) -> String {
+        if self.failed {
+            return "The set-up stopped. Open it to see why.".into();
+        }
+        let noun = if self.total == 1 { "repository" } else { "repositories" };
+        format!("{} of {} {noun} in, then its setup runs.", self.done, self.total)
+    }
+
+    /// How far it has come, 0 to 1.
+    pub(super) fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            return 0.;
+        }
+        self.done as f32 / self.total as f32
+    }
 }
 
 /// The line under New sessions run when the cloud can't be picked: only while Nexus can't be reached. Setup never
@@ -90,6 +123,22 @@ pub(super) fn repos_in(
             }
         })
         .collect()
+}
+
+/// Gateway project `id`'s set-up dialog, while minimized and not yet ready.
+fn setting_up(workspace: &Workspace, id: &str, cx: &App) -> Option<SettingUp> {
+    let here = workspace.groups.clone_here.as_ref()?;
+    let dialog = here.dialog.read(cx);
+    if dialog.project_id != id || dialog.minimized.is_none() || here.ready {
+        return None;
+    }
+    let (now, done, total) = dialog.progress();
+    Some(SettingUp {
+        now: now.to_string(),
+        done,
+        total,
+        failed: dialog.phase() == super::project_clone_here::Phase::Failed,
+    })
 }
 
 /// The copies here of the page's project: Gateway project `gateway`'s own folder, else local project `row`.
@@ -155,6 +204,7 @@ impl Here {
                 here.repos = repos_in(here.folder.as_deref(), folder_key.as_deref(), &repos);
                 if here.folder.is_none() {
                     here.clone_to = project.and_then(|project| default_project_folder(&mode.name_of(project)));
+                    here.setting_up = setting_up(workspace, id, cx);
                 }
                 let blocked = cloud_blocked(mode.offline());
                 here.runs = Some(RunsHere {
@@ -303,6 +353,19 @@ impl Here {
                     workspace, &project, name, folder, &missing, window, cx,
                 );
             }
+        }
+    }
+
+    /// Open, on the minimized set-up's row: the dialog comes back, as from its sidebar chip.
+    pub(super) fn open_set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        super::project_clone_here::CloneHere::chip_clicked(workspace, window, cx);
+    }
+
+    /// Cancel, on the minimized set-up's row: the same as the dialog's. Nothing more is cloned, a running setup
+    /// finishes in its folder, and the two choices come back. No confirm: Set up starts it again.
+    pub(super) fn cancel_set_up(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+        if let Some(here) = workspace.groups.clone_here.as_ref() {
+            here.dialog.clone().update(cx, |dialog, cx| dialog.cancel(cx));
         }
     }
 }

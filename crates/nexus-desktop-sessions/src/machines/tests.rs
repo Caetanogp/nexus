@@ -865,7 +865,9 @@ async fn a_repository_cloned_there_is_one_of_its_projects_at_once() {
     let failed = machines.clone_project("m1", "owner/missing", "/srv", "r3").await;
     assert_eq!(
         failed,
-        Err("Couldn't find the repository owner/missing on GitHub.".to_string())
+        Err(CallError::Refused(
+            "Couldn't find the repository owner/missing on GitHub.".to_string()
+        ))
     );
     machines.shutdown();
 }
@@ -887,6 +889,7 @@ fn a_hosts_clone_progress_reads_as_a_stage_and_a_percentage() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_servers_answer_streams_until_its_text_lands() {
     let fake = Fake::new(PROTOCOL);
+    let store = crate::stream::DraftStore::Machine("m1".into());
     let machines = machines(&fake);
     let mut changes = machines.subscribe();
     machines.sync(&settings(&[("m1", "me@box")]));
@@ -894,7 +897,7 @@ async fn a_servers_answer_streams_until_its_text_lands() {
     fake.push_delta("t-stream", "a1", "Look", None);
     fake.push_delta("t-stream", "a1", "ing at it", Some(4));
     until("the streamed text", || {
-        crate::stream::text("t-stream").as_deref() == Some("Looking at it")
+        crate::stream::text(&store, "t-stream").as_deref() == Some("Looking at it")
     })
     .await;
     // A streamed piece only redraws: nothing is read again.
@@ -907,7 +910,7 @@ async fn a_servers_answer_streams_until_its_text_lands() {
         "t-stream",
         json!({ "kind": "text", "id": "a1", "text": "Looking at it.", "parent": null }),
     );
-    until("the final text", || crate::stream::text("t-stream").is_none()).await;
+    until("the final text", || crate::stream::text(&store, "t-stream").is_none()).await;
     machines.shutdown();
 }
 
@@ -1129,15 +1132,7 @@ async fn lagging_gateway(total: i64, gateway: i64) -> (Arc<Machines>, Arc<Fake>)
     machines.with_server("m1", |server| {
         let followed = server.followed.entry("t1".into()).or_default();
         let held = (1..=gateway)
-            .map(|n| {
-                (
-                    n,
-                    n,
-                    WbEvent::Notice {
-                        text: format!("gateway {n}"),
-                    },
-                )
-            })
+            .map(|n| (n, n, WbEvent::notice(format!("gateway {n}"))))
             .collect();
         followed.take_page(held, false, false);
         followed.history = Some(history::HistoryRead::Kept);
@@ -1223,4 +1218,20 @@ async fn a_servers_run_end_is_the_app_tools_not_a_sessions_event() {
     until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
     fake.push(nexus_workbench::app_socket::RUN_ENDED_EVENT, json!({"run": "run_9"}));
     until("the run's end", || machines.server_run_ended("run_9")).await;
+}
+
+/// A host newer than this build listed one project this build cannot read: the whole list read as empty, and every
+/// session left the sidebar.
+#[test]
+fn an_overview_entry_this_build_cannot_read_leaves_the_others_listed() {
+    let list = json!([
+        {"id": "p1", "name": "web", "path": "/w", "addedAt": 1},
+        {"id": 7},
+    ]);
+    let read: Vec<Project> = each_readable("m1", &list);
+    assert_eq!(
+        read.iter().map(|project| project.id.as_str()).collect::<Vec<_>>(),
+        ["p1"]
+    );
+    assert!(each_readable::<Project>("m1", &Value::Null).is_empty());
 }

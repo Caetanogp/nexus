@@ -116,6 +116,7 @@ mod tests {
             enabled: true,
             expires_at,
             capabilities: vec!["projects".into(), "start".into()],
+            linked: false,
         }
     }
 

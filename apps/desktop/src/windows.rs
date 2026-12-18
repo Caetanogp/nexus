@@ -73,7 +73,7 @@ pub fn reach(event: &CodeEvent) -> Reach {
     match event {
         // Every window: only the one that shared the session with Keep updated holds it.
         CodeEvent::Changed
-        | CodeEvent::Sent(_)
+        | CodeEvent::Sent { .. }
         | CodeEvent::Agents(_)
         | CodeEvent::Access { .. }
         | CodeEvent::Streamed

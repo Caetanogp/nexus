@@ -32,8 +32,13 @@ use crate::harness::Harness;
 use crate::harness::codex::{collaboration_mode, policy, reviewer, sandbox_policy};
 use crate::provider_retry::Busy;
 
+mod child_turns;
 mod lead_replies;
+mod tool_items;
+
+use child_turns::{ChildTurns, Item as ChildItem, Start as ChildStart};
 use lead_replies::LeadReplies;
+use tool_items::ToolKind;
 
 /// The arguments for one run: the model and effort as config overrides (so the host can replace the model, as it does
 /// Claude Code's `--model`), then the app server.
@@ -218,9 +223,14 @@ struct Child {
     open: HashSet<String>,
     /// Its latest message: on its end, how it went.
     last: String,
-    ended: bool,
-    /// Its turn under way, which a stop interrupts. None between its turns.
-    turn: Option<String>,
+    turns: ChildTurns,
+}
+
+#[derive(Clone, Copy)]
+enum ChildItemEvent {
+    Started,
+    Completed,
+    Delta,
 }
 
 /// A message as `turn/start` and `turn/steer` take it: images first, then the text.
@@ -320,8 +330,7 @@ impl Driver {
                 tools: 0,
                 open: HashSet::new(),
                 last: String::new(),
-                ended: false,
-                turn: None,
+                turns: ChildTurns::default(),
             },
         );
         let detail = TaskDetail {
@@ -361,10 +370,6 @@ impl Driver {
             return vec![];
         };
         let running = status == TaskStatus::Running;
-        if child.ended != running {
-            return vec![];
-        }
-        child.ended = !running;
         let report = |description: String| {
             Out::Event(WbEvent::Task {
                 task_id: thread.into(),
@@ -418,31 +423,48 @@ impl Driver {
         out
     }
 
-    /// A sub-agent's own thread: its work goes under its `Agent` call, and its turn is its own, not the session's.
+    fn child_status_from_parent(&mut self, thread: &str, status: TaskStatus, message: Option<&str>) -> Vec<Out> {
+        let Some(child) = self.children.get_mut(thread) else {
+            return vec![];
+        };
+        if !child.turns.finish_from_parent() {
+            return vec![];
+        }
+        if let Some(message) = message.filter(|message| child.last.is_empty() && !message.trim().is_empty()) {
+            child.last = message.into();
+        }
+        self.child_status(thread, status, None, None)
+    }
+
+    /// A sub-agent's own thread: its work goes under its Agent call.
     fn child_notification(&mut self, thread: &str, method: &str, params: &Value) -> Vec<Out> {
-        let call = self.children.get(thread).map(|child| child.call.clone());
+        let Some(child) = self.children.get_mut(thread) else {
+            return vec![];
+        };
         match method {
             "turn/started" => {
-                let run = params.pointer("/turn/id").and_then(Value::as_str).map(String::from);
-                if let Some(child) = self.children.get_mut(thread) {
-                    if child.turn == run {
-                        return vec![];
+                let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) else {
+                    return vec![];
+                };
+                let mut out = match child.turns.start(id) {
+                    ChildStart::Ignore => return vec![],
+                    ChildStart::First => vec![],
+                    ChildStart::Replaced => {
+                        child.last.clear();
+                        vec![]
                     }
-                    child.turn = run.clone();
-                }
-                let ready = run.is_some();
-                let mut out = self.child_status(thread, TaskStatus::Running, None, run);
-                if ready {
-                    out.push(Out::TaskReady(thread.into()));
-                }
+                    ChildStart::Reopened => {
+                        child.last.clear();
+                        self.child_status(thread, TaskStatus::Running, None, Some(id.into()))
+                    }
+                };
+                out.push(Out::TaskReady(thread.into()));
                 out
             }
             "turn/completed" => {
                 let turn = params.get("turn").unwrap_or(&Value::Null);
-                if let Some(child) = self.children.get_mut(thread)
-                    && child.turn.as_deref() == turn.get("id").and_then(Value::as_str)
-                {
-                    child.turn = None;
+                if !child.turns.finish(turn.get("id").and_then(Value::as_str)) {
+                    return vec![];
                 }
                 let status = match text(turn.get("status")).as_str() {
                     "failed" => TaskStatus::Failed,
@@ -451,43 +473,17 @@ impl Driver {
                 };
                 self.child_status(thread, status, turn.get("durationMs").and_then(Value::as_u64), None)
             }
-            "item/agentMessage/delta" => {
-                let id = text(params.get("itemId"));
-                let so_far = self.texts.entry(id.clone()).or_default();
-                so_far.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
-                vec![Out::Delta {
-                    id,
-                    text: so_far.clone(),
-                    parent: call,
-                }]
+            "item/started" => self.child_item(thread, ChildItemEvent::Started, params),
+            "item/completed" => self.child_item(thread, ChildItemEvent::Completed, params),
+            "item/agentMessage/delta" => self.child_item(thread, ChildItemEvent::Delta, params),
+            "turn/plan/updated" => {
+                let call = Some(child.call.clone());
+                self.plan(params, call)
             }
-            "item/started" | "item/completed" => {
-                let item = params.get("item").unwrap_or(&Value::Null);
-                let mut out = self.item(item, method == "item/completed", call);
-                if let Some(child) = self.children.get_mut(thread) {
-                    if text(item.get("type")) == "commandExecution" {
-                        let id = text(item.get("id"));
-                        if method == "item/started" {
-                            child.open.insert(id);
-                        } else if child.open.remove(&id) && child.ended && child.open.is_empty() {
-                            // The last command of a child that already ended has finished: it no longer runs.
-                            out.push(Out::Background(Background::Ended(thread.to_string())));
-                        }
-                    }
-                    for out in &out {
-                        match out {
-                            Out::Event(WbEvent::Tool { .. }) => child.tools += 1,
-                            Out::Event(WbEvent::Text { text, .. }) => child.last = text.clone(),
-                            _ => {}
-                        }
-                    }
-                }
-                out
-            }
-            "turn/plan/updated" => self.plan(params, call),
             "thread/tokenUsage/updated" => {
                 let last = params.pointer("/tokenUsage/last").unwrap_or(&Value::Null);
-                let model = self.children.get(thread).and_then(|child| child.model.clone());
+                let call = Some(child.call.clone());
+                let model = child.model.clone();
                 let mut out = self.call(last, model);
                 if let Some(Out::Call { parent, .. }) = out.first_mut() {
                     *parent = call;
@@ -496,6 +492,59 @@ impl Driver {
             }
             _ => vec![],
         }
+    }
+
+    fn child_item(&mut self, thread: &str, event: ChildItemEvent, params: &Value) -> Vec<Out> {
+        let child = self.children.get_mut(thread).expect("known child");
+        let turn = params.get("turnId").and_then(Value::as_str);
+        let item = params.get("item").unwrap_or(&Value::Null);
+        let done = matches!(event, ChildItemEvent::Completed);
+        let kind = item.get("type").and_then(Value::as_str);
+        let is_command = matches!(ToolKind::of(item), Some(ToolKind::Command));
+        let id = text(item.get("id"));
+        let mut out = match child.turns.item(turn) {
+            ChildItem::Current => vec![],
+            ChildItem::Discovered => vec![Out::TaskReady(thread.into())],
+            ChildItem::Ignore => {
+                // A known command can finish after its turn or while a successor runs.
+                let draining = is_command && child.open.contains(&id);
+                if !done || !(draining || (kind == Some("agentMessage") && child.turns.admits_late_turn(turn))) {
+                    return vec![];
+                }
+                vec![]
+            }
+        };
+        let call = Some(child.call.clone());
+        if matches!(event, ChildItemEvent::Delta) {
+            let id = text(params.get("itemId"));
+            let so_far = self.texts.entry(id.clone()).or_default();
+            so_far.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
+            out.push(Out::Delta {
+                id,
+                text: so_far.clone(),
+                parent: call,
+            });
+            return out;
+        }
+
+        let events = self.item(item, done, call);
+        let child = self.children.get_mut(thread).expect("known child");
+        for event in &events {
+            match event {
+                Out::Event(WbEvent::Tool { .. }) => child.tools += 1,
+                Out::Event(WbEvent::Text { text, .. }) if !child.turns.ended() => child.last = text.clone(),
+                _ => {}
+            }
+        }
+        out.extend(events);
+        if is_command {
+            if !done {
+                child.open.insert(id);
+            } else if child.open.remove(&id) && child.turns.ended() && child.open.is_empty() {
+                out.push(Out::Background(Background::Ended(thread.into())));
+            }
+        }
+        out
     }
 
     /// Codex's whole plan as it stands, as a `TodoWrite` call and its result. Codex gives a step no `activeForm`.
@@ -836,6 +885,7 @@ impl Driver {
                 let mut out: Vec<Out> = error
                     .map(|error| {
                         Out::Event(WbEvent::Notice {
+                            kind: None,
                             text: format!(
                                 "Codex could not forget the reverted turns ({error}), so it may still refer to them."
                             ),
@@ -972,8 +1022,42 @@ impl Driver {
     /// One item, made under `parent` (a sub-agent's `Agent` call) when a sub-agent's thread made it.
     fn item(&mut self, item: &Value, done: bool, parent: Option<String>) -> Vec<Out> {
         let id = text(item.get("id"));
-        let kind = text(item.get("type"));
-        match kind.as_str() {
+        if let Some(kind) = ToolKind::of(item) {
+            let calls = kind.calls(item);
+            let mut out = Vec::new();
+            if self.started.insert(id.clone()) {
+                if let Some((_, name, input)) = calls.first() {
+                    self.tools.insert(id.clone(), (name.clone(), input.clone()));
+                }
+                out.extend(calls.iter().map(|(id, name, input)| {
+                    Out::Event(WbEvent::Tool {
+                        id: id.clone(),
+                        name: name.clone(),
+                        input: input.clone(),
+                        parent: parent.clone(),
+                    })
+                }));
+            }
+            if done {
+                self.started.remove(&id);
+                self.tools.remove(&id);
+                let (output, is_error) = kind.outcome(item);
+                let (output, truncated) = cap(output);
+                let images = crate::tool_images::extract(kind.image_content(item));
+                out.extend(calls.into_iter().map(|(id, ..)| {
+                    Out::Event(WbEvent::ToolResult {
+                        images: images.clone(),
+                        id,
+                        output: output.clone(),
+                        is_error,
+                        truncated,
+                        parent: parent.clone(),
+                    })
+                }));
+            }
+            return out;
+        }
+        match item.get("type").and_then(Value::as_str).unwrap_or_default() {
             "agentMessage" if done => {
                 self.texts.remove(&id);
                 let text = text(item.get("text"));
@@ -999,49 +1083,9 @@ impl Driver {
                 vec![Out::Event(WbEvent::Thinking { id, text, parent })]
             }
             // A sub-agent compacting its own conversation is not the session's.
-            "contextCompaction" if done && parent.is_none() => vec![Out::Event(WbEvent::Notice {
-                text: crate::context_breakdown::CODEX_COMPACTION_NOTICE.into(),
-            })],
-            "commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch" => {
-                let calls = calls(item);
-                let mut out = Vec::new();
-                if self.started.insert(id.clone()) {
-                    if let Some((_, name, input)) = calls.first() {
-                        self.tools.insert(id.clone(), (name.clone(), input.clone()));
-                    }
-                    out.extend(calls.iter().map(|(id, name, input)| {
-                        Out::Event(WbEvent::Tool {
-                            id: id.clone(),
-                            name: name.clone(),
-                            input: input.clone(),
-                            parent: parent.clone(),
-                        })
-                    }));
-                }
-                if done {
-                    self.started.remove(&id);
-                    self.tools.remove(&id);
-                    let (output, is_error) = outcome(item);
-                    let (output, truncated) = cap(output);
-                    let content = match text(item.get("type")).as_str() {
-                        "mcpToolCall" => item.pointer("/result/content"),
-                        "dynamicToolCall" => item.get("contentItems"),
-                        _ => None,
-                    };
-                    let images = crate::tool_images::extract(content);
-                    out.extend(calls.into_iter().map(|(id, ..)| {
-                        Out::Event(WbEvent::ToolResult {
-                            images: images.clone(),
-                            id,
-                            output: output.clone(),
-                            is_error,
-                            truncated,
-                            parent: parent.clone(),
-                        })
-                    }));
-                }
-                out
-            }
+            "contextCompaction" if done && parent.is_none() => vec![Out::Event(
+                crate::event::NoticeKind::Compacted.notice(crate::context_breakdown::CODEX_COMPACTION_NOTICE),
+            )],
             // A newer model's sub-agent: it started (on the item's start and again on its completion), or ended.
             "subAgentActivity" => {
                 let thread = text(item.get("agentThreadId"));
@@ -1054,8 +1098,8 @@ impl Driver {
                         out.extend(self.spawned(&thread, &id, &name, parent, model));
                         out
                     }
-                    "completed" => self.child_status(&thread, TaskStatus::Completed, None, None),
-                    "interrupted" => self.child_status(&thread, TaskStatus::Stopped, None, None),
+                    "completed" => self.child_status_from_parent(&thread, TaskStatus::Completed, None),
+                    "interrupted" => self.child_status_from_parent(&thread, TaskStatus::Stopped, None),
                     _ => vec![],
                 }
             }
@@ -1109,13 +1153,11 @@ impl Driver {
                         "interrupted" | "shutdown" => TaskStatus::Stopped,
                         _ => continue,
                     };
-                    if let Some(child) = self.children.get_mut(thread) {
-                        let message = text(state.get("message"));
-                        if child.last.is_empty() && !message.trim().is_empty() {
-                            child.last = message;
-                        }
-                    }
-                    out.extend(self.child_status(thread, status, None, None));
+                    out.extend(self.child_status_from_parent(
+                        thread,
+                        status,
+                        state.get("message").and_then(Value::as_str),
+                    ));
                 }
                 out
             }
@@ -1141,7 +1183,7 @@ impl Driver {
                 let item = request_id.split('#').next().unwrap_or_default().to_string();
                 let mut out = vec![Out::Cancelled { request_id }];
                 for (thread, child) in self.children.iter_mut() {
-                    if child.open.remove(&item) && child.ended && child.open.is_empty() {
+                    if child.open.remove(&item) && child.turns.ended() && child.open.is_empty() {
                         out.push(Out::Background(Background::Ended(thread.clone())));
                     }
                 }
@@ -1224,9 +1266,9 @@ impl Driver {
                     // Codex goes on by itself (a background command ended, a goal is not met yet): the turn says so,
                     // or it reads as the turn before still working. After `name`, whose cursor opens the turn.
                     if own {
-                        out.push(Out::Event(WbEvent::Notice {
-                            text: "Codex started this turn on its own, without a new message.".into(),
-                        }));
+                        out.push(Out::Event(WbEvent::notice(
+                            "Codex started this turn on its own, without a new message.",
+                        )));
                     }
                     out
                 }
@@ -1512,7 +1554,12 @@ impl Protocol for Driver {
             }],
             // A child stops by its own turn; its command under way runs on to its end (0.164.0, `late-child`).
             Say::TaskStop { request, task_id } => {
-                match self.children.get(&task_id).and_then(|child| child.turn.clone()) {
+                match self
+                    .children
+                    .get(&task_id)
+                    .and_then(|child| child.turns.current())
+                    .map(str::to_owned)
+                {
                     Some(turn) => vec![self.request(
                         Asked::Task(request),
                         "turn/interrupt",
@@ -1686,133 +1733,6 @@ fn title(prompt: &str) -> String {
     }
 }
 
-/// An item's tool calls as Claude Code's tools: (id, name, input). A file change is one call per file, the first under
-/// the item's id.
-fn calls(item: &Value) -> Vec<(String, String, Value)> {
-    let id = text(item.get("id"));
-    match text(item.get("type")).as_str() {
-        "commandExecution" => vec![(id, "Bash".into(), json!({"command": command(item)}))],
-        "fileChange" => item
-            .get("changes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(n, change)| {
-                let id = if n == 0 { id.clone() } else { format!("{id}:{n}") };
-                let (name, input) = file_change(change);
-                (id, name, input)
-            })
-            .collect(),
-        "mcpToolCall" => vec![(
-            id,
-            codex_computer_use::tool_name(item)
-                .unwrap_or_else(|| format!("mcp__{}__{}", text(item.get("server")), text(item.get("tool")))),
-            item.get("arguments").cloned().unwrap_or(Value::Null),
-        )],
-        "dynamicToolCall" => vec![(
-            id,
-            text(item.get("tool")),
-            item.get("arguments").cloned().unwrap_or(Value::Null),
-        )],
-        "webSearch" => vec![(id, "WebSearch".into(), json!({"query": text(item.get("query"))}))],
-        _ => vec![],
-    }
-}
-
-/// The command as typed: Codex's own reading of it when it is one command, else the line it runs.
-fn command(item: &Value) -> String {
-    match item.get("commandActions").and_then(Value::as_array).map(Vec::as_slice) {
-        Some([action]) if action.get("command").and_then(Value::as_str).is_some() => text(action.get("command")),
-        _ => text(item.get("command")),
-    }
-}
-
-/// One file of a change: a new file is `Write` with its content; a changed or deleted one is `Edit`, with the lines
-/// its diff takes out and puts in.
-fn file_change(change: &Value) -> (String, Value) {
-    let path = text(change.get("path"));
-    let diff = text(change.get("diff"));
-    match change.pointer("/kind/type").and_then(Value::as_str) {
-        Some("add") => ("Write".into(), json!({"file_path": path, "content": diff})),
-        Some("delete") => (
-            "Edit".into(),
-            json!({"file_path": path, "old_string": diff, "new_string": ""}),
-        ),
-        _ => {
-            let path = change
-                .pointer("/kind/move_path")
-                .and_then(Value::as_str)
-                .map_or(path, String::from);
-            let (mut before, mut after) = (Vec::new(), Vec::new());
-            // Later: hunks are joined, so lines between two hunks don't show; parse @@ ranges if that misleads.
-            for line in diff.lines() {
-                if line.starts_with("@@") || line.starts_with('\\') {
-                    continue;
-                }
-                // By prefix, never by byte: a line may start with a multi-byte character, and slicing it would panic.
-                if let Some(rest) = line.strip_prefix('-') {
-                    before.push(rest);
-                } else if let Some(rest) = line.strip_prefix('+') {
-                    after.push(rest);
-                } else {
-                    let rest = line.strip_prefix(' ').unwrap_or(line);
-                    before.push(rest);
-                    after.push(rest);
-                }
-            }
-            (
-                "Edit".into(),
-                json!({"file_path": path, "old_string": before.join("\n"), "new_string": after.join("\n")}),
-            )
-        }
-    }
-}
-
-/// What a finished item gave back, and whether it failed.
-fn outcome(item: &Value) -> (String, bool) {
-    let status = text(item.get("status"));
-    let declined = status == "declined";
-    let failed = declined || status == "failed";
-    let output = match text(item.get("type")).as_str() {
-        "commandExecution" => {
-            let exit = item.get("exitCode").and_then(Value::as_i64);
-            let output = text(item.get("aggregatedOutput"));
-            return (
-                if declined { "Declined.".into() } else { output },
-                failed || exit.is_some_and(|code| code != 0),
-            );
-        }
-        "mcpToolCall" => match item.pointer("/error/message").and_then(Value::as_str) {
-            Some(error) => return (error.to_string(), true),
-            None => blocks(item.pointer("/result/content")),
-        },
-        "dynamicToolCall" => {
-            let output = blocks(item.get("contentItems"));
-            return (output, failed || item.get("success") == Some(&Value::Bool(false)));
-        }
-        _ => String::new(),
-    };
-    if declined {
-        ("Declined.".into(), true)
-    } else if failed {
-        ("The change was not applied.".into(), true)
-    } else {
-        (output, false)
-    }
-}
-
-/// The text of a list of content blocks.
-fn blocks(content: Option<&Value>) -> String {
-    content
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// Whether `program` (a path or a name) is a POSIX shell, whose `-c` line is the command itself.
 fn is_shell(program: &str) -> bool {
     let name = program.rsplit('/').next().unwrap_or(program);
@@ -1894,6 +1814,8 @@ fn suggestions(command: bool, params: &Value) -> Vec<PermissionSuggestion> {
 
 #[cfg(test)]
 mod tests {
+    mod child_turns;
+
     use super::*;
 
     #[test]
@@ -2406,7 +2328,7 @@ mod tests {
         );
         // The message goes once Codex answered, and a failure is said but stops nothing.
         let out = lines(&mut c, &[json!({"id":3,"error":{"message":"unknown turn"}})]);
-        assert!(matches!(&out[0], Out::Event(WbEvent::Notice { text }) if text.contains("unknown turn")));
+        assert!(matches!(&out[0], Out::Event(WbEvent::Notice { text, .. }) if text.contains("unknown turn")));
         assert_eq!(written(&out)[0]["method"], "turn/start");
         // Each turn Codex names is where a later revert would cut.
         let out = lines(&mut c, &[json!({"id":4,"result":{"turn":{"id":"turn_2b"}}})]);
@@ -2881,7 +2803,7 @@ mod tests {
             &[json!({"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_9"}}})],
         );
         assert!(
-            matches!(out.as_slice(), [Out::Cursor(id), Out::Event(WbEvent::Notice { text })]
+            matches!(out.as_slice(), [Out::Cursor(id), Out::Event(WbEvent::Notice { text, .. })]
                 if id == "turn_9" && text.contains("on its own")),
             "{out:?}"
         );
@@ -3191,16 +3113,6 @@ mod tests {
         assert_eq!(label(json!(["cargo", "test"])), "Always allow cargo test from now on");
     }
 
-    #[test]
-    fn a_diff_line_starting_with_a_multi_byte_character_does_not_panic() {
-        let change =
-            json!({"path": "a.txt", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-old\n+new\né context\n ü kept"});
-        let (tool, input) = file_change(&change);
-        assert_eq!(tool, "Edit");
-        assert_eq!(input["old_string"], "old\né context\nü kept");
-        assert_eq!(input["new_string"], "new\né context\nü kept");
-    }
-
     fn question_request(blocking: bool) -> Value {
         json!({"method":"item/tool/requestUserInput","id":7,"params":{
             "threadId":"thr_1","turnId":"turn_1","itemId":"question-1","isBlocking":blocking,
@@ -3306,41 +3218,6 @@ mod tests {
         assert_eq!(start["model"], "gpt-next-test");
         assert_eq!(start["effort"], "max");
         assert!(start.get("collaborationMode").is_none());
-    }
-
-    /// File changes as `codex-cli` 0.163.0 reported them: a new file, then an edit.
-    #[test]
-    fn shows_file_changes_as_writes_and_edits() {
-        let added = json!({"type":"fileChange","id":"exec-a","changes":[{"path":"/r/notes.txt","kind":{"type":"add"},"diff":"one\ntwo\n"}],"status":"completed"});
-        assert_eq!(
-            calls(&added),
-            [(
-                "exec-a".into(),
-                "Write".into(),
-                json!({"file_path": "/r/notes.txt", "content": "one\ntwo\n"})
-            )]
-        );
-        let edited = json!({"type":"fileChange","id":"exec-b","changes":[
-            {"path":"/r/notes.txt","kind":{"type":"update","move_path":null},"diff":"@@ -1,2 +1,2 @@\n one\n-two\n+three\n"},
-            {"path":"/r/old.txt","kind":{"type":"delete"},"diff":"gone\n"}],"status":"declined"});
-        assert_eq!(
-            calls(&edited),
-            [
-                (
-                    "exec-b".into(),
-                    "Edit".into(),
-                    json!({"file_path": "/r/notes.txt", "old_string": "one\ntwo", "new_string": "one\nthree"})
-                ),
-                (
-                    "exec-b:1".into(),
-                    "Edit".into(),
-                    json!({"file_path": "/r/old.txt", "old_string": "gone\n", "new_string": ""})
-                ),
-            ]
-        );
-        assert_eq!(outcome(&edited), ("Declined.".into(), true));
-        let failed = json!({"type":"commandExecution","status":"failed","aggregatedOutput":"boom","exitCode":2});
-        assert_eq!(outcome(&failed), ("boom".into(), true));
     }
 
     /// A Codex on `thread`, in the turn `turn`, then every line of a recorded app-server run.

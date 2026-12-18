@@ -87,9 +87,7 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(|style| style.bg(palette.hover))
                         .child(glyph(Lucide::X, palette.faint).size(px(14.)))
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Hide this for good").build(window, cx)
-                        })
+                        .aria_label("Hide this for good")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.code_form.setup_line.dismiss();
                             crate::paths::save_setup_line(this.code_form.setup_line);

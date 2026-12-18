@@ -230,9 +230,7 @@ order by t.updated_at desc
     assert_eq!(found, expected);
     assert_eq!(legacy_ids(&old, "select thread_id from events_fts")?, expected);
     for id in busy {
-        let notice = WbEvent::Notice {
-            text: "Nexus closed while this session was working.".into(),
-        };
+        let notice = WbEvent::notice("Nexus closed while this session was working.");
         old.execute(
             "insert into events(thread_id,seq,at,body)
             values(?1,coalesce((select max(seq) from events where thread_id=?1),0)+1,?2,?3)",

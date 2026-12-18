@@ -11,11 +11,11 @@
 //!
 //! Not here yet: a folder of clones' repositories (listed, but not picked).
 
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -522,14 +522,7 @@ impl Workspace {
             );
         }
         let folder: SharedString = git.map_or("…".into(), |git| folder_name(&git.path).to_string().into());
-        let path: Option<SharedString> = git.map(|git| git.path.clone().into());
-        body = body.child(
-            row("git-folder", Lucide::Folder, folder, false)
-                .text_color(palette.foreground)
-                .when_some(path, |row, path| {
-                    row.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-                }),
-        );
+        body = body.child(row("git-folder", Lucide::Folder, folder, false).text_color(palette.foreground));
         body = body.child(gap());
 
         let listing = git.is_some_and(|git| git.repos.is_some());
@@ -603,7 +596,7 @@ impl Workspace {
                             .font_family("monospace")
                             .text_size(px(12.))
                             .text_color(palette.muted)
-                            .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+                            .tip_status(words)
                             .child(text)
                     }))
                     .when(pickable, |row| {
@@ -617,9 +610,8 @@ impl Workspace {
                                 .justify_center()
                                 .rounded(px(6.))
                                 .when(panel.branches, |button| button.bg(palette.selected))
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(if busy { WAIT } else { "Switch branch" }).build(window, cx)
-                                })
+                                .aria_label("Switch branch")
+                                .when(busy, |button| button.tip_disabled(WAIT))
                                 .when(can_pick, |button| {
                                     button
                                         .cursor_pointer()
@@ -662,14 +654,7 @@ impl Workspace {
                         .child(
                             h_flex().justify_end().child(
                                 submit_button("git-branch-create", "Create and switch", can, palette)
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(if busy {
-                                            WAIT
-                                        } else {
-                                            "Made at the current commit and switched to; uncommitted changes come along"
-                                        })
-                                        .build(window, cx)
-                                    })
+                                    .when(busy, |button| button.tip_disabled(WAIT))
                                     .when(can, |button| {
                                         button.on_click(cx.listener(|this, _, _, cx| this.submit_new_branch(cx)))
                                     }),
@@ -679,10 +664,9 @@ impl Workspace {
             }
             if let Some(offer) = git.and_then(sync::pull_offer) {
                 let rebase = offer.rebase;
-                let title: SharedString = if busy { WAIT.into() } else { offer.title.into() };
                 body = body.child(
                     row("git-pull", Lucide::ArrowDown, offer.label.into(), ready)
-                        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                        .when(busy, |row| row.tip_disabled(WAIT))
                         .when(ready, |row| {
                             row.on_click(
                                 cx.listener(move |this, _, _, cx| this.git_write(GitCall::Pull { rebase }, cx)),
@@ -733,9 +717,7 @@ impl Workspace {
                                             can,
                                             palette,
                                         )
-                                        .when(busy, |button| {
-                                            button.tooltip(|window, cx| Tooltip::new(WAIT).build(window, cx))
-                                        })
+                                        .when(busy, |button| button.tip_disabled(WAIT))
                                         .when(can, |button| {
                                             button.on_click(cx.listener(|this, _, _, cx| this.submit_commit(cx)))
                                         }),
@@ -750,9 +732,7 @@ impl Workspace {
                         "Commit".into(),
                         ready && branch.is_some(),
                     )
-                    .when(busy, |row| {
-                        row.tooltip(|window, cx| Tooltip::new(WAIT).build(window, cx))
-                    })
+                    .when(busy, |row| row.tip_disabled(WAIT))
                     .when(ready && branch.is_some(), |row| {
                         row.on_click(cx.listener(|this, _, window, cx| this.open_commit_form(false, window, cx)))
                     }),
@@ -765,9 +745,7 @@ impl Workspace {
                             .child(
                                 row("git-commit-push", Lucide::ArrowUp, "Commit & push".into(), can)
                                     .flex_1()
-                                    .when(busy, |row| {
-                                        row.tooltip(|window, cx| Tooltip::new(WAIT).build(window, cx))
-                                    })
+                                    .when(busy, |row| row.tip_disabled(WAIT))
                                     .when(can, |row| {
                                         row.on_click(
                                             cx.listener(|this, _, window, cx| this.open_commit_form(true, window, cx)),
@@ -788,7 +766,7 @@ impl Workspace {
                                         button
                                             .cursor_pointer()
                                             .hover(|style| menu_item_hover(style, palette))
-                                            .tooltip(|window, cx| Tooltip::new("More git actions").build(window, cx))
+                                            .tip_icon("More git actions")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if let Some(TopPanel::Git(panel)) = this.overlay.code_top_mut() {
                                                     panel.more = !panel.more;

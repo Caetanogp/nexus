@@ -93,12 +93,17 @@ impl Workbench {
         }
     }
 
-    /// Starts the subsession's agent with the notice, as a turn of its own. When it cannot start, it is owed.
+    /// Starts the subsession's agent with the notice, as a turn of its own. The transcript shows the notice, never a
+    /// message in the person's name. When it cannot start, it is owed.
     async fn wake_restarted(&self, thread: &str, text: String) {
         let said = format!("{text}\n{REPORT_IT}");
-        let sent = self
-            .send_with(thread, &said, vec![], None, false, crate::SendContext::default())
-            .await;
+        let context = crate::SendContext {
+            by_nexus: Some(crate::ByNexus::Notice(Box::new(crate::event::WbEvent::notice(
+                text.clone(),
+            )))),
+            ..crate::SendContext::default()
+        };
+        let sent = self.send_with(thread, &said, vec![], None, false, context).await;
         if let Err(error) = sent {
             eprintln!("nexus-workbench: {thread}: the restart notice could not start the agent: {error}");
             self.owe_restart_notice(thread, text);
@@ -107,7 +112,7 @@ impl Workbench {
 
     /// The transcript says it now; the agent hears it with the session's next message.
     fn owe_restart_notice(&self, thread: &str, text: String) {
-        self.note_watch(thread, text.clone());
+        self.note_watch(thread, crate::event::WbEvent::notice(text.clone()));
         self.inner.terminals.owe_notice(thread, text);
     }
 }

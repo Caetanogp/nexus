@@ -7,6 +7,7 @@
 //! and formats with no preview, say so as the Nexus app does.
 
 use crate::ui::format::file_size;
+use crate::ui::tooltip::Tip as _;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1489,7 +1490,7 @@ impl Render for FileView {
             .gap(px(2.))
             .child(
                 icon_button("file-back", Lucide::ArrowLeft, palette)
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Back to Files").build(window, cx))
+                    .aria_label("Back to Files")
                     .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
             )
             .child(
@@ -1509,7 +1510,7 @@ impl Render for FileView {
             .when(can_save_now, |header| {
                 header.child(
                     icon_button("file-save", Lucide::Save, palette)
-                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Save").build(window, cx))
+                        .tip_icon("Save")
                         .on_click(cx.listener(|this, _, window, cx| this.save(&SaveFile, window, cx))),
                 )
             })
@@ -1525,31 +1526,25 @@ impl Render for FileView {
             .children(self.completion_button(palette, cx))
             .child(
                 icon_button("file-copy-path", Lucide::Copy, palette)
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Copy file path").build(window, cx)
-                    })
+                    .tip_icon("Copy file path")
                     .on_click(cx.listener(|this, _, _, cx| this.copy_path(cx))),
             )
             .child(
                 icon_button("file-read-again", Lucide::RotateCw, palette)
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Read again").build(window, cx))
+                    .tip_icon("Read again")
                     .on_click(cx.listener(|this, _, window, cx| this.read_again(window, cx))),
             )
             .when(editable, |header| {
                 header.child(
                     icon_button("file-open-editor", Lucide::SquarePen, palette)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Open in editor").build(window, cx)
-                        })
+                        .tip_icon("Open in editor")
                         .on_click(cx.listener(|this, _, _, cx| this.open_in_editor(cx))),
                 )
             })
             .when(openable, |header| {
                 header.child(
                     icon_button("file-open-app", Lucide::ArrowUpRight, palette)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Open in default app").build(window, cx)
-                        })
+                        .tip_icon("Open in default app")
                         .on_click(cx.listener(|this, _, _, cx| this.open_in_app(cx))),
                 )
             });

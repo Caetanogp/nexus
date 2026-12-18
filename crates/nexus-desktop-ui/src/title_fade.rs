@@ -4,6 +4,9 @@
 //! selected or picked fill, or the hover fill as it fades in and out. GPUI has no gradient text, so the fading edge is
 //! painted in narrow strips, each clipped to itself and in its own alpha, as the text shimmer does (`motion/shimmer.rs`).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::{
     App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
     IntoElement, LayoutId, Pixels, SharedString, Style, TextAlign, Window, point, px, relative, size,
@@ -49,6 +52,7 @@ pub fn fading_title(text: SharedString) -> FadingTitle {
     FadingTitle {
         text: one_line(text),
         fit: false,
+        cut: None,
     }
 }
 
@@ -58,6 +62,7 @@ pub fn fitted_fading_title(text: SharedString) -> FadingTitle {
     FadingTitle {
         text: one_line(text),
         fit: true,
+        cut: None,
     }
 }
 
@@ -84,6 +89,16 @@ pub struct FadingTitle {
     text: SharedString,
     /// As wide as the text and shrinking from there, instead of filling the box's width.
     fit: bool,
+    /// Set on each paint: whether the title is too long for its box and fades (`Tip::tip_cut`).
+    cut: Option<Rc<Cell<bool>>>,
+}
+
+impl FadingTitle {
+    /// Write into `cut`, on each paint, whether the title fades because its box is too narrow.
+    pub fn report_cut(mut self, cut: Rc<Cell<bool>>) -> Self {
+        self.cut = Some(cut);
+        self
+    }
 }
 
 impl IntoElement for FadingTitle {
@@ -185,6 +200,9 @@ impl Element for FadingTitle {
             .text_system()
             .shape_line(self.text.clone(), font_size, std::slice::from_ref(&run), None)
             .width;
+        if let Some(cut) = &self.cut {
+            cut.set(width > bounds.size.width);
+        }
         if width <= bounds.size.width {
             paint(bounds, color, window);
             return;

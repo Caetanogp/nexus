@@ -54,6 +54,18 @@ pub(crate) trait Computer: Send + Sync + 'static {
     fn started(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
+    /// Whether this computer's device is its runner device, which vouches for the devices of the runs it carries
+    /// (`machine.rs`): a computer that answers requests is.
+    fn vouches(&self) -> bool {
+        false
+    }
+    /// Gateway refused this device the computer's host route (`nexus_link::gateway::Host::refused`).
+    fn refused(&self) {}
+    /// Whether this computer's store lists the old session copies of the computer it hosts: false for a CLI run that
+    /// hosts the desktop app's computer (`serve::delete_old_copies`).
+    fn keeps_old_copies(&self) -> bool {
+        true
+    }
 }
 
 /// Who the computer is now.
@@ -613,6 +625,10 @@ impl nexus_link::gateway::Host for GatewayLeg {
         // Gateway names the device each relay stream is for: its own source.
         let source = format!("relay:{}", device.unwrap_or_default());
         tokio::spawn(self.0.clone().accept(socket, source));
+    }
+
+    fn refused(&self) {
+        self.0.computer.refused();
     }
 }
 

@@ -125,6 +125,20 @@
       "signature": "8061aa6c76d8515e85b526349e7511e6b8953cffc1f07f6f7be9de3eb287fdf663594bedcaa78544cd8b144795f0ae72341f41c6a409feebaa8d7305d21c8901"
     }
   ],
+  "notice_dismissals": [
+    {
+      "device_id": "dev_Q2w9Ez4Rt6Yu1Io3Pa5Sd7",
+      "message": "nexus-device-notice-dismiss:v1:dev_Q2w9Ez4Rt6Yu1Io3Pa5Sd7",
+      "signature": "0bd4e596a6ce90c3c589f9a75e94e0b935020531145eea92b21a0f0412fda54415f3e7dda9c8a7ecbc917665f04d01f8ec9912578d53b35e89ab2ff4ffe7cf0c"
+    }
+  ],
+  "reset_cancels": [
+    {
+      "reset_id": "dr_01JD8Q2W3E4R5T6Y7U8I9O0P",
+      "message": "nexus-device-reset-cancel:v1:dr_01JD8Q2W3E4R5T6Y7U8I9O0P",
+      "signature": "2c7587bdab7cab8b5ae97d7ce0b09e8e0e70e1cb4659495433d3f19912f95c99c9be4e6a9e90cc37ded5feb9b38f8da05b3d5432f9c5493640d107ce42720008"
+    }
+  ],
   "salts": {
     "recovery_code": "nexus-recovery-code-v1",
     "passkey": "nexus-passkey-v1"

@@ -123,9 +123,6 @@ pub(in crate::workspace) enum Dock {
     ReadOnly,
 }
 
-pub(in crate::workspace) const LEAD_NOTE: &str =
-    "Sub-agents take no messages. Add this to the lead’s draft, then send it from the conversation.";
-
 pub(in crate::workspace) fn dock(controls: &Controls, controllable: bool) -> Dock {
     match controls.message_to {
         Some(MessageTo::Lead) if controllable => Dock::Lead,

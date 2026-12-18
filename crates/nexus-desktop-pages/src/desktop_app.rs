@@ -162,15 +162,26 @@ enum Choice {
     /// "Open the browser when the agent starts a server" (`side::browser::auto_preview`). On by default.
     OpenBrowserOnServer,
     KeepAwake,
-    /// "Archive merged sessions" (nexus-pull-requests' watch). Off by default.
+    /// "Watch pull requests" (nexus-pull-requests' watch). Off by default.
+    WatchPullRequests,
+    /// "Settle merged sessions" (nexus-pull-requests' watch). Off by default.
+    SettleMerged,
+    /// "Archive instead of Settle" (nexus-pull-requests' watch), under "Settle merged sessions". Off by default.
     ArchiveMerged,
     /// "Chat bar" (`chat_bar.rs`, macOS). On by default.
     ChatBar,
     /// "Made with Nexus footer" (a menu, saved by `pr_footer_row`): only marks a save in progress.
     PrFooter,
+    /// "Vim mode" (`side::files::vim`): the IDE editor's keys. Off by default, and listed only with the IDE beta.
+    VimMode,
 }
 
 impl Choice {
+    /// Whether the page lists this choice: Vim mode only while the IDE mode beta is on.
+    fn listed(self, ide_beta: bool) -> bool {
+        self != Choice::VimMode || ide_beta
+    }
+
     fn of(self, settings: &Settings) -> bool {
         match self {
             Choice::FollowEdits => settings.follows_edits(),
@@ -178,9 +189,12 @@ impl Choice {
             Choice::KeepAgentsRunning => settings.keep_agents_running.unwrap_or(false),
             Choice::OpenBrowserOnServer => settings.opens_browser_on_server(),
             Choice::KeepAwake => settings.keep_awake.unwrap_or(true),
+            Choice::WatchPullRequests => settings.watches_pull_requests(),
+            Choice::SettleMerged => settings.settles_merged(),
             Choice::ArchiveMerged => settings.archives_merged(),
             Choice::ChatBar => settings.opens_chat_bar(),
             Choice::PrFooter => false,
+            Choice::VimMode => settings.vim_on(),
         }
     }
 
@@ -193,6 +207,12 @@ impl Choice {
         }
     }
 
+    /// Whether the choice can't change until another one is on: "Archive instead of Settle" needs "Settle merged
+    /// sessions".
+    fn waits_on(self, settings: &Settings) -> bool {
+        self == Choice::ArchiveMerged && !settings.settles_merged()
+    }
+
     /// Save `on` as this choice.
     fn set(self, settings: &mut Settings, on: bool) {
         match self {
@@ -201,10 +221,22 @@ impl Choice {
             Choice::KeepAgentsRunning => settings.keep_agents_running = Some(on),
             Choice::OpenBrowserOnServer => settings.open_browser_on_server = Some(on),
             Choice::KeepAwake => settings.keep_awake = Some(on),
+            Choice::WatchPullRequests => settings.watch_pull_requests = Some(on),
+            Choice::SettleMerged => settings.settle_merged = Some(on),
             Choice::ArchiveMerged => settings.archive_merged = Some(on),
             Choice::ChatBar => settings.chat_bar = Some(on),
             Choice::PrFooter => {}
+            Choice::VimMode => settings.vim_mode = Some(on),
         }
+    }
+}
+
+/// "Archive instead of Settle"'s line: what it does, or what it waits for.
+fn archive_merged_line(settles: bool) -> &'static str {
+    if settles {
+        "Merged sessions go to Archived."
+    } else {
+        "Turn on Settle merged sessions to use this."
     }
 }
 
@@ -634,6 +666,7 @@ impl DesktopAppPage {
             || !crate::desktop_settings::writable()
             || self.saving.is_some()
             || choice.forced(crate::managed::policy()).is_some()
+            || choice.waits_on(&self.settings)
         {
             return;
         }
@@ -654,6 +687,9 @@ impl DesktopAppPage {
                         this.settings = settings;
                         if choice == Choice::MenuBarOnly {
                             apply_menu_bar_only(on, cx);
+                        }
+                        if choice == Choice::WatchPullRequests {
+                            crate::pr_watch::settings_changed();
                         }
                     }
                     Err(error) => this.error = Some(error.into()),
@@ -769,7 +805,10 @@ impl DesktopAppPage {
         if let Some(on) = choice.forced(crate::managed::policy()) {
             return set_by_org(id, on, palette);
         }
-        let locked = !self.loaded || !crate::desktop_settings::writable() || self.saving.is_some();
+        let locked = !self.loaded
+            || !crate::desktop_settings::writable()
+            || self.saving.is_some()
+            || choice.waits_on(&self.settings);
         let switch = ui::switch(id, choice.of(&self.settings), locked, palette);
         if locked {
             switch.into_any_element()
@@ -1133,10 +1172,44 @@ impl Render for DesktopAppPage {
                 Some(
                     fields
                         .card_field(
+                            "watch-pull-requests",
+                            ui::setting_row(
+                                "Watch pull requests",
+                                "Check each session's pull request every 2 minutes. You get a notification and \
+                                 \"Needs you\" when a check fails, changes are requested or a conflict appears. \
+                                 Off, agents can't ask Nexus to watch one either.",
+                                self.choice_switch("app-watch-pull-requests", Choice::WatchPullRequests, palette, cx),
+                                palette,
+                            ),
+                            None,
+                            ui::CardEdge::MIDDLE,
+                            cx,
+                        )
+                        .into_any_element(),
+                ),
+                Some(
+                    fields
+                        .card_field(
+                            "settle-merged",
+                            ui::setting_row(
+                                "Settle merged sessions",
+                                "When a session's pull request merges, the session moves to Settled.",
+                                self.choice_switch("app-settle-merged", Choice::SettleMerged, palette, cx),
+                                palette,
+                            ),
+                            None,
+                            ui::CardEdge::MIDDLE,
+                            cx,
+                        )
+                        .into_any_element(),
+                ),
+                Some(
+                    fields
+                        .card_field(
                             "archive-merged",
                             ui::setting_row(
-                                "Archive merged sessions",
-                                "A session whose pull request merges goes to Archived instead of Settled.",
+                                "Archive instead of Settle",
+                                archive_merged_line(self.settings.settles_merged()),
                                 self.choice_switch("app-archive-merged", Choice::ArchiveMerged, palette, cx),
                                 palette,
                             ),
@@ -1241,6 +1314,24 @@ impl Render for DesktopAppPage {
                 "Both apps apply Keep agents running when they start.",
                 palette,
             ))
+            .children(
+                Choice::VimMode
+                    .listed(crate::services::config::ide_beta_enabled())
+                    .then(|| {
+                        v_flex().child(ui::group_head("IDE mode", palette)).child(ui::group(
+                            [Some(
+                                ui::setting_row(
+                                    "Vim mode",
+                                    "The IDE editor starts in Normal mode. Press i to type, and Esc to go back.",
+                                    self.choice_switch("app-vim-mode", Choice::VimMode, palette, cx),
+                                    palette,
+                                )
+                                .into_any_element(),
+                            )],
+                            palette,
+                        ))
+                    }),
+            )
             .child(ui::group_head("Files", palette))
             .child(files)
             .child(ui::footnote(
@@ -1326,6 +1417,24 @@ mod tests {
     }
 
     #[test]
+    fn vim_mode_is_off_until_turned_on_and_listed_only_with_the_ide_beta() {
+        let file = crate::desktop_settings::TempFile::new("vim-mode");
+        let choice = Choice::VimMode;
+        assert!(!choice.of(&Settings::default()), "off by default");
+        let (saved, ()) = file
+            .update(|settings| {
+                choice.set(settings, true);
+                Ok(())
+            })
+            .expect("saved");
+        assert!(choice.of(&saved));
+        assert_eq!(nexus_desktop_core::settings::load(file.path()).vim_mode, Some(true));
+        assert!(!choice.listed(false), "hidden while the IDE beta is off");
+        assert!(choice.listed(true));
+        assert!(Choice::FollowEdits.listed(false));
+    }
+
+    #[test]
     fn archive_merged_is_off_until_turned_on_and_saves_for_both_apps() {
         let file = crate::desktop_settings::TempFile::new("archive-merged");
         let choice = Choice::ArchiveMerged;
@@ -1339,6 +1448,37 @@ mod tests {
         assert!(choice.of(&saved));
         let shared = nexus_desktop_core::settings::load(file.path());
         assert_eq!(shared.archive_merged, Some(true), "the Nexus app's `archiveMerged`");
+    }
+
+    #[test]
+    fn the_pull_request_watch_and_settling_are_off_until_turned_on() {
+        for (choice, name) in [
+            (Choice::WatchPullRequests, "watch-pull-requests"),
+            (Choice::SettleMerged, "settle-merged"),
+        ] {
+            let file = crate::desktop_settings::TempFile::new(name);
+            assert!(!choice.of(&Settings::default()), "{name} off by default");
+            let (saved, ()) = file
+                .update(|settings| {
+                    choice.set(settings, true);
+                    Ok(())
+                })
+                .expect("saved");
+            assert!(choice.of(&saved), "{name}");
+        }
+    }
+
+    #[test]
+    fn archive_instead_of_settle_waits_for_settle_merged_sessions() {
+        let mut settings = Settings::default();
+        assert!(Choice::ArchiveMerged.waits_on(&settings));
+        assert_eq!(
+            archive_merged_line(false),
+            "Turn on Settle merged sessions to use this."
+        );
+        settings.settle_merged = Some(true);
+        assert!(!Choice::ArchiveMerged.waits_on(&settings));
+        assert!(!Choice::SettleMerged.waits_on(&Settings::default()));
     }
 
     #[test]

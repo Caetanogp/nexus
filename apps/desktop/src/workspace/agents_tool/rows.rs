@@ -8,6 +8,7 @@ use super::*;
 use crate::crew_route::route_of;
 use crate::palette::Palette;
 use crate::ui::format::usd_flat;
+use crate::ui::tooltip::Tip as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -67,7 +68,7 @@ fn stop_square(id: &str, tip: String, p: Palette) -> Stateful<Div> {
         .cursor_pointer()
         .hover(|s| s.bg(p.hover))
         .child(div().size(px(8.)).rounded(px(1.5)).bg(p.muted))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tip_icon(tip)
 }
 
 /// A node's state as a mark in a 14px box (Nexus UI `status-mark.tsx`): shape tells the state, hue tells the route.
@@ -137,9 +138,7 @@ impl Workspace {
             let shown = state.show_map;
             small_button("agents-map-toggle", Lucide::Network, p)
                 .when(shown, |button| button.bg(p.selected))
-                .tooltip(move |window, cx| {
-                    Tooltip::new(if shown { "Hide the map" } else { "Show the map" }).build(window, cx)
-                })
+                .tip_icon(if shown { "Hide the map" } else { "Show the map" })
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     if let Some(state) = &mut this.side.agents {
@@ -436,12 +435,15 @@ impl Workspace {
             .text_size(px(12.))
             .text_color(if needs { p.foreground } else { p.muted })
             .child(status(node))
-            // GPUI draws no dotted underline: a dashed bottom edge stands in for it.
+            // GPUI draws no dotted underline: a dashed bottom edge stands in for it. The edge is a status without
+            // words: the tooltip says what it means, and the accessible name keeps the word.
             .when(inferred, |word| {
                 word.border_b_1()
                     .border_dashed()
                     .border_color(p.faint)
-                    .tooltip(|window, cx| Tooltip::new(INFERRED).build(window, cx))
+                    .tip_status_with(format!("{}. {INFERRED}", status(node)), |window, cx| {
+                        Tooltip::new(INFERRED).build(window, cx)
+                    })
             });
         let cursor = state.cursor.as_deref() == Some(node.id.as_str());
         let peek = state.peek.as_deref() == Some(node.id.as_str());
@@ -661,22 +663,17 @@ impl Workspace {
             )
             .when_some(port.filter(|_| live), |row, port| {
                 let url = format!("http://localhost:{port}");
-                let tip = format!("Open {url} in the Browser");
                 let id = SharedString::from(format!("crew-browse-{id}"));
+                // Only the globe alone needs a tooltip; the text button says what it does.
                 let button = if fit.compact {
-                    small_button(id, Lucide::Globe, p)
+                    small_button(id, Lucide::Globe, p).tip_icon(format!("Open {url} in the Browser"))
                 } else {
                     text_button(id, "Open in Browser", false, p)
                 };
-                row.child(
-                    button
-                        .flex_none()
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.show_in_side_browser(&url, window, cx);
-                        })),
-                )
+                row.child(button.flex_none().on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.show_in_side_browser(&url, window, cx);
+                })))
             })
             .when_some(stop, |row, task| {
                 let title = node.title.clone();
@@ -728,13 +725,10 @@ impl Workspace {
             .rounded(px(4.))
             .hover(|s| s.bg(p.hover))
             .child(chevron)
-            .tooltip(move |window, cx| {
-                Tooltip::new(if open {
-                    "Fold the agents under it"
-                } else {
-                    "Show the agents under it"
-                })
-                .build(window, cx)
+            .aria_label(if open {
+                "Fold the agents under it"
+            } else {
+                "Show the agents under it"
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();

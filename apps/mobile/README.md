@@ -441,7 +441,8 @@ What the App Store build declares, and what it shows in each storefront:
   blocklist takes a switched-off feature's code out of the bundle: `metro.config.js` leaves out guest mode
   (`EXPO_PUBLIC_NEXUS_GUEST`), and in a production bundle the `dev/` and `diagnostics/` routes
   (`scripts/route-blocklist.js`). The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
-  `EXPO_PUBLIC_NEXUS_ORG_WAITING`, `EXPO_PUBLIC_NEXUS_THREAD_ANSWER_RATINGS`, `EXPO_PUBLIC_NEXUS_AGENT_VIA_GATEWAY`)
+  `EXPO_PUBLIC_NEXUS_ORG_WAITING`, `EXPO_PUBLIC_NEXUS_THREAD_ANSWER_RATINGS`, `EXPO_PUBLIC_NEXUS_AGENT_VIA_GATEWAY`,
+  `EXPO_PUBLIC_NEXUS_COLOUR_THEMES`)
   leave their code in the bundle, behind a constant that is false. The release workflow sets only
   `EXPO_PUBLIC_NEXUS_AGENTS_API_URL` and `EXPO_PUBLIC_NEXUS_AGENT_VOICE`. No card, push, Inbox item, notification
   group, memory section, review note or sentence names a switched-off feature, and copy that lists what the phone has

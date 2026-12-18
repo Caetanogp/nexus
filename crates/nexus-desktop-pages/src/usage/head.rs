@@ -10,9 +10,7 @@ pub(super) fn range_buttons(palette: Palette, mut live: Option<(Range, &mut Cont
             let Some((picked, cx)) = live.as_mut() else {
                 return ui::disabled_button(id, range.label(), palette);
             };
-            let tip = range.tip();
             ui::tab(id, range.label(), *picked == range, palette)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_range(range, cx)))
         }))
 }

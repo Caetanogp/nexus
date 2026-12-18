@@ -179,7 +179,6 @@ impl ServersPage {
         .when(open, |button| button.bg(ui::thumb(palette)))
         .hover(|style| style.bg(ui::thumb(palette)))
         .aria_label("Details")
-        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Details").build(window, cx))
         .child(icon)
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_sign_ins(target.clone(), cx)))
         .into_any_element()

@@ -323,7 +323,7 @@ fn a_spoken_turn_reaches_a_session_at_rest_as_typed(cx: &mut TestAppContext) {
     let pane = open_call(&workspace, cx);
     pane.update(cx, |pane, cx| pane.type_words("Run the tests again", cx));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let sent = loop {
+    let mut sent = loop {
         cx.run_until_parked();
         if let Some((_, args)) = calls.lock().unwrap().iter().find(|(name, _)| *name == "wb_send") {
             break args.clone();
@@ -335,6 +335,14 @@ fn a_spoken_turn_reaches_a_session_at_rest_as_typed(cx: &mut TestAppContext) {
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
+    // Like a typed send, it carries an id of its own, so a send made again reaches the agent once.
+    let id = sent.as_object_mut().and_then(|sent| sent.remove("messageId"));
+    assert!(
+        id.as_ref()
+            .and_then(|id| id.as_str())
+            .is_some_and(|id| id.starts_with("m_")),
+        "the send has an id: {id:?}"
+    );
     assert_eq!(
         sent,
         serde_json::json!({ "threadId": SESSION, "text": "Run the tests again", "images": [], "files": [], "queued": true }),

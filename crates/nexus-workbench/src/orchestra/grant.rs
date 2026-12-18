@@ -53,6 +53,8 @@ pub struct Toolsets {
     pub app: AppActions,
     /// The bot tools ([`super::bots`]).
     pub bots: bool,
+    /// `keep_awake` ([`super::keep_awake`]): on a cloud machine only.
+    pub awake: bool,
 }
 
 impl Toolsets {

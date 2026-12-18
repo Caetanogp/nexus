@@ -378,7 +378,10 @@ fn show(cmd: &Cmd) -> Result<i32> {
     // A plan shows only in a build with plans (`--features plans`); pricing v2.0 sells none.
     #[cfg(feature = "plans")]
     if let Some(plan) = billing.get("plan").filter(|plan| !plan.is_null()) {
-        rows.push(kv("Plan", crate::plans::plan_text(style, plan)));
+        rows.push(kv(
+            "Plan",
+            crate::plans::plan_text(style, &crate::plans::plan_names(cmd), plan),
+        ));
     }
     if let Some(allowance) = billing.get("planAllowance").filter(|value| value.is_object()) {
         if let Some(cloud) = allowance.get("cloud")

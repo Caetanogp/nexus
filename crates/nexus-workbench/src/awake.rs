@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{BackgroundKind, BackgroundWork, ThreadStatus, ThreadSummary};
-use crate::{Workbench, now_ms, wake};
+use crate::{Workbench, wake};
 
 /// The kind of work that holds the computer awake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -130,56 +130,15 @@ pub fn default_grace() -> Duration {
 }
 
 impl Workbench {
-    /// Every activity that holds the computer awake now, in every organization. It covers
-    /// [`Workbench::has_active_work`] and adds wake-ups the agents set.
+    /// Every activity that holds the computer awake now, in every organization: the machine's lease
+    /// ([`Workbench::lease`]), as the app's keep-awake reads it.
     pub fn holds(&self) -> Vec<Hold> {
-        let (now, grace) = (now_ms(), self.config().wake_timing.grace);
-        let waiting = self.waiting_parents();
-        let mut holds = Vec::new();
-        for (id, live) in self.all_live() {
-            let state = live.state();
-            if state.done {
-                continue;
-            }
-            if !state.initialized
-                || !state.turns.is_empty()
-                || !state.pending.is_empty()
-                || !state.unsent.is_empty()
-                || state.steered_notices.holds()
-            {
-                let linked = state.pending.is_empty() && waiting.contains(&id);
-                holds.push(Hold::new(&id, if linked { Activity::Linked } else { Activity::Turn }));
-            } else {
-                holds.extend(
-                    crate::running_work::agent_running(&state)
-                        .iter()
-                        .map(|work| of_work(&id, work)),
-                );
-                let listed = holds
-                    .iter()
-                    .any(|hold| hold.thread == id && hold.activity == Activity::Subagent);
-                if (state.owed > 0 || state.agents_running()) && !listed {
-                    holds.push(Hold::new(&id, Activity::Subagent));
-                }
-            }
-            holds.extend(
-                state
-                    .wake
-                    .as_ref()
-                    .and_then(|pending| of_wake(&id, &pending.wake, now, grace)),
-            );
-        }
-        holds.extend(
-            self.terminal_commands()
-                .into_iter()
-                .map(|(thread, work)| of_work(&thread, &work)),
-        );
-        if self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-            holds.push(Hold {
-                title: "Updating".into(),
-                ..Hold::new("", Activity::Turn)
-            });
-        }
+        self.holds_of(&self.lease())
+    }
+
+    /// [`Workbench::holds`] of a lease already read, with each session's title.
+    pub fn holds_of(&self, lease: &crate::lease::Lease) -> Vec<Hold> {
+        let mut holds = lease.awake_holds();
         let mut titles = std::collections::HashMap::new();
         for hold in holds.iter_mut().filter(|hold| !hold.thread.is_empty()) {
             hold.session = titles

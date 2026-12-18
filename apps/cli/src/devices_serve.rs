@@ -220,6 +220,32 @@ pub struct Serving {
     reader: Reader,
 }
 
+fn client(gateway: &str, token: &str) -> Client {
+    Client::new(ClientOptions {
+        api_key: Some(token.to_string()),
+        client: Some(format!("cli/{}", crate::VERSION)),
+        ..ClientOptions::new(gateway)
+    })
+}
+
+/// This person's backend, as a `nexus claude` run connects it, with the session keys in `keys`.
+pub async fn backend(
+    gateway: &str,
+    token: &str,
+    device: DeviceKey,
+    keys: &Path,
+) -> std::result::Result<GatewayBackend, String> {
+    let client = client(gateway, token);
+    let whoami = client
+        .get("/v1/auth/whoami")
+        .await
+        .map_err(|_| "Nexus Gateway did not say who you are.".to_string())?;
+    let tenant = whoami.get("tenantId").and_then(Value::as_str).unwrap_or_default();
+    let scope = crate::session_log::scope(gateway, tenant);
+    let keys = Arc::new(KeyStore::open(keys)?);
+    GatewayBackend::connect(client, scope, device, keys, true).await
+}
+
 /// Connects this person's backend, as a `nexus claude` run does, and makes the service's host.
 async fn connect(
     gateway: &str,
@@ -228,19 +254,8 @@ async fn connect(
     places: &Places,
     ctx: &crate::Context,
 ) -> std::result::Result<ServeHost, String> {
-    let client = Client::new(ClientOptions {
-        api_key: Some(token.to_string()),
-        client: Some(format!("cli/{}", crate::VERSION)),
-        ..ClientOptions::new(gateway)
-    });
-    let whoami = client
-        .get("/v1/auth/whoami")
-        .await
-        .map_err(|_| "Nexus Gateway did not say who you are.".to_string())?;
-    let tenant = whoami.get("tenantId").and_then(Value::as_str).unwrap_or_default();
-    let scope = crate::session_log::scope(gateway, tenant);
-    let keys = Arc::new(KeyStore::open(&places.keys)?);
-    let backend = GatewayBackend::connect(client.clone(), scope, device, keys, true).await?;
+    let backend = backend(gateway, token, device, &places.keys).await?;
+    let client = client(gateway, token);
     Ok(ServeHost::new(
         Arc::new(backend),
         client,
@@ -302,11 +317,14 @@ pub fn attach(host: ServeHost, places: &Places) -> std::result::Result<Api, Stri
 }
 
 /// The service's Remote control follows the CLI's Phone control switch (`nexus devices control`), under the trust the
-/// engine follows. Under approvals it stays scoped to the phones this computer granted (`nexus devices phone`).
+/// engine follows. Under approvals it stays scoped to the phones this computer granted (`nexus devices phone`). It
+/// follows the person's answer to "Enable Remote control on this computer?" kept beside the switch too.
 fn follow_switch(places: &Places, host: &ServeHost, ours: &Store) -> std::result::Result<(), String> {
     let backend = host.backend();
     let (identity, trust) = (backend.identity(), backend.device_trust());
-    let wanted = cli_control_in(&Store::open(&places.log)?, identity, trust)?;
+    let log = Store::open(&places.log)?;
+    nexus_workbench::device_link::consent_answer::follow(&log, ours, identity)?;
+    let wanted = cli_control_in(&log, identity, trust)?;
     set_granted_control(ours, identity, trust, wanted)
 }
 
@@ -595,6 +613,14 @@ fn serve(cmd: &Cmd) -> Result<i32> {
                 "Quit the desktop app or turn off its Remote control (Settings › Devices), then run it again.",
             )
             .into());
+        }
+        // "Enable Remote control on this computer?": asked here on a terminal, and only said how to answer elsewhere.
+        let log = Store::open(&places.log).map_err(CliError::new)?;
+        let how = crate::remote_control::How::of(ctx, cmd.json, false);
+        let note = |line: &str| cmd.out(style.dim(line));
+        let backend = serving.host.backend().as_ref();
+        if let Err(error) = crate::remote_control::settle(ctx, cmd.config, &log, backend, how, &note).await {
+            note(&error);
         }
         cmd.out(format!(
             "{} Your phone can start sessions on this computer, \"{}\", while this runs. Ctrl-C stops it.",

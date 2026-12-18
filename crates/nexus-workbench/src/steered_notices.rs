@@ -18,7 +18,8 @@ pub(super) enum TurnCause<'a> {
     DriverInput(Option<&'a crate::app_actions::setup_rights::Authority>),
     DeferredInput(Option<&'a crate::app_actions::setup_rights::Authority>),
     Own,
-    Notice(NoticeKind),
+    /// Nexus's notice, and the kind its `Notice` row is logged with.
+    Notice(NoticeKind, Option<&'a crate::event::NoticeKind>),
     QueuedNotice(&'a str),
 }
 
@@ -33,6 +34,8 @@ enum Receipt {
 struct Notice {
     text: String,
     kind: NoticeKind,
+    /// The kind of its `Notice` row, which a lost watch notice's row keeps.
+    row: Option<crate::event::NoticeKind>,
     deadline: Instant,
     receipt: Receipt,
     steered_turn: Option<String>,
@@ -45,8 +48,8 @@ pub(super) struct SteeredNotices {
     notices: VecDeque<Notice>,
     expiry_armed: bool,
     /// Watch notices whose hold expired before any turn took them: the agent never read them. They go again as a
-    /// turn of their own once the run is idle (`Workbench::redeliver_lost_notices`).
-    lost: Vec<String>,
+    /// turn of their own once the run is idle (`Workbench::redeliver_lost_notices`), with their row's kind.
+    lost: Vec<(String, Option<crate::event::NoticeKind>)>,
     /// How many times each watch notice was sent again, by its text. A notice's text names its command's id.
     resent: HashMap<String, u8>,
 }
@@ -63,7 +66,7 @@ pub(super) fn admission(state: &crate::LiveState, person_message: bool, cause: T
     let notice_holds = state.steered_notices.holds();
     let park_message = person_message && notice_holds;
     let has_open_turn = state.has_open_turn();
-    let continues_notice = matches!(cause, TurnCause::Notice(_)) && notice_holds && !has_open_turn;
+    let continues_notice = matches!(cause, TurnCause::Notice(..)) && notice_holds && !has_open_turn;
     let automatic = matches!(
         cause,
         TurnCause::Own | TurnCause::QueuedNotice(_) | TurnCause::DriverInput(_)
@@ -78,10 +81,18 @@ pub(super) fn admission(state: &crate::LiveState, person_message: bool, cause: T
 }
 
 impl SteeredNotices {
-    pub(super) fn push(&mut self, text: String, kind: NoticeKind, steered_turn: Option<String>, now: Instant) {
+    pub(super) fn push(
+        &mut self,
+        text: String,
+        kind: NoticeKind,
+        row: Option<crate::event::NoticeKind>,
+        steered_turn: Option<String>,
+        now: Instant,
+    ) {
         self.notices.push_back(Notice {
             text,
             kind,
+            row,
             deadline: now + OWED_GRACE,
             receipt: Receipt::LinedUp,
             steered_turn,
@@ -104,7 +115,7 @@ impl SteeredNotices {
         let mut followed_notice = false;
         for text in texts {
             // A notice read after its hold expired is read all the same: it does not go again.
-            self.lost.retain(|lost| lost.trim() != text.trim());
+            self.lost.retain(|(lost, _)| lost.trim() != text.trim());
             let Some(index) = self
                 .notices
                 .iter()
@@ -160,7 +171,7 @@ impl SteeredNotices {
                 }
                 followed_watch
             }
-            TurnCause::Notice(kind) => kind == NoticeKind::Watch,
+            TurnCause::Notice(kind, _) => kind == NoticeKind::Watch,
             TurnCause::QueuedNotice(text) => self.take_sent(text) == Some(NoticeKind::Watch),
         }
     }
@@ -192,15 +203,15 @@ impl SteeredNotices {
         self.notices.retain(|notice| {
             let keep = notice.deadline > now;
             if !keep && notice.kind == NoticeKind::Watch && notice.receipt != Receipt::BetweenTurns {
-                lost.push(notice.text.clone());
+                lost.push((notice.text.clone(), notice.row.clone()));
             }
             keep
         });
         self.notices.len() != before
     }
 
-    /// The lost watch notices, oldest first, taken to be sent again.
-    pub(super) fn take_lost(&mut self) -> Vec<String> {
+    /// The lost watch notices, oldest first, with their row's kind, taken to be sent again.
+    pub(super) fn take_lost(&mut self) -> Vec<(String, Option<crate::event::NoticeKind>)> {
         std::mem::take(&mut self.lost)
     }
 
@@ -339,7 +350,7 @@ mod tests {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
         for text in ["first", "second"] {
-            notices.push(text.into(), NoticeKind::Watch, Some("turn".into()), now);
+            notices.push(text.into(), NoticeKind::Watch, None, Some("turn".into()), now);
             notices.sent(text);
         }
         notices.taken(&["first".into()], None);
@@ -357,7 +368,7 @@ mod tests {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
         for (text, kind) in [("first", NoticeKind::Watch), ("second", NoticeKind::Other)] {
-            notices.push(text.into(), kind, Some("turn".into()), now);
+            notices.push(text.into(), kind, None, Some("turn".into()), now);
             notices.sent(text);
         }
         assert!(notices.take_sent("second") == Some(NoticeKind::Other));
@@ -371,7 +382,7 @@ mod tests {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
         for text in ["first", "second"] {
-            notices.push(text.into(), NoticeKind::Watch, Some("turn".into()), now);
+            notices.push(text.into(), NoticeKind::Watch, None, Some("turn".into()), now);
             notices.sent(text);
             notices.taken(&[text.into()], None);
         }
@@ -385,7 +396,7 @@ mod tests {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
         for text in ["first", "second"] {
-            notices.push(text.into(), NoticeKind::Watch, Some("turn".into()), now);
+            notices.push(text.into(), NoticeKind::Watch, None, Some("turn".into()), now);
             notices.sent(text);
         }
         notices.taken(&["first".into(), "second".into()], None);
@@ -398,7 +409,7 @@ mod tests {
     fn a_follow_up_without_a_matching_receipt_releases_the_hold_without_a_watch_origin() {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
-        notices.push("watch".into(), NoticeKind::Watch, Some("source".into()), now);
+        notices.push("watch".into(), NoticeKind::Watch, None, Some("source".into()), now);
         notices.sent("watch");
         assert!(notices.holds());
         assert!(!notices.opened(TurnCause::Own, "follow-up"));
@@ -409,15 +420,19 @@ mod tests {
     fn expiry_releases_the_hold_and_keeps_the_unread_watch_to_send_again() {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
-        notices.push("watch".into(), NoticeKind::Watch, Some("turn".into()), now);
+        notices.push("watch".into(), NoticeKind::Watch, None, Some("turn".into()), now);
         notices.sent("watch");
-        notices.push("other".into(), NoticeKind::Other, Some("turn".into()), now);
+        notices.push("other".into(), NoticeKind::Other, None, Some("turn".into()), now);
         assert!(!notices.expire(now));
         assert!(notices.expire(now + OWED_GRACE));
         assert!(!notices.expire(now + OWED_GRACE));
         assert!(!notices.holds());
         assert!(!notices.opened(TurnCause::Own, "follow-up"));
-        assert_eq!(notices.take_lost(), ["watch"], "only the watch notice goes again");
+        assert_eq!(
+            notices.take_lost(),
+            [("watch".to_string(), None)],
+            "only the watch notice goes again"
+        );
         assert!(!notices.has_lost());
     }
 
@@ -426,12 +441,12 @@ mod tests {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
         for text in ["late", "replayed"] {
-            notices.push(text.into(), NoticeKind::Watch, Some("turn".into()), now);
+            notices.push(text.into(), NoticeKind::Watch, None, Some("turn".into()), now);
             notices.sent(text);
         }
         notices.taken(&["replayed".into()], None);
         assert!(notices.expire(now + OWED_GRACE));
-        assert_eq!(notices.lost, ["late"]);
+        assert_eq!(notices.lost, [("late".to_string(), None)]);
         notices.taken(&["late".into()], None);
         assert!(!notices.has_lost(), "the agent read it after its hold expired");
     }

@@ -312,7 +312,7 @@ impl SharedTerminals {
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.hover))
                     .child(glyph(Lucide::X, palette.icon).size(px(12.)))
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Close").build(window, cx))
+                    .aria_label("Close")
                     .on_click(cx.listener({
                         let id = id.clone();
                         move |this, _, _, cx| {
@@ -343,10 +343,6 @@ impl SharedTerminals {
             .cursor_pointer()
             .child(bar)
             .child(row)
-            .tooltip({
-                let command = list::tooltip(&entry.command);
-                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(command.clone()).build(window, cx)
-            })
             .on_hover(cx.listener({
                 let id = id.clone();
                 move |this, hovered: &bool, _, cx| {

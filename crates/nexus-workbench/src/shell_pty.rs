@@ -191,6 +191,27 @@ impl Shells {
         self.len() == 0
     }
 
+    /// Whether something runs in any open shell: a command, a build or a server in the foreground, or a job in the
+    /// background ([`Pty::busy`]). A shell at its prompt is not busy. A cloud machine stays up while one is.
+    pub fn any_busy(&self) -> bool {
+        let open: Vec<Arc<Pty>> = match self.open.lock() {
+            Ok(open) => open.values().cloned().collect(),
+            Err(_) => return false,
+        };
+        open.iter().any(|pty| pty.busy())
+    }
+
+    /// Makes a job in these shells a `shell` claim in `workbench`'s lease, so it holds the machine
+    /// ([`crate::lease`]). A host that opens shells calls this once.
+    pub fn claim_in(&self, workbench: &crate::Workbench) {
+        let shells = self.clone();
+        workbench.add_lease_source(Box::new(move || {
+            shells
+                .any_busy()
+                .then(|| crate::lease::Claim::new("", crate::lease::Work::Shell))
+        }));
+    }
+
     /// Opens a shell in `folder`; its id.
     pub fn open(&self, folder: PathBuf, args: &OpenArgs) -> Result<String> {
         self.reap();
