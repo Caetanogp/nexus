@@ -19,6 +19,7 @@ pub mod model_detail;
 pub mod model_panel;
 pub mod model_row;
 pub mod model_rows;
+pub mod panel_state;
 pub mod place;
 pub mod review_pick;
 #[cfg(test)]
