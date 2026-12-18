@@ -106,6 +106,15 @@ pub enum Down {
         server_time: Value,
         #[serde(default)]
         sessions: Vec<Held>,
+        /// Every phone on the account reads the session server: a sealed copy may go. Absent reads as false.
+        #[serde(default)]
+        viewers_ready: bool,
+    },
+    /// `viewersReady` changed while the socket is open. It can turn false again.
+    #[serde(rename = "viewers")]
+    Viewers {
+        #[serde(default)]
+        ready: bool,
     },
     #[serde(rename = "stored", rename_all = "camelCase")]
     Stored {
@@ -208,6 +217,20 @@ mod tests {
         );
         let later: Down = serde_json::from_value(json!({"type": "someday", "x": 1})).expect("unknown");
         assert_eq!(later, Down::Unknown);
+    }
+
+    #[test]
+    fn viewers_ready_reads_false_unless_gateway_says_true() {
+        let ready = |down: Value| match serde_json::from_value::<Down>(down).expect("down") {
+            Down::Hello { viewers_ready, .. } => viewers_ready,
+            Down::Viewers { ready } => ready,
+            other => panic!("{other:?}"),
+        };
+        assert!(!ready(json!({"type": "hello", "sessions": []})), "an older Gateway");
+        assert!(ready(json!({"type": "hello", "viewersReady": true})));
+        assert!(!ready(json!({"type": "viewers"})));
+        assert!(ready(json!({"type": "viewers", "ready": true})));
+        assert!(!ready(json!({"type": "viewers", "ready": false})));
     }
 
     #[test]

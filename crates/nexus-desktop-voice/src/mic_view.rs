@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -19,6 +18,7 @@ use nexus_desktop_ui::composer_parts::TOOL_SIZE;
 use nexus_desktop_ui::menu::{menu_box, menu_item_hover, menu_layer};
 use nexus_desktop_ui::motion::{self, TweenExt as _};
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::Tip as _;
 
 /// The pill's width while listening, and how long it takes to grow from the button.
 const PILL: f32 = 188.;
@@ -103,7 +103,8 @@ pub fn disabled_mic(reason: &'static str, palette: Palette) -> AnyElement {
         .items_center()
         .justify_center()
         .text_color(palette.faint)
-        .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+        .aria_label("Dictate")
+        .tip_disabled(reason)
         .child(Icon::new(Lucide::MicOff).size(px(16.)))
         .into_any_element()
 }
@@ -143,7 +144,7 @@ pub fn render_mic<V: 'static>(
         .cursor_pointer()
         .hover(|style| style.bg(palette.control_fill(false)).text_color(palette.strong))
         .active(|style| style.bg(palette.control_fill(true)))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tip_icon(tip)
         .on_click(move |_, window, cx| toggle(window, cx))
         .child(Icon::new(if look.refused { Lucide::MicOff } else { Lucide::Mic }).size(px(16.)));
     let button = render_split(button, look, actions, palette, cx);
@@ -182,9 +183,8 @@ fn render_split<V: 'static>(
         .text_color(if open { palette.foreground } else { palette.faint })
         .cursor_pointer()
         .hover(|style| style.text_color(palette.strong))
-        .when(!open, |chevron| {
-            chevron.tooltip(|window, cx| Tooltip::new("Choose a microphone").build(window, cx))
-        })
+        .aria_label("Choose a microphone")
+        .when(!open, |chevron| chevron.tip_icon("Choose a microphone"))
         // In the session composer the window's backdrop covers this while the menu is open, so a press only opens it.
         // Elsewhere a second press closes it.
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -452,7 +452,7 @@ fn render_pill(look: &MicLook, actions: &MicActions, leaving: bool, palette: Pal
         })
         .when_some(look.choice.as_ref().filter(|_| !leaving), |pill, choice| {
             let tip: SharedString = format!("Listening on {}", choice.name).into();
-            pill.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            pill.tip_status(tip)
         })
         .with_tween(("mic-width", look.id as usize), target, tween, move |pill, grown| {
             let pill = pill.w(px(TOOL_SIZE + (PILL - TOOL_SIZE) * grown));

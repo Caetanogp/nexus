@@ -12,11 +12,8 @@ fn exit(name: &str, status: &str, exit_code: Option<u32>) -> WatchExit {
     }
 }
 
-/// A notice that never matches the texts other notice readers look for ([`Workbench::steer_notice`]), in sentences
-/// of 20 words or fewer. `crew_fold::PROCESS_ENDED` lists whole texts; these all carry an id, so none can equal one.
-fn assert_readable_and_unmatched(text: &str) {
-    assert!(!text.starts_with(crate::moving::MOVED), "{text}");
-    assert!(!text.contains("compacted the conversation"), "{text}");
+/// A notice in sentences of 20 words or fewer.
+fn assert_readable(text: &str) {
     for sentence in text.split(". ") {
         assert!(sentence.split_whitespace().count() <= 20, "{sentence}");
     }
@@ -81,28 +78,39 @@ fn the_notice_names_the_command_and_says_how_it_ended() {
     for (exit, expected) in cases {
         let text = format_notice(&exit);
         assert_eq!(text, expected);
-        assert_readable_and_unmatched(&text);
+        assert_readable(&text);
     }
 }
 
 #[test]
-fn undelivered_row_states_the_facts_and_matches_no_other_notice_reader() {
-    let text = undelivered_notice(&exit("cargo build", "failed", Some(2)));
+fn undelivered_row_states_the_facts_and_carries_them_in_its_kind() {
+    let row = |exit: &WatchExit| match undelivered_notice(exit) {
+        WbEvent::Notice {
+            text,
+            kind: Some(NoticeKind::Watch(notice)),
+        } => (text, notice),
+        row => panic!("not a watch row: {row:?}"),
+    };
+    let (text, notice) = row(&exit("cargo build", "failed", Some(2)));
     assert_eq!(
         text,
         "The watched command \"cargo build\" (cmd-1) exited with code 2. The agent was not told: the session was halted \
          or its agent was not running. Send a message to tell it."
     );
-    let private = undelivered_notice(&exit("Private terminal", "interrupted", Some(1)));
+    assert_eq!((notice.end, notice.delivered), (WatchEnd::Exited(2), false));
+    // The person's Stop ends it with code 1, which says nothing: it was stopped.
+    let (private, notice) = row(&exit("Private terminal", "interrupted", Some(1)));
     assert_eq!(
         private,
         "The watched command \"Private terminal\" (cmd-1) was stopped. The agent was not told: the session was halted \
          or its agent was not running. Send a message to tell it."
     );
-    let no_code = undelivered_notice(&exit("cargo build", "failed", None));
+    assert_eq!(notice.end, WatchEnd::Stopped);
+    let (no_code, notice) = row(&exit("cargo build", "failed", None));
     assert!(no_code.starts_with("The watched command \"cargo build\" (cmd-1) ended without an exit code. "));
+    assert_eq!(notice.end, WatchEnd::NoCode);
     for text in [&text, &private, &no_code, &BUDGET_SPENT.to_string()] {
-        assert_readable_and_unmatched(text);
+        assert_readable(text);
     }
 }
 
@@ -189,10 +197,7 @@ fn unlimited_budget_keeps_sending_past_the_largest_configurable_cap() {
 }
 
 #[test]
-fn the_budget_row_is_short_and_matches_no_other_notice_reader() {
-    assert!(!BUDGET_SPENT.starts_with("Watched ") && !BUDGET_SPENT.starts_with("The watched "));
-    assert!(!BUDGET_SPENT.starts_with(crate::moving::MOVED));
-    assert!(!BUDGET_SPENT.contains("compacted the conversation"));
+fn the_budget_row_is_short() {
     for sentence in BUDGET_SPENT.split(". ") {
         assert!(sentence.split_whitespace().count() <= 20, "{sentence}");
     }
@@ -505,49 +510,4 @@ fn no_notice_is_pending_once_the_session_budget_is_spent() {
     // The person's message gives the budget back.
     terminals.reset_watch_budget("t");
     assert!(terminals.pending_watch("", "t", one).is_some());
-}
-
-#[test]
-fn a_notice_reads_back_as_the_command_and_how_it_ended() {
-    let cases = [
-        (
-            exit("cd /tmp && (bash restack.sh", "completed", Some(0)),
-            WatchEnd::Exited(0),
-        ),
-        (exit("cargo test", "failed", Some(101)), WatchEnd::Exited(101)),
-        (exit("npm run dev", "interrupted", Some(1)), WatchEnd::Stopped),
-        (exit("make", "failed", None), WatchEnd::NoCode),
-        (exit("", "completed", Some(0)), WatchEnd::Exited(0)),
-        (exit("echo \"hi\" (x) ) y", "completed", Some(2)), WatchEnd::Exited(2)),
-        (exit(&"a".repeat(200), "completed", Some(0)), WatchEnd::Exited(0)),
-    ];
-    for (exit, end) in cases {
-        for (text, delivered) in [(format_notice(&exit), true), (undelivered_notice(&exit), false)] {
-            let read = watch_notice(&text).unwrap_or_else(|| panic!("reads {text}"));
-            assert_eq!(
-                read,
-                WatchNotice {
-                    id: exit.id.clone(),
-                    name: exit.name.clone(),
-                    end,
-                    delivered
-                },
-                "{text}"
-            );
-        }
-    }
-}
-
-#[test]
-fn other_notices_are_not_read_as_a_watched_command() {
-    for text in [
-        "",
-        "Compacted the conversation.",
-        BUDGET_SPENT,
-        "The watched command cmd-1 exited with code x. Read its output with terminal_read.",
-        "The watched command cmd-1 exited with code 0.",
-        "The watched command \"open (cmd-1) exited with code 0. Read its output with terminal_read.",
-    ] {
-        assert_eq!(watch_notice(text), None, "{text}");
-    }
 }

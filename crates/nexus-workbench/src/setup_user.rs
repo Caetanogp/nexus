@@ -21,8 +21,6 @@
 //! neither read nor write.
 
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::project_env::{self, Secrets};
@@ -149,8 +147,8 @@ fn command(
     command
 }
 
-/// Runs `script` as the user for at most `limit` (steps 4 and 5): None when it was stopped at the limit. The host may
-/// not signal the user's processes, so at the limit they all end through [`end_all`], and every run ends with it.
+/// Runs `script` as the user (steps 4 and 5) until it prints nothing for `silence`: None when it was stopped for that.
+/// The host may not signal the user's processes, so they all end through [`end_all`], and every run ends with it.
 /// `secrets` reach the script's environment through its input ([`command`]).
 pub(crate) fn run(
     script: &Path,
@@ -158,35 +156,24 @@ pub(crate) fn run(
     path: &str,
     run_var: &str,
     run_id: &str,
-    limit: Duration,
+    silence: Duration,
     secrets: &Secrets,
 ) -> std::io::Result<Option<git::Ran>> {
-    let stopped = Arc::new(AtomicBool::new(false));
-    let (finished, wait) = std::sync::mpsc::channel::<()>();
-    let watchdog = {
-        let stopped = stopped.clone();
-        std::thread::spawn(move || {
-            if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                stopped.store(true, Ordering::SeqCst);
-                if let Err(why) = end_all() {
-                    eprintln!("nexus-workbench: could not stop the setup script: {why}");
-                }
-            }
-        })
-    };
-    // The backstop only matters when the user's processes could not be ended.
     let exports = !secrets.is_empty();
-    let ran = git::output_ending_all_with_input(
+    let ran = git::output_ending_all_until_silent(
         command(script, dest, path, run_var, run_id, exports),
         exports.then(|| secrets.export_input()),
-        limit + Duration::from_secs(60),
+        silence,
+        &|| {
+            if let Err(why) = end_all() {
+                eprintln!("nexus-workbench: could not stop the setup script: {why}");
+            }
+        },
     );
-    drop(finished);
-    let _ = watchdog.join();
     let ended = end_all();
     let ran = ran?;
     ended.map_err(std::io::Error::other)?;
-    Ok(if stopped.load(Ordering::SeqCst) { None } else { ran })
+    Ok(ran)
 }
 
 /// Step 5: ends every process of the user, and answers once none is left.
@@ -471,7 +458,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert_eq!(mode(&home.join(".nexus")), 0o700);
         assert_eq!(mode(Path::new(HOME)), 0o755);
 
-        // A slow one is stopped at its limit, with everything it started.
+        // A silent one is stopped, with everything it started.
         write(
             &repo.join(crate::clone::SAVED_SETUP),
             "#!/bin/sh\nsetsid sleep 34 &\nsleep 30\n",
@@ -481,7 +468,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         let why = crate::clone::run_project_setup_as_user(&repo, &[], &home, path, Duration::from_secs(1), &secrets)
             .err()
             .unwrap_or_default();
-        assert!(why.contains("did not finish"), "{why}");
+        assert!(why.contains("printed nothing"), "{why}");
         assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
         assert_eq!(processes_of(uid), 0, "a process of {USER} outlived the limit");
         assert_eq!(

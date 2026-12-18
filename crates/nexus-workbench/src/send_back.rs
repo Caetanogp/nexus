@@ -114,13 +114,7 @@ mod tests {
         let events = vec![
             // Copied from the source, at its own times.
             said(1, 10, "the source's answer", None),
-            stored(
-                2,
-                100,
-                WbEvent::Notice {
-                    text: "Forked from".into(),
-                },
-            ),
+            stored(2, 100, WbEvent::notice("Forked from")),
             said(3, 110, "first try", None),
             said(4, 120, "a sub-agent's words", Some("tool_1")),
             said(5, 130, "  ", None),
@@ -178,10 +172,6 @@ pub fn source_id<'a>(
     available.into_iter().any(|id| id == source).then_some(source)
 }
 
-pub fn hint(title: &str) -> String {
-    format!("Queue this fork's latest answer, its branch and where its changes are in “{title}”")
-}
-
 #[cfg(test)]
 mod menu_tests {
     #[test]
@@ -193,9 +183,5 @@ mod menu_tests {
         assert_eq!(super::source_id("source", None, ["fork", "source"]), None);
         assert_eq!(super::source_id("fork", Some("gone"), ["fork"]), None);
         assert_eq!(super::source_id("fork", Some("fork"), ["fork"]), None);
-        assert_eq!(
-            super::hint("Fix the login"),
-            "Queue this fork's latest answer, its branch and where its changes are in “Fix the login”"
-        );
     }
 }

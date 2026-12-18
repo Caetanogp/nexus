@@ -389,6 +389,20 @@ describe("ComputerLinks", () => {
     expect(h.transports[1]!.resume).toBeUndefined();
     expect(h.peer).toHaveBeenCalledTimes(2);
   });
+
+  it("says a device runs on a computer when it is the runner or a device the runner vouches for", async () => {
+    const h = harness();
+    expect(await h.manager.runsOn("c1", "runner")).toBe(true);
+    expect(await h.manager.runsOn("c1", "cli")).toBe(false);
+    const info = await harness().peer();
+    const sameMachine = async (deviceId: string) => (deviceId === "cli" ? new Uint8Array(32) : undefined);
+    h.peer.mockImplementation((async () => ({ ...info, computer: { ...info.computer, sameMachine } })) as never);
+    expect(await h.manager.runsOn("c1", "cli")).toBe(true);
+    expect(await h.manager.runsOn("c1", "stranger")).toBe(false);
+    // Not one of this phone's destinations: no.
+    h.peer.mockImplementation(async () => undefined as never);
+    expect(await h.manager.runsOn("c1", "runner")).toBe(false);
+  });
 });
 
 describe("reconnect timing and reasons", () => {

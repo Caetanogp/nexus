@@ -28,6 +28,7 @@ use super::page_comments::{self as rail, PageCommentsRail};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::tokens::radius;
+use crate::ui::tooltip::Tip as _;
 
 /// The card's width, as the design's pinned thread.
 pub(super) const CARD_WIDTH: f32 = 300.;
@@ -433,6 +434,7 @@ impl PageCommentCard {
             .when(open && rules::can_resolve(thread, owner), |row| {
                 row.child(
                     rail::icon_button("page-comment-card-resolve", Lucide::Check, "Resolve", palette)
+                        .tip_icon("Resolve")
                         .debug_selector(|| "page-comment-card-resolve".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let id = id.clone();

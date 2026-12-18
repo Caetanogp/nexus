@@ -1,7 +1,7 @@
 //! Estimated context shares, matching `workbench/context-breakdown.ts`.
 //! The agent's total stays authoritative; unseen system context gets the remainder.
 
-use crate::event::WbEvent;
+use crate::event::{NoticeKind, WbEvent};
 
 pub const IMAGE_TOKENS: u64 = 1_600;
 
@@ -59,9 +59,7 @@ impl Estimate {
         let mut outputs = std::collections::HashMap::new();
         for event in events {
             let clear = match event {
-                WbEvent::Notice { text } => {
-                    matches!(text.as_str(), CLAUDE_COMPACTION_NOTICE | CODEX_COMPACTION_NOTICE)
-                }
+                WbEvent::Notice { .. } => event.notice_kind() == Some(NoticeKind::Compacted),
                 WbEvent::User { text, .. } => text
                     .trim()
                     .strip_prefix("/clear")
@@ -230,8 +228,7 @@ mod tests {
     #[test]
     fn compaction_and_clear_reset_context() {
         for boundary in [
-            json!({"kind":"notice","text": CLAUDE_COMPACTION_NOTICE}),
-            json!({"kind":"notice","text": CODEX_COMPACTION_NOTICE}),
+            json!({"kind":"notice","text":"Compacted.","noticeKind":{"type":"compacted"}}),
             json!({"kind":"user","text":" /clear now"}),
         ] {
             let result = estimate(

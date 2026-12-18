@@ -62,10 +62,14 @@ use crate::app_socket::AppSocket;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
 use crate::secret_request::GpuiSecrets;
+use crate::stream::DraftSource;
+
 use nexus_remote::engine::Engine;
 use nexus_workbench::agent_launch::{LocalLaunch, admit_local_launch};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
+
+mod draft_admission;
 
 /// How often idle agents are stopped, sessions waiting for a plan's reset are continued and due schedules start.
 const TICK: Duration = Duration::from_secs(60);
@@ -126,8 +130,8 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
-    /// Session `0`, on another machine, took the message sent to it.
-    Sent(String),
+    /// Session `thread_id`, on another machine, took message `message_id` (`Runs::send`).
+    Sent { thread_id: String, message_id: String },
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.
@@ -156,9 +160,11 @@ pub enum CodeEvent {
     Failed(String),
     /// The session that draft view `draft` asked for could not be made, for a person.
     StartFailed { draft: String, error: String },
-    /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`.
+    /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`. A
+    /// message to another machine names its id; one to this computer has none, as it never waits in the outbox.
     Unsent {
         thread_id: String,
+        message_id: Option<String>,
         text: String,
         attachments: crate::attachments::Draft,
         error: String,
@@ -767,6 +773,7 @@ impl CodeRunner {
             })),
             scope: Arc::new(RwLock::new(SessionScope::from(scope))),
             source_generation: std::sync::atomic::AtomicU64::new(0),
+            draft_admission: Default::default(),
             result_revisions: Default::default(),
             data: data.clone(),
             prices: Arc::default(),
@@ -778,6 +785,7 @@ impl CodeRunner {
             mcp_setup: Default::default(),
             sync: Arc::default(),
         });
+        host.start_draft_admission(&runtime);
         let home = home();
         // The Nexus app's choices for worktrees and plan accounts; Settings changes the folders and prefix later
         // (`apply_settings`).
@@ -966,6 +974,7 @@ impl CodeRunner {
             })),
             scope: Arc::new(RwLock::new(SessionScope::from(scope))),
             source_generation: std::sync::atomic::AtomicU64::new(0),
+            draft_admission: Default::default(),
             result_revisions: Default::default(),
             data: data.clone(),
             prices: Arc::default(),
@@ -977,6 +986,7 @@ impl CodeRunner {
             mcp_setup: Default::default(),
             sync: Arc::default(),
         });
+        host.start_draft_admission(&runtime);
         let mut local = local(&host)?;
         // Only this service sink can answer a secret request without creating a window-owned file.
         let sign_in = local.sign_in;
@@ -1378,15 +1388,11 @@ impl CodeRunner {
 
     fn apply_scope(&self, scope: &str) {
         self.host.mcp_setup.leave_other_scope(scope);
-        if let Ok(mut current) = self.host.scope.write()
-            && current.as_str() != scope
-        {
-            self.host
-                .source_generation
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            *current = SessionScope::from(scope);
-        }
+        let hidden_drafts = self.host.swap_draft_scope(scope);
         self.api.workbench().set_scope(scope);
+        if hidden_drafts {
+            self.host.stream_changed();
+        }
     }
 
     /// Reads every session from its owner, this build's workbench or the background service, and keeps their live
@@ -1573,6 +1579,7 @@ impl CodeRunner {
                 Ok(()) => CodeEvent::Changed,
                 Err(error) => CodeEvent::Unsent {
                     thread_id,
+                    message_id: None,
                     text,
                     attachments,
                     error,
@@ -1996,6 +2003,7 @@ impl CodeRunner {
                         }),
                         orchestration: None,
                         name: None,
+                        fast: None,
                     },
                     prefix,
                     guarded.then_some(&source),
@@ -2081,6 +2089,7 @@ impl CodeRunner {
 
     pub fn cancel_update_restart(&self) {
         self.api.workbench().cancel_update_restart();
+        self.host.resume_draft_admission();
     }
 
     /// Stop every agent (each gets a few seconds to end its turn) and end its Nexus session. Blocks: called as the
@@ -2094,11 +2103,7 @@ impl CodeRunner {
     }
 
     fn shutdown_runner(&self, update: bool) {
-        // Revoke attached as well as detached continuations before any shutdown wait.
-        // Admitted Commands may still hold this runner while their receipts finish.
-        self.host
-            .source_generation
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.host.stop_draft_admission();
         // No schedule starts a session, and no sweep removes a worktree, while the others stop.
         if let Some(upkeep) = &self.upkeep {
             upkeep.abort();
@@ -2257,6 +2262,7 @@ pub struct GpuiHost {
     scope: Arc<RwLock<SessionScope>>,
     /// Advances on every actual source change, so A → B → A cannot revive old local owners.
     source_generation: std::sync::atomic::AtomicU64,
+    draft_admission: draft_admission::Admission,
     result_revisions: crate::result_revisions::Revisions,
     /// Where Codex's catalog is written.
     data: PathBuf,
@@ -2541,6 +2547,10 @@ impl Host for GpuiHost {
     /// Gateway with the app's active sign-in, for the bot tools: none while signed out.
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
+    }
+    /// The person's input and the screen's lock, as the OS says: a push to their phones waits while they are here.
+    fn person_active(&self) -> Option<bool> {
+        crate::services::phone_presence::person_active()
     }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
     /// source is for another Gateway.
@@ -3050,27 +3060,38 @@ impl Host for GpuiHost {
     }
 
     fn emit(&self, emit: Emit) {
+        self.emit_from(emit, &DraftSource::InProcess);
+    }
+}
+
+impl GpuiHost {
+    fn stream_changed(&self) {
+        if let Err(error) = self.events().unbounded_send(CodeEvent::Streamed) {
+            log::debug!("could not report a draft change: {error}");
+        }
+    }
+
+    fn emit_from(&self, emit: Emit, source: &DraftSource) {
+        if let Emit::Delta(delta) = &emit {
+            if self.admit_draft(source, delta) {
+                self.stream_changed();
+            }
+            return;
+        }
+        if let Emit::Event(stored) = &emit {
+            self.result_revisions.event("", stored);
+            self.settle_draft(source, stored);
+        }
         self.notify(&emit);
-        match &emit {
-            // Streamed text is not stored: the open view draws it until the turn's text event lands (`stream.rs`).
-            Emit::Delta(delta) => {
-                if crate::stream::delta(delta) {
-                    let _ = self.events().unbounded_send(CodeEvent::Streamed);
-                }
-                return;
-            }
-            Emit::Event(stored) => {
-                self.result_revisions.event("", stored);
-                crate::stream::event(&stored.thread_id, &stored.event);
-            }
+        match emit {
             // The store did not change; the open views show the plan book's news on their next tick.
             Emit::Plan(_) => return,
             // The change itself comes as its own summaries; this is only the notice.
             Emit::AppAction(notice) => {
-                let _ = self.events().unbounded_send(CodeEvent::AppAction(notice.clone()));
+                let _ = self.events().unbounded_send(CodeEvent::AppAction(notice));
                 return;
             }
-            _ => {}
+            Emit::Delta(_) | Emit::Event(_) | Emit::Thread(_) | Emit::Projects(_) => {}
         }
         let _ = self.events().unbounded_send(CodeEvent::Changed);
     }
@@ -3097,6 +3118,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         })),
         scope: Arc::default(),
         source_generation: std::sync::atomic::AtomicU64::new(0),
+        draft_admission: Default::default(),
         result_revisions: Default::default(),
         data: PathBuf::new(),
         prices: Arc::default(),
@@ -3323,7 +3345,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
             _ => None,
         };
         match emit {
-            Some(emit) => self.host.emit(emit),
+            Some(emit) => self.host.emit_from(emit, &DraftSource::BackgroundService),
             None => self.notify_changed(),
         }
     }

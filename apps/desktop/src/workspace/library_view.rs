@@ -14,7 +14,6 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Side, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -24,6 +23,7 @@ use super::{Place, View, Workspace, artifact_list, glyph};
 use crate::library::layout::Layout;
 use crate::library::{self, Kind, Lists, Open, Row, Tab};
 use crate::palette::Palette;
+use crate::ui::tooltip::ButtonTip as _;
 
 /// The list's widest, as `.library-main`.
 const MAX_WIDTH: f32 = 1080.;
@@ -402,7 +402,6 @@ impl Workspace {
             .flex_none()
             .when(!narrow, |button| button.label("Artifacts"))
             .accessibility_label("Back to Artifacts")
-            .tooltip("Back to Artifacts")
             .debug_selector(|| "library-back".into())
             .on_click(cx.listener(|this, _, window, cx| this.library_back(window, cx)))
             .into_any_element()
@@ -484,9 +483,6 @@ impl Workspace {
                             .hover(|style| style.text_color(palette.strong))
                     })
                     .child(if short { each.short_label() } else { each.label() })
-                    .when(short, |chip| {
-                        chip.tooltip(move |window, cx| Tooltip::new(each.label()).build(window, cx))
-                    })
                     .when(!count.is_empty(), |chip| {
                         chip.child(div().text_size(px(11.)).text_color(palette.faint).child(count))
                     })
@@ -887,8 +883,7 @@ impl Workspace {
                             .ghost()
                             .w(px(32.))
                             .h(px(32.))
-                            .accessibility_label(title.clone())
-                            .tooltip(title)
+                            .tip_icon(title)
                             .debug_selector(move || format!("library-made-more-{ix}"))
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                                 let Some(workspace) = workspace.upgrade() else {
@@ -1030,8 +1025,7 @@ impl Workspace {
                         .icon(Lucide::X)
                         .w(px(26.))
                         .h(px(26.))
-                        .accessibility_label("Show all kinds")
-                        .tooltip("Show all kinds")
+                        .tip_icon("Show all kinds")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.library.kind = Kind::All;
                             this.library.scroll.set_offset(point(px(0.), px(0.)));

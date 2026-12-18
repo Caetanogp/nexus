@@ -297,6 +297,12 @@ impl Backend for BackendProbe {
     fn set_month_report(&self, _on: bool) {
         self.called("set_month_report");
     }
+    fn load_colour_theme(&self) {
+        self.called("load_colour_theme");
+    }
+    fn set_colour_theme(&self, _choice: Value) {
+        self.called("set_colour_theme");
+    }
     fn list_tokens(&self) {
         self.called("list_tokens");
     }

@@ -2,7 +2,6 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_sidebar::project_groups::Section;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 use crate::form::{CodeForm, LaunchRow};
@@ -22,11 +21,7 @@ pub struct FakeHost {
     pub form: CodeForm,
     pub open: Option<LaunchMenu>,
     pub side: MenuSide,
-    pub sections: Vec<Section>,
-    pub pending: Option<String>,
-    pub scroll: ScrollHandle,
     pub closed: usize,
-    pub new_sections: usize,
     pub machine_picks: Vec<MachinePick>,
     pub workspace_picks: Vec<WorkspacePick>,
     pub dismissed: usize,
@@ -108,28 +103,6 @@ impl NewSessionHost for FakeHost {
 
     fn menu_side(&self) -> &MenuSide {
         &self.side
-    }
-
-    fn sections(&self) -> &[Section] {
-        &self.sections
-    }
-
-    fn section_pending(&self) -> Option<&str> {
-        self.pending.as_deref()
-    }
-
-    fn section_scroll(&self) -> &ScrollHandle {
-        &self.scroll
-    }
-
-    fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.pending = id;
-        self.close_launch_menu(cx);
-    }
-
-    fn new_section(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.new_sections += 1;
-        self.close_launch_menu(cx);
     }
 
     fn pick_machine(&mut self, pick: MachinePick, _: &mut Window, cx: &mut Context<Self>) {

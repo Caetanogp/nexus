@@ -9,6 +9,20 @@ use crate::event::{Decision, PLAN_TOOL, PermissionSuggestion, QUESTION_TOOL};
 pub const SENT: &str = "Your phone sent a message.";
 pub const STOPPED: &str = "Your phone stopped the turn.";
 
+/// The notice for a phone's model change. The model's id is a setting, not content, so it is named, cut as a tool's
+/// name is.
+pub fn model_notice(model: &str) -> String {
+    format!("Your phone changed the model to {}.", shown_tool(model))
+}
+
+/// The notice for a phone's model change that a runner applies with the phone's next message.
+pub fn next_model_notice(model: &str) -> String {
+    format!(
+        "Your phone chose the model {}. Its next message uses it.",
+        shown_tool(model)
+    )
+}
+
 /// Why this computer rejected a phone command, for the notice it leaves in the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {

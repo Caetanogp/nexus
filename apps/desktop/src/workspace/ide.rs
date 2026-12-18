@@ -1,5 +1,4 @@
 //! The editor layout uses the Workbench's Files view beside a project's or session's Chat.
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -58,14 +57,12 @@ impl Workspace {
         if !self.ide_active() {
             return None;
         }
-        let open = self.chat_column.ide_chat_open;
         Some(
-            crate::side::chip("toggle-ide-chat", "Chat", open, palette)
+            crate::side::chip("toggle-ide-chat", "Chat", self.chat_column.ide_chat_open, palette)
                 .flex_none()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .debug_selector(|| "toggle-ide-chat".into())
                 .mr(px(4.))
-                .tooltip(move |window, cx| Tooltip::new(if open { "Hide Chat" } else { "Show Chat" }).build(window, cx))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.chat_column.ide_chat_open = !this.chat_column.ide_chat_open;
                     if !this.chat_column.ide_chat_open
@@ -103,7 +100,7 @@ impl Workspace {
             .focusable()
             .tab_index(0)
             .focus(|style| style.bg(palette.selected))
-            .tooltip(|window, cx| Tooltip::new("Drag to resize chat. Double-click to reset.").build(window, cx))
+            .aria_label("Resize chat")
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -134,13 +131,11 @@ impl Workspace {
             return None;
         }
         let active = self.ide_active();
-        let label = if active { "Leave IDE mode" } else { "Open IDE mode" };
         Some(
             crate::side::chip("toggle-code-ide", "IDE", active, palette)
                 .flex_none()
                 .debug_selector(|| "toggle-code-ide".into())
                 .mr(px(8.))
-                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
                 // The compact Workbench closes on an outside press and moves the title buttons.
                 // Handle the same press, before that layout change can redirect the release.
                 .on_mouse_down(

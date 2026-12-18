@@ -1,4 +1,5 @@
 use super::*;
+use nexus_desktop_ui::tooltip::Tip as _;
 
 impl UsagePage {
     /* -------------------------------------------------------------- breakdown */
@@ -328,7 +329,6 @@ impl UsagePage {
                 title
                     .cursor_pointer()
                     .hover(|s| s.underline())
-                    .tooltip(|window, cx| Tooltip::new("See the teams in it").build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_by(By::Team, Some(slug.clone()), cx)))
             });
         ui::row(palette)
@@ -374,7 +374,7 @@ impl UsagePage {
                     .id(SharedString::from(format!("{}-{}-calls", id.0, id.1)))
                     .w(px(16.))
                     .cursor_pointer()
-                    .tooltip(|window, cx| Tooltip::new("Its calls").build(window, cx))
+                    .tip_icon("Its calls")
                     .child(ui::icon(gpui_kit::assets::IconName::ArrowRight, palette.icon))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let filter = filter.clone();

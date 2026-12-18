@@ -17,8 +17,6 @@ pub struct ModelPicker {
     pub browse: bool,
     pub cursor: usize,
     pub cursor_on_open: bool,
-    /// The row whose Who pays select is open; `None` when it is closed.
-    pub who_pays_open: Option<crate::LaunchRow>,
     pub visible_rows: Vec<String>,
     /// The list lays out and builds only the rows near the screen.
     pub list: ListState,
@@ -34,7 +32,6 @@ impl ModelPicker {
             browse: false,
             cursor: 0,
             cursor_on_open: false,
-            who_pays_open: None,
             visible_rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
             hinted: std::cell::Cell::new(None),

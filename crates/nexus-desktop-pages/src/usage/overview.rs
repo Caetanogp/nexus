@@ -1,5 +1,6 @@
 use super::*;
 use crate::usage_caps::{self, Cap, Verdict};
+use nexus_desktop_ui::tooltip::Tip as _;
 
 /// The chart's height.
 const CHART_H: f32 = 220.;
@@ -438,7 +439,7 @@ impl UsagePage {
                 }
             }
             bar.hover(|style| style.opacity(0.8))
-                .tooltip(move |_, cx| {
+                .tip_status_with(tip_title.clone(), move |_, cx| {
                     let (title, rows, foot) = (tip_title.clone(), rows.clone(), tip_foot.clone());
                     cx.new(|_| parts::DayTip {
                         title,
@@ -465,7 +466,7 @@ impl UsagePage {
                 .flex()
                 .flex_col()
                 .justify_end()
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tip_status(tip)
                 .when(estimate_height > 0., |column| {
                     column.child(
                         div()
@@ -672,7 +673,7 @@ impl UsagePage {
             .w(px(190.))
             .flex_none()
             .gap(px(8.))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tip_status(tip)
             .child(div().w(px(70.)).flex_none().child(parts::bar(
                 6.,
                 spent,

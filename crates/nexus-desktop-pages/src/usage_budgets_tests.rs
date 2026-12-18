@@ -279,7 +279,7 @@ fn budgets_failed_manager_write_restarts_delayed_initial_spend(cx: &mut TestAppC
     failed_mutation_restarts_pending_spend(true, cx);
 }
 
-/// The sidebar's budget card opens Limits as a place, not as one control: no 2-second outline around the whole tab.
+/// Opening Budgets shows Limits as a place, not as one control: no 2-second outline around the whole tab.
 /// And at a narrow column, the two top cards and the People search stay inside it.
 #[gpui_kit::test]
 fn budgets_target_opens_limits_without_an_outline_and_its_cards_fit_a_narrow_column(cx: &mut TestAppContext) {

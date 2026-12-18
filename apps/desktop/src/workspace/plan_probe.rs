@@ -41,6 +41,9 @@ pub(super) struct PlanProbe {
     remote_book: PlanBook,
     /// The usage warnings over the composer that the person dismissed (`usage_warning.rs`).
     pub(super) warnings: UsageWarnings,
+    /// The gauge's popover over these plans: its open Who pays select, and a banked reset that waits for its second
+    /// press or is being spent (`gauge.rs`).
+    pub(super) gauge: super::gauge::GaugeState,
     /// Whether this computer saved the Claude sign-in it puts on cloud machines (`Cloud::account`), as last read.
     /// A cloud session's local plan reading counts on it (`plan_host::cloud_reading_is_ours`).
     cloud_claude: bool,

@@ -7,6 +7,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_sessions::machines::CallError;
 use serde_json::json;
 
 use super::clone_form::{DEFAULT_PARENT, POLL, clone_field, clone_progress, picked_repo, ready};
@@ -287,10 +288,10 @@ impl ServerFolder {
                             clone._poll = None;
                             // git's own words, as the Nexus app's clone form shows them: an SSH failure here is
                             // the server's git reaching the repository, not this computer reaching the server.
-                            clone.uncertain = uncertain_clone(&error);
+                            clone.uncertain = matches!(error, CallError::MaybeApplied(_));
                             clone.problem = Some(if clone.uncertain {
                                 format!("{error} Clone status is unknown. Check the destination on this computer before cloning again.").into()
-                            } else { error.into() });
+                            } else { String::from(error).into() });
                         }
                     }
                 }
@@ -592,24 +593,4 @@ fn render_server_clone(
         })
         .child(h_flex().justify_end().child(clone_button))
         .into_any_element()
-}
-
-/// A lost transport reply does not prove that Git stopped on the remote computer.
-fn uncertain_clone(error: &str) -> bool {
-    let error = error.to_lowercase();
-    ["lost", "closed", "disconnected", "timed out", "not connected"]
-        .iter()
-        .any(|part| error.contains(part))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::uncertain_clone;
-    #[test]
-    fn a_lost_reply_blocks_retry_but_a_git_refusal_can_be_retried() {
-        assert!(uncertain_clone("The server's answer was lost."));
-        assert!(uncertain_clone("Connection closed"));
-        assert!(!uncertain_clone("Permission denied (publickey)."));
-        assert!(!uncertain_clone("destination path already exists"));
-    }
 }

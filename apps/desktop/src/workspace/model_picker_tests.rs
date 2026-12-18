@@ -1548,11 +1548,11 @@ fn cloud_opencode_refused_plan_keeps_confirmation_even_with_skip_notice(cx: &mut
         workspace.auth = Auth::SignedIn;
         workspace.code_list.error = None;
         workspace.code_list.loaded = true;
-        workspace.cloud_machines = vec![crate::code::cloud_children::tests::machine(
+        workspace.set_cloud_machines(vec![crate::code::cloud_children::tests::machine(
             MACHINE,
             "cs_chat",
             crate::cloud::CloudState::Ready,
-        )];
+        )]);
         workspace.code_form.harness = Some(RemoteHarness {
             machine: MACHINE.into(),
             agents: vec![

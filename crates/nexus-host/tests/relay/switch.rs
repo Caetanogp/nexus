@@ -95,6 +95,7 @@ impl Session<'_> {
                 }),
             )
             .await
+            .map_err(String::from)
     }
 }
 

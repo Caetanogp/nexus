@@ -11,6 +11,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 mod artifact_refs;
 mod bot_menu;
 mod bots_gate;
+mod colour_theme_sync;
 mod layout;
 mod made_project;
 mod open_focus;

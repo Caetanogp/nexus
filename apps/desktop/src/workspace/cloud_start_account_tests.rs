@@ -70,7 +70,7 @@ fn ready(id: Option<&str>) -> StartOn {
 
 #[test]
 fn a_cloud_start_runs_on_the_active_account_or_asks_for_it() {
-    let on = |saved: &CloudAccount, plans: Vec<PlanUsage>| resolve(saved, Some(&Ok(plans)), false, None);
+    let on = |saved: &CloudAccount, plans: Vec<PlanUsage>| resolve(saved, Some(&Ok(plans)), false);
     let both = || vec![plan(None, false), plan(Some("a_7"), true)];
     assert_eq!(on(&setup(true, &[Some("a_7")]), both()), ready(Some("c_1")));
     // The main approval is another account's: it never stands in for the active one.
@@ -83,39 +83,16 @@ fn a_cloud_start_runs_on_the_active_account_or_asks_for_it() {
     assert_eq!(on(&setup(false, &[Some("a_7")]), vec![plan(None, true)]), ask(None));
 }
 
-/// The account chip's pick runs the start on that account rather than the Active one.
-#[test]
-fn a_picked_account_runs_the_start() {
-    let both = || {
-        Ok(vec![
-            plan(None, false),
-            plan(Some("a_7"), true),
-            plan(Some("a_8"), false),
-        ])
-    };
-    let saved = setup(true, &[Some("a_7"), Some("a_8")]);
-    let on = |pick| resolve(&saved, Some(&both()), false, pick);
-    assert_eq!(on(None), ready(Some("c_1")));
-    assert_eq!(on(Some("a_8")), ready(Some("c_2")));
-    assert_eq!(on(Some("")), ready(None));
-}
-
 #[test]
 fn with_no_claude_account_here_an_approval_saved_before_still_starts_it() {
     let none = Ok(Vec::new());
-    assert_eq!(resolve(&setup(true, &[None]), Some(&none), false, None), ready(None));
-    assert_eq!(
-        resolve(&setup(false, &[None]), Some(&none), false, None),
-        ready(Some("c_1"))
-    );
-    assert_eq!(resolve(&setup(false, &[]), Some(&none), false, None), StartOn::Missing);
-    assert_eq!(
-        resolve(&setup(true, &[]), Some(&Err("no".into())), false, None),
-        ready(None)
-    );
+    assert_eq!(resolve(&setup(true, &[None]), Some(&none), false), ready(None));
+    assert_eq!(resolve(&setup(false, &[None]), Some(&none), false), ready(Some("c_1")));
+    assert_eq!(resolve(&setup(false, &[]), Some(&none), false), StartOn::Missing);
+    assert_eq!(resolve(&setup(true, &[]), Some(&Err("no".into())), false), ready(None));
     // Not read yet: which account is active is not known, so none is picked for the person.
-    assert_eq!(resolve(&setup(true, &[]), None, false, None), StartOn::Reading);
-    assert_eq!(resolve(&setup(true, &[]), Some(&none), true, None), StartOn::Reading);
+    assert_eq!(resolve(&setup(true, &[]), None, false), StartOn::Reading);
+    assert_eq!(resolve(&setup(true, &[]), Some(&none), true), StartOn::Reading);
 }
 
 type Started = Rc<RefCell<Vec<(Option<String>, UnboundedSender<Event>)>>>;
@@ -219,21 +196,19 @@ fn sending_asks_for_the_active_accounts_approval_then_starts_on_it(cx: &mut Test
     assert_eq!(started.borrow().len(), 1, "asked once");
 }
 
-/// One click on an account not allowed on Cloud yet asks for its approval at once. With nothing typed, the approval
-/// sends nothing, and the next start runs on that account.
+/// Set up on an account not allowed on Cloud yet asks for its approval at once. The row waits in the plan chip's menu,
+/// so no card covers the composer. With nothing typed, the approval sends nothing, and the next start runs on it.
 #[gpui_kit::test]
-fn picking_an_account_not_on_cloud_allows_it_and_sends_nothing(cx: &mut TestAppContext) {
-    use super::super::cloud_account_chip::{choices, pick, picked};
+fn set_up_allows_an_account_on_cloud_and_sends_nothing(cx: &mut TestAppContext) {
     let (workspace, started, cx) = empty_session(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         let plans = workspace.plan_probe.plans().expect("read").to_vec();
-        let all = choices(&plans, &setup(true, &[]));
-        let not_yet = all.iter().find(|choice| choice.id == "a_7").expect("offered");
-        assert!(!not_yet.ready);
-        pick(workspace, not_yet, window, cx);
+        let not_yet = plans.iter().find(|plan| plan.account.as_deref() == Some("a_7"));
+        super::super::cloud_ready::set_up(workspace, not_yet.expect("signed in"), window, cx);
     });
     cx.run_until_parked();
-    assert!(drawn(cx, "cloud-approve-card"));
+    assert!(!drawn(cx, "cloud-approve-card"));
+    assert!(drawn(cx, "composer-input"), "the composer stays");
     let events = {
         let started = started.borrow();
         assert_eq!(started.len(), 1);
@@ -252,7 +227,6 @@ fn picking_an_account_not_on_cloud_allows_it_and_sends_nothing(cx: &mut TestAppC
                 workspace.cloud_ui.account.as_ref().unwrap().as_ref().unwrap(),
                 workspace.plan_probe.local_reading(),
                 false,
-                picked(workspace).as_deref(),
             ),
             ready(Some("c_1")),
             "the next start runs on the account just allowed"

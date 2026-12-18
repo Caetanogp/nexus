@@ -128,7 +128,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
     if (details === "transcript") return;
     if (!remote.session || !settingsState.loaded || described.current === remote.session) return;
     described.current = remote.session;
-    if (!settingsState.pending) void remote.session.describe();
+    void remote.session.describe();
   }, [details, remote.session, settingsState.loaded]);
   const openHandoffSession = useCallback((id: string) => {
     setDetails(null);

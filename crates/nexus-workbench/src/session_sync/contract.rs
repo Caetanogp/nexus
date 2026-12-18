@@ -229,6 +229,17 @@ pub trait Backend: Send + Sync {
     fn remote_control_record(&self) -> BoxFuture<'_, Result<ConsentRecord>> {
         Box::pin(async { Err("this backend has no session server".to_string()) })
     }
+    /// As computer `computer_id`'s runner device, vouches that `device_id` is on the same machine (`PUT
+    /// /v1/computers/{computerId}/machine-devices/{deviceId}`). The error is Gateway's error code, or `http_<status>`
+    /// when it gave none.
+    fn vouch_machine_device<'a>(
+        &'a self,
+        _computer_id: &'a str,
+        _device_id: &'a str,
+        _proof: &'a MachineProof,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err("device link: this backend has no link".to_string()) })
+    }
     /// This device's id, from the cached directory.
     fn link_device(&self) -> BoxFuture<'_, Result<String>> {
         Box::pin(async { Err("device link: this backend has no link".to_string()) })
@@ -295,6 +306,10 @@ pub struct ConsentRecord {
     /// The organization keeps end-to-end encrypted sessions: sealed sync only, and the question is not asked.
     #[serde(default)]
     pub end_to_end: bool,
+    /// Every phone on the account reads the session server, so a served session's sealed copy may go. Absent reads
+    /// as false.
+    #[serde(default)]
+    pub viewers_ready: bool,
 }
 
 /// Who this computer is on the device link, for [`Backend::link_access`].
@@ -308,6 +323,16 @@ pub struct LinkAccess {
     pub token: String,
     /// `x-nexus-client`.
     pub client: String,
+}
+
+/// The body of `PUT /v1/computers/{computerId}/machine-devices/{deviceId}` ([`Backend::vouch_machine_device`]): the
+/// computer's runner device and the other device each sign `nexus_link::auth::same_machine_proof`, in standard base64.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineProof {
+    pub issued_at: String,
+    pub runner_signature: String,
+    pub device_signature: String,
 }
 
 /// What the live stream wakes ([`Backend::control_watch`]): the command pass and the local-children pass.

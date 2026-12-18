@@ -114,7 +114,7 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
     let notices = |out: &[Out]| -> Vec<String> {
         out.iter()
             .filter_map(|out| match out {
-                Out::Event(WbEvent::Notice { text }) => Some(text.clone()),
+                Out::Event(WbEvent::Notice { text, .. }) => Some(text.clone()),
                 _ => None,
             })
             .collect()
@@ -1113,7 +1113,7 @@ fn settings_apply_as_the_conversation_opens_and_after() {
                   Antigravity thinks at low, medium, high or extra high. This session uses its default.";
     assert!(matches!(
         &refused[..],
-        [Out::Event(WbEvent::Notice { text }), Out::Reply(_)] if text == notice
+        [Out::Event(WbEvent::Notice { text, .. }), Out::Reply(_)] if text == notice
     ));
     assert_eq!(methods(&refused), ["session/prompt"]);
 
@@ -1206,7 +1206,7 @@ fn forks_and_message_edits_are_refused() {
     let out = opened(&mut reverted);
     assert!(
         out.iter()
-            .any(|out| matches!(out, Out::Event(WbEvent::Notice { text }) if text.contains("reverted")))
+            .any(|out| matches!(out, Out::Event(WbEvent::Notice { text, .. }) if text.contains("reverted")))
     );
 }
 
@@ -1270,14 +1270,14 @@ fn has_notice(out: &[Out]) -> bool {
 fn notices(out: &[Out]) -> Vec<String> {
     out.iter()
         .filter_map(|out| match out {
-            Out::Event(WbEvent::Notice { text }) => Some(text.clone()),
+            Out::Event(WbEvent::Notice { text, .. }) => Some(text.clone()),
             _ => None,
         })
         .collect()
 }
 
 fn notice(text: &str) -> Out {
-    Out::Event(WbEvent::Notice { text: text.into() })
+    Out::Event(WbEvent::notice(text))
 }
 
 /// Where agy offers `auto`, Auto runs it. Full access runs `accept-edits` with `always-proceed` instead, because agy's

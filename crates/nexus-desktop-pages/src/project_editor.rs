@@ -102,8 +102,6 @@ pub struct ProjectEditor {
 /// The key button's width, so every command's fields line up whatever its key.
 const KEY_WIDTH: f32 = 120.;
 
-const KEY_HINT: &str = "Press the keys, Delete to clear, Esc to stop";
-
 /// The keys the system keeps, though Code has no shortcut on them (the Nexus app's `script-keys.ts`).
 const RESERVED: [&str; 4] = [
     "Mod+Shift+KeyZ",
@@ -739,9 +737,6 @@ impl ProjectEditor {
                         ui::ghost_button(element_id("key"), key_text, palette)
                             .w(px(KEY_WIDTH))
                             .font_family(ui::MONO)
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(KEY_HINT).build(window, cx)
-                            })
                             .on_click(cx.listener(move |this, _, _, cx| this.record(key_id.clone(), cx)))
                             .into_any_element()
                     })

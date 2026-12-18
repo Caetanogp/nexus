@@ -58,6 +58,14 @@ Pick one before the first message. The session runs on the organization's budget
 Nexus configures OpenCode's provider. You configure nothing.
 OpenCode never runs on a personal plan.
 On macOS and Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
+In a terminal, `nexus opencode` starts it the same way. Arguments go to `opencode` unchanged.
+
+```sh
+nexus opencode -- --session ses_abc    # continue a session by its id
+```
+
+Its TUI connects to a server that `nexus opencode` starts for the run, never to OpenCode's background service.
+The phone reads the run, and with Phone control on, it sends messages, stops turns and answers requests.
 Signed-in sessions on this computer or a remote server linked to Desktop can use Nexus tools and the Browser tab.
 Nexus tools include shared memory locally.
 In Desktop, turn on **Let agents start subsessions** in Settings under Subsessions.

@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
+use crate::protobuf::{Fields, Malformed, Wire};
+
 /// The largest count a row may carry; a larger one is taken for a misread field.
 pub const MAX_COUNT: u64 = 10_000_000;
 
@@ -211,7 +213,7 @@ pub(crate) fn read_through(path: &Path, baseline: Option<i64>, through: i64) -> 
 
 /// Opens `agy`'s file without writing to it or taking a write lock, and with its write-ahead log read too (no
 /// `immutable=1`, which would skip the log's newest rows).
-fn open(path: &Path) -> rusqlite::Result<Connection> {
+pub(crate) fn open(path: &Path) -> rusqlite::Result<Connection> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     db.busy_timeout(BUSY_TIMEOUT)?;
     Ok(db)
@@ -303,84 +305,6 @@ struct Counts {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Row {
     usage: Counts,
-}
-
-/// `data` that is not a well-formed protobuf on the path the reader walks.
-#[derive(Debug, PartialEq, Eq)]
-struct Malformed;
-
-/// One field's value as the walker sees it: a varint, the bytes of a length-delimited field (never looked into
-/// unless it is on the usage path), or a fixed-size value it skipped.
-enum Wire<'a> {
-    Varint(u64),
-    Delimited(&'a [u8]),
-    Fixed,
-}
-
-/// A protobuf message's fields, one at a time.
-struct Fields<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Fields<'a> {
-    fn of(bytes: &'a [u8]) -> Fields<'a> {
-        Fields { bytes, at: 0 }
-    }
-
-    fn varint(&mut self) -> Result<u64, Malformed> {
-        let mut value = 0u64;
-        for shift in (0..64).step_by(7) {
-            let byte = *self.bytes.get(self.at).ok_or(Malformed)?;
-            self.at += 1;
-            // The tenth byte holds only the 64th bit.
-            if shift == 63 && byte > 1 {
-                return Err(Malformed);
-            }
-            value |= u64::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                return Ok(value);
-            }
-        }
-        Err(Malformed)
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8], Malformed> {
-        let end = self.at.checked_add(len).ok_or(Malformed)?;
-        let taken = self.bytes.get(self.at..end).ok_or(Malformed)?;
-        self.at = end;
-        Ok(taken)
-    }
-
-    /// The next field's number and value; `None` at the end. Groups (wire types 3 and 4) are malformed here: no
-    /// field on the usage path is one, and a reader cannot skip one without parsing it.
-    fn next(&mut self) -> Result<Option<(u64, Wire<'a>)>, Malformed> {
-        if self.at == self.bytes.len() {
-            return Ok(None);
-        }
-        let key = self.varint()?;
-        let field = key >> 3;
-        if field == 0 {
-            return Err(Malformed);
-        }
-        let value = match key & 7 {
-            0 => Wire::Varint(self.varint()?),
-            1 => {
-                self.take(8)?;
-                Wire::Fixed
-            }
-            2 => {
-                let len = usize::try_from(self.varint()?).map_err(|_| Malformed)?;
-                Wire::Delimited(self.take(len)?)
-            }
-            5 => {
-                self.take(4)?;
-                Wire::Fixed
-            }
-            _ => return Err(Malformed),
-        };
-        Ok(Some((field, value)))
-    }
 }
 
 /// Walks `data` into field 1 -> 4 (`chat_model.usage`) only; every other field, `retry_infos` (1.17) included, is
