@@ -49,6 +49,8 @@ pub enum OnCloud {
     NotSetUp,
     /// Its approval waits in the browser.
     SettingUp,
+    /// Its approval failed, for this reason: its row says why and offers Set up again.
+    Failed(String),
 }
 
 /// A plan login's usage: the session's gauge, in the same numbers.
@@ -198,7 +200,7 @@ pub(crate) fn plan_fix(facts: &PayFacts, picked: Option<&str>) -> PlanFix {
     let name = crate::subscriptions::login_name(&login.plan);
     match login.cloud {
         OnCloud::Ready(_) => PlanFix::Ready(name),
-        OnCloud::NotSetUp => PlanFix::SetUp {
+        OnCloud::NotSetUp | OnCloud::Failed(_) => PlanFix::SetUp {
             login: login.plan.clone(),
             name,
         },

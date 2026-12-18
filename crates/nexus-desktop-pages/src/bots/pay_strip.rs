@@ -431,7 +431,7 @@ pub(crate) fn login_rows(
             let BotLogin { plan, cloud, .. } = login;
             let checked = picked.as_ref() == Some(&plan.account);
             let end = match (cloud, &set_up) {
-                (OnCloud::NotSetUp, Some(set_up)) => {
+                (OnCloud::NotSetUp | OnCloud::Failed(_), Some(set_up)) => {
                     let (set_up, plan) = (set_up.clone(), plan.clone());
                     RowEnd::SetUp(click(move |_, window, cx| set_up(plan.clone(), window, cx)))
                 }
@@ -444,6 +444,7 @@ pub(crate) fn login_rows(
                 OnCloud::Ready(_) => used_up.map(Into::into),
                 OnCloud::NotSetUp => Some("Not set up on Cloud".into()),
                 OnCloud::SettingUp => Some("Approve in your browser…".into()),
+                OnCloud::Failed(why) => Some(format!("Not set up on Cloud. {why}").into()),
             };
             // A ready row's pick pins its login.
             let ready = matches!(cloud, OnCloud::Ready(_)).then(|| who_pays::login_key(plan).to_string());

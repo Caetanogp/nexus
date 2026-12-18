@@ -138,6 +138,38 @@ fn an_older_gateway_that_cannot_change_the_agent_says_so_plainly(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_move_with_its_reasoning_is_one_patch_and_one_refusal_undoes_both(cx: &mut TestAppContext) {
+    let f = opened(cx, vec![super::chat::card("r1", "done", "fix it")]);
+    let before = model_of(&f, cx);
+    let sent_before = f.gateway.sent.borrow().len();
+    let change = ModelChange::Both(
+        Box::new(ModelChange::Model {
+            agent: None,
+            model: Some("sonnet".into()),
+        }),
+        Box::new(ModelChange::Effort(Some(BotEffort::High))),
+    );
+    f.bots.update(cx, |bots, cx| bots.pick_model("bot_a", change, cx));
+    assert_eq!(
+        model_of(&f, cx),
+        (before.0.clone(), Some("sonnet".into()), Some(BotEffort::High))
+    );
+    let sent = f.gateway.sent.borrow();
+    assert_eq!(sent.len(), sent_before + 1, "one PATCH");
+    let last = sent.last().cloned().expect("a call");
+    drop(sent);
+    assert_eq!((last.0, last.1.as_str()), (Verb::Patch, BOT));
+    assert_eq!(last.2, Some(json!({"model": "sonnet", "effort": "high"})));
+
+    f.gateway.answer(BOT, offline());
+    cx.run_until_parked();
+    assert_eq!(model_of(&f, cx), before);
+    f.bots.read_with(cx, |bots, _| {
+        assert!(matches!(bots.picking("bot_a"), WriteState::Failed(_)))
+    });
+}
+
+#[gpui_kit::test]
 fn picks_during_one_run_leave_one_mark_with_the_newest_settings(cx: &mut TestAppContext) {
     let f = opened(
         cx,

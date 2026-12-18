@@ -24,6 +24,9 @@ pub enum ModelChange {
     Effort(Option<BotEffort>),
     /// The model's fast mode on or off.
     Fast(bool),
+    /// The first change, then the second, in one PATCH: one answer keeps or undoes both. A Reasoning or Speed pick on
+    /// a model the bot doesn't run moves it there too.
+    Both(Box<ModelChange>, Box<ModelChange>),
 }
 
 /// Where the next runs change: after run `after`, they use these settings.
@@ -47,6 +50,7 @@ pub fn apply(bot: &Bot, change: &ModelChange) -> Bot {
         }
         ModelChange::Effort(effort) => bot.effort = *effort,
         ModelChange::Fast(fast) => bot.fast = Some(*fast),
+        ModelChange::Both(first, then) => return apply(&apply(&bot, first), then),
     }
     bot
 }
@@ -67,6 +71,16 @@ pub fn request(change: &ModelChange) -> UpdateBotRequest {
             fast: Some(*fast),
             ..Default::default()
         },
+        ModelChange::Both(first, then) => {
+            let (first, then) = (request(first), request(then));
+            UpdateBotRequest {
+                agent: then.agent.or(first.agent),
+                model: then.model.or(first.model),
+                effort: then.effort.or(first.effort),
+                fast: then.fast.or(first.fast),
+                ..Default::default()
+            }
+        }
     }
 }
 

@@ -334,7 +334,8 @@ impl ModelPanelHost for BotPage {
         self.dismiss_model_panel(window, cx);
     }
 
-    /// Reasoning and Speed belong to a model: on a row that is not the bot's, the pick moves the bot there first.
+    /// Reasoning and Speed belong to a model: on a row that is not the bot's, the pick moves the bot there too, in
+    /// the same PATCH, so one answer keeps or undoes both.
     fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
         let bot = self.bots.read(cx).bot(&self.id).cloned();
         let change = match pick {
@@ -342,9 +343,10 @@ impl ModelPanelHost for BotPage {
             DetailPick::Fast(on) => ModelChange::Fast(on),
             _ => return,
         };
-        if let Some(bot) = bot.filter(|bot| !is_picked(bot, &row)) {
-            self.pick(BotPage::model_change(&bot, &row), cx);
-        }
+        let change = match bot.filter(|bot| !is_picked(bot, &row)) {
+            Some(bot) => ModelChange::Both(Box::new(BotPage::model_change(&bot, &row)), Box::new(change)),
+            None => change,
+        };
         self.pick(change, cx);
         cx.notify();
     }
