@@ -381,20 +381,27 @@ jobs:
           else
             echo "::notice title=No build cache::The release-build environment lacks BUILD_CACHE_BUCKET, GCP_BUILD_CACHE_SERVICE_ACCOUNT or GCP_WORKLOAD_IDENTITY_PROVIDER. This build compiles every crate."
           fi
+      # Each build cache step may fail without failing the build: the build then compiles every crate.
       - name: Sign in to the build cache
         id: cache-auth
         if: steps.cache.outputs.on == 'true'
+        continue-on-error: true
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_BUILD_CACHE_SERVICE_ACCOUNT }}
+      # A version this install-action lists for every runner here. A version it does not list falls back to
+      # cargo-binstall, which needs unzip, which Windows runners lack.
       - name: Install sccache
-        if: steps.cache.outputs.on == 'true'
-        uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        id: cache-install
+        if: steps.cache-auth.outcome == 'success'
+        continue-on-error: true
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
-          tool: sccache@0.21.0
+          tool: sccache@0.20.1
+          fallback: none
       - name: Use the build cache
-        if: steps.cache.outputs.on == 'true'
+        if: steps.cache-install.outcome == 'success'
         shell: bash
         env:
           SCCACHE_GCS_BUCKET: ${{ vars.BUILD_CACHE_BUCKET }}
@@ -578,20 +585,27 @@ jobs:
           else
             echo "::notice title=No build cache::The release-build environment lacks BUILD_CACHE_BUCKET, GCP_BUILD_CACHE_SERVICE_ACCOUNT or GCP_WORKLOAD_IDENTITY_PROVIDER. This build compiles every crate."
           fi
+      # Each build cache step may fail without failing the build: the build then compiles every crate.
       - name: Sign in to the build cache
         id: cache-auth
         if: steps.cache.outputs.on == 'true'
+        continue-on-error: true
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_BUILD_CACHE_SERVICE_ACCOUNT }}
+      # A version this install-action lists for every runner here. A version it does not list falls back to
+      # cargo-binstall, which needs unzip, which Windows runners lack.
       - name: Install sccache
-        if: steps.cache.outputs.on == 'true'
-        uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        id: cache-install
+        if: steps.cache-auth.outcome == 'success'
+        continue-on-error: true
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
-          tool: sccache@0.21.0
+          tool: sccache@0.20.1
+          fallback: none
       - name: Use the build cache
-        if: steps.cache.outputs.on == 'true'
+        if: steps.cache-install.outcome == 'success'
         env:
           SCCACHE_GCS_BUCKET: ${{ vars.BUILD_CACHE_BUCKET }}
           SCCACHE_GCS_KEY_PATH: ${{ steps.cache-auth.outputs.credentials_file_path }}
