@@ -128,6 +128,8 @@ impl SettingsFields {
     ) -> Div {
         // The executor's clock: the real one in the app, the fake one a test advances.
         let now = cx.background_executor().now();
+        let timing = crate::found_mark::QUICK;
+        let length = timing.total();
         let (anchor, focus, window, requested, arrival) = {
             let mut state = self.0.borrow_mut();
             let scroll = state.scroll.clone();
@@ -143,7 +145,7 @@ impl SettingsFields {
             }
             let arrival = state
                 .highlighted
-                .filter(|(key, at)| *key == id && now.saturating_duration_since(*at) < ARRIVAL)
+                .filter(|(key, at)| *key == id && now.saturating_duration_since(*at) < length)
                 .map(|(_, at)| at);
             (anchor, focus, state.window, requested, arrival)
         };
@@ -179,8 +181,13 @@ impl SettingsFields {
                     window.refresh();
                 });
             });
+            // One frame when the held line would start to fade (under less motion it goes then), and one when the
+            // mark ends, so a field drawn in another view never keeps a stale line.
+            let shown = timing.draw + timing.hold;
             cx.spawn(async move |cx| {
-                cx.background_executor().timer(ARRIVAL).await;
+                cx.background_executor().timer(shown).await;
+                let _ = window.update(cx, |_, window, _| window.refresh());
+                cx.background_executor().timer(length - shown).await;
                 let _ = window.update(cx, |_, window, _| window.refresh());
             })
             .detach();
@@ -212,51 +219,46 @@ impl SettingsFields {
             .round(row)
             .focus_visible(move |style| style.shadow(ring()))
             .child(body);
-        // The arrival draws on a layer behind the row, not around it: the row and its controls keep one element path
-        // when the arrival starts and ends. A control's own focus handle lives in that path's element state, so a
-        // wrapper that comes and goes would drop the handle and take the focus the request just gave it.
-        let fill = || {
-            shape.round(
-                div()
-                    .id(SharedString::from(format!("settings-arrival-{id}")))
-                    .absolute()
-                    .inset_0(),
-            )
-        };
-        let fill = match arrival {
-            None => None,
-            // Less motion keeps the fill and the ring, still, and drops the fade.
-            Some(_) if cx.reduce_motion() => Some(arrived(fill(), palette, inset, 1.).into_any_element()),
-            Some(at) => {
-                let hold = HOLD.as_secs_f32();
-                let total = ARRIVAL.as_secs_f32();
-                Some(
-                    fill()
-                        .with_animation(
-                            ElementId::NamedInteger(format!("settings-arrival-{id}").into(), arrival_id(at)),
-                            Animation::new(ARRIVAL),
-                            move |fill, t| {
-                                let into = t * total;
-                                let shown = if into < hold {
-                                    1.
-                                } else {
-                                    1. - crate::motion::ease_out((into - hold) / crate::motion::SLOW.as_secs_f32())
-                                };
-                                arrived(fill, palette, inset, shown)
-                            },
-                        )
-                        .into_any_element(),
+        // The arrival draws on a layer over the row, beside it in the tree, not around it: the row and its controls
+        // keep one element path when the arrival starts and ends. A control's own focus handle lives in that path's
+        // element state, so a wrapper that comes and goes would drop the handle and take the focus the request just
+        // gave it.
+        let mark = arrival.map(|at| {
+            let (radii, offset) = shape.trace();
+            let reduce = cx.reduce_motion();
+            let ink = palette.foreground;
+            let layer = div()
+                .id(SharedString::from(format!("settings-arrival-{id}")))
+                .absolute()
+                .inset_0();
+            let trace = move |into: Duration| {
+                let (fraction, shown) = timing.at(into, reduce);
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        crate::found_mark::paint(bounds, radii, offset, fraction, ink.opacity(shown), window)
+                    },
                 )
+                .absolute()
+                .inset_0()
+            };
+            // Under less motion GPUI ends a one-shot animation at once, so the layer reads the clock itself and the
+            // timer above draws the frame that drops it.
+            if reduce {
+                return layer.child(trace(now.saturating_duration_since(at))).into_any_element();
             }
-        };
-        div().relative().w_full().min_w(px(0.)).children(fill).child(row)
+            let total = length.as_secs_f32();
+            layer
+                .with_animation(
+                    ElementId::NamedInteger(format!("settings-arrival-{id}").into(), arrival_id(at)),
+                    Animation::new(length),
+                    move |layer, t| layer.child(trace(Duration::from_secs_f32(t * total))),
+                )
+                .into_any_element()
+        });
+        div().relative().w_full().min_w(px(0.)).child(row).children(mark)
     }
 }
-
-/// How long the arrived row holds its fill before it fades.
-const HOLD: Duration = Duration::from_millis(450);
-/// A row's whole arrival: the hold, then the fade over `motion::SLOW`.
-const ARRIVAL: Duration = Duration::from_millis(450 + 600);
 
 /// How a field's fill and ring take their shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -274,6 +276,29 @@ impl Shape {
         matches!(self, Shape::CardRow(_))
     }
 
+    /// The found mark's corners and how far out of the field its line runs (`found_mark::outline`). A row's line
+    /// runs 1 px outside it, as its focus ring does, so it keeps off the row's text. A card clips its rows to a
+    /// rectangle, so a card row's line runs 1 px inside. A whole card's line runs over its own 1 px border.
+    fn trace(self) -> (crate::found_mark::Radii, f32) {
+        use crate::found_mark::Radii;
+        match self {
+            Shape::Row => (Radii::all(crate::tokens::radius::CONTROL), 1.),
+            Shape::CardRow(edge) => {
+                let corners = edge.corners(crate::card_edge::CARD_ROW_RADIUS);
+                (
+                    Radii {
+                        top_left: corners.top_left.into(),
+                        top_right: corners.top_right.into(),
+                        bottom_right: corners.bottom_right.into(),
+                        bottom_left: corners.bottom_left.into(),
+                    },
+                    -1.,
+                )
+            }
+            Shape::Card(radius) => (Radii::all(radius), -0.75),
+        }
+    }
+
     fn round(self, row: Stateful<Div>) -> Stateful<Div> {
         match self {
             Shape::Row => row.rounded(px(crate::tokens::radius::CONTROL)),
@@ -281,18 +306,6 @@ impl Shape {
             Shape::Card(radius) => row.rounded(px(radius)),
         }
     }
-}
-
-/// The layer behind the row a request (or a setup fix) opened on: the `selected` fill and a 1.5 px ring, at `shown` of
-/// their strength. `inset`: the ring draws inside the row, as in a card.
-fn arrived(row: Stateful<Div>, palette: crate::palette::Palette, inset: bool, shown: f32) -> Stateful<Div> {
-    row.bg(palette.selected.opacity(shown)).shadow(vec![BoxShadow {
-        color: palette.muted.opacity(shown),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(1.5),
-        inset,
-    }])
 }
 
 /// One arrival's animation, by its start: the next request on the same row plays again.
@@ -305,8 +318,18 @@ fn arrival_id(at: Instant) -> u64 {
 
 #[cfg(test)]
 mod arrival_tests {
+    use super::Shape;
+    use crate::card_edge::CardEdge;
+
     #[test]
-    fn the_arrival_holds_then_fades_over_slow() {
-        assert_eq!(super::ARRIVAL, super::HOLD + crate::motion::SLOW);
+    fn a_row_traces_outside_and_a_card_row_inside() {
+        let (_, row) = Shape::Row.trace();
+        let (radii, card_row) = Shape::CardRow(CardEdge::TOP).trace();
+        let (_, card) = Shape::Card(12.).trace();
+        assert!(row > 0., "a row's line keeps off its text, as its focus ring does");
+        assert!(card_row < 0., "a card clips its rows, so the line draws inside");
+        assert!(card < 0., "a card's line runs over its own border");
+        assert_eq!(radii.bottom_left, 0., "a top row is square where it meets the next row");
+        assert!(radii.top_left > 0.);
     }
 }

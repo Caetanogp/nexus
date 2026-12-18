@@ -27,6 +27,7 @@ pub mod floating_dock;
 pub mod fold_rows;
 pub mod folder_motion;
 pub mod format;
+pub mod found_mark;
 pub mod frost;
 pub mod glass;
 pub mod i18n;
