@@ -264,15 +264,6 @@ fn a_late_discard_or_completion_cannot_replace_the_same_origins_new_receipt() {
     assert!(matches!(f.status(&next), Outcome::Pending));
 }
 
-fn composer_account(token: &str) -> AccountGateway {
-    let (gateway, _) = nexus_desktop_gateway::Gateway::for_authenticated_view_test_at(
-        super::super::runtime(),
-        "https://gateway.invalid",
-        token,
-    );
-    AccountGateway::fixture(Arc::new(gateway))
-}
-
 #[test]
 fn composer_provenance_matches_the_sign_in_and_does_not_gate_an_existing_review() {
     const CHILD: &str = "ACP_PROPOSAL_COMPOSER_FIXTURE";
@@ -293,12 +284,24 @@ fn composer_provenance_matches_the_sign_in_and_does_not_gate_an_existing_review(
         return;
     }
     let mut fixture = Fixture::new();
-    fixture.composer_account = composer_account("test-auth-a");
+    let (gateway, _) = nexus_desktop_gateway::Gateway::for_authenticated_view_test_at(
+        super::super::runtime(),
+        "https://gateway.invalid",
+        "test-auth-a",
+    );
+    let (first, _) = gateway.window();
+    let (second, _) = gateway.window();
+    let canonical: Arc<dyn crate::backend::Backend> = Arc::new(gateway);
+    // Desktop uses the app backend for both handles, even for reads from different window sides.
+    let account_for = |side: &nexus_desktop_gateway::Gateway| {
+        AccountGateway::for_credential(canonical.clone(), side.account_credential().unwrap()).unwrap()
+    };
+    fixture.composer_account = account_for(&first);
     fixture.account("a");
     let authority = fixture.authority();
     let slot = &fixture.adapter.composer;
     assert!(authority.composer_authority.is_none());
-    let foreign = composer_account("test-auth-b");
+    let foreign = AccountGateway::fixture(Arc::new(second.clone()));
     assert!(foreign.current() && fixture.composer_account.current());
     assert_eq!(foreign.url(), fixture.composer_account.url());
     slot.set(&authority.scope, Some((foreign, "Personal".into())));
@@ -308,20 +311,23 @@ fn composer_provenance_matches_the_sign_in_and_does_not_gate_an_existing_review(
         Some((fixture.composer_account.clone(), "Personal".into())),
     );
     assert!(fixture.authority().composer_authority.is_none());
-    slot.set(
-        &authority.scope,
-        Some((fixture.composer_account.clone(), "Personal".into())),
-    );
+    slot.set(&authority.scope, Some((account_for(&second), "Personal".into())));
     assert!(!crate::desktop_settings::writable());
     let admitted = fixture.authority();
     assert!(admitted.composer_authority.is_some());
     assert_eq!(admitted.composer_authority, slot.authority());
 
     let run = fixture_run("lead", "run", |_| true);
-    assert!(matches!(
-        fixture.submit(run.clone(), proposal("Draft")),
-        Outcome::Pending
-    ));
+    let composer = admitted.composer_authority.as_deref().unwrap();
+    let (outcome, signal) = fixture
+        .adapter
+        .enqueue(&admitted, composer, run.clone(), proposal("Draft"))
+        .unwrap();
+    assert!(matches!(notify_pending(outcome, &signal), Outcome::Pending));
+    fixture
+        .receiver
+        .try_recv()
+        .expect("the holder receives its pending proposal");
     let review = fixture.review();
     slot.clear();
     let after = fixture.authority();

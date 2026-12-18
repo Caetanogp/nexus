@@ -277,7 +277,7 @@ impl Adapter {
         &self,
         authority: &Authority,
         expected_composer: &str,
-        owner: Owner,
+        run: Arc<Run>,
         proposal: Proposal,
     ) -> Option<(Outcome, Signal)> {
         // The active Workbench turn is locked here. Refuse a busy local queue.
@@ -295,9 +295,7 @@ impl Adapter {
                     return None;
                 }
                 Some((
-                    control
-                        .receipts
-                        .submit(&self.proposals, &current, Run::new(owner), proposal),
+                    control.receipts.submit(&self.proposals, &current, run, proposal),
                     signal,
                 ))
             })?
@@ -326,7 +324,7 @@ impl Review for Adapter {
         let _ = self.live_pending(&authority);
         let mut signal = None;
         let outcome = submission.admit(&authority, |owner| {
-            let Some((outcome, sender)) = self.enqueue(&authority, composer, owner, proposal) else {
+            let Some((outcome, sender)) = self.enqueue(&authority, composer, Run::new(owner), proposal) else {
                 return Outcome::Unavailable;
             };
             if matches!(outcome, Outcome::Pending) {
