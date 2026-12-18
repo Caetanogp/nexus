@@ -396,6 +396,79 @@ pub fn save_sidebar_width(width: f32) {
     });
 }
 
+/// The Board split is independent of the Code workbench. None restores the adaptive width.
+pub fn board_pane_width() -> Option<f32> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("boardPaneWidth")
+        .and_then(|value| value.as_f64())
+        .map(|width| width as f32)
+        .filter(|width| width.is_finite() && *width > 0.)
+}
+
+pub fn save_board_pane_width(width: Option<f32>) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        if let Some(width) = width.filter(|width| width.is_finite() && *width > 0.) {
+            stored.insert("boardPaneWidth".into(), Value::from(width.round() as i64));
+        } else {
+            stored.remove("boardPaneWidth");
+        }
+    });
+}
+
+/// The personal channel arrangement is local to the exact Board and signed-in
+/// actor. It never grants access or supplies channel names to the directory.
+pub fn board_groups(scope: &str) -> Option<Value> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("boardGroups").and_then(|groups| groups.get(scope).cloned())
+}
+
+pub fn save_board_groups(scope: &str, value: Value) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        let scopes = stored.entry("boardGroups").or_insert_with(|| serde_json::json!({}));
+        if let Some(scopes) = scopes.as_object_mut() {
+            if value.as_array().is_some_and(Vec::is_empty) {
+                scopes.remove(scope);
+            } else {
+                scopes.insert(scope.to_owned(), value);
+            }
+        }
+    });
+}
+
+/// Only remember the dismissed prompt. Link status always comes from the board.
+pub fn slack_intro_dismissed(key: &str) -> bool {
+    stored_setting("dismissedSlackIntros").is_some_and(|value| value.get(key) == Some(&Value::Bool(true)))
+}
+
+pub fn dismiss_slack_intro(key: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        let entries = stored
+            .entry("dismissedSlackIntros")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(entries) = entries.as_object_mut() {
+            entries.insert(key.into(), Value::Bool(true));
+        }
+    });
+}
+
 /// The sidebar's folds as the person last left them (`sidebarFolds`, `workspace/sidebar_folds.rs`). A test keeps them
 /// only in settings it isolated (`IsolatedAppSettings`), so no test starts with another's folds.
 pub fn sidebar_folds() -> Option<Value> {

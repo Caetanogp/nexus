@@ -143,6 +143,84 @@ _version: 2
 "Artifacts":
   es: "Artefactos"
   pt-BR: "Artefatos"
+"Board":
+  es: "Board"
+  pt-BR: "Board"
+"Expand Board":
+  es: "Expandir Board"
+  pt-BR: "Expandir Board"
+"Collapse Board":
+  es: "Contraer Board"
+  pt-BR: "Recolher Board"
+"Channels":
+  es: "Canales"
+  pt-BR: "Canais"
+"Direct messages":
+  es: "Mensajes directos"
+  pt-BR: "Mensagens diretas"
+"Manage connection":
+  es: "Gestionar conexión"
+  pt-BR: "Gerenciar conexão"
+"Refresh channels":
+  es: "Actualizar canales"
+  pt-BR: "Atualizar canais"
+"New direct message":
+  es: "Nuevo mensaje directo"
+  pt-BR: "Nova mensagem direta"
+"New channel group":
+  es: "Nuevo grupo de canales"
+  pt-BR: "Novo grupo de canais"
+"Edit channel group":
+  es: "Editar grupo de canales"
+  pt-BR: "Editar grupo de canais"
+"Group name":
+  es: "Nombre del grupo"
+  pt-BR: "Nome do grupo"
+"Create group":
+  es: "Crear grupo"
+  pt-BR: "Criar grupo"
+"New group…":
+  es: "Nuevo grupo…"
+  pt-BR: "Novo grupo…"
+"Move to group":
+  es: "Mover al grupo"
+  pt-BR: "Mover para o grupo"
+"Remove from group":
+  es: "Quitar del grupo"
+  pt-BR: "Remover do grupo"
+"Move group up":
+  es: "Subir grupo"
+  pt-BR: "Mover grupo para cima"
+"Move group down":
+  es: "Bajar grupo"
+  pt-BR: "Mover grupo para baixo"
+"Ungroup":
+  es: "Desagrupar"
+  pt-BR: "Desagrupar"
+"Remove the group and keep all its channels":
+  es: "Quitar el grupo y conservar sus canales"
+  pt-BR: "Remover o grupo e manter todos os canais"
+"Enter a group name.":
+  es: "Escribe un nombre para el grupo."
+  pt-BR: "Digite um nome para o grupo."
+"Use up to 40 characters.":
+  es: "Usa hasta 40 caracteres."
+  pt-BR: "Use até 40 caracteres."
+"This group is no longer available.":
+  es: "Este grupo ya no está disponible."
+  pt-BR: "Este grupo não está mais disponível."
+"That group name is already in use.":
+  es: "Ya hay un grupo con ese nombre."
+  pt-BR: "Já existe um grupo com esse nome."
+"Show":
+  es: "Mostrar"
+  pt-BR: "Mostrar"
+"Hide":
+  es: "Ocultar"
+  pt-BR: "Ocultar"
+"Include":
+  es: "Incluir"
+  pt-BR: "Incluir"
 "Personal":
   es: "Personal"
   pt-BR: "Pessoal"

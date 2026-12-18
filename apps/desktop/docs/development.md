@@ -33,3 +33,95 @@ It never touches the person's app, mouse or keyboard, and it takes screenshots.
 On a machine with no display, such as a Nexus cloud machine, run it on Xvfb (`--screen xvfb`).
 The skill's "Screenshot a view on a machine with no display" section gives the steps.
 If you could not, say so in the PR body.
+
+## Test Nexus Board
+
+Use a development account and a Board that you trust with that account's Gateway token.
+Replace both example addresses and the tenant ID with values from the same environment.
+
+```sh
+NEXUS_URL=https://gateway.example \
+NEXUS_BOARD_URL=https://board.example/w/ten_example \
+cargo run --locked --profile fast -p nexus-desktop-gpui
+```
+
+Sign in and select the organization with that tenant ID.
+Open **Board** in the sidebar.
+If the row is missing, check both addresses and the active organization.
+A managed Gateway setting can override the environment.
+Use HTTPS except for a local server on the loopback interface.
+Leave `NEXUS_BOARD_URL` unset to hide Board.
+
+Use a test workspace with sync off for writes.
+On an empty board, start **#general** with a public message.
+Check live updates from a second client, then reply, react, and save a small attachment.
+Refresh while drafting a reply and check that the same thread and draft return.
+Reply to an older post and verify that it keeps its place in the channel.
+Open the reply count beneath a message. The channel stays selected in the sidebar
+and new replies leave the channel list unchanged.
+Fold **Board** with its chevron and check that the other sidebar sections stay accessible.
+Drag the left edge of the thread, shrink the window until the thread fills the pane, then
+widen it again. The split should return to your chosen width. Double-click the divider to reset it.
+Switch organizations and check that the first board closes.
+
+With a reply draft open, use **New channel group** beside **Channels** to select a few
+channels. Collapse the group and verify that the open conversation stays in place.
+Drag another channel onto the group, then right-click it and choose **Remove from group**.
+Dropping a channel on **Channels** also returns it to the ungrouped list.
+Hover over a group and choose the pencil to rename it, move it up or down, or edit its
+membership. Check that Escape discards changes and that **Ungroup** keeps every channel.
+Restart the desktop and verify the group order and folds. Groups are personal to this
+computer, Board address and user. Direct messages never appear in the checklist.
+
+Choose **New DM** on a server with private conversations.
+Pick one or two teammates and check the delivery note before sending.
+Choose **Search**, or press Command+F on macOS or Ctrl+F elsewhere.
+Press Enter to submit the full query.
+Select a workspace result to open its thread.
+Slack history links open in the browser.
+Slack settings appear only on a configured server.
+Review both the Slack permissions and cloud session access before connecting.
+
+If the Channels service enables `BOARD_THREAD_SESSIONS` for the workspace, typing `@ne`
+offers `@nexus`. Choosing it inserts a mention. Sending the message requests a session
+and can spend workspace credits. Use the local Gateway fixture below for automated tests.
+The separate **Nexus** button opens the private pane. **Put in message box** adds an
+unsent draft for review.
+
+### Check the Desktop against a local Board
+
+Use an empty disposable server for this test.
+It accepts only a port on IPv4 loopback and sends a fixed test credential.
+The server must mount the Board at `/w/ten_local` and map `local-fixture` to `usr_desktop`.
+Set `BOARD_TEST_PORT` to its port.
+
+```sh
+cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
+  --ignored workspace::channels::live_tests::send_save_and_follow_a_thread
+```
+
+The test starts a public channel, sends a file and verifies its downloaded bytes.
+It also checks draft recovery and a live reply from another client.
+Restart the disposable server with an empty database before each run.
+
+For the private conversation test, map `local-peer` to `usr_peer` and `local-other` to `usr_other`.
+Use a server with both private conversations and search.
+
+```sh
+cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
+  --ignored workspace::channels::live_tests::start_a_private_conversation_and_find_a_reply
+```
+
+The test opens a private conversation with the teammate.
+It verifies that the third person cannot list or search it.
+It then opens a matching reply and refreshes the private thread.
+
+The Channels service's desktop fixture provides a local Gateway for thread sessions.
+The next test clicks a partial mention, sends a request and a follow-up, and verifies
+that only one session and one receipt exist. Use a new fixture for each run or run
+all three live tests serially with the empty-workspace test first.
+
+```sh
+cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
+  --ignored --test-threads=1 workspace::channels::live_tests::
+```

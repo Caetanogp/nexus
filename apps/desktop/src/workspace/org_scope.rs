@@ -151,6 +151,9 @@ pub(super) struct OrgWindow {
     /// The organization shown, and its account and spend reads. The window follows its events (`follow_org`).
     pub(super) entity: Entity<OrgScope>,
     pub(super) team_presence: team_presence::TeamPresence,
+    /// Scoped to this account. Returning to Board reuses the channel list, scroll positions and drafts.
+    pub(super) board: Option<super::channels::ChannelsOpen>,
+    pub(super) board_active: bool,
     /// Whether the organization's Gateway has projects on, and its projects: its own model (`models/projects_mode.rs`).
     pub(super) projects_mode: Entity<ProjectsMode>,
     /// The window's own state for the organization's projects: a name being edited in its row, and the project page
@@ -162,6 +165,10 @@ pub(super) struct OrgWindow {
 }
 
 impl OrgWindow {
+    pub(super) fn active_board(&self) -> Option<&super::channels::ChannelsOpen> {
+        self.board.as_ref().filter(|_| self.board_active)
+    }
+
     /// No organization yet. Both models are the window's own, made before the window subscribes to them.
     pub(super) fn new(
         entity: Entity<OrgScope>,
@@ -171,6 +178,8 @@ impl OrgWindow {
         Self {
             entity,
             team_presence: Default::default(),
+            board: None,
+            board_active: false,
             projects_mode,
             project_ui: Default::default(),
             bots,
@@ -211,6 +220,8 @@ impl Workspace {
     /// foot of the window is its own view: this takes it away first.
     pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
         self.dismiss_delete_notice(cx);
+        self.org_scope.board_active = false;
+        self.org_scope.board = None;
         self.cancel_live_chats(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);

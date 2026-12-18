@@ -180,6 +180,7 @@ mod agent_switch;
 mod base_pick;
 use crate::models::attached_files;
 pub(crate) use crate::models::code_picker;
+mod channels;
 mod docs_view;
 mod feedback_dialog;
 #[cfg(test)]
@@ -2522,6 +2523,7 @@ impl Workspace {
     }
 
     fn on_new_chat(&mut self, _: &NewChat, window: &mut Window, cx: &mut Context<Self>) {
+        self.org_scope.board_active = false;
         self.start_new_session(window, cx);
     }
 
@@ -2530,6 +2532,12 @@ impl Workspace {
     fn on_open_assistant(&mut self, _: &OpenAssistant, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel || !self.agent || !matches!(self.auth, Auth::SignedIn) {
             cx.propagate();
+            return;
+        }
+        if let Some(board) = self.org_scope.active_board()
+            && board.has_private_pane(cx)
+        {
+            board.toggle_nexus(window, cx);
             return;
         }
         // Over typed text in the palette, Cmd+J hands the text off, as the palette's first row.
@@ -2593,6 +2601,15 @@ impl Workspace {
     /// Esc and Tab, before the composer sees them: Esc closes the model menu or stops the answer, and Tab in an empty
     /// composer takes the suggestion. Otherwise the keys go on to the composer as usual.
     fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none()
+            && self
+                .org_scope
+                .active_board()
+                .is_some_and(|board| board.key(keystroke, window, cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
         // Esc during a session or project drag cancels it, before anything else takes the key (`session_drag.rs`,
         // `project_drag.rs`).
         if keystroke.key == "escape" && (self.cancel_session_drag(window, cx) || self.cancel_project_drag(window, cx)) {
@@ -3188,6 +3205,9 @@ impl Workspace {
                     })
                     .child(head)
                     .when(show_navigation, |bar| {
+                        if let Some(board) = self.org_scope.active_board() {
+                            return bar.child(board.heading());
+                        }
                         // The session's head holds the Workbench's open button while it is closed. The Workbench's
                         // head holds the close button when it is open.
                         // The title is a cached view of its own (`title_bar.rs`): typing in the composer leaves it as
@@ -3303,7 +3323,9 @@ impl Render for Workspace {
         // The Workbench, and its head for the title bar when it is docked or maximized.
         let onboarding = matches!(self.auth, Auth::SignedIn) && self.onboarding.active();
         let show_navigation = self.workspace_open() && !onboarding;
-        let (side_pane, side_head) = if show_navigation {
+        let board = show_navigation && self.org_scope.active_board().is_some();
+        let board_workspace = show_navigation && channels::ChannelsOpen::available(self, cx);
+        let (side_pane, side_head) = if show_navigation && !board {
             self.render_side_pane(side_frame, palette, window, cx)
                 .map_or((None, None), |(pane, head)| (Some(pane), head))
         } else {
@@ -3312,7 +3334,7 @@ impl Render for Workspace {
         let side_maximized = side_frame.is_some_and(|frame| frame.expanded_at_rest());
         let ide = self.ide_active();
         // The bottom panel spans under the session and the Workbench; the IDE draws its own under its files.
-        let bottom = if ide || onboarding || !show_navigation {
+        let bottom = if ide || onboarding || !show_navigation || board {
             None
         } else {
             self.render_bottom_panel(palette, window, cx)
@@ -3322,6 +3344,11 @@ impl Render for Workspace {
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
             Auth::SignedIn if onboarding => self.render_onboarding(palette, window, cx),
+            Auth::SignedIn if board => h_flex()
+                .size_full()
+                .child(self.render_sidebar(cx))
+                .children(self.org_scope.active_board().map(channels::ChannelsOpen::element))
+                .into_any_element(),
             Auth::SignedIn | Auth::Local if ide => h_flex()
                 .size_full()
                 .child(self.render_ide(palette, window, side_pane, side_maximized, cx))
@@ -3464,7 +3491,20 @@ impl Render for Workspace {
             .when(!onboarding, |root| {
                 root.when(!ide, |root| root.children(self.render_pane_ground(look)))
                     .child(self.render_backdrop_layer(palette, cx))
-                    .when(!ide, |root| root.children(self.render_sidebar_card(look)))
+                    .when(board, |root| {
+                        let solid = palette.solid();
+                        root.child(div().absolute().inset_0().bg(if solid.dark {
+                            solid.background
+                        } else {
+                            solid.raised
+                        }))
+                    })
+                    .when(!ide && !board_workspace, |root| {
+                        root.children(self.render_sidebar_card(look))
+                    })
+                    .when(!ide && board_workspace, |root| {
+                        root.children(self.render_board_sidebar_ground(palette))
+                    })
             })
             .child(usage::listener(self.panel, &self.view, window))
             .child(crate::selection::release_ends_selection())

@@ -91,6 +91,11 @@ fn write_pending(cx: &mut App, force: bool) -> Task<()> {
             })
             .collect::<Vec<_>>()
     });
+    // At shutdown GPUI may already be waiting on the foreground thread.
+    // If there is nothing to write, there is nothing to schedule or await.
+    if jobs.is_empty() {
+        return Task::ready(());
+    }
     cx.spawn(async move |cx| {
         for job in jobs {
             let keys = job
@@ -140,6 +145,19 @@ fn write_pending(cx: &mut App, force: bool) -> Task<()> {
 pub(crate) fn flush(cx: &mut App) -> Task<()> {
     write_pending(cx, true)
 }
+
+#[cfg(test)]
+mod shutdown_tests {
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn quitting_without_changed_drafts_needs_no_foreground_tick(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            assert!(futures::FutureExt::now_or_never(super::flush(cx)).is_some());
+        });
+    }
+}
+
 fn schedule_save(immediate: bool, cx: &mut App) {
     if immediate {
         write_pending(cx, false).detach();

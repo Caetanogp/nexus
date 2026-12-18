@@ -27,6 +27,8 @@ pub enum SidebarEvent {
     OpenInbox,
     /// The Artifacts row.
     OpenLibrary,
+    /// The Channels row.
+    OpenChannels,
     /// A bot's row (the app's `sidebar_bots.rs`), by the bot's id.
     OpenBot(String),
     /// The Bots group's "+", or its "Make a bot" row: the New bot dialog.
@@ -110,6 +112,8 @@ pub struct Sidebar {
     pub project_drag: crate::project_drag::ProjectDragState,
     /// Whether the "Archived" group is open.
     pub archived_open: bool,
+    /// Board's disclosure is independent of the active view and of the sidebar width.
+    pub board_folded: bool,
     /// The project whose Delete asks first, in its menu's place or its archived row's (`project_delete.rs`).
     pub project_delete: Option<String>,
     /// The "Archived" group's fold, drawn as a project's (`project_fold_motion`).
@@ -161,6 +165,7 @@ impl Sidebar {
             session_drag: Default::default(),
             project_drag: Default::default(),
             archived_open: false,
+            board_folded: false,
             project_delete: None,
             archived_fold_motion: Transition::settled(0.),
             open_aside: Default::default(),

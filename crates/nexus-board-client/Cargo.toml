@@ -1,0 +1,23 @@
+[package]
+name = "nexus-board-client"
+description = "A client for a Vercel Board server's HTTP API: channels, threads, posts, reactions, files and the live event feed over SSE, signed in with a bearer token the caller supplies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT"
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+# The app's pin: `rustls-no-provider`, with aws-lc-rs installed as rustls' provider before the first client.
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+# The wait before the event feed reconnects after a failure.
+tokio = { workspace = true, features = ["time"] }
+
+[lints]
+workspace = true

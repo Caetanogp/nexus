@@ -24,6 +24,7 @@ default = ["grok"]
 grok = ["nexus-desktop-sessions/grok", "nexus-desktop-pages/grok", "nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
 
 [dependencies]
+nexus-board-client = { path = "../../crates/nexus-board-client" }
 nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions" }
 # The native pages: Settings, Overview, Usage and the pull request page (`src/pages` before step 8).
 nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages" }

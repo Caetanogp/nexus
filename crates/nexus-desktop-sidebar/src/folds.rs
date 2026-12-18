@@ -29,6 +29,8 @@ pub struct Folds {
     pub open_aside: BTreeSet<String>,
     /// Whether the "Archived" group is open.
     pub archived_open: bool,
+    /// Hides all Board sections together, leaving one navigation row.
+    pub board_folded: bool,
 }
 
 impl Folds {
@@ -58,6 +60,7 @@ impl Sidebar {
             section_show_all: self.section_show_all.iter().cloned().collect(),
             open_aside: self.open_aside.iter().map(|group| group.label().to_string()).collect(),
             archived_open: self.archived_open,
+            board_folded: self.board_folded,
         }
     }
 
@@ -70,11 +73,18 @@ impl Sidebar {
         self.section_show_all = folds.section_show_all.iter().cloned().collect();
         self.open_aside = folds.open_aside.iter().filter_map(|label| aside(label)).collect();
         self.archived_open = folds.archived_open;
+        self.board_folded = folds.board_folded;
         self.archived_fold_motion = Transition::settled(if folds.archived_open { 1. } else { 0. });
     }
 }
 
 impl Sidebar {
+    pub fn toggle_board_group(&mut self, cx: &mut gpui_kit::Context<Sidebar>) {
+        self.board_folded = !self.board_folded;
+        self.save_folds();
+        cx.notify();
+    }
+
     /// Keep the folds for the next start, when they changed since they were last kept.
     pub fn save_folds(&mut self) {
         let folds = self.folds();
@@ -110,6 +120,18 @@ mod tests {
     fn nothing_kept_reads_as_nothing_folded() {
         let _settings = IsolatedAppSettings::new();
         assert_eq!(Folds::load(), Folds::default());
+    }
+
+    #[test]
+    fn board_disclosure_round_trips_independently_of_the_other_groups() {
+        let _settings = IsolatedAppSettings::new();
+        paths::save_sidebar_folds(serde_json::json!({"projects":["p"]}));
+        let mut folds = Folds::load();
+        assert!(!folds.board_folded);
+        folds.board_folded = true;
+        paths::save_sidebar_folds(serde_json::to_value(&folds).expect("folds"));
+        assert_eq!(Folds::load(), folds);
+        assert!(folds.projects.contains("p"));
     }
 
     #[test]
