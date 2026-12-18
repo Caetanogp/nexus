@@ -2023,15 +2023,22 @@ impl Window {
                 let force_render =
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
 
-                let power_state = handle
-                    .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
-                    .with_context(|| {
-                        format!(
-                            "reading power state for frame request for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
+                // Nexus: a request can also arrive while the app is updated but
+                // not drawing: Windows re-enters the window procedure from a
+                // nested message loop (a COM call, a modal loop) inside any
+                // update. Every update below would fail, and the next-frame and
+                // `before_next_native_draw` callbacks taken for this frame would
+                // drop unrun. A callback that re-arms itself then never runs
+                // again. Defer, as above: the window stays dirty, so the next
+                // request draws it.
+                let Ok((thermal_state, power_mode)) =
+                    handle.update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
+                else {
+                    log::debug!("deferring window frame request while the app is busy");
+                    deferred_force_render |= force_render;
+                    invalidator.wake_platform();
+                    return;
+                };
 
                 // Keep presenting briefly after high-rate input to prevent display
                 // underclocking, but subject to the same power limits as redraws.
@@ -2047,8 +2054,6 @@ impl Window {
                 let should_throttle = !request_frame_options.require_presentation;
                 let inactive_without_high_rate_input =
                     should_throttle && !active.get() && !high_rate_input;
-                let (thermal_state, power_mode) =
-                    power_state.unwrap_or((ThermalState::Nominal, crate::PowerMode::Unknown));
                 let min_frame_interval = minimum_frame_interval(
                     should_throttle,
                     inactive_without_high_rate_input,

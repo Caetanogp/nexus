@@ -25,6 +25,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
 - `gpui-pre/src/window.rs`: `Window::paint_surface(bounds, texture)` on those platforms.
 - `gpui-pre/src/window.rs`: `before_next_native_draw` runs queued work before an already requested native draw.
   It creates no frame demand. Re-arming it leaves idle windows asleep.
+  A frame request that arrives while the app is busy is deferred, so it does not drop these callbacks. Windows sends
+  one from a nested message loop.
   `app/test_context.rs` exposes `test_window` so downstream tests inspect native frame demand.
   `defer_draws_to_platform` disables synchronous test draws so tests exercise native frame delivery.
 - `gpui-pre/src/view.rs`: `ViewElement::reuse_in_parent_draw()` lets a cached view reuse its last frame while a
