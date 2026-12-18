@@ -40,6 +40,7 @@ pub mod gateway_identity;
 #[cfg(any(test, feature = "test-support"))]
 pub mod guest;
 pub mod http;
+pub mod idle;
 pub mod keychain;
 pub mod launch;
 pub mod layout_dump;
@@ -64,6 +65,7 @@ pub mod org_rename;
 pub mod outbox;
 pub mod owner;
 pub mod paths;
+pub mod phone_presence;
 pub mod prefs;
 pub mod put_back;
 pub mod redact;

@@ -117,6 +117,7 @@ pub mod output_media;
 pub mod owner;
 pub mod page;
 pub mod personal_files;
+pub mod phone_push;
 pub mod picker_values;
 pub mod plan_book;
 pub mod plan_steps;
@@ -439,6 +440,17 @@ pub trait Host: Send + Sync + 'static {
 
     /// Gateway with the app's sign-in, for the bot tools ([`orchestra::bots`]). None, the default: no bot tools.
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        None
+    }
+    /// Gateway with the person's sign-in, for the pushes to their phones ([`phone_push`]). By default the bot tools'
+    /// client, which is that sign-in on every host that has one.
+    fn phone_push_gateway(&self) -> Option<nexus_client::Client> {
+        self.bots_gateway()
+    }
+    /// Whether the person is at this computer now: it had their input in the last two minutes, and its screen is not
+    /// locked. A push to their phones waits then ([`phone_push`]). None, the default: not known here, and Gateway
+    /// decides from the presence the person's computers report.
+    fn person_active(&self) -> Option<bool> {
         None
     }
     /// Gateway's session routes, for a subsession that runs on a cloud machine ([`linked::cloud`]). None, the default:
@@ -2713,12 +2725,16 @@ impl Workbench {
         }
         drop(lives);
         self.note_action(thread_id, producer.is_some(), &event);
-        if self.shown(thread_id) {
+        let shown = self.shown(thread_id);
+        if shown {
             self.inner.host.emit(Emit::Event(stored.clone()));
         }
         drop(store);
         if let Some(fire) = hooks::fire_for(thread_id, &stored) {
             self.fire_hooks(fire);
+        }
+        if shown {
+            self.phone_push(&stored);
         }
         if !created.is_empty() {
             self.link_created(thread_id, created);

@@ -460,7 +460,7 @@ impl Workbench {
     }
 
     /// The content policy Phone control last read for `backend`'s account.
-    fn read_policy(&self, backend: &dyn super::Backend) -> Option<super::ContentPolicy> {
+    pub(crate) fn read_policy(&self, backend: &dyn super::Backend) -> Option<super::ContentPolicy> {
         self.inner
             .control_policy
             .lock()

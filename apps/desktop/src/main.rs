@@ -405,6 +405,8 @@ fn main() {
         gateway::set_before_sign_out(|url, client| Box::pin(windows::sign_out::before(url, client)));
         // The OS will-sleep notice: the device link says goodbye to its phones.
         services::will_sleep::start();
+        // Whether the person is at this computer, so Gateway holds their phone pushes (`services/phone_presence.rs`).
+        services::phone_presence::start(gateway::current_client, cx);
         #[cfg(target_os = "macos")]
         if menu_bar_only {
             // No Dock icon and no app menu, as `LSUIElement` gives an app.

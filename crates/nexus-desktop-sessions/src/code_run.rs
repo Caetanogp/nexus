@@ -2545,6 +2545,10 @@ impl Host for GpuiHost {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
     }
+    /// The person's input and the screen's lock, as the OS says: a push to their phones waits while they are here.
+    fn person_active(&self) -> Option<bool> {
+        crate::services::phone_presence::person_active()
+    }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
     /// source is for another Gateway.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
