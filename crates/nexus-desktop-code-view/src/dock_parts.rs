@@ -8,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_agents::modes::{MODES, mode_words};
 use nexus_desktop_models::effort::raw_id;
-use nexus_desktop_sessions::code::{Todo, TodoStatus};
+use nexus_desktop_sessions::code::{Block, Todo, TodoStatus};
 use nexus_desktop_ui::dock_pieces::{QUEUE_LINE, queue_text};
 use nexus_desktop_ui::glass::FloatingGround;
 use nexus_desktop_ui::i18n::tr;
@@ -56,6 +56,41 @@ pub fn next_prompt_mode(current: PermissionMode, offered: &[PermissionMode]) -> 
 /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
 pub fn interrupt_title(agent: SessionAgent) -> &'static str {
     nexus_desktop_agents::ui(agent).interrupt_title()
+}
+
+/// The model the session's latest top-level turn ran on, while `agent` ran it. None before its first finished turn.
+pub fn last_turn_model(blocks: &[Block], agent: SessionAgent) -> Option<&str> {
+    blocks.iter().rev().find_map(|block| match block {
+        Block::Turn {
+            model: Some(model),
+            agent: ran,
+            ..
+        } if ran.is_none_or(|ran| ran == agent) => Some(model.as_str()),
+        _ => None,
+    })
+}
+
+/// The model name on a session's chip. A pick names its model. A session on the agent's default names the model its
+/// last turn `ran` on, so the chip reads the same before and after the agent lists its models. A pick back to the
+/// default that waits for the next turn names the default. The agent's name shows only when nothing names a model.
+pub fn chip_model_label(
+    catalog: &[nexus_workbench::agent_models::Model],
+    picked: Option<&str>,
+    waiting: bool,
+    ran: Option<&str>,
+    agent: SessionAgent,
+) -> String {
+    if let Some(id) = picked {
+        return session_model_label(catalog, id);
+    }
+    let ran = || ran.map(|id| session_model_label(catalog, id));
+    let default = || nexus_desktop_sessions::code::default_model_name(catalog);
+    let named = if waiting {
+        default().or_else(ran)
+    } else {
+        ran().or_else(default)
+    };
+    named.unwrap_or_else(|| nexus_workbench::driver::label(agent).to_string())
 }
 
 /// The chip label for a session's model: match the agent's catalog by id or resolved id so a routed provider id like

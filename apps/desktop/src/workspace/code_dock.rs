@@ -52,9 +52,9 @@ pub(super) use crate::ui::dock_pieces::{action_button, queue_line};
 pub(super) use crate::models::effort::{self, EFFORTS};
 pub(super) use nexus_desktop_code_view::dock::{Dock, Menu, QUESTIONS, QueueRow, plan_title};
 pub(super) use nexus_desktop_code_view::dock_parts::{
-    KEEP_PLANNING, ON_QUEUE_CAP, ON_QUEUE_LINE, PLAN_ANSWERS, SKIPPED, enter_hint, fast_hint, interrupt_title, keycap,
-    mode_note, mode_restart_hint, next_prompt_mode, on_queue_row, on_queue_words, session_model_label, step_mark,
-    todo_bar, todo_row,
+    KEEP_PLANNING, ON_QUEUE_CAP, ON_QUEUE_LINE, PLAN_ANSWERS, SKIPPED, chip_model_label, enter_hint, fast_hint,
+    interrupt_title, keycap, last_turn_model, mode_note, mode_restart_hint, next_prompt_mode, on_queue_row,
+    on_queue_words, step_mark, todo_bar, todo_row,
 };
 #[cfg(test)]
 pub(super) use nexus_desktop_code_view::dock_parts::{mode_chip_names, mode_tip_with_shift_tab, unavailable_mode_hint};
@@ -1182,13 +1182,15 @@ impl Workspace {
         };
         let shown = session.picker_values();
         let catalog = self.agent_catalog(session.agent);
-        let model_label: SharedString = match &shown.model {
-            Some(id) => session_model_label(&catalog, id).into(),
-            // The model Default runs, else the agent while its models are read: never a bare "Default model".
-            None => crate::code::default_model_name(&catalog)
-                .unwrap_or_else(|| nexus_workbench::driver::label(session.agent).to_string())
-                .into(),
-        };
+        // After a restart the agent's models are not read yet: the last turn still names the model, not the agent.
+        let model_label: SharedString = chip_model_label(
+            &catalog,
+            shown.model.as_deref(),
+            shown.waiting_model,
+            last_turn_model(&view.blocks, session.agent),
+            session.agent,
+        )
+        .into();
         let efforts = self.session_efforts(session);
         let fast = self.session_has_fast(session);
         let effort_label: SharedString = match shown.effort {
