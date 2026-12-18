@@ -39,6 +39,7 @@ pub struct Cards {
     pub starts: HashMap<String, usize>,
     /// The latest result each subsession sent back, as the transcript holds it.
     pub results: HashMap<String, ReadResult>,
+    result_deliveries: HashMap<String, i64>,
     /// What each child read from its log does now and asks.
     pub live: HashMap<String, Live>,
     /// The approvals being answered from a card, by request id: their buttons wait.
@@ -174,6 +175,7 @@ impl Cards {
     /// Return the open rows whose results changed so the transcript can measure their new height.
     pub fn index_blocks(&mut self, blocks: &[Block]) -> Vec<usize> {
         self.starts.clear();
+        self.result_deliveries.clear();
         let old_results = std::mem::take(&mut self.results);
         for (ix, block) in blocks.iter().enumerate() {
             match block.inner() {
@@ -186,11 +188,14 @@ impl Cards {
                     }
                 }
                 Block::User {
+                    seq,
                     text,
                     from: Some(Sender::Session { .. }),
+                    rewound: false,
                     ..
                 } => {
                     for result in session_results(text).into_iter().flatten() {
+                        self.result_deliveries.insert(result.session_id.clone(), *seq);
                         self.results.insert(result.session_id.clone(), result);
                     }
                 }
@@ -214,6 +219,10 @@ impl Cards {
     /// (`compare_card.rs`).
     pub fn results(&self) -> &HashMap<String, ReadResult> {
         &self.results
+    }
+
+    pub fn result_delivery(&self, child: &str) -> Option<i64> {
+        self.result_deliveries.get(child).copied()
     }
 
     /// The open approval of `child` its card answers.

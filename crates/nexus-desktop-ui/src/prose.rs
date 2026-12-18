@@ -19,6 +19,12 @@ pub fn prose(view: TextView, palette: Palette) -> TextView {
 
 /// [`prose`], with Run on a shell block that `run` runs (a Code session's answers).
 pub fn prose_running(view: TextView, palette: Palette, run: Option<RunCommand>) -> TextView {
+    prose_without_actions(view, palette)
+        .code_block_actions(move |block, _, _| code_block::actions(block, palette, run.as_ref()))
+}
+
+/// The same styles without clipboard or command actions on fenced code.
+pub fn prose_without_actions(view: TextView, palette: Palette) -> TextView {
     let inline = StyleRefinement::default()
         .px(px(5.))
         .py(px(1.))
@@ -52,7 +58,6 @@ pub fn prose_running(view: TextView, palette: Palette, run: Option<RunCommand>) 
         .max_w_full()
         .inline_code_style(inline)
         .style(style)
-        .code_block_actions(move |block, _, _| code_block::actions(block, palette, run.as_ref()))
 }
 
 #[cfg(test)]
