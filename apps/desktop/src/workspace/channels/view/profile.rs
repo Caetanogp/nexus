@@ -178,7 +178,7 @@ impl Channels {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Member, Status, Team, visible_member};
 
     #[test]
     fn presence_requires_a_matching_visible_record() {
