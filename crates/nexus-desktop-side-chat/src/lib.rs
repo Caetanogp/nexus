@@ -17,6 +17,7 @@ pub mod host;
 mod keys;
 mod menus;
 mod message_composer;
+mod model_menu;
 pub mod operations;
 mod partials;
 mod permission;
@@ -102,6 +103,8 @@ pub struct SideChat {
     /// Gateway's models the Nexus agent can't run now: the model menu lists them dim, with the reason.
     unusable: Vec<crate::model::ModelChoice>,
     models_loading: bool,
+    /// The model menu's cursor: the row it shows as chosen (`model_menu.rs`). Hovering never moves it.
+    model_cursor: usize,
     catalog_problem: Option<String>,
     rewrite: Option<composer::Rewrite>,
     /// The queued message a rewrite just saved: its new words fade in (`motion::fade_in`).
@@ -230,6 +233,7 @@ impl SideChat {
             models: vec![],
             unusable: vec![],
             models_loading: false,
+            model_cursor: 0,
             catalog_problem: None,
             rewrite: None,
             fresh: None,
