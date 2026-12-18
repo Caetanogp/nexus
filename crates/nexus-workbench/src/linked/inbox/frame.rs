@@ -95,6 +95,11 @@ pub fn bounce(id: i64, title: &str, expiry: Expiry) -> String {
     format!("Your message {} to \"{title}\" expired: {why}.", label(id))
 }
 
+/// What a sender reads about a session that handed its work to session `next`.
+pub fn handed_off(next: &str) -> String {
+    format!("That session handed off its work. Send to its successor, session {next}.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

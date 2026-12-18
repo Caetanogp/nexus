@@ -6665,6 +6665,13 @@ impl Workbench {
             }
             self.settle(&thread_id).await?;
         }
+        // The session keeps the account this run speaks for, so other sessions of that account still reach it once the
+        // run ends (`linked::messages`). A failed write keeps the account saved before, or none.
+        if let Some(identity) = &live.identity
+            && let Err(error) = self.store().set_owner_identity(&thread_id, identity)
+        {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
         let prompt_counts = match &first {
             Say::User { text, images } | Say::Steer { text, images, .. } => {
                 Some(nexus_client::auto_route::Counts::of(text, !images.is_empty()))
