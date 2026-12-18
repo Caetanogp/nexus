@@ -273,6 +273,7 @@ fn open() -> Opened {
         Arc::new(move || {
             told.fetch_add(1, Ordering::SeqCst);
         }),
+        Arc::new(nexus_link::local::Hub::default()),
     ));
     Opened {
         root,
@@ -562,6 +563,212 @@ async fn uploads_follow_gateways_answers_and_a_redelivered_command_runs_once() {
     assert_eq!(full.load(Ordering::SeqCst), 1);
 
     opened.close();
+}
+
+/// A run's computer: its own store with one synced session of three events, in `status`, Remote control on.
+#[cfg(unix)]
+fn a_run(
+    root: &std::path::Path,
+    status: crate::event::ThreadStatus,
+) -> (Workbench, Arc<ThreadRun>, Arc<Agent>, Arc<Account>) {
+    let account = Arc::new(Account(identity(), Default::default()));
+    let wb = Workbench::new(
+        Store::open(&root.join("run.sqlite3")).expect("store"),
+        Arc::new(Signed(account.clone())),
+        Config {
+            scope: "gw|org".into(),
+            ..Config::default()
+        },
+    )
+    .expect("workbench");
+    let mut record = crate::store::test_record("local-r", "gw|org");
+    record.summary.status = status;
+    wb.store().insert_thread(&record).expect("thread");
+    wb.store().sync_register("local-r", &identity()).expect("bound");
+    for text in ["one", "two", "three"] {
+        let event = WbEvent::User {
+            text: text.into(),
+            images: vec![],
+            from: None,
+            inbox_ids: vec![],
+        };
+        wb.store().append("local-r", 123, &event).expect("event");
+    }
+    wb.store()
+        .set_control_enabled(&identity(), true)
+        .expect("Remote control on");
+    let sync_id = wb
+        .store()
+        .sync_target("local-r")
+        .expect("target")
+        .expect("bound")
+        .sync_id;
+    let agent = Arc::new(Agent::default());
+    let run = Arc::new(ThreadRun {
+        wb: wb.clone(),
+        performer: agent.clone(),
+        local: "local-r".into(),
+        sync_id,
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+    });
+    (wb, run, agent, account)
+}
+
+/// A link host with no session of its own, its runs' socket in `dir`, and its `serve` socket open to a fake Gateway
+/// as `host`'s account.
+#[cfg(unix)]
+async fn a_host(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    host: Identity,
+) -> (Gateway, Vec<tokio::task::AbortHandle>) {
+    let account = Arc::new(Account(host, Default::default()));
+    let wb = Workbench::new(
+        Store::open(&root.join("host.sqlite3")).expect("store"),
+        Arc::new(Signed(account.clone())),
+        Config::default(),
+    )
+    .expect("workbench");
+    let computer = Arc::new(ThreadRun {
+        wb,
+        performer: Arc::new(Agent::default()),
+        local: "none".into(),
+        sync_id: "none".into(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+    });
+    let hub = Arc::new(nexus_link::local::Hub::default());
+    let (_stop, stop) = tokio::sync::watch::channel(false);
+    let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
+    let runs = tokio::spawn({
+        let (hub, dir) = (hub.clone(), dir.to_path_buf());
+        async move {
+            let _stop = _stop;
+            let _ = hub.serve(&dir, reply, stop).await;
+        }
+    });
+    let (outbox, up) = mpsc::channel(64);
+    let (down, inbox) = mpsc::unbounded_channel();
+    let socket = tokio::spawn(super::run(
+        computer,
+        state(account),
+        Link { outbox, inbox },
+        Arc::new(|| {}),
+        hub,
+    ));
+    let mut gateway = Gateway { up, down };
+    assert!(
+        matches!(gateway.next(|_| true).await, Up::Hello { .. }),
+        "the host says hello"
+    );
+    gateway.send(Down::Hello {
+        server_time: json!(0),
+        sessions: Vec::new(),
+        viewers_ready: false,
+    });
+    (gateway, vec![runs.abort_handle(), socket.abort_handle()])
+}
+
+/// Attaches `run` to the host in `dir`, as a CLI run does; it serves until `stop`.
+#[cfg(unix)]
+async fn attach(
+    dir: &std::path::Path,
+    wb: Workbench,
+    run: Arc<ThreadRun>,
+    account: Arc<Account>,
+) -> tokio::sync::watch::Sender<bool> {
+    let attachment = loop {
+        if let Ok(attachment) = nexus_link::local::attach(dir, vec![run.sync_id.clone()]).await {
+            break attachment;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let (stop, mut stopped) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        wb.serve_attachment(
+            attachment,
+            account,
+            run,
+            crate::device_link::run::Leave::Never,
+            &mut stopped,
+        )
+        .await;
+    });
+    stop
+}
+
+#[cfg(unix)]
+fn short_dir() -> PathBuf {
+    // Short: a Unix socket's path is limited to about 100 bytes.
+    PathBuf::from("/tmp").join(format!("nxc-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]))
+}
+
+/// The desktop's link host carries a CLI run's session on its own `serve` socket: the phone sees it under the one
+/// computer, its commands reach the run, and the run's going leaves it interrupted, not running.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_attached_runs_session_goes_up_as_the_hosts_and_its_commands_reach_the_run() {
+    let (root, dir) = (
+        std::env::temp_dir().join(format!("nexus-carry-{}", uuid::Uuid::new_v4())),
+        short_dir(),
+    );
+    let (mut gateway, host) = a_host(&root, &dir, identity()).await;
+    let (wb, run, agent, account) = a_run(&root, crate::event::ThreadStatus::Running);
+    let sync_id = run.sync_id.clone();
+    let stop = attach(&dir, wb, run, account).await;
+
+    match gateway.next(|up| matches!(up, Up::Session { .. })).await {
+        Up::Session { session_id, status, .. } => {
+            assert_eq!((session_id, status.as_str()), (sync_id.clone(), "running"))
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
+    gateway.send(Down::Appended {
+        session_id: sync_id.clone(),
+        last_seq: 2,
+        placeholders: Vec::new(),
+    });
+    let send = uuid::Uuid::new_v4().to_string();
+    let text = json!({"kind": "send", "text": "from the phone"});
+    gateway.send(command(&send, &sync_id, text, crate::now_ms()));
+    assert_eq!(ended(&mut gateway, &send).await, ("completed".into(), None));
+    assert_eq!(agent.performed.load(Ordering::SeqCst), 1, "the run ran it");
+
+    let _ = stop.send(true);
+    match gateway.next(|up| matches!(up, Up::Session { .. })).await {
+        Up::Session { session_id, status, .. } => {
+            assert_eq!(
+                (session_id, status.as_str()),
+                (sync_id, "interrupted"),
+                "no one runs it now"
+            )
+        }
+        _ => unreachable!(),
+    }
+    host.iter().for_each(tokio::task::AbortHandle::abort);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A host signed in as another account never carries a run's session: nothing of it goes up.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_of_another_account_is_not_carried() {
+    let (root, dir) = (
+        std::env::temp_dir().join(format!("nexus-carry-{}", uuid::Uuid::new_v4())),
+        short_dir(),
+    );
+    let other = Identity {
+        scope: "gw|org".into(),
+        user: "person-b".into(),
+    };
+    let (mut gateway, host) = a_host(&root, &dir, other).await;
+    let (wb, run, _agent, account) = a_run(&root, crate::event::ThreadStatus::Running);
+    let _stop = attach(&dir, wb, run, account).await;
+    gateway.quiet().await;
+    host.iter().for_each(tokio::task::AbortHandle::abort);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]

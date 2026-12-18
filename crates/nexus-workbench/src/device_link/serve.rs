@@ -20,8 +20,11 @@ use nexus_link::serve::{Link, State};
 use super::host::Host;
 use crate::session_sync::Identity;
 
+mod carry;
 mod plan;
 mod session;
+
+pub(crate) use session::{account, carried};
 
 /// Where the `serve` socket stands, in `link_settings`: `up`, `connecting`, `store_full`, `refused:<code>` or
 /// `down:<reason>`, for the account it dialled as ([`tagged`]). Empty while the socket is not wanted.
@@ -333,7 +336,7 @@ impl nexus_link::serve::Computer for ServeLeg {
             let leg = ServeLeg::new(host.clone());
             Arc::new(move || leg.show("store_full"))
         };
-        Box::pin(session::run(host.computer.clone(), state, link, full))
+        Box::pin(session::run(host.computer.clone(), state, link, full, host.hub.clone()))
     }
 }
 

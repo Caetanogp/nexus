@@ -337,6 +337,18 @@ stops hosting and attaches to the new host.
 The lock and the socket live in `link/` beside the computer's store.
 A `nexus claude` or `nexus codex` run calls `Workbench::run_thread_link`: it attaches to the host of the CLI's computer
 (`nexus devices serve`'s store), or hosts the link itself when none runs.
+The desktop app's host carries the attached runs' sessions on its own `serve` socket, so the phone sees one computer.
+While that socket is open, the host writes the account it serves to `link/serving`.
+A run of the same account attaches to the desktop app's host instead of the CLI's, and its session goes up as the
+desktop computer's.
+A run that hosts the CLI's link hands it over once the desktop app's host serves its account.
+When the desktop app's socket closes, the run goes back to the CLI's link.
+The host speaks to its runs over the socket with these lines:
+
+- `{"type":"serveOpen","account":"scope\nuser"}`: the socket is open for that account.
+- `{"type":"serveDown","message":{…}}`: one of Gateway's messages for the run's sessions, starting with `hello`.
+- `{"type":"serveUp","message":{…}}`: from the run, its sessions' rows, events, controls and command states.
+- `{"type":"serveEnded"}`: the socket closed. A session that the run showed as running shows as interrupted.
 A `request` runs through the mailbox's request code (`computer/link_request.rs`), a `command` through
 `Workbench::control_direct`, and a `watch` reads the local store (`device_link/watch.rs`).
 

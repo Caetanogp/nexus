@@ -167,6 +167,9 @@ pub struct Start {
     /// Claude Code's `CLAUDE_CONFIG_DIR` or Codex's `CODEX_HOME`, as the agent sees it.
     pub agent_home: PathBuf,
     pub dir: PathBuf,
+    /// The desktop app's link folder on this computer, when it has a data folder: its link host carries the run's
+    /// session while it serves the same account, so the phone sees one computer.
+    pub desktop_link: Option<PathBuf>,
     pub device: DeviceKey,
     pub version: String,
     /// The run's Codex app-server socket (`codex_remote.rs`): the phone can then direct the run. None: read-only.
@@ -454,11 +457,13 @@ async fn run(
         stopped.clone(),
     )
     .await;
-    // The device link of the CLI's computer: `nexus devices serve`'s, or this run's when none hosts it.
+    // The device link of the CLI's computer: `nexus devices serve`'s, or this run's when none hosts it. The desktop
+    // app's host, while it carries this account.
     let link_dir = control_records::serve_dir(&start.dir).join(nexus_workbench::device_link::LINK_DIR);
     let link = control::Link {
         dir: link_dir.clone(),
         computer: control_records::serve_store(&start.dir),
+        desktop: start.desktop_link.clone(),
     };
     let controlling = tokio::spawn(control::run(workbench.clone(), thread_id, performer, link, stopped));
     let mut tail: Option<Tail> = None;

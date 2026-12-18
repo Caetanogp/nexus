@@ -1627,6 +1627,11 @@ fn session_log_start(
         cwd: ctx.cwd.clone(),
         agent_home,
         dir: session_log::dir(ctx),
+        desktop_link: nexus_workbench::accounts::desktop_data_dir(
+            Some(&nexus_client::config::home_dir(&ctx.env_fn())),
+            &|name| ctx.var(name).map(PathBuf::from),
+        )
+        .map(|data| data.join(nexus_workbench::device_link::LINK_DIR)),
         device,
         version: crate::VERSION.to_string(),
         codex: None,
