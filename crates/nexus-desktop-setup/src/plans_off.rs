@@ -1,4 +1,4 @@
-//! Personal plans are off for the organization: the one setup line New session and Settings › Coding agents show, and
+//! Personal plans are off for the organization: the one setup line New session and Settings › Agents and plans show, and
 //! its fix, the "Agents on personal plans" row of Settings › General. Board P2 of the "Desktop · Setup that blocks an
 //! action" page.
 

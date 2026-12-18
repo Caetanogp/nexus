@@ -1,7 +1,7 @@
 //! A coding agent that is not installed or not signed in, as a setup line (`crate::setup`, board P3 of "Desktop ·
 //! Setup that blocks an action"). Install and the agent's own sign-in run in the Workbench terminal, where the person
-//! sees them; an agent that Nexus signs in itself (Claude, Codex) uses the browser sign-in of Settings › Coding agents.
-//! "Coding agents ›" opens that agent's section. Never red: this is setup, not a failure.
+//! sees them; an agent that Nexus signs in itself (Claude, Codex) uses the browser sign-in of Settings › Agents and plans.
+//! "Agents and plans ›" opens that agent's section. Never red: this is setup, not a failure.
 
 use gpui_kit::assets::IconName as Lucide;
 use nexus_workbench::event::SessionAgent;
@@ -34,7 +34,7 @@ pub fn gap(error: &str) -> Option<Gap> {
     }
 }
 
-/// The anchor of the agent's section in Settings › Coding agents (`pages/agents.rs`).
+/// The anchor of the agent's section in Settings › Agents and plans (`pages/agents.rs`).
 pub fn anchor(agent: SessionAgent) -> &'static str {
     nexus_desktop_agents::ui(agent).settings_anchor()
 }
@@ -83,13 +83,17 @@ pub fn login_command(agent: SessionAgent) -> Option<&'static str> {
     agent.coding().map(|coding| coding.entry().sign_in.login)
 }
 
-/// Whether Nexus signs the agent in itself, from Settings › Coding agents (`connect_on_open`).
+/// Whether Nexus signs the agent in itself, from Settings › Agents and plans (`connect_on_open`).
 pub fn signs_in_here(agent: SessionAgent) -> bool {
     nexus_desktop_agents::ui(agent).login_args(None, Mode::Browser).is_ok()
 }
 
-/// The setup line's link to the agent's section. It names the Settings page it opens, "Agents and plans", as that
-/// page names itself (`Dest::Subscriptions.title()`, which a test in the desktop keeps equal).
+/// The name of the Settings page that holds each agent's setup, as its row in the Settings sidebar and its heading
+/// say it. A person finds the page by this name, so every setup line and sentence that points there uses it. A test in
+/// the desktop (`settings_registry`) keeps it equal to the page's title.
+pub const SETTINGS_PAGE: &str = "Agents and plans";
+
+/// The setup line's link to the agent's section: [`SETTINGS_PAGE`] and a chevron.
 pub const SETTINGS_LINK: &str = "Agents and plans ›";
 
 /// [`SETTINGS_LINK`]: the agent's section in Settings.
@@ -114,7 +118,7 @@ pub fn sign_in_fix(agent: SessionAgent) -> Option<Fix> {
     Some(Fix::RunInTerminal(step))
 }
 
-/// "Codex isn't installed on this computer.", with Install when the Workbench can run `install`, and "Coding agents ›"
+/// "Codex isn't installed on this computer.", with Install when the Workbench can run `install`, and "Agents and plans ›"
 /// when `settings` (the agent is this computer's). The command shows under the line with Copy
 /// (`workspace/agent_setup.rs`).
 pub fn missing_line(

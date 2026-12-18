@@ -1379,7 +1379,7 @@ impl SettingsSection {
             S::Page(PageId::Subscriptions) => "Connected plans",
             S::Page(PageId::Connectors) => "Your accounts",
             S::Page(PageId::ConnectorRules) => "Integrations",
-            S::Page(PageId::Agents) => "Coding agents",
+            S::Page(PageId::Agents) => crate::setup::agent::SETTINGS_PAGE,
             other => other.label(),
         }
     }
@@ -2208,13 +2208,16 @@ mod tests {
         assert_eq!(Dest::Privacy.nav_sections(&Visibility::all()).len(), 2);
     }
 
-    /// A setup line's link to an agent's section names the page it opens.
+    /// One name for the page that holds the agents' setup: the sidebar row, the page heading, the section's own name
+    /// and the setup line's link. A person finds it by the name they read.
     #[test]
     fn the_setup_link_names_the_agents_page() {
-        assert_eq!(
-            crate::setup::agent::SETTINGS_LINK,
-            format!("{} ›", Dest::Subscriptions.title())
-        );
+        let page = crate::setup::agent::SETTINGS_PAGE;
+        assert_eq!(Dest::Subscriptions.row_title(), page, "the sidebar row");
+        assert_eq!(Dest::Subscriptions.title(), page, "the page heading");
+        assert_eq!(S::Page(PageId::Agents).section_title(), page);
+        assert_eq!(PageId::Agents.label(), page);
+        assert_eq!(crate::setup::agent::SETTINGS_LINK, format!("{page} ›"));
         assert!(Dest::Subscriptions.sections().contains(&S::Page(PageId::Agents)));
     }
 
