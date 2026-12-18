@@ -21,6 +21,8 @@ export interface CodeControlLease {
 export type CodeAction =
   | { kind: "send"; text: string }
   | { kind: "stop" }
+  /** The model for the session's next turns, as the computer's agent offers name it. The runner says when it applies. */
+  | { kind: "model"; model: string }
   | { kind: "approve"; requestId: string; decision: "allow" | "allowSession" | "deny"; message: string | null; answers: Record<string, string | string[]> | null };
 
 export interface CodeCommandEnvelope {

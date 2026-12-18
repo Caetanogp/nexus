@@ -9171,9 +9171,14 @@ impl Workbench {
             }
             if model == &before.model {
                 patch.model = None;
-            } else if self.is_live(thread_id) {
-                // OpenCode gets a launch-scoped alias for the chosen server model.
-                return Err("Stop this session before changing its server model.".into());
+            } else if let Some(live) = self.live(thread_id) {
+                // OpenCode gets a launch-scoped alias for the chosen server model, so only a new process takes another
+                // one. Between turns the agent stops now, as for other launch settings, and the next message resumes
+                // the session with the saved model.
+                if !Self::between_turns(&live) {
+                    return Err("OpenCode is working. Change its server model once the turn ends.".into());
+                }
+                self.stop_live(&live, StopReason::Move, None);
             }
         }
         // Only marks: a pin, Continue at reset, a snooze or "Keep in list" (or their undoing). The session keeps its

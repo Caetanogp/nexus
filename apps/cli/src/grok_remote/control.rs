@@ -342,6 +342,13 @@ impl Control {
             Action::Approve {
                 request_id, decision, ..
             } => self.approve(&out, &request_id, decision),
+            // The session's model option: Grok answers with the options it now has, or refuses a model it lacks.
+            Action::Model { model } => {
+                let params = json!({"sessionId": session, "configId": "model", "value": model});
+                ok(self.call(&out, "session/set_config_option", params).await?)?;
+                self.emit(WbEvent::notice(notices::model_notice(&model)));
+                Ok(())
+            }
         }
     }
 
@@ -394,14 +401,20 @@ fn option_for(options: &[Value], kind: &str) -> Option<String> {
         .and_then(|option| id(option))
 }
 
-/// A JSON-RPC answer's result, or its error's message.
+/// A JSON-RPC answer's result, or its error's message and the reason Grok gives in `data`, such as
+/// "Invalid params: unknown model id".
 fn ok(answer: Value) -> Result<Value, String> {
     match answer.get("error") {
-        Some(error) => Err(error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("Grok refused the request")
-            .to_string()),
+        Some(error) => {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("Grok refused the request");
+            Err(match error.get("data").and_then(Value::as_str) {
+                Some(reason) => format!("{message}: {reason}"),
+                None => message.to_string(),
+            })
+        }
         None => Ok(answer.get("result").cloned().unwrap_or(Value::Null)),
     }
 }

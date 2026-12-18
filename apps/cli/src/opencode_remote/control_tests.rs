@@ -171,6 +171,27 @@ async fn a_declined_form_is_cancelled_and_a_message_is_a_prompt() {
     );
 }
 
+#[tokio::test]
+async fn a_model_change_switches_the_session_model_by_provider() {
+    let (fake, control, _seen) = control().await;
+    let refused = control.perform_action(Action::Model { model: "sol".into() }).await;
+    assert!(refused.is_err());
+    control
+        .perform_action(Action::Model {
+            model: "openrouter/anthropic/sonnet".into(),
+        })
+        .await
+        .expect("switched");
+    assert_eq!(
+        fake.requests(),
+        [(
+            "POST".to_string(),
+            format!("/api/session/{SESSION}/model"),
+            json!({"model": {"providerID": "openrouter", "id": "anthropic/sonnet"}})
+        )]
+    );
+}
+
 #[test]
 fn an_event_frame_is_its_data_and_a_heartbeat_is_nothing() {
     assert_eq!(frame_event(b": heartbeat\n\n"), None);

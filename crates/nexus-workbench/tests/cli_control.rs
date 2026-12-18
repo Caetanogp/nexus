@@ -223,6 +223,7 @@ impl Performer for Recorder {
         let what = match action {
             Action::Send { text } => text,
             Action::Stop => "stop".into(),
+            Action::Model { model } => model,
             Action::Approve { request_id, .. } => request_id,
         };
         self.ran.lock().expect("ran").push((local.into(), what));

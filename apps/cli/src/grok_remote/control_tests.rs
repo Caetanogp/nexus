@@ -229,6 +229,43 @@ async fn the_phone_prompts_stops_and_answers_grok_in_the_tuis_session() {
 }
 
 #[tokio::test]
+async fn a_model_change_sets_the_sessions_model_option() {
+    let Joined {
+        control,
+        mut fake,
+        events: mut read,
+        stop: _stop,
+        ..
+    } = joined().await;
+
+    let model = |model: &str| Action::Model { model: model.into() };
+    let changed = perform(&control, model("grok-4.7"));
+    let set = fake
+        .answer(
+            "session/set_config_option",
+            json!({"configOptions": [{"id": "model", "currentValue": "grok-4.7"}]}),
+        )
+        .await;
+    assert_eq!(
+        set["params"],
+        json!({"sessionId": SESSION, "configId": "model", "value": "grok-4.7"})
+    );
+    changed.await.expect("task").expect("changed");
+    assert!(matches!(event(&mut read).await, WbEvent::Notice { text, .. } if text.contains("grok-4.7")));
+
+    // Grok 1.0.112 refuses a model it lacks with its reason in `data`: the phone shows the reason.
+    let refused = perform(&control, model("no-such-model"));
+    let set = fake.next().await;
+    fake.send(json!({"jsonrpc": "2.0", "id": set["id"],
+        "error": {"code": -32602, "message": "Invalid params", "data": "unknown model id"}}))
+        .await;
+    assert_eq!(
+        refused.await.expect("task"),
+        Err("Invalid params: unknown model id".into())
+    );
+}
+
+#[tokio::test]
 async fn a_request_the_tui_answered_reads_as_its_answer_and_an_open_one_expires() {
     let Joined {
         control,

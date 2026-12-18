@@ -281,6 +281,15 @@ impl Control {
                     .await?;
                 Ok(())
             }
+            // OpenCode switches the model for the session's next provider turn.
+            Action::Model { model } => {
+                let reference = model_ref(&model)?;
+                self.api
+                    .post(&format!("/api/session/{session}/model"), json!({"model": reference}))
+                    .await?;
+                self.emit(WbEvent::notice(notices::model_notice(&model)));
+                Ok(())
+            }
             Action::Approve {
                 request_id,
                 decision,
@@ -393,6 +402,15 @@ fn frame_event(frame: &[u8]) -> Option<Value> {
         return None;
     }
     serde_json::from_str(&data.join("\n")).ok()
+}
+
+/// OpenCode's reference for a model the phone names as its offers list does: `provider/model`. The model's own id may
+/// hold more slashes; the provider's does not.
+fn model_ref(model: &str) -> Result<Value, String> {
+    match model.split_once('/') {
+        Some((provider, id)) if !provider.is_empty() && !id.is_empty() => Ok(json!({"providerID": provider, "id": id})),
+        _ => Err("OpenCode names a model as provider/model.".into()),
+    }
 }
 
 #[cfg(test)]

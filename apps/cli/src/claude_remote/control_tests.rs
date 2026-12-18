@@ -153,6 +153,35 @@ fn without_bracketed_paste_a_message_is_typed_and_takes_one_line() {
     assert_eq!(run.screen.take(), b"one line\r".to_vec());
 }
 
+#[test]
+fn a_model_change_types_the_model_command_once_the_turn_ends() {
+    let mut run = run();
+    let transcript = TempTranscript::new();
+    run.control
+        .hook(&json!({"hook_event_name": "UserPromptSubmit", "transcript_path": transcript.path()}));
+    let model = || Action::Model {
+        model: "claude-sonnet-5-5".into(),
+    };
+    let working = run.control.run(model()).expect_err("a turn runs");
+    assert!(working.contains("working"), "{working}");
+    assert!(
+        run.screen.take().is_empty(),
+        "a running turn would take it as a message"
+    );
+    run.control.hook(&json!({"hook_event_name": "Stop"}));
+    run.control.run(model()).expect("typed");
+    assert_eq!(
+        run.screen.take(),
+        b"\x1b[200~/model claude-sonnet-5-5\x1b[201~\r".to_vec()
+    );
+    assert!(
+        run.events()
+            .iter()
+            .any(|event| matches!(event, WbEvent::Notice { text, .. }
+                if text.contains("claude-sonnet-5-5") && text.contains("default for new Claude Code sessions")))
+    );
+}
+
 const STOPPED: &str = "Your phone stopped the turn.";
 
 fn stopped_notices(events: &[WbEvent]) -> usize {
