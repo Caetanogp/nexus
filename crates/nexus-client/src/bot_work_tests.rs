@@ -74,6 +74,17 @@ fn requests_send_only_what_is_set_and_an_update_can_clear_a_field() {
         serde_json::to_value(&update).expect("serializes"),
         json!({"name": "CI Doctor", "model": null, "trust": "replies"})
     );
+    let pick = UpdateBotRequest {
+        model: Some(Some("gpt-5.5".into())),
+        effort: Some(None),
+        fast: Some(true),
+        agent: Some("codex".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&pick).expect("serializes"),
+        json!({"model": "gpt-5.5", "effort": null, "fast": true, "agent": "codex"})
+    );
     let worker = StartBotWorkerRequest {
         project: "gateway".into(),
         prompt: "Fix the flaky test".into(),
