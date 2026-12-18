@@ -557,7 +557,7 @@ impl Workbench {
     }
 
     /// Phone control's wake-up: while this computer takes phone commands, follow the person's live command
-    /// states and wake the control loop when one is queued here. The stream is reopened after it ends, with a growing
+    /// states and local sessions, and wake the control loop when one is queued here. The stream is reopened after it ends, with a growing
     /// wait while it fails; a Gateway without it leaves the loop on its poll. The account or the local opt-in changing
     /// closes it within [`CONTROL_INTERVAL`].
     async fn watch_control(&self, wakes: Wakes) {
@@ -606,9 +606,9 @@ impl Workbench {
     }
 
     /// Whether `backend` is the current account's and this computer takes phone commands, as the control loop checks.
+    /// The stream also wakes local sessions (`session`), so it runs without the legacy mailbox too.
     fn control_watched(&self, backend: &dyn Backend) -> bool {
-        self.legacy_mailbox()
-            && self.persistent()
+        self.persistent()
             && backend.supports_control()
             && self.sync_current(backend)
             && self

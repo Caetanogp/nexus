@@ -309,6 +309,8 @@ impl World {
                 keys,
                 home: root.clone(),
                 desktop: None,
+                // These tests drive the service through the fake Gateway's mailbox.
+                legacy_mailbox: true,
             },
             marker: root.join("agent-starts.txt"),
             fake,

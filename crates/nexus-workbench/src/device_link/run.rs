@@ -74,8 +74,9 @@ impl Computer for Answering {
         CAPABILITIES.iter().map(|capability| capability.to_string()).collect()
     }
 
+    /// Renews the leases first: Gateway lists and hands out a waiting command only while this computer's lease is on.
     fn drain(&self) -> BoxFuture<'_, ()> {
-        Box::pin(self.0.workbench().control_desktop_commands_once())
+        Box::pin(self.0.workbench().control_sessions_once())
     }
 
     fn vouches(&self) -> bool {
@@ -218,6 +219,12 @@ impl Computer for ThreadRun {
             // Bound first: the store's guard is not held across the policy read.
             let switch = self.wb.store().control_enabled_in(identity, trust).unwrap_or(false);
             let on = switch && self.performer.ready() && self.wb.control_policy_allows(backend.as_ref()).await;
+            // Gateway lists and hands out a waiting command only while the computer's lease is on: publish it first.
+            if on && backend.control_lease(&target.sync_id, true).await.is_err() {
+                eprintln!(
+                    "nexus-workbench: device link: the control lease was not published; the drain may find nothing"
+                );
+            }
             self.wb
                 .control_commands_once(backend.as_ref(), on, Some(&target.sync_id), self.performer.as_ref())
                 .await;

@@ -174,10 +174,11 @@ seen" on the Devices page). The phone no longer sends its own presence heartbeat
 
 ## 8. Compatibility
 
-Phones already installed speak only the mailbox. Computers keep the existing mailbox loops for one release, behind
-one switch (`legacy_mailbox`, default on), so they can be deleted in one follow-up once the new phone build ships. The
-new phone uses the link whenever `GET /v1/computers/connected` lists the computer or a remembered direct URL answers,
-and falls back to the mailbox only for computers that don't speak the link.
+Computers keep the mailbox loops behind one switch (`legacy_mailbox`). It is off by default:
+`NEXUS_LEGACY_MAILBOX=1` turns it back on. With it off, a computer keeps one drain of the commands queued for it while
+it slept (section 6). The phone uses the link whenever `GET /v1/computers/connected` lists the computer or a
+remembered direct URL answers. It falls back to the mailbox only for computers that don't speak the link. A phone
+that speaks only the mailbox cannot reach a computer with the switch off.
 
 ## 9. Not in v1
 
@@ -405,7 +406,13 @@ Callers that ask at once share one read, so an active session does not read the 
 Pairing reads it now.
 The organization's settings, which carry the content policy, stand one minute.
 
-`legacy_mailbox` is `Config::legacy_mailbox`; `NEXUS_LEGACY_MAILBOX=0` turns the mailbox loops off.
+`legacy_mailbox` is `Config::legacy_mailbox`. The mailbox loops are off by default; `NEXUS_LEGACY_MAILBOX=1` turns
+them on.
+
+`computer/controller.rs` is a desktop's side when it controls another computer. It dials
+`GET /v1/computers/{id}/link/connect` (`nexus_link::gateway::connect`), runs `channel::connect`, and sends one
+`request` or `command`. It does so only while `GET /v1/computers/connected` lists the computer. Otherwise the request
+goes through the mailbox, for an older computer.
 
 `computer/controller.rs` is a desktop's side when it controls another computer. It dials
 `GET /v1/computers/{id}/link/connect` (`nexus_link::gateway::connect`), runs `channel::connect`, and sends one

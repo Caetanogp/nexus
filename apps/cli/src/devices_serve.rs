@@ -68,6 +68,8 @@ pub struct Places {
     pub home: PathBuf,
     /// The desktop app's store on this computer, when it has one.
     pub desktop: Option<PathBuf>,
+    /// Whether the mailbox loops run beside the link (`NEXUS_LEGACY_MAILBOX`), as the CLI's environment says.
+    pub legacy_mailbox: bool,
 }
 
 impl Places {
@@ -83,6 +85,7 @@ impl Places {
             keys: crate::session_log::keys_path(ctx),
             home,
             desktop,
+            legacy_mailbox: nexus_workbench::device_link::legacy_mailbox(&|name| ctx.var(name)),
         }
     }
 
@@ -193,9 +196,10 @@ pub fn desktop_serves(computers: &Value, desktop: &str, now: i64) -> bool {
 }
 
 /// Asks once whether the desktop app answers the phone here. None: Gateway did not say, so nothing changes.
-async fn desktop_check(host: &ServeHost, desktop: Option<&Path>) -> Option<bool> {
+async fn desktop_check(host: &ServeHost, places: &Places) -> Option<bool> {
+    let desktop = places.desktop.as_deref();
     // Without the mailbox the desktop's record no longer expires: its link host's lock says whether it runs.
-    if !nexus_workbench::device_link::legacy_mailbox(&|name| std::env::var(name).ok()) {
+    if !places.legacy_mailbox {
         return Some(desktop.is_some_and(nexus_workbench::device_link::host_running));
     }
     let Some(desktop) = desktop.and_then(desktop_computer) else {
@@ -276,6 +280,7 @@ fn config(host: &ServeHost, places: &Places) -> Config {
         subsessions: false,
         // A phone connects with a signed decision, and its approval grants it this computer (`phone.rs`).
         remote_pairing_preview: true,
+        legacy_mailbox: places.legacy_mailbox,
         ..Config::default()
     }
 }
@@ -380,7 +385,7 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
         Err(error) => return say(&error),
     };
     let _ = follow_switch(places, host, &ours);
-    if desktop_check(host, places.desktop.as_deref()).await == Some(true) && host.set_serving(false) {
+    if desktop_check(host, places).await == Some(true) && host.set_serving(false) {
         say(YIELDS);
     }
     wb.end_lost_sessions().await;
@@ -393,7 +398,7 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
     let desktop = async {
         loop {
             tokio::time::sleep(DESKTOP_CHECK).await;
-            if let Some(serves) = desktop_check(host, places.desktop.as_deref()).await
+            if let Some(serves) = desktop_check(host, places).await
                 && host.set_serving(!serves)
             {
                 say(if serves { YIELDS } else { RESUMES });
@@ -606,7 +611,7 @@ fn serve(cmd: &Cmd) -> Result<i32> {
             )
             .into());
         }
-        if ctx.interactive && desktop_check(&serving.host, places.desktop.as_deref()).await == Some(true) {
+        if ctx.interactive && desktop_check(&serving.host, &places).await == Some(true) {
             serving.workbench.shutdown().await;
             return Err(CliError::hint(
                 "The Nexus desktop app answers your phone on this computer, so this service does not start.",

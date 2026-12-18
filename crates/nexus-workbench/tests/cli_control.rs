@@ -292,7 +292,7 @@ fn phone_control(s: &Setup, backend: &Inbox, enabled: bool) {
 
 #[tokio::test]
 async fn a_run_takes_only_its_own_thread_s_commands_and_runs_each_once() {
-    let s = setup("cli-control-own", bounded());
+    let s = mailbox_setup("cli-control-own");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local_a, sync_a) = cli_thread(&s, &backend, "conversation-a").await;
@@ -344,7 +344,7 @@ async fn a_run_takes_only_its_own_thread_s_commands_and_runs_each_once() {
 /// inbox, so its command still runs.
 #[tokio::test]
 async fn another_run_s_commands_cannot_fill_this_run_s_read() {
-    let s = setup("cli-control-thread-inbox", bounded());
+    let s = mailbox_setup("cli-control-thread-inbox");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local_a, sync_a) = cli_thread(&s, &backend, "conversation-a").await;
@@ -374,7 +374,7 @@ async fn another_run_s_commands_cannot_fill_this_run_s_read() {
 
 #[tokio::test]
 async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
-    let s = setup("cli-control-lease", bounded());
+    let s = mailbox_setup("cli-control-lease");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, sync) = cli_thread(&s, &backend, "conversation").await;
@@ -427,7 +427,7 @@ async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
 /// ends the lease at once: a disabled lease would read as "Remote control off" on the phone.
 #[tokio::test]
 async fn an_agent_that_exited_ends_its_lease_at_the_next_pass() {
-    let s = setup("cli-control-exited", bounded());
+    let s = mailbox_setup("cli-control-exited");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, sync) = cli_thread(&s, &backend, "conversation").await;
@@ -466,7 +466,7 @@ async fn an_agent_that_exited_ends_its_lease_at_the_next_pass() {
 /// this computer, turns it off.
 #[tokio::test]
 async fn a_brief_policy_read_failure_keeps_the_lease_on() {
-    let s = setup("cli-control-policy", bounded());
+    let s = mailbox_setup("cli-control-policy");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, sync) = cli_thread(&s, &backend, "conversation").await;
@@ -509,7 +509,7 @@ async fn a_brief_policy_read_failure_keeps_the_lease_on() {
 /// The runs on one computer share one content policy read per pass, instead of one read each.
 #[tokio::test]
 async fn runs_share_one_policy_read_per_pass() {
-    let s = setup("cli-control-policy-shared", bounded());
+    let s = mailbox_setup("cli-control-policy-shared");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local_a, _) = cli_thread(&s, &backend, "conversation-a").await;
@@ -540,7 +540,7 @@ async fn runs_share_one_policy_read_per_pass() {
 /// lease Gateway takes resets it.
 #[tokio::test]
 async fn a_refused_lease_waits_longer_before_each_retry() {
-    let s = setup("cli-control-lease-retry", bounded());
+    let s = mailbox_setup("cli-control-lease-retry");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, _) = cli_thread(&s, &backend, "conversation").await;
@@ -585,7 +585,7 @@ async fn a_refused_lease_waits_longer_before_each_retry() {
 /// A thread Gateway no longer has (410 `thread_deleted`) ends the run's phone control: its lease is never sent again.
 #[tokio::test]
 async fn a_thread_gateway_deleted_ends_its_lease_for_good() {
-    let s = setup("cli-control-thread-gone", bounded());
+    let s = mailbox_setup("cli-control-thread-gone");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, _) = cli_thread(&s, &backend, "conversation").await;
@@ -612,7 +612,7 @@ async fn a_thread_gateway_deleted_ends_its_lease_for_good() {
 /// online.
 #[tokio::test]
 async fn the_lease_is_renewed_while_a_phone_command_runs() {
-    let s = setup("cli-control-long", bounded());
+    let s = mailbox_setup("cli-control-long");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, sync) = cli_thread(&s, &backend, "conversation").await;
@@ -660,7 +660,7 @@ async fn the_lease_is_renewed_while_a_phone_command_runs() {
 
 #[tokio::test]
 async fn a_live_event_is_logged_and_keeps_the_transcript_s_mark() {
-    let s = setup("cli-control-live", bounded());
+    let s = mailbox_setup("cli-control-live");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, _) = cli_thread(&s, &backend, "conversation").await;
@@ -692,7 +692,7 @@ async fn a_live_event_is_logged_and_keeps_the_transcript_s_mark() {
 
 #[tokio::test]
 async fn a_slow_phone_command_does_not_hold_up_its_thread_s_uploads() {
-    let s = setup("cli-control-slow", bounded());
+    let s = mailbox_setup("cli-control-slow");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, sync) = cli_thread(&s, &backend, "conversation").await;
@@ -746,7 +746,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 /// A command the live stream announces runs at once, well before the run's next 2 s pass.
 #[tokio::test(start_paused = true)]
 async fn a_command_the_stream_announces_runs_before_the_next_pass() {
-    let s = setup("cli-control-stream", bounded());
+    let s = mailbox_setup("cli-control-stream");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, sync) = cli_thread(&s, &backend, "conversation").await;
@@ -778,7 +778,7 @@ async fn a_command_the_stream_announces_runs_before_the_next_pass() {
 /// and one it missed waits at most 16 s.
 #[tokio::test(start_paused = true)]
 async fn an_open_stream_slows_the_idle_inbox_poll() {
-    let s = setup("cli-control-stream-backstop", bounded());
+    let s = mailbox_setup("cli-control-stream-backstop");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, sync) = cli_thread(&s, &backend, "conversation").await;
@@ -819,7 +819,7 @@ async fn an_open_stream_slows_the_idle_inbox_poll() {
 /// Without the live stream, an idle run keeps reading its inbox every 2 seconds.
 #[tokio::test(start_paused = true)]
 async fn without_the_stream_the_idle_poll_stays_at_two_seconds() {
-    let s = setup("cli-control-no-stream-poll", bounded());
+    let s = mailbox_setup("cli-control-no-stream-poll");
     let backend = Inbox::new();
     backend.no_stream.store(true, Ordering::SeqCst);
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
@@ -850,7 +850,7 @@ async fn without_the_stream_the_idle_poll_stays_at_two_seconds() {
 /// A run whose agent cannot act reads no commands, so it opens no live stream either.
 #[tokio::test(start_paused = true)]
 async fn a_read_only_run_opens_no_stream() {
-    let s = setup("cli-control-stream-read-only", bounded());
+    let s = mailbox_setup("cli-control-stream-read-only");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, _) = cli_thread(&s, &backend, "conversation").await;
@@ -874,7 +874,7 @@ async fn a_read_only_run_opens_no_stream() {
 /// Without the live stream, the 2 s pass still takes the command.
 #[tokio::test(start_paused = true)]
 async fn without_the_stream_the_pass_still_takes_a_command() {
-    let s = setup("cli-control-no-stream", bounded());
+    let s = mailbox_setup("cli-control-no-stream");
     let backend = Inbox::new();
     backend.no_stream.store(true, Ordering::SeqCst);
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
@@ -904,7 +904,7 @@ async fn without_the_stream_the_pass_still_takes_a_command() {
 /// Two runs on one computer both wake on a command for this computer. Each still takes only its own thread's.
 #[tokio::test(start_paused = true)]
 async fn two_runs_woken_by_the_stream_take_only_their_own_commands() {
-    let s = setup("cli-control-stream-two", bounded());
+    let s = mailbox_setup("cli-control-stream-two");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local_a, sync_a) = cli_thread(&s, &backend, "conversation-a").await;
@@ -941,7 +941,7 @@ async fn two_runs_woken_by_the_stream_take_only_their_own_commands() {
 /// An event the run logs uploads at once, before the upload loop's next 250 ms tick.
 #[tokio::test(start_paused = true)]
 async fn a_logged_event_uploads_before_the_next_tick() {
-    let s = setup("cli-control-upload-wake", bounded());
+    let s = mailbox_setup("cli-control-upload-wake");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, sync) = cli_thread(&s, &backend, "conversation").await;
@@ -972,7 +972,7 @@ async fn a_logged_event_uploads_before_the_next_tick() {
 
 #[tokio::test]
 async fn a_thread_gateway_does_not_have_yet_gets_no_lease() {
-    let s = setup("cli-control-unconfirmed", bounded());
+    let s = mailbox_setup("cli-control-unconfirmed");
     let backend = Inbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     phone_control(&s, &backend, true);

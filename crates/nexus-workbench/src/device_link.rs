@@ -65,10 +65,11 @@ pub const LINK_DIR: &str = "link";
 /// The direct listener's port, in `link_settings`.
 const PORT_KEY: &str = "direct_port";
 
-/// The mailbox switch (`NEXUS_LEGACY_MAILBOX`): on unless it says `0`, `false`, `no` or `off`.
+/// The mailbox switch (`NEXUS_LEGACY_MAILBOX`): off unless it says `1`, `true`, `yes` or `on`. With it off, the
+/// device link carries requests and commands, and one drain takes the commands queued for a sleeping computer.
 pub fn legacy_mailbox(env: &dyn Fn(&str) -> Option<String>) -> bool {
-    !env("NEXUS_LEGACY_MAILBOX")
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+    env("NEXUS_LEGACY_MAILBOX")
+        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
 }
 
 /// Whether a link host runs for the store at `store`: another process holds the lock in its `link/` folder.
@@ -122,13 +123,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_mailbox_stays_on_unless_switched_off() {
+    fn the_mailbox_stays_off_unless_switched_on() {
         let with = |value: Option<&str>| legacy_mailbox(&|_| value.map(String::from));
-        assert!(with(None));
-        assert!(with(Some("1")));
-        assert!(with(Some("")));
-        for off in ["0", "false", " Off ", "no"] {
-            assert!(!with(Some(off)), "{off}");
+        for off in [None, Some(""), Some("0"), Some("false"), Some("off"), Some("maybe")] {
+            assert!(!with(off), "{off:?}");
+        }
+        for on in ["1", "true", " On ", "yes"] {
+            assert!(with(Some(on)), "{on}");
         }
     }
 }

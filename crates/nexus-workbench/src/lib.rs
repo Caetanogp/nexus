@@ -699,8 +699,8 @@ pub struct Config {
     /// None by default.
     pub control_records: Vec<PathBuf>,
     /// The phone's mailbox through Gateway, beside the device link ([`device_link`]): the command and request polls, the
-    /// presence heartbeat, the per-thread leases and the live command stream. On by default for one release, so phones
-    /// that speak only the mailbox keep working; `NEXUS_LEGACY_MAILBOX=0` turns it off ([`device_link::legacy_mailbox`]).
+    /// presence heartbeat, the per-thread leases and the live command stream. Off by default: the device link carries
+    /// requests and commands. `NEXUS_LEGACY_MAILBOX=1` turns it back on ([`device_link::legacy_mailbox`]).
     pub legacy_mailbox: bool,
     /// A turn that a host restart cut resumes once, by itself, at the next start ([`restart_resume`]). Off by default,
     /// so a test's reopened store stays as it was: every host and the desktop app turn it on.
