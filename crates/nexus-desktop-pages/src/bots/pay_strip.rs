@@ -10,8 +10,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::{Bot, BotPays};
 use nexus_cloud::desktop::BotAccounts;
-use nexus_desktop_new_session::model_detail::{section, segment, track};
 use nexus_desktop_ui::menu::{MenuTrigger as _, glass_menu_box, menu_divider, menu_label, menu_layer, menu_row};
+use nexus_desktop_ui::model_panel_parts::{section, segment, track};
 use nexus_desktop_ui::usage_donut::{usage_donut, usage_gauge};
 
 use super::BotPage;

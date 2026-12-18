@@ -18,6 +18,7 @@ use nexus_desktop_new_session::menus::model_panel_width;
 use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, render_model_detail};
 use nexus_desktop_new_session::model_panel::{PanelParts, enter_hint, panel_keys, render_model_panel};
 use nexus_desktop_new_session::model_row::{ModelRowLook, render_model_row};
+use nexus_desktop_new_session::panel_state::{self, PanelEffect, PanelEvent, PanelView, Place};
 use nexus_desktop_ui::menu::{MenuTrigger as _, menu_layer};
 use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_workbench::agent_models::Model;
@@ -82,37 +83,27 @@ impl BotPage {
         let search = search.clone();
         search.update(cx, |search, cx| search.set_value("", window, cx));
         search.focus_handle(cx).focus(window, cx);
-        self.models._search = Some(cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.models.cursor = 0;
-                cx.notify();
-            }
-        }));
-        let bot = self.bots.read(cx).bot(&self.id).cloned();
-        self.models.cursor = bot
-            .and_then(|bot| {
-                self.panel_rows(cx)
-                    .iter()
-                    .position(|(row, _)| model_words::picked(row, bot.model.as_deref()))
-            })
-            .unwrap_or(0);
-        cx.notify();
+        self.models._search =
+            Some(
+                cx.subscribe_in(&search, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.panel_event(PanelEvent::Searched, window, cx);
+                    }
+                }),
+            );
+        self.panel_event(PanelEvent::Opened, window, cx);
     }
 
-    /// A key in the open panel: Up and Down move the highlight, Enter picks it, Escape closes.
+    /// A key in the open panel, through the panel's state machine (`panel_state.rs`): Up and Down move what the pane
+    /// shows, Enter uses it and closes, Escape goes back to the bot's model, then closes.
     fn panel_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let rows = self.panel_rows(cx);
-        match key {
-            "up" => self.models.cursor = self.models.cursor.saturating_sub(1),
-            "down" => self.models.cursor = (self.models.cursor + 1).min(rows.len().saturating_sub(1)),
-            "enter" => match rows.into_iter().nth(self.models.cursor) {
-                Some((row, _)) => self.pick_panel_model(row, window, cx),
-                None => return false,
-            },
-            "escape" => self.dismiss_model_panel(window, cx),
+        let event = match key {
+            "up" | "down" => PanelEvent::Step { down: key == "down" },
+            "enter" => PanelEvent::Enter,
+            "escape" => PanelEvent::Escape,
             _ => return false,
-        }
-        cx.notify();
+        };
+        self.panel_event(event, window, cx);
         true
     }
 
@@ -200,7 +191,7 @@ impl BotPage {
                 div()
                     .w_full()
                     .pb(px(1.))
-                    .child(render_model_row(self, ix, row.clone(), look, palette, cx))
+                    .child(render_model_row(self, ix, look, palette, cx))
                     .into_any_element()
             })
             .collect();
@@ -251,6 +242,7 @@ impl BotPage {
         let picked = model_words::picked(&row, bot.model.as_deref());
         let has_fast =
             nexus_desktop_models::effort::has_fast(shown.agent, model_words::bot_via(bot), &shown.catalog, model);
+        let using = (!picked).then(|| model_words::model_name(shown.agent, &shown.catalog, bot.model.as_deref()));
         let look = DetailLook {
             mark: maker_mark(agent_maker(row.agent), 16., palette),
             name,
@@ -269,6 +261,8 @@ impl BotPage {
             modes: Vec::new(),
             mode_words: ("", ""),
             in_session: true,
+            in_use: picked,
+            using,
         };
         with_note(
             render_model_detail(row, look, palette, cx),
@@ -311,25 +305,33 @@ impl ModelPanelHost for BotPage {
         self.models.cursor
     }
 
-    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.models.cursor != ix {
-            self.models.cursor = ix;
-            cx.notify();
-        }
-    }
-
-    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+    /// The panel's state machine (`panel_state.rs`): using a row moves the bot there (`pick`).
+    fn panel_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.panel_rows(cx);
         let bot = self.bots.read(cx).bot(&self.id).cloned();
-        if bot.is_some_and(|bot| !model_words::picked(&row, bot.model.as_deref())) {
+        let in_use = bot.as_ref().and_then(|bot| {
+            rows.iter()
+                .position(|(row, _)| model_words::picked(row, bot.model.as_deref()))
+        });
+        let (cursor, effect) = step_rows(self.models.cursor, event, rows.len(), in_use);
+        self.models.cursor = cursor;
+        let used = match effect {
+            Some(PanelEffect::Use(ix) | PanelEffect::UseAndClose(ix)) => rows.get(ix),
+            _ => None,
+        };
+        if let (Some(_), Some((row, _))) = (bot, used) {
             self.pick(
                 ModelChange::Model {
                     agent: None,
-                    model: row.model,
+                    model: row.model.clone(),
                 },
                 cx,
             );
         }
-        self.dismiss_model_panel(window, cx);
+        if matches!(effect, Some(PanelEffect::UseAndClose(_) | PanelEffect::Close)) {
+            self.dismiss_model_panel(window, cx);
+        }
+        cx.notify();
     }
 
     /// Reasoning and Speed belong to a model: on a row that is not the bot's, the pick moves the bot there too, in
@@ -354,4 +356,23 @@ impl ModelPanelHost for BotPage {
         self.pick(change, cx);
         cx.notify();
     }
+}
+
+/// One step of the panel's state machine (`panel_state.rs`) on a bot panel's list: `count` model rows, the one at
+/// `in_use` being what the bot runs.
+pub(crate) fn step_rows(
+    cursor: usize,
+    event: PanelEvent,
+    count: usize,
+    in_use: Option<usize>,
+) -> (usize, Option<PanelEffect>) {
+    let places = vec![Place::Model; count];
+    panel_state::step(
+        cursor,
+        event,
+        PanelView {
+            places: &places,
+            in_use,
+        },
+    )
 }
