@@ -421,8 +421,14 @@ impl Workbench {
                 note.sender_title
             );
             // The note becomes delivered with the row that carries it: a crash between them can't send it twice.
-            self.send_counted(subscriber, &note.body, from, lead, note.id, &roots)
+            let seq = self
+                .send_counted(subscriber, &note.body, from, lead, note.id, &roots)
                 .await?;
+            if seq.is_none() {
+                // A blank report logs no row, so no row carries the note: it ends here.
+                self.store()
+                    .note_set_state(note.id, InboxStatus::Pending, InboxStatus::Delivered, None, None)?;
+            }
             return Ok(());
         }
         Ok(())
@@ -555,7 +561,7 @@ impl Workbench {
     }
 
     /// Sends subscription note `note_id`, `text`, to `thread_id` from `from`, an automatic turn counted in `roots`:
-    /// given back when it fails, and the trees it paused show it.
+    /// given back when it fails, and the trees it paused show it. The logged row's seq, as [`Workbench::send_logged`].
     async fn send_counted(
         &self,
         thread_id: &str,
@@ -564,7 +570,7 @@ impl Workbench {
         lead: String,
         note_id: i64,
         roots: &[String],
-    ) -> Result<(), OrchError> {
+    ) -> Result<Option<i64>, OrchError> {
         let sent = self
             .send_logged(
                 thread_id,
@@ -579,17 +585,20 @@ impl Workbench {
                 },
             )
             .await;
-        if let Err(error) = sent {
-            for root in roots {
-                self.give_back_turn(root);
+        let seq = match sent {
+            Ok(seq) => seq,
+            Err(error) => {
+                for root in roots {
+                    self.give_back_turn(root);
+                }
+                if super::halts::is_refusal(&error) {
+                    return refuse(OrchCode::Halted, error);
+                }
+                return Err(error.into());
             }
-            if super::halts::is_refusal(&error) {
-                return refuse(OrchCode::Halted, error);
-            }
-            return Err(error.into());
-        }
+        };
         self.show_pauses(roots);
-        Ok(())
+        Ok(seq)
     }
 
     /// `send_logged`'s write of the `User` row that carries subscription note `note_id`: the row and the note's change
