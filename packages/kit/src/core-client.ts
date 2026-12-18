@@ -1215,6 +1215,8 @@ export function createCoreClient(options: CoreClientOptions) {
     billingOperation: (operationId: string) => call<BillingOperation>("GET", `/v1/billing/operations/${encodeURIComponent(operationId)}`),
     /** Rust gateway, owners: the card on file and the Stripe mode (the TypeScript gateway answers 404). */
     billing: () => call<BillingResponse>("GET", "/v1/billing"),
+    /** Everyone, no sign-in needed: the plan catalogue. Read only for `legacyPlanNames`; a Gateway without it answers 404. */
+    plansCatalog: (signal?: AbortSignal) => call<unknown>("GET", "/v1/plans/catalog", undefined, undefined, signal),
     /** Rust gateway, everyone: your referral code and the people who joined through it, a page at a time (a Gateway without it answers 404). */
     referrals: (cursor?: string) => call<ReferralList>("GET", `/v1/referrals${search({ cursor })}`),
     /** Rust gateway, owners: a Stripe Checkout link that saves a card; open `url` before `expiresAt`. */

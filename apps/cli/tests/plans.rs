@@ -165,6 +165,58 @@ fn with_plan(plan: Value) -> Value {
     answer
 }
 
+/// The plan catalogue before Gateway sells the new price list (no renamed plans), and after.
+fn catalog(renamed: bool) -> Value {
+    let names = if renamed {
+        json!({ "plus": "Lite", "pro": "Plus", "teams_plus": "Teams Lite", "teams_pro": "Teams Plus" })
+    } else {
+        json!({})
+    };
+    json!({ "version": if renamed { "v4" } else { "v3" }, "plans": [], "legacy_names": names })
+}
+
+#[test]
+fn names_a_plan_as_the_catalogue_does_and_keeps_its_name_without_one() {
+    let shown = |catalog: Option<Value>| {
+        let shown = run(
+            Stand {
+                billing: vec![with_plan(team_plan("active", false))],
+                catalog,
+                ..Stand::default()
+            },
+            &["billing"],
+        );
+        assert_eq!(shown.code, 0, "{:?}", shown.err);
+        shown.out[2].clone()
+    };
+    // Before Gateway sells the new price list, and when it cannot say (the stand answers 404): the plan's own name.
+    assert_eq!(
+        shown(Some(catalog(false))),
+        "  Plan  Teams Pro, yearly, 5 seats, $50.00 included each month"
+    );
+    assert_eq!(
+        shown(None),
+        "  Plan  Teams Pro, yearly, 5 seats, $50.00 included each month"
+    );
+    // Once it does: the name the catalogue gives the earlier plan.
+    assert_eq!(
+        shown(Some(catalog(true))),
+        "  Plan  Teams Plus, yearly, 5 seats, $50.00 included each month"
+    );
+    let changed = run(
+        Stand {
+            catalog: Some(catalog(true)),
+            ..Stand::default()
+        },
+        &["billing", "plan", "change", "pro", "--dry-run"],
+    );
+    assert!(
+        changed.out[0].starts_with("› Switching to Plus (monthly)"),
+        "{:?}",
+        changed.out
+    );
+}
+
 #[test]
 fn shows_the_plan_above_the_card_and_none_on_the_free_plan() {
     let shown = run(
