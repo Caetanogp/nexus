@@ -10,6 +10,8 @@ For where code goes and how to test it, read [docs/guides/contributing.md](docs/
 
 - The desktop app for macOS, Linux and Windows (`apps/desktop`, the crate `nexus-desktop-gpui`).
 - The `nexus` command line (`apps/cli`, the crate `nexus-cli`).
+- The desktop app's interface in a browser (`apps/web`, the crate `nexus-web-gpui`), GPUI built to WebAssembly. An early
+  version: chats only, signed in through nexus.inc. Its [README](apps/web/README.md) describes it.
 - The phone app for iPhone and Android (`apps/mobile`), an Expo app.
 - `nexus-host`, the headless host that runs Code sessions on a server (`crates/nexus-host`).
 - `@nexus/kit`, the TypeScript Gateway client that the phone app uses (`packages/kit`).
@@ -66,6 +68,7 @@ flowchart LR
 | --- | --- |
 | `apps/desktop` | The desktop app, drawn with GPUI. Read its [README](apps/desktop/README.md), [code guide](apps/desktop/docs/code-guide.md) and [ARCHITECTURE.md](apps/desktop/ARCHITECTURE.md). |
 | `apps/cli` | The `nexus` command line, one Rust binary. |
+| `apps/web` | The desktop app's interface in a browser, GPUI built to WebAssembly. Read its [README](apps/web/README.md). |
 | `apps/mobile` | The phone app (Expo, React Native). Its [README](apps/mobile/README.md) describes it. |
 | `crates` | The shared Rust crates. The next section lists them. |
 | `packages/kit` | `@nexus/kit`: the typed Gateway client and shared types in TypeScript. |
@@ -77,7 +80,7 @@ flowchart LR
 
 ### Rust crates
 
-The root `Cargo.toml` is one workspace: `apps/desktop`, `apps/cli` and `crates/*`.
+The root `Cargo.toml` is one workspace: `apps/desktop`, `apps/cli`, `apps/web` and `crates/*`.
 Each line names the crate's job and the workspace crates it depends on.
 
 | Crate | Job | Depends on |

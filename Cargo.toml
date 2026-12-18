@@ -1,7 +1,7 @@
 # The Nexus Desktop workspace: the app and its crates.
 [workspace]
 resolver = "3"
-members = ["apps/desktop", "apps/cli", "crates/*"]
+members = ["apps/desktop", "apps/cli", "apps/web", "crates/*"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -81,6 +81,10 @@ gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 # GPUI's Windows platform: its D3D11 renderer draws a D3D11 texture made outside it as a surface (vendor/README.md).
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+# GPUI's browser platform and the crate that picks a platform: single-threaded by default, so the web build
+# (`apps/web`) compiles on stable Rust and needs no cross-origin isolation (vendor/README.md).
+gpui-pre-web = { path = "vendor/gpui-pre-web" }
+gpui-pre-platform = { path = "vendor/gpui-pre-platform" }
 
 # The default release profile, without LTO across crates: the fastest optimized build. `dist` below adds thin LTO
 # for a shipped build.
@@ -109,6 +113,16 @@ lto = "thin"
 codegen-units = 16
 debug = "line-tables-only"
 strip = "none"
+
+# The web app's build (`apps/web/scripts/build.sh`): optimized for size, since the browser downloads it. No debug info.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+debug = false
+strip = "debuginfo"
+panic = "abort"
 
 # nexus-host's release build (`cargo build --profile host -p nexus-host`, the release workflow): thin LTO, stripped, and a panic ends the process.
 [profile.host]

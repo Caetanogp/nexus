@@ -1,0 +1,36 @@
+# Nexus in the browser: GPUI on its web platform (WebGPU, else WebGL2), built to WebAssembly. nexus.inc serves the
+# page and owns sign-in, sign-up and sign-out; this app asks the page's origin for a Gateway token
+# (`POST /app/api/session`) and calls Gateway through the same origin (`/v1/...`). See README.md.
+[package]
+name = "nexus-web-gpui"
+description = "Nexus in the browser: the desktop app's GPUI views on GPUI's web platform."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Without `tree-sitter-languages`: tree-sitter's grammars are C, and gpui-component's highlighter does not build for
+# wasm yet (README.md, "What is left").
+gpui-kit = "=0.9.0"
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = "=0.4.35"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+js-sys = "=0.3.107"
+web-sys = { version = "=0.3.107", features = ["Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "ReadableStream", "ReadableStreamDefaultReader", "UrlSearchParams", "Url"] }
+# Randomness in the browser comes from `crypto.getRandomValues`. Each getrandom line the graph holds needs its flag.
+getrandom02 = { package = "getrandom", version = "=0.2.17", features = ["js"] }
+getrandom03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
+getrandom04 = { package = "getrandom", version = "=0.4.3", features = ["wasm_js"] }
+uuid = { version = "=1.28.0", features = ["js"] }
+
+[lints]
+workspace = true

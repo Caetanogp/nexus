@@ -3,22 +3,47 @@
 
 use std::any::Any;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Mutex;
 
 /// The device and queue of the newest renderer context, for code that makes textures off the main thread.
+#[cfg(not(target_family = "wasm"))]
 static CURRENT: Mutex<Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>> = Mutex::new(None);
+
+// Nexus: in the browser, wgpu's WebGPU handles are neither `Send` nor `Sync`, and the page has one thread. The
+// device lives in a thread local there.
+#[cfg(target_family = "wasm")]
+thread_local! {
+    static CURRENT: std::cell::RefCell<Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// The device windows draw with, and its queue: make a [`SharedTexture`]'s texture on it. `None` before the first
 /// window, and on a backend other than native Vulkan, GL or Metal.
+#[cfg(not(target_family = "wasm"))]
 pub fn shared_device() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     CURRENT.lock().ok()?.clone()
 }
 
+#[cfg(target_family = "wasm")]
+pub fn shared_device() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    CURRENT.with(|current| current.borrow().clone())
+}
+
 /// Called when a context is made, again after a lost device is replaced.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn publish(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>) {
     if let Ok(mut current) = CURRENT.lock() {
         *current = Some((device.clone(), queue.clone()));
     }
+}
+
+// The web context never calls it: it makes its device in `from_surface`.
+#[cfg(target_family = "wasm")]
+#[allow(dead_code)]
+pub(crate) fn publish(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>) {
+    CURRENT.with(|current| *current.borrow_mut() = Some((device.clone(), queue.clone())));
 }
 
 /// A texture to draw as a surface. It must be made on [`shared_device`]'s device, sampleable
