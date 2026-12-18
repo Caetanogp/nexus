@@ -1,0 +1,50 @@
+{
+  "about": "The desktop app's colours. build.rs turns this file into Palette (src/palette.rs). `web` names the web app's brand CSS variable that holds the same light and dark value; sync_web.py checks those against the CSS. A token with no `web` is the desktop's own tone. Keep one token per line.",
+  "palette": {
+    "background": { "light": "#FBFBFC", "dark": "#18181A", "web": "--nx-app-main" },
+    "sidebar": { "light": "#F2F2F4", "dark": "#1C1C1E", "web": "--nx-app-sidebar" },
+    "raised": { "light": "#FFFFFF", "dark": "#323236" },
+    "hover": { "light": "#00000009", "dark": "#FFFFFF0D", "note": "Ink at a low alpha, so it reads the same over the frosted window, a card or a menu." },
+    "selected": { "light": "#0000000D", "dark": "#FFFFFF14" },
+    "foreground": { "light": "#1C1C1E", "dark": "#F2F2F4" },
+    "secondary": { "light": "#2C2C2E", "dark": "#E5E5EA" },
+    "muted": { "light": "#5C5C60", "dark": "#A1A1A6", "web": "--nx-app-text-2" },
+    "faint": { "light": "#676767", "dark": "#919191" },
+    "icon": { "light": "#6E6E73", "dark": "#8E8E93", "web": "--nx-app-icon" },
+    "border": { "light": "#DCDCDF", "dark": "#2E2E30", "web": "--nx-app-hairline" },
+    "primary": { "light": "#111113", "dark": "#F2F2F4" },
+    "primary_foreground": { "light": "#FFFFFF", "dark": "#111113" },
+    "destructive": { "light": "#961C27", "dark": "#FF8A84" },
+    "warning": { "light": "#C79A00", "dark": "#FFD60A", "web": "--nx-app-status-waiting" },
+    "focus_ring": { "light": "#111113", "dark": "#F5F5F7" },
+    "status_info": { "light": "#0A84FF", "dark": "#0A84FF", "web": "--nx-status-info" },
+    "status_running": { "light": "#30D158", "dark": "#30D158", "web": "--nx-status-running" },
+    "status_waiting": { "light": "#FFD60A", "dark": "#FFD60A", "web": "--nx-status-waiting" },
+    "status_failed": { "light": "#FF453A", "dark": "#FF453A", "web": "--nx-status-failed" },
+    "live": { "light": "#30D158", "dark": "#30D158", "web": "--nx-status-running" },
+    "strong": { "light": "#111113", "dark": "#FFFFFF" },
+    "bubble": { "light": "#0000000D", "dark": "#FFFFFF14" },
+    "menu": { "light": "#FAFAFB", "dark": "#28282C" },
+    "menu_hover": { "light": "#0000000D", "dark": "#FFFFFF14" },
+    "pop": { "light": "#FFFFFF", "dark": "#323236" },
+    "thumb": { "light": "#DCDCE0", "dark": "#3A3A3D" },
+    "control": { "light": "#EDEDED", "dark": "#313133" },
+    "scrim": { "light": "#0000001F", "dark": "#18181A80", "note": "12% black in light: the palette and the other modals share it, and 24% read grey." }
+  },
+  "tones": {
+    "working": { "light": "#1D8FCB", "dark": "#68CCF5", "note": "Ice, the lead's route hue, darkened in light for 3:1 on the sidebar and the composer." },
+    "waiting": { "light": "#B07800", "dark": "#FFC53D", "note": "Amber, darkened in light for 3:1 on the sidebar and the composer." },
+    "steel": { "light": "#6E6E73", "dark": "#8A8A8E" },
+    "quiet_ink": { "light": "#6E6E73", "dark": "#8A8A8E" }
+  },
+  "fixed": {
+    "route_ice": { "value": "#68CCF5", "web": "--nx-hue-ice" },
+    "route_apricot": { "value": "#F1AD71", "web": "--nx-hue-apricot" },
+    "route_mint": { "value": "#6FD5B0", "web": "--nx-hue-mint" },
+    "route_iris": { "value": "#A9B8FF", "web": "--nx-hue-iris" },
+    "route_orchid": { "value": "#DCA7EC", "web": "--nx-hue-orchid" },
+    "added": { "value": "#3A8F3E" },
+    "success": { "value": "#6FD5B0", "web": "--nx-hue-mint" },
+    "online": { "value": "#30D158", "web": "--nx-status-running" }
+  }
+}

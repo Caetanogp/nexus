@@ -50,6 +50,10 @@ gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features
 # this crate's own tests.
 test-support = []
 
+[build-dependencies]
+# Reads `tokens/palette.json` (`tokens/generate.rs`).
+serde_json = "=1.0.157"
+
 [dev-dependencies]
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 

@@ -1,5 +1,6 @@
-//! Nexus UI's Brand v5 colors (`ui/src/app/app/brand-v5.css`), light and dark, picked by the window's appearance.
-//! Copied by hand for the spike; a shared token file generated for CSS and Rust is the follow-up (README.md).
+//! Nexus UI's Brand v5 colors, light and dark, picked by the window's appearance. The values live in
+//! `tokens/palette.json`; `build.rs` writes `Palette::light()`, `Palette::dark()` and the tone constants below from
+//! it. `tokens/sync_web.py` checks the tokens that share a value with the web app's brand CSS.
 //!
 //! The text, control and fill tones are the design's light and dark token sheet. Fills (hover, selected, the person's messages, a menu's highlight) are black or white ink at a
 //! low alpha rather than solid greys, so a row reads the same over the frosted window, the sidebar card or a menu; in
@@ -161,120 +162,45 @@ impl Palette {
             ThemeChoice::System => matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark),
         }
     }
-
-    fn light() -> Palette {
-        Palette {
-            background: rgb(0xFBFBFC).into(),
-            sidebar: rgb(0xF2F2F4).into(),
-            raised: rgb(0xFFFFFF).into(),
-            // The fills are ink at a low alpha, so they read the same over the frosted window, a card or a menu.
-            hover: rgba(0x00000009).into(),
-            selected: rgba(0x0000000D).into(),
-            foreground: rgb(0x1C1C1E).into(),
-            secondary: rgb(0x2C2C2E).into(),
-            muted: rgb(0x5C5C60).into(),
-            faint: rgb(0x676767).into(),
-            icon: rgb(0x6E6E73).into(),
-            border: rgb(0xDCDCDF).into(),
-            primary: rgb(0x111113).into(),
-            primary_foreground: rgb(0xFFFFFF).into(),
-            destructive: rgb(0x961C27).into(),
-            warning: rgb(0xC79A00).into(),
-            focus_ring: rgb(0x111113).into(),
-            status_info: rgb(0x0A84FF).into(),
-            status_running: rgb(0x30D158).into(),
-            status_waiting: rgb(0xFFD60A).into(),
-            status_failed: rgb(0xFF453A).into(),
-            live: rgb(0x30D158).into(),
-            strong: rgb(0x111113).into(),
-            bubble: rgba(0x0000000D).into(),
-            menu: rgb(0xFAFAFB).into(),
-            menu_hover: rgba(0x0000000D).into(),
-            pop: rgb(0xFFFFFF).into(),
-            thumb: rgb(0xDCDCE0).into(),
-            control: rgb(0xEDEDED).into(),
-            // 12% black: the palette and the other modals share it, and 24% read grey.
-            scrim: rgba(0x0000001F).into(),
-            frosted: false,
-            dark: false,
-        }
-    }
-
-    fn dark() -> Palette {
-        Palette {
-            background: rgb(0x18181A).into(),
-            sidebar: rgb(0x1C1C1E).into(),
-            raised: rgb(0x323236).into(),
-            hover: rgba(0xFFFFFF0D).into(),
-            selected: rgba(0xFFFFFF14).into(),
-            foreground: rgb(0xF2F2F4).into(),
-            secondary: rgb(0xE5E5EA).into(),
-            muted: rgb(0xA1A1A6).into(),
-            faint: rgb(0x919191).into(),
-            icon: rgb(0x8E8E93).into(),
-            border: rgb(0x2E2E30).into(),
-            primary: rgb(0xF2F2F4).into(),
-            primary_foreground: rgb(0x111113).into(),
-            destructive: rgb(0xFF8A84).into(),
-            warning: rgb(0xFFD60A).into(),
-            focus_ring: rgb(0xF5F5F7).into(),
-            status_info: rgb(0x0A84FF).into(),
-            status_running: rgb(0x30D158).into(),
-            status_waiting: rgb(0xFFD60A).into(),
-            status_failed: rgb(0xFF453A).into(),
-            live: rgb(0x30D158).into(),
-            strong: rgb(0xFFFFFF).into(),
-            bubble: rgba(0xFFFFFF14).into(),
-            menu: rgb(0x28282C).into(),
-            menu_hover: rgba(0xFFFFFF14).into(),
-            pop: rgb(0x323236).into(),
-            thumb: rgb(0x3A3A3D).into(),
-            control: rgb(0x313133).into(),
-            scrim: rgba(0x18181A80).into(),
-            frosted: false,
-            dark: true,
-        }
-    }
 }
+
+// `Palette::light()`, `Palette::dark()` and the `tones` and `fixed` constants (`build.rs`, `tokens/palette.json`).
+include!(concat!(env!("OUT_DIR"), "/palette_tokens.rs"));
 
 impl Palette {
     /// A route's hue (`--nx-route-1`…`5`: Ice, Apricot, Mint, Iris, Orchid), the same in light and dark. Route 0, the
     /// lead's, wears Ice; past 5 the hues start again (`crew_route::route_of`).
     pub fn route(n: usize) -> Hsla {
-        const ROUTES: [u32; 5] = [0x68CCF5, 0xF1AD71, 0x6FD5B0, 0xA9B8FF, 0xDCA7EC];
+        const ROUTES: [u32; 5] = [ROUTE_ICE, ROUTE_APRICOT, ROUTE_MINT, ROUTE_IRIS, ROUTE_ORCHID];
         rgb(ROUTES[n.saturating_sub(1) % ROUTES.len()]).into()
     }
 
     /// Added lines in a diff and their "+N" counts: the green of the Changes tab, the git panel and the file tree's
     /// new files, the same in light and dark.
     pub fn added() -> Hsla {
-        rgb(0x3a8f3e).into()
+        rgb(ADDED).into()
     }
 
     /// Done's dot (`--nx-success`).
     pub fn success() -> Hsla {
-        rgb(0x6FD5B0).into()
+        rgb(SUCCESS).into()
     }
 
     /// A teammate is online: the dot on their avatar (members, team presence).
     pub fn online() -> Hsla {
-        rgb(0x30d158).into()
+        rgb(ONLINE).into()
     }
 
     /// Something works now: a session's spinner, the composer's working line and ring. Ice, the lead's hue, darkened
     /// in light so the mark keeps 3:1 against the sidebar and the composer.
     pub fn working(&self) -> Hsla {
-        if self.dark {
-            Palette::route(1)
-        } else {
-            rgb(0x1D8FCB).into()
-        }
+        self.tone(WORKING)
     }
 
     /// Something waits on the person: a session's mark and the composer's line and ring. Amber, darkened in light for
     /// 3:1 against the sidebar and the composer.
     pub fn waiting(&self) -> Hsla {
-        rgb(if self.dark { 0xFFC53D } else { 0xB07800 }).into()
+        self.tone(WAITING)
     }
 
     /// Canon `--nx-app-text-2`: help copy and sub lines. Same tone as `muted`.
@@ -294,7 +220,12 @@ impl Palette {
 
     /// Blocked's hollow ring (`--color-metal-steel`).
     pub fn steel(&self) -> Hsla {
-        rgb(if self.dark { 0x8A8A8E } else { 0x6E6E73 }).into()
+        self.tone(STEEL)
+    }
+
+    /// A `tones` pair from `tokens/palette.json`, in this palette's mode.
+    fn tone(&self, [light, dark]: [u32; 2]) -> Hsla {
+        rgb(if self.dark { dark } else { light }).into()
     }
 
     /// A control's hairline ring (Stop, attach): pure white in dark and black in light at low opacity, so it composites
@@ -405,11 +336,7 @@ pub fn current(cx: &gpui_kit::App) -> Palette {
 /// The board's quiet ink for the thread's small lines (A1·C, A22): receipts, times, time lines, the typing dots and
 /// the scope. #8A8A8E in dark and #6E6E73 in light, between the palette's muted and faint.
 pub fn quiet_ink(palette: Palette) -> Hsla {
-    if palette.dark {
-        rgb(0x8A8A8E).into()
-    } else {
-        rgb(0x6E6E73).into()
-    }
+    palette.tone(QUIET_INK)
 }
 
 /// The canon's marks: shape says the state, not hue. Only a failed one is red.
