@@ -509,7 +509,6 @@ impl Workbench {
             record.scope == caller.scope
                 && self.in_scope(&record.scope)
                 && record.summary.orchestration
-                && !record.summary.archived
                 && !record.summary.side_chat
         });
         if let Some(target) = target
@@ -520,6 +519,11 @@ impl Workbench {
                 && self.root_of(&target)? != self.root_of(caller)?
             {
                 return refuse(OrchCode::ProjectUntrusted, limit);
+            }
+            // Said only once the caller may reach the session: archived or settled, it takes no message until the
+            // app action `session.restore` brings it back (`snooze.rs`).
+            if let Some(refusal) = crate::snooze::dormant_refusal(&target.summary) {
+                return refuse(OrchCode::Dormant, refusal);
             }
             return Ok(target);
         }

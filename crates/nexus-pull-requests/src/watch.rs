@@ -1205,7 +1205,9 @@ async fn tell(
     } else {
         message(status)
     };
-    let woke = match text.filter(|_| wakes(&auto, news)) {
+    // An archived or settled session hears no news: only the person, or an agent that brings it back first, starts it
+    // (`nexus_workbench::snooze`). The person is still told.
+    let woke = match text.filter(|_| wakes(&auto, news) && !session.dormant()) {
         Some(text) => match shell.queue(&session.id, &text).await {
             Ok(()) => true,
             Err(error) => {

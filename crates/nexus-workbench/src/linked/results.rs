@@ -1529,7 +1529,8 @@ impl Workbench {
     fn deliver(&self, parent: &ThreadRecord, results: Vec<PendingResult>) -> crate::Result<()> {
         let id = &parent.summary.id;
         let live = self.live(id);
-        if parent.summary.archived || parent.halt.is_some() || !self.in_scope(&parent.scope) {
+        // A dormant parent (archived or settled) keeps its results until it comes back.
+        if parent.summary.dormant() || parent.halt.is_some() || !self.in_scope(&parent.scope) {
             return Ok(());
         }
         if let Some(live) = live {
@@ -1555,7 +1556,7 @@ impl Workbench {
 
     pub(crate) fn can_resume_results(&self, parent: &ThreadRecord) -> crate::Result<bool> {
         Ok(!self.shutting_down()
-            && !parent.summary.archived
+            && !parent.summary.dormant()
             && parent.halt.is_none()
             && self.in_scope(&parent.scope)
             && self.reader().result_resume_armed(&parent.summary.id)?)
@@ -2609,6 +2610,11 @@ impl Workbench {
         if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
             return Ok(SentMessage::repeat(&row));
         }
+        // An archived or settled child takes no message, its parent's either: the parent brings it back first with
+        // the app action `session.restore` (`snooze.rs`).
+        if let Some(refusal) = crate::snooze::dormant_refusal(&child.summary) {
+            return refuse(OrchCode::Dormant, refusal);
+        }
         let check_children_limit = || -> Result<(), OrchError> {
             if let Some(max) = self.config().orchestration.max_live_children {
                 let children = self.store().children(parent_id)?;
@@ -2641,9 +2647,6 @@ impl Workbench {
                 }
             };
             let delivery = self.child_delivery(&child)?;
-            if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
-                return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
-            }
             if !limit_checked && matches!(delivery, super::steer::ChildDelivery::Idle) {
                 drop(trees);
                 check_children_limit()?;
@@ -2653,12 +2656,6 @@ impl Workbench {
             trees.entry(root.clone()).or_default().auto_turns += 1;
             break (delivery, self.paused_in(&trees, &root), interrupt);
         };
-        // The pump only delivers to unarchived sessions. Restore the archive when the inbox refuses the message.
-        let unarchived = child.summary.archived;
-        if unarchived && let Err(error) = self.change(child_id, |record| record.summary.archived = false) {
-            self.give_back_turn(&root);
-            return Err(error.into());
-        }
         let interrupt = interrupt.filter(|_| super::child_interrupt::next_turn(timing, &delivery));
         let setup_authority = origin.and_then(|origin| origin.current_authority(self, parent_id));
         let id = match self.inbox_accept(
@@ -2677,9 +2674,6 @@ impl Workbench {
             Ok(id) => id,
             Err(error) => {
                 self.give_back_turn(&root);
-                if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
-                    eprintln!("nexus-workbench: {child_id}: {failed}");
-                }
                 return Err(error);
             }
         };

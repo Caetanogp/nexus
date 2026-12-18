@@ -475,6 +475,10 @@ impl Workbench {
     async fn message_local_child(&self, session: &str, text: Option<&str>) -> Result<(), String> {
         let thread = self.local_child_thread(session)?;
         let text = text.map(str::trim).filter(|text| !text.is_empty()).ok_or(NO_TEXT)?;
+        // The parent's message, sent on the person's path: a dormant child takes it only once brought back (`snooze.rs`).
+        if let Some(refusal) = crate::snooze::dormant_refusal(&self.record(&thread)?.summary) {
+            return Err(refusal.into());
+        }
         self.send(&thread, text).await
     }
 

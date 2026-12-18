@@ -229,6 +229,49 @@ fn archive_changes_only_what_is_not_archived_and_its_undo_restores_it() {
     assert!(bench.summary("a").archived, "the earlier archive stays");
 }
 
+/// Restore brings back archived and settled sessions alike: the way an agent reaches a dormant session. Its undo
+/// archives again only the ones that were archived; the list marks a settled one.
+#[test]
+fn restore_brings_back_archived_and_settled_sessions() {
+    let bench = bench();
+    bench
+        .run("session.archive", json!({"session_ids": ["a"]}))
+        .expect("archived");
+    bench
+        .workbench
+        .update(
+            "b",
+            crate::ThreadPatch {
+                settled: Some(true),
+                ..crate::ThreadPatch::default()
+            },
+        )
+        .expect("settled");
+    assert!(bench.summary("a").dormant() && bench.summary("b").dormant());
+    let listed = bench.run("session.list", json!({})).expect("listed");
+    let settled: Vec<&str> = listed.result["sessions"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|row| row["settled"] == true)
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    assert_eq!(settled, ["b"]);
+
+    let outcome = bench
+        .run("session.restore", json!({"session_ids": ["a", "b", "c"]}))
+        .expect("restored");
+    assert_eq!(outcome.result, json!({"restored": ["a", "b"]}));
+    assert!(!bench.summary("a").dormant() && !bench.summary("b").dormant());
+    assert_eq!(
+        outcome.undo,
+        vec![Step {
+            id: "session.archive",
+            args: json!({"session_ids": ["a"]})
+        }]
+    );
+}
+
 #[test]
 fn one_target_the_caller_may_not_touch_refuses_the_whole_call() {
     let bench = bench();

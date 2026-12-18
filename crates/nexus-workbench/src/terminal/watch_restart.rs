@@ -78,7 +78,7 @@ impl Workbench {
             let Ok(Some(record)) = self.reader().thread(&thread) else {
                 continue;
             };
-            if record.summary.archived || !self.in_scope(&record.scope) {
+            if record.summary.dormant() || !self.in_scope(&record.scope) {
                 continue;
             }
             let text = texts.join("\n");
