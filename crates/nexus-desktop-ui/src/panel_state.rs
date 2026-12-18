@@ -1,5 +1,6 @@
 //! The model panel's state machine, shared by every view that picks a model: New session, an open session's chip
-//! (on this computer or in the cloud), the chat, and the bots. Design: page `pag_Lk8SwuNMoxGn`.
+//! (on this computer or in the cloud), the chat, the side chat's model menu, and the bots. Design: page
+//! `pag_Lk8SwuNMoxGn`.
 //!
 //! The panel keeps three things apart:
 //! - **In use**: the model that runs, or that the new session or bot will run. The host owns it; the list checks it.
@@ -144,6 +145,15 @@ fn use_and_close(ix: usize, view: PanelView<'_>) -> PanelEffect {
         PanelEffect::Close
     } else {
         PanelEffect::UseAndClose(ix)
+    }
+}
+
+/// A click on the place at `ix`: a second click in a row is a double click.
+pub fn row_click(ix: usize, event: &gpui_kit::ClickEvent) -> PanelEvent {
+    if event.click_count() >= 2 {
+        PanelEvent::DoubleClick(ix)
+    } else {
+        PanelEvent::Click(ix)
     }
 }
 

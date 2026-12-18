@@ -335,9 +335,16 @@ impl Workspace {
             }
             // A missing key holds the message: its setup line says what to do, and it sends once the key lands.
             if !self.hold_for_key(cx) {
-                self.composer.edit(cx, |composer, _| {
-                    composer.note = Some("Resolve the session setup item above before sending.".into())
-                });
+                let note = self.blocked_send_note(cx);
+                self.composer.edit(cx, |composer, _| composer.note = Some(note.into()));
+                // The Enter that tried to send is not part of the draft: it leaves the text as it was typed.
+                let typed = self.composer.text.read(cx).value().to_string();
+                if let Some(kept) = typed.strip_suffix('\n') {
+                    let kept = kept.to_string();
+                    self.composer
+                        .text
+                        .update(cx, |state, cx| state.set_value(kept, window, cx));
+                }
             }
             cx.notify();
             return;
