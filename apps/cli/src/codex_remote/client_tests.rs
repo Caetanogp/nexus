@@ -161,6 +161,96 @@ async fn an_approval_the_tui_answered_first_reads_as_its_answer_and_refuses_the_
         WbEvent::ApprovalResolved { request_id, decision: Decision::Expired, .. } if request_id == "exec-3#2"));
 }
 
+fn question(id: u64, item: &str) -> Value {
+    json!({"method": "item/tool/requestUserInput", "id": id, "params": {"threadId": THREAD, "turnId": "turn_1",
+        "itemId": item, "questions": [
+            {"id": "target", "header": "Target", "question": "Where should it deploy?", "isOther": true,
+             "isSecret": false, "options": [{"label": "staging", "description": "The test servers"}]},
+            {"id": "notes", "header": "Notes", "question": "Anything else?", "isOther": true, "isSecret": false,
+             "options": null}]}})
+}
+
+fn answer(request_id: &str, decision: Decision, answers: Option<Value>) -> Action {
+    Action::Approve {
+        request_id: request_id.into(),
+        decision,
+        message: None,
+        answers: answers.map(|answers| answers.as_object().expect("an object").clone()),
+    }
+}
+
+#[tokio::test]
+async fn the_phone_answers_codex_questions_by_their_ids() {
+    let (client, mut fake, mut read) = connected().await;
+    fake.send(json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "turn_1"}}}))
+        .await;
+    fake.send(question(3, "ask-1")).await;
+    let WbEvent::Approval {
+        request_id,
+        tool,
+        input,
+        suggestions,
+        ..
+    } = event(&mut read).await
+    else {
+        panic!("a question");
+    };
+    assert_eq!(request_id, "ask-1#3");
+    assert_eq!(tool, "AskUserQuestion");
+    assert_eq!(input["questions"][0]["id"], "target");
+    assert_eq!(input["questions"][0]["options"][0]["label"], "staging");
+    assert!(suggestions.is_empty());
+
+    // Allowed with no answer: refused, and the question stays open.
+    let empty = perform(&client, answer(&request_id, Decision::Allow, None));
+    assert!(empty.await.expect("task").is_err());
+
+    // The phone sends a list for each id; one string also reads as a list.
+    let answers = json!({"target": ["staging"], "notes": "ship it"});
+    let answered = perform(&client, answer(&request_id, Decision::Allow, Some(answers)));
+    assert_eq!(
+        fake.next().await,
+        json!({"id": 3, "result": {"answers": {"target": {"answers": ["staging"]}, "notes": {"answers": ["ship it"]}}}})
+    );
+    answered.await.expect("task").expect("answered");
+    assert!(matches!(event(&mut read).await,
+        WbEvent::Notice { text } if text == "Your phone answered the question."));
+    fake.send(json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 3}}))
+        .await;
+    assert!(matches!(event(&mut read).await,
+        WbEvent::ApprovalResolved { request_id, decision: Decision::Allow, .. } if request_id == "ask-1#3"));
+
+    // Declined: Codex gets no answers.
+    fake.send(question(4, "ask-2")).await;
+    assert!(matches!(event(&mut read).await, WbEvent::Approval { .. }));
+    let declined = perform(&client, answer("ask-2#4", Decision::Deny, None));
+    assert_eq!(fake.next().await, json!({"id": 4, "result": {"answers": {}}}));
+    declined.await.expect("task").expect("declined");
+    assert!(matches!(event(&mut read).await,
+        WbEvent::Notice { text } if text == "Your phone declined the question."));
+}
+
+#[tokio::test]
+async fn a_question_the_tui_answered_reads_as_answered() {
+    let (client, mut fake, mut read) = connected().await;
+    fake.send(json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "turn_1"}}}))
+        .await;
+    fake.send(question(5, "ask-3")).await;
+    assert!(matches!(event(&mut read).await, WbEvent::Approval { .. }));
+    fake.send(json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 5}}))
+        .await;
+    assert!(matches!(event(&mut read).await,
+        WbEvent::ApprovalResolved { request_id, decision: Decision::Allow, .. } if request_id == "ask-3#5"));
+    let late = perform(
+        &client,
+        answer("ask-3#5", Decision::Allow, Some(json!({"target": ["staging"]}))),
+    );
+    assert!(
+        late.await.expect("task").is_err(),
+        "an answered question takes no second answer"
+    );
+}
+
 #[tokio::test]
 async fn a_message_starts_or_steers_a_turn_and_stop_interrupts_it() {
     let (client, mut fake, mut read) = connected().await;
