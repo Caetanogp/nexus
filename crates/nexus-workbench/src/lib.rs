@@ -7421,6 +7421,9 @@ impl Workbench {
                     {
                         native.apply(capabilities, commands);
                     }
+                    if let Err(error) = self.save_mcp_commands(thread_id, commands) {
+                        eprintln!("nexus-workbench: saving the session's MCP prompts: {error}");
+                    }
                     self.change(thread_id, |_| {})?;
                 }
                 // Calls' cost and context held back (`usage_due`) go out with the next event a second on.

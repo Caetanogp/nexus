@@ -64,6 +64,8 @@ mod linked_reports;
 pub(crate) use identity::ChildIdentity;
 pub use identity::UnknownThread;
 
+#[path = "store/mcp_commands.rs"]
+mod mcp_commands;
 #[path = "store/pushed_branches.rs"]
 mod pushed_branches;
 #[path = "store/reach.rs"]
@@ -271,6 +273,14 @@ create table if not exists pushed_branches (
   branch text not null,
   at integer not null,
   primary key (thread_id, host, repository, branch)
+);
+-- The MCP prompts a live session last reported, per project and agent (`store/mcp_commands.rs`).
+create table if not exists mcp_commands (
+  project_id text not null,
+  agent text not null,
+  names text not null,
+  at integer not null,
+  primary key (project_id, agent)
 );
 create table if not exists events (
   thread_id text not null,

@@ -447,6 +447,7 @@ impl Workbench {
             crate::commands::FEATURE.to_string(),
             crate::connection::FEATURE.to_string(),
             crate::code_skills::FEATURE.to_string(),
+            crate::code_skills::MCP_FEATURE.to_string(),
             CONTROLS_FEATURE.to_string(),
             crate::session_choice::FEATURE.to_string(),
             crate::session_choice::PLACE_FEATURE.to_string(),

@@ -635,6 +635,11 @@ fn main() {
                         json!({"type":"system","subtype":"init","session_id":session,"model":model,"slash_commands":[],"claude_code_version":version}),
                     );
                 }
+                if text == "mcpcommands" {
+                    out(
+                        json!({"type":"system","subtype":"init","session_id":session,"model":model,"slash_commands":["compact","mcp__fixture__summarize"],"claude_code_version":version}),
+                    );
+                }
                 if text == "reinitialize" {
                     out(
                         json!({"type":"system","subtype":"init","session_id":session,"model":model,"slash_commands":["compact","review"],"claude_code_version":version}),
