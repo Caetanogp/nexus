@@ -1572,6 +1572,11 @@ impl Cloud {
     /// own and the person's opening a session to look at it ([`activity::wakes`]). Every failure before the call goes
     /// out is [`CallError::NotSent`].
     pub async fn call(&self, id: &str, call: &str, args: Value) -> Result<Value, CallError> {
+        self.call_with_remote(id, call, args).await.map(|(_, answer)| answer)
+    }
+
+    /// A call and the relay that supplied its successful answer.
+    pub async fn call_with_remote(&self, id: &str, call: &str, args: Value) -> Result<(Remote, Value), CallError> {
         // A changed sign-in ends the previous one's machines here first: their relays are gone.
         let owner = self.inner.owner().map_err(CallError::NotSent)?;
         let live = self
@@ -1591,7 +1596,7 @@ impl Cloud {
         let answer = remote.call(call, args).await;
         // An answer that arrives after the sign-in changed goes nowhere, but the call went out.
         self.inner.still(owner).map_err(CallError::MaybeApplied)?;
-        answer
+        answer.map(|answer| (remote, answer))
     }
 
     /// Asks Gateway for every machine's state now (what the 30-second poll does).

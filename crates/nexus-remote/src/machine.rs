@@ -7,7 +7,7 @@
 //! [`Remote::start_manual`] instead waits for an explicit retry after a failure or dropped connection.
 //!
 //! **Catching up, exactly once.** The relay remembers, per session, the last event number (`seq`) it has delivered or
-//! the webview has read (`wb_thread_events`). Back after a drop, it reads each of those sessions' events after that
+//! the transcript holds. Back after a drop, it reads each of those sessions' events after that
 //! number before it passes on anything pushed live (the host subscribed the connection before its hello, so nothing
 //! falls between the two), and it passes on a session's event only past the last number it holds. The webview sees
 //! one gapless stream, as if nothing happened (nexus-host's tests/host.rs `Log` is the same rule).
@@ -519,10 +519,42 @@ impl Remote {
         thread: &str,
         current: impl FnOnce() -> bool,
     ) -> std::result::Result<(), CallError> {
-        self.connection_if_current(current)?
-            .call("wb_thread_page", json!({ "threadId": thread, "limit": 1 }))
-            .await?;
+        let connection = self.connection_if_current(current)?;
+        Self::reply_refresh_page(&connection, thread).await?;
         Ok(())
+    }
+
+    /// Rearm publication and check which drafts still exist. Unknown snapshots leave pending drafts alone.
+    pub async fn refresh_and_read_drafts_if_current(
+        &self,
+        thread: &str,
+        current: impl Fn() -> bool,
+    ) -> std::result::Result<Option<Vec<nexus_workbench::stream_snapshot::Message>>, CallError> {
+        let connection = self.connection_if_current(&current)?;
+        let page = Self::reply_refresh_page(&connection, thread).await?;
+        if !current() {
+            return Ok(None);
+        }
+        let after = page["events"]
+            .as_array()
+            .and_then(|events| events.last())
+            .and_then(|event| event["seq"].as_i64())
+            .unwrap_or(0);
+        let mut cut = connection
+            .call("wb_thread_stream", json!({ "threadId": thread, "afterSeq": after }))
+            .await?;
+        if cut["more"].as_bool() != Some(false) {
+            return Ok(None);
+        }
+        serde_json::from_value(cut["messages"].take())
+            .map(Some)
+            .map_err(|error| CallError::Refused(format!("Could not read current reply drafts: {error}")))
+    }
+
+    async fn reply_refresh_page(connection: &Connection, thread: &str) -> std::result::Result<Value, CallError> {
+        connection
+            .call("wb_thread_page", json!({ "threadId": thread, "limit": 1 }))
+            .await
     }
 
     fn connection_if_current(&self, current: impl FnOnce() -> bool) -> std::result::Result<Arc<Connection>, CallError> {
@@ -553,26 +585,14 @@ impl Remote {
         if call == "host_sign_in" {
             connection.active.clear();
         }
-        let answer = connection.call(call, args.clone()).await;
-        if (call == "wb_thread_events" || call == "wb_thread_page")
-            && let (Ok(answer), Some(thread)) = (&answer, args.get("threadId").and_then(Value::as_str))
-        {
-            // What the webview read counts as held: catch-up starts past it. A page holds its events in `events`.
-            let events = answer.get("events").unwrap_or(answer);
-            let after = args.get("afterSeq").and_then(Value::as_i64).unwrap_or(0);
-            let last = events
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.get("seq").and_then(Value::as_i64))
-                .fold(after, i64::max);
-            if let Some(_current) = self.inner.hold_current(&connection)
-                && let Ok(mut transcript) = self.inner.transcript.lock()
-            {
-                transcript.read_through(thread, last);
-            }
+        connection.call(call, args).await
+    }
+
+    /// Advance catch-up after applying a page. Record its first and last sequence numbers.
+    pub fn note_transcript_read(&self, thread: &str, rows: Option<(i64, i64)>) {
+        if let Ok(mut transcript) = self.inner.transcript.lock() {
+            transcript.read_page(thread, rows);
         }
-        answer
     }
 
     /// Whether the host runs sessions now, from its `host_status`; None when it did not say (not connected, or no

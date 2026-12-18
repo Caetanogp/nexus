@@ -195,6 +195,14 @@ impl Caller {
             Caller::Away => Err(CallError::NotSent(NOT_HERE.into())),
         }
     }
+
+    async fn call_with_remote(&self, call: &str, args: Value) -> Result<(Remote, Value), CallError> {
+        match self {
+            Caller::Remote(remote) => remote.call(call, args).await.map(|answer| (remote.clone(), answer)),
+            Caller::Cloud(cloud, id) => cloud.call_with_remote(id, call, args).await,
+            Caller::Away => Err(CallError::NotSent(NOT_HERE.into())),
+        }
+    }
 }
 
 struct Server {
@@ -889,7 +897,7 @@ impl Machines {
             let page = remote_page(&remote, &thread, before).await;
             // The latest page of a session shown from Gateway: Gateway can lag the machine by more than a page.
             let hole = match (&page, before) {
-                (Ok((events, ..)), None) => events.first().map(|event| event.0).filter(|first| {
+                (Ok(page), None) => page.events.first().map(|event| event.0).filter(|first| {
                     machines
                         .with_server(&machine, |server| {
                             server
@@ -904,12 +912,12 @@ impl Machines {
             machines.with_server(&machine, |server| {
                 let followed = server.followed.entry(thread.clone()).or_default();
                 match page {
-                    Ok((events, more, carried)) => {
+                    Ok(mut page) => {
                         // Only the latest page carries: an older one says nothing of the commands.
                         if before.is_none() {
-                            followed.carried_commands = carried;
+                            followed.carried_commands = page.carried_commands.take();
                         }
-                        followed.take_page(events, more, before.is_some());
+                        page.apply(&thread, followed, before.is_some());
                     }
                     // An older page that failed leaves what is shown alone; the session asks again when it opens again.
                     Err(_) if before.is_some() => followed.loading_older = false,
@@ -973,12 +981,14 @@ impl Machines {
             // project and session off the list.
             let projects: Vec<Project> = each_readable(&machine, &overview["projects"]);
             let threads: Vec<ThreadSummary> = each_readable(&machine, &overview["threads"]);
-            if let Some(replies) = &replies
-                && overview["threads"]
+            if let Some(replies) = &replies {
+                let complete = overview["threads"]
                     .as_array()
-                    .is_some_and(|entries| entries.len() == threads.len())
-            {
-                replies.settle(&threads);
+                    .is_some_and(|entries| entries.len() == threads.len());
+                replies.settle(&threads, complete);
+                if let Ok(relay) = machines.remote(&machine) {
+                    replies.refresh(relay, &machines.runtime);
+                }
             }
             let told = machines.with_server(&machine, |server| server.read_overview(projects, threads));
             machines.run_hooks(told.into_iter().flatten());
@@ -1538,14 +1548,29 @@ mod pull_sessions;
 #[path = "machines/editor_target.rs"]
 mod editor_target;
 
-/// A page as [`remote_page`] reads it: its events, whether events exist before it, and the commands report carried
-/// past it.
-type RemotePage = (Vec<(i64, i64, WbEvent)>, bool, Option<(i64, Vec<String>)>);
+struct RemotePage {
+    events: Vec<(i64, i64, WbEvent)>,
+    more: bool,
+    carried_commands: Option<(i64, Vec<String>)>,
+    relay: Remote,
+}
+
+impl RemotePage {
+    fn apply(self, thread: &str, followed: &mut Followed, older: bool) {
+        let rows = self
+            .events
+            .first()
+            .zip(self.events.last())
+            .map(|(first, last)| (first.0, last.0));
+        followed.take_page(self.events, self.more, older);
+        self.relay.note_transcript_read(thread, rows);
+    }
+}
 
 /// Session `thread`'s page before `before` (the latest without it) from the machine behind `remote`.
 async fn remote_page(remote: &Caller, thread: &str, before: Option<i64>) -> Result<RemotePage, String> {
-    let page = remote
-        .call(
+    let (relay, page) = remote
+        .call_with_remote(
             "wb_thread_page",
             json!({ "threadId": thread, "beforeSeq": before, "limit": code::EVENTS }),
         )
@@ -1566,7 +1591,12 @@ async fn remote_page(remote: &Caller, thread: &str, before: Option<i64>) -> Resu
                 .into_iter()
                 .map(|stored| (stored.seq, stored.at, stored.event))
                 .collect();
-            (events, more, carried)
+            RemotePage {
+                events,
+                more,
+                carried_commands: carried,
+                relay,
+            }
         })
         .map_err(|error| format!("The server's answer to wb_thread_page: {error}"))
 }

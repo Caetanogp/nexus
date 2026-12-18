@@ -80,6 +80,7 @@ pub struct Fake {
     /// Hold one catch-up response until the test has queued the live pushes.
     late_events: AtomicBool,
     events_held: tokio::sync::Notify,
+    page_sent: tokio::sync::Notify,
     /// How many `wb_overview` calls came.
     overviews: AtomicU32,
     /// What its hello says the host does.
@@ -105,6 +106,7 @@ impl Fake {
             sign_in_held: tokio::sync::Notify::new(),
             late_events: AtomicBool::new(false),
             events_held: tokio::sync::Notify::new(),
+            page_sent: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
             overviews: AtomicU32::new(0),
             features: features.iter().map(|feature| feature.to_string()).collect(),
@@ -204,6 +206,11 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                 {
                     let _ = client.send(json!({ "event": "wb:delta", "payload": draft }));
                 }
+            }
+            if args["beforeSeq"].is_null()
+                && let Some(thread) = args["threadId"].as_str()
+                && (args["limit"] == 1 || host.reply_drafts.contains_key(thread))
+            {
                 host.reply_refreshes.push(thread.into());
             }
             let before = args["beforeSeq"].as_i64().unwrap_or(i64::MAX);
@@ -241,6 +248,14 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                 .into_iter()
                 .collect();
             Ok(json!({ "events": page, "carried": carried, "more": more }))
+        }
+        "wb_thread_stream" => {
+            let messages = host
+                .reply_drafts
+                .get(args["threadId"].as_str().unwrap_or_default())
+                .into_iter()
+                .collect::<Vec<_>>();
+            Ok(json!({"more": false, "messages": messages}))
         }
         "wb_thread_events" => {
             let after = args["afterSeq"].as_i64().unwrap_or(0);
@@ -460,6 +475,9 @@ pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
                 }
                 if ws.send(Message::text(reply.to_string())).await.is_err() {
                     return;
+                }
+                if call == "wb_thread_page" {
+                    fake.page_sent.notify_one();
                 }
             }
             () = fake.release.notified(), if held.is_some() => {

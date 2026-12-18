@@ -107,14 +107,12 @@ async fn page_during_another_threads_catch_up_retires_at_the_queued_boundary() {
     fake.push("wb:event", end);
     child_delta(&fake, thread, "Child", None);
 
-    let page = tokio::time::timeout(
-        Duration::from_secs(5),
-        remote.call("wb_thread_page", json!({"threadId":thread, "limit":1})),
-    )
-    .await
-    .expect("page responds during catch-up")
-    .expect("thread page");
-    assert_eq!(page["events"][0]["seq"], 2);
+    until("the session applied the latest page", || {
+        machines
+            .transcript(machine, thread, false)
+            .is_some_and(|read| read.is_ok_and(|read| read.last == 2))
+    })
+    .await;
     assert!(remote.holds(thread));
     fake.release.notify_one();
     until("queued pushes reached Desktop", || {
@@ -122,5 +120,94 @@ async fn page_during_another_threads_catch_up_retires_at_the_queued_boundary() {
     })
     .await;
     assert_eq!(stream::text(&store, thread), None);
+    machines.shutdown();
+}
+
+async fn side_read_keeps_live_rows(call: &'static str, machine: &str) {
+    let fake = Fake::new(PROTOCOL);
+    let machines = machines(&fake);
+    let thread = "t-side-read-cursor";
+    let store = DraftStore::Machine(machine.into());
+    machines.sync(&settings(&[(machine, "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    fake.push_event(thread, json!({"kind":"notice", "text":"Before the side read"}));
+    until("transcript open", || {
+        machines
+            .transcript(machine, thread, false)
+            .is_some_and(|read| read.is_ok())
+    })
+    .await;
+    fake.push_delta(thread, "lead", "Hello", None);
+    until("visible lead draft", || {
+        stream::text(&store, thread).as_deref() == Some("Hello")
+    })
+    .await;
+    let final_row = json!({
+        "threadId": thread, "seq": 2, "at": 2,
+        "event": {"kind": "text", "id": "lead", "text": "Hello there"}
+    });
+    fake.host.lock().expect("fake host").events.push(final_row.clone());
+    let read = machines
+        .call(machine, call, json!({"threadId":thread, "afterSeq":1, "limit":1}))
+        .await
+        .expect("side call answered")
+        .expect("side read");
+    let rows = read.get("events").unwrap_or(&read);
+    assert_eq!(rows[0]["seq"], 2);
+    assert_eq!(stream::text(&store, thread).as_deref(), Some("Hello"));
+    fake.push("wb:event", final_row);
+    until("the live final row reached the open transcript", || {
+        machines
+            .transcript(machine, thread, false)
+            .is_some_and(|read| read.is_ok_and(|read| read.last == 2))
+    })
+    .await;
+    assert_eq!(stream::text(&store, thread), None);
+    machines.shutdown();
+}
+
+#[tokio::test]
+async fn agents_poll_read_keeps_the_live_final_row() {
+    side_read_keeps_live_rows("wb_thread_events", "agents-poll-cursor").await;
+}
+
+#[tokio::test]
+async fn side_pane_page_keeps_the_live_final_row() {
+    side_read_keeps_live_rows("wb_thread_page", "side-pane-cursor").await;
+}
+
+#[tokio::test]
+async fn a_page_applied_after_the_socket_drops_advances_catch_up() {
+    let fake = Fake::new(PROTOCOL);
+    let machines = machines(&fake);
+    let machine = "late-page-cursor";
+    let thread = "t-late-page";
+    fake.push_event(thread, json!({"kind":"notice", "text":"Read from the old socket"}));
+    machines.sync(&settings(&[(machine, "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let remote = machines.remote(machine).expect("remote");
+    let caller = machines.caller(machine).expect("machine caller");
+    let page = remote_page(&caller, thread, None);
+    tokio::pin!(page);
+    assert!(futures::poll!(&mut page).is_pending());
+    tokio::time::timeout(Duration::from_secs(5), fake.page_sent.notified())
+        .await
+        .expect("page sent");
+    // A later push reaches Remote only after its receiver has queued the page answer.
+    fake.push_event("t-fence", json!({"kind": "notice", "text": "Page answer is queued"}));
+    until("the answer reached the old connection", || remote.holds("t-fence")).await;
+    fake.up.store(false, Ordering::SeqCst);
+    remote.drop_connection();
+    let page = page.await.expect("page answered before the drop");
+    assert!(!remote.holds(thread));
+    machines
+        .with_server(machine, |server| {
+            page.apply(thread, server.followed.entry(thread.into()).or_default(), false);
+        })
+        .expect("accept the page in the transcript");
+    assert!(
+        remote.holds(thread),
+        "an applied page must count for catch-up after a socket change"
+    );
     machines.shutdown();
 }

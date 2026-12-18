@@ -1,6 +1,6 @@
 //! Restores reply drafts withdrawn when a machine's relay disconnects.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use nexus_remote::machine::Remote;
@@ -18,6 +18,10 @@ pub(super) struct ReplyRecovery {
 struct State {
     generation: Option<Arc<Generation>>,
     pending: BTreeMap<String, BTreeSet<DraftIdentity>>,
+    active: BTreeSet<String>,
+    requested: BTreeSet<String>,
+    recovering: bool,
+    caught_up: bool,
 }
 
 struct Generation;
@@ -28,24 +32,47 @@ pub(super) struct ConnectedReplies {
 }
 
 impl ConnectedReplies {
-    /// The current host's overview is also authoritative for deleted or finished sessions.
-    pub(super) fn settle(&self, threads: &[ThreadSummary]) {
+    pub(super) fn settle(&self, threads: &[ThreadSummary], complete: bool) {
         let Ok(mut state) = self.recovery.state.lock() else {
             return;
         };
-        if state.pending.is_empty() || !state.is_current(&self.generation) {
+        if !state.is_current(&self.generation) {
             return;
         }
-        let live: HashSet<&str> = threads
+        state.active = threads
             .iter()
             .filter(|thread| thread.status.busy() || thread.in_background)
-            .map(|thread| thread.id.as_str())
+            .map(|thread| thread.id.clone())
             .collect();
-        state.pending.retain(|thread, _| live.contains(thread.as_str()));
+        if complete {
+            let State { active, pending, .. } = &mut *state;
+            pending.retain(|thread, _| active.contains(thread));
+        }
+    }
+
+    pub(super) fn refresh(&self, remote: Remote, runtime: &tokio::runtime::Handle) {
+        let threads = match self.recovery.state.lock() {
+            Ok(mut state) if state.is_current(&self.generation) => state.take_refreshes(),
+            _ => return,
+        };
+        self.recovery
+            .refresh_threads(remote, runtime, self.generation.clone(), threads);
     }
 }
 
 impl State {
+    fn take_refreshes(&mut self) -> Vec<String> {
+        if !self.recovering || !self.caught_up {
+            return vec![];
+        }
+        let mut candidates = self.active.clone();
+        candidates.extend(self.pending.keys().cloned());
+        candidates
+            .into_iter()
+            .filter(|thread| self.requested.insert(thread.clone()))
+            .collect()
+    }
+
     fn is_current(&self, generation: &Arc<Generation>) -> bool {
         self.generation
             .as_ref()
@@ -74,6 +101,9 @@ impl ReplyRecovery {
         let mut state = self.state.lock().ok()?;
         let generation = Arc::new(Generation);
         state.generation = Some(generation.clone());
+        state.active.clear();
+        state.requested.clear();
+        state.caught_up = false;
         Some(ConnectedReplies {
             recovery: self.clone(),
             generation,
@@ -84,6 +114,8 @@ impl ReplyRecovery {
         if let Ok(mut state) = self.state.lock()
             && state.generation.take().is_some()
         {
+            state.recovering = true;
+            state.caught_up = false;
             for (thread, drafts) in stream::clear_source_drafts(&self.source) {
                 state.pending.entry(thread).or_default().extend(drafts);
             }
@@ -129,29 +161,67 @@ impl ReplyRecovery {
     }
 
     pub(super) fn refresh(self: &Arc<Self>, remote: Remote, runtime: &tokio::runtime::Handle) {
-        let (generation, pending) = {
-            let Ok(state) = self.state.lock() else { return };
-            let Some(generation) = &state.generation else { return };
-            if state.pending.is_empty() {
+        let (generation, threads) = {
+            let Ok(mut state) = self.state.lock() else { return };
+            let Some(generation) = state.generation.clone() else {
                 return;
-            }
-            (generation.clone(), state.pending.keys().cloned().collect::<Vec<_>>())
+            };
+            state.caught_up = true;
+            (generation, state.take_refreshes())
         };
+        self.refresh_threads(remote, runtime, generation, threads);
+    }
+
+    fn refresh_threads(
+        self: &Arc<Self>,
+        remote: Remote,
+        runtime: &tokio::runtime::Handle,
+        generation: Arc<Generation>,
+        threads: Vec<String>,
+    ) {
+        if threads.is_empty() {
+            return;
+        }
         let recovery = self.clone();
         runtime.spawn(async move {
-            for thread in pending {
+            for thread in threads {
                 let current = || {
-                    recovery
-                        .state
-                        .lock()
-                        .is_ok_and(|state| state.is_current(&generation) && state.pending.contains_key(&thread))
+                    recovery.state.lock().is_ok_and(|state| {
+                        state.is_current(&generation)
+                            && (state.active.contains(&thread) || state.pending.contains_key(&thread))
+                    })
                 };
-                if !current() {
-                    continue;
-                }
-                // The host can answer before its reply timer publishes the full drafts.
-                if let Err(error) = remote.refresh_reply_if_current(&thread, current).await {
-                    log::debug!("could not refresh a machine reply: {error}");
+                let pending = recovery
+                    .state
+                    .lock()
+                    .is_ok_and(|state| state.pending.contains_key(&thread));
+                let result = if pending {
+                    remote.refresh_and_read_drafts_if_current(&thread, current).await
+                } else {
+                    remote.refresh_reply_if_current(&thread, current).await.map(|()| None)
+                };
+                match result {
+                    Ok(Some(messages)) => {
+                        if let Ok(mut state) = recovery.state.lock()
+                            && state.is_current(&generation)
+                            && let Some(pending) = state.pending.get_mut(&thread)
+                        {
+                            pending.retain(|draft| {
+                                messages.iter().any(|message| {
+                                    draft.matches(DraftTarget::Item {
+                                        id: &message.id,
+                                        parent: message.parent.as_deref(),
+                                    })
+                                })
+                            });
+                            if pending.is_empty() {
+                                state.pending.remove(&thread);
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) if current() => log::debug!("could not refresh a machine reply: {error}"),
+                    Err(_) => {}
                 }
             }
         });
@@ -161,6 +231,49 @@ impl ReplyRecovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_empty_refresh_retires_the_pending_identity_once() {
+        use crate::machines::tests::{Fake, FakeLink, until};
+        use nexus_remote::client::Pushed;
+        use nexus_remote::machine::{Backoff, Sink, Status};
+
+        struct Silent;
+        impl Sink for Silent {
+            fn push(&self, _: &Pushed) {}
+            fn status(&self, _: &Status) {}
+            fn retire_draft(&self, _: &str, _: DraftTarget<'_>) {}
+        }
+
+        let recovery = Arc::new(ReplyRecovery::new("reply-recovery-empty"));
+        recovery.connected().expect("initial recovery generation");
+        assert!(recovery.delta(&Delta {
+            thread_id: "thread".into(),
+            id: "stopped-reply".into(),
+            text: "Before stopping".into(),
+            parent: None,
+            offset: None,
+        }));
+        recovery.disconnected();
+        let fake = Fake::new(nexus_workbench::api::PROTOCOL);
+        let remote = Remote::start(Arc::new(FakeLink(fake.clone())), Arc::new(Silent), Backoff::default());
+        until("connected", || matches!(remote.status(), Status::Connected { .. })).await;
+        recovery.connected().expect("reconnect generation");
+        recovery.refresh(remote.clone(), &tokio::runtime::Handle::current());
+        until("the reply page was requested", || {
+            fake.host.lock().expect("fake host").reply_refreshes == ["thread"]
+        })
+        .await;
+        until("the empty answer retired the pending identity", || {
+            recovery.state.lock().expect("recovery").pending.is_empty()
+        })
+        .await;
+        recovery.disconnected();
+        recovery.connected().expect("next reconnect generation");
+        recovery.refresh(remote.clone(), &tokio::runtime::Handle::current());
+        assert!(recovery.state.lock().expect("recovery").pending.is_empty());
+        remote.close();
+    }
 
     #[test]
     fn an_old_inventory_cannot_retire_pending_drafts() {
@@ -180,7 +293,7 @@ mod tests {
         assert!(!recovery.delta(&delta));
         let current = recovery.connected().expect("start a new reply recovery generation");
 
-        old.settle(&[]);
+        old.settle(&[], true);
         assert!(
             recovery
                 .state
@@ -192,7 +305,7 @@ mod tests {
         let mut summary: ThreadSummary = serde_json::from_value(crate::machines::tests::thread("thread", "idle"))
             .expect("decode the idle thread summary fixture");
         summary.in_background = true;
-        current.settle(std::slice::from_ref(&summary));
+        current.settle(std::slice::from_ref(&summary), true);
         assert!(
             recovery
                 .state
@@ -202,7 +315,7 @@ mod tests {
                 .contains_key("thread")
         );
         summary.in_background = false;
-        current.settle(&[summary]);
+        current.settle(&[summary], true);
         assert!(
             recovery
                 .state

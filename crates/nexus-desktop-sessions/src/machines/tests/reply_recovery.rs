@@ -12,10 +12,13 @@ async fn reconnect_rearms_only_withdrawn_drafts_without_consuming_history() {
     let machines = machines(&fake);
     let store = DraftStore::Machine(MACHINE.into());
     let text = |thread| stream::text(&store, thread);
-    fake.host.lock().expect("lock the fake host for reply recovery").threads = [FOLLOWED, DELTA_ONLY, UNRELATED]
-        .into_iter()
-        .map(|id| thread(id, "running"))
-        .collect();
+    fake.host.lock().expect("lock the fake host for reply recovery").threads = [
+        thread(FOLLOWED, "running"),
+        thread(DELTA_ONLY, "running"),
+        thread(UNRELATED, "idle"),
+    ]
+    .into_iter()
+    .collect();
     machines.sync(&settings(&[(MACHINE, "me@box")]));
     until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
 
@@ -182,5 +185,38 @@ async fn a_second_disconnect_before_the_full_push_rearms_the_delta_only_reply_ag
     })
     .await;
     assert!(!remote.holds(REPLY));
+    machines.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_that_starts_offline_replays_even_without_a_previous_draft() {
+    const MACHINE: &str = "reply-starts-offline";
+    const THREAD: &str = "t-reply-starts-offline";
+    let fake = Fake::new(PROTOCOL);
+    let machines = machines(&fake);
+    let store = DraftStore::Machine(MACHINE.into());
+    fake.host.lock().expect("fake host").threads = vec![thread(THREAD, "running")];
+    machines.sync(&settings(&[(MACHINE, "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let remote = machines.remote(MACHINE).expect("remote");
+    fake.up.store(false, Ordering::SeqCst);
+    remote.drop_connection();
+    until("offline", || matches!(status(&machines), Status::Unreachable { .. })).await;
+    assert_eq!(stream::text(&store, THREAD), None);
+    fake.host.lock().expect("fake host").reply_drafts.insert(
+        THREAD.into(),
+        json!({"threadId": THREAD, "id": "new", "text": "Started offline"}),
+    );
+    fake.up.store(true, Ordering::SeqCst);
+    machines.reconnect(MACHINE).expect("reconnect");
+    until("full reply that started offline", || {
+        stream::text(&store, THREAD).as_deref() == Some("Started offline")
+    })
+    .await;
+    fake.push_delta(THREAD, "new", " and kept going", Some(15));
+    until("suffix after reconnect", || {
+        stream::text(&store, THREAD).as_deref() == Some("Started offline and kept going")
+    })
+    .await;
     machines.shutdown();
 }

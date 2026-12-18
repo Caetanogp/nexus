@@ -45,7 +45,11 @@ async fn catch_up_and_reads_deliver_rows_once_and_retire_only_at_live_positions(
     inner.deliver(final_text(1, "first"), Source::Wire);
     inner.deliver(final_text(2, "caught-up"), Source::CatchUp);
     inner.deliver(final_text(2, "caught-up"), Source::Wire);
-    inner.transcript.lock().expect("transcript").read_through("a", 4);
+    inner
+        .transcript
+        .lock()
+        .expect("transcript")
+        .read_page("a", Some((3, 4)));
     inner.deliver(final_text(2, "caught-up"), Source::Wire);
     inner.deliver(final_text(3, "page"), Source::Wire);
     inner.transcript.lock().expect("transcript").begin_connection();
@@ -63,4 +67,14 @@ async fn catch_up_and_reads_deliver_rows_once_and_retire_only_at_live_positions(
         ]
     );
     remote.close();
+}
+
+#[test]
+fn a_live_row_omitted_from_an_applied_page_still_reaches_the_transcript() {
+    let mut transcript = Transcript::default();
+    assert!(matches!(transcript.observe("a", 1, Source::Wire), Delivery::Push));
+    transcript.read_page("a", Some((4, 5)));
+    assert!(matches!(transcript.observe("a", 3, Source::Wire), Delivery::Push));
+    assert!(matches!(transcript.observe("a", 4, Source::Wire), Delivery::Retire));
+    assert_eq!(transcript.cursors(), [("a".into(), 5)]);
 }

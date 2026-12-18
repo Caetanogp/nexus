@@ -340,6 +340,8 @@ async fn a_replayed_service_boundary_retires_a_draft_still_waiting_for_scope() {
         .await
         .expect("read the durable boundary first");
     let boundary = page["events"][0].clone();
+    let seq = boundary["seq"].as_i64().expect("durable boundary sequence");
+    remote.note_transcript_read(THREAD, Some((seq, seq)));
 
     fake.push("wb:delta", json!(delta("reply", "Waiting for scope", None)));
     let mut child = delta("child", "Child draft", None);
