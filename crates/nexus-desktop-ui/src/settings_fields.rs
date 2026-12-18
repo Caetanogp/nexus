@@ -171,6 +171,7 @@ impl SettingsFields {
             let enter_control = primary.is_none();
             let target = primary.unwrap_or_else(|| focus.clone());
             let scroll = anchor.clone();
+            let page = self.0.borrow().scroll.clone();
             let state = Rc::downgrade(&self.0);
             let generation = self.0.borrow().generation;
             cx.defer(move |cx| {
@@ -183,6 +184,14 @@ impl SettingsFields {
 
                 let _ = window.update(cx, |_, window, cx| {
                     scroll.scroll_to(window, cx);
+                    // `scroll_to` applies on the next frame and puts the row's top flush with the view's top. This
+                    // one, queued after it, moves the page back down so the title has room above it.
+                    let page = page.clone();
+                    window.on_next_frame(move |window, _| {
+                        let at = page.offset();
+                        page.set_offset(point(at.x, with_room(at.y)));
+                        window.refresh();
+                    });
                     target.focus(window, cx);
                     if enter_control {
                         window.focus_next(cx);
@@ -324,6 +333,15 @@ fn refresh_through(window: AnyWindowHandle, timing: crate::found_mark::Timing, c
     .detach();
 }
 
+/// The room left above a row that a setup link or a search result scrolls to, as above a page's title
+/// (`SETTINGS_TOP`), so the bar over the page does not cut the title's top edge.
+const TITLE_ROOM: f32 = 28.;
+
+/// The scroll offset (zero at the top, negative below it) once `TITLE_ROOM` is given back: never above the top.
+fn with_room(offset: Pixels) -> Pixels {
+    (offset + px(TITLE_ROOM)).min(px(0.))
+}
+
 /// How far a found field's content rises into place under Name rises (px).
 const RISE: f32 = 4.;
 /// How far the other fields fade under Step back.
@@ -387,8 +405,20 @@ fn arrival_id(at: Instant) -> u64 {
 
 #[cfg(test)]
 mod arrival_tests {
-    use super::Shape;
+    use super::{Shape, with_room};
     use crate::card_edge::CardEdge;
+    use gpui_kit::px;
+
+    #[test]
+    fn a_row_scrolled_to_keeps_room_above_it_and_never_passes_the_top() {
+        assert_eq!(
+            with_room(px(-400.)),
+            px(-372.),
+            "the row sits below the top, not flush with it"
+        );
+        assert_eq!(with_room(px(-10.)), px(0.), "near the top, the page stays at the top");
+        assert_eq!(with_room(px(0.)), px(0.));
+    }
 
     #[test]
     fn a_row_traces_outside_and_a_card_row_inside() {
