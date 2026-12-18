@@ -21,6 +21,7 @@ vi.mock("./auth", () => {
   const stored = { load: () => fixture.stored.get("push-asked"), save: (value: unknown) => fixture.stored.set("push-asked", value) };
   return { useAuth: () => ({ artifacts: fixture.artifacts }), useStored: () => stored };
 });
+vi.mock("./use-device-notices", () => ({ checkDeviceNotices: () => undefined }));
 
 const { usePushAsk } = await import("./use-push");
 
