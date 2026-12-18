@@ -5,7 +5,7 @@ use gpui_kit::*;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 use crate::form::{CodeForm, LaunchRow};
-use crate::host::NewSessionHost;
+use crate::host::{ModelPanelHost, NewSessionHost};
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
@@ -53,6 +53,28 @@ impl FakeHost {
     }
 }
 
+impl ModelPanelHost for FakeHost {
+    fn dismiss_model_panel(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.dismissed += 1;
+    }
+
+    fn picker_cursor(&self, _: &App) -> usize {
+        self.cursor
+    }
+
+    fn hover_panel_row(&mut self, ix: usize, _: &mut Context<Self>) {
+        self.cursor = ix;
+    }
+
+    fn pick_panel_model(&mut self, row: LaunchRow, _: &mut Window, _: &mut Context<Self>) {
+        self.picked_models.push(row);
+    }
+
+    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, _: &mut Context<Self>) {
+        self.detail_picks.push((row, pick));
+    }
+}
+
 impl NewSessionHost for FakeHost {
     fn form(&self) -> &CodeForm {
         &self.form
@@ -92,32 +114,12 @@ impl NewSessionHost for FakeHost {
         self.workspace_picks.push(pick);
     }
 
-    fn dismiss_model_panel(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.dismissed += 1;
-    }
-
-    fn picker_cursor(&self, _: &App) -> usize {
-        self.cursor
-    }
-
-    fn hover_panel_row(&mut self, ix: usize, _: &mut Context<Self>) {
-        self.cursor = ix;
-    }
-
     fn pick_any_agent(&mut self, _: &mut Window, _: &mut Context<Self>) {
         self.any_agent += 1;
     }
 
     fn browse_all_models(&mut self, _: &mut Context<Self>) {
         self.browsed += 1;
-    }
-
-    fn pick_panel_model(&mut self, row: LaunchRow, _: &mut Window, _: &mut Context<Self>) {
-        self.picked_models.push(row);
-    }
-
-    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, _: &mut Context<Self>) {
-        self.detail_picks.push((row, pick));
     }
 
     fn launch_menu_body(&self, menu: LaunchMenu, _: bool, _: Palette, _: &mut Context<Self>) -> AnyElement {

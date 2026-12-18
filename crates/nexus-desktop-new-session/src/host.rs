@@ -13,8 +13,23 @@ use crate::menus::LaunchMenu;
 use crate::model_detail::DetailPick;
 use crate::workspace_menu::WorkspacePick;
 
+/// What the model panel (`model_panel.rs`, `model_row.rs`, `model_detail.rs`) asks of the view that shows it: New
+/// session, an open session's model chip, or a bot's.
+pub trait ModelPanelHost: Sized + 'static {
+    /// Close the model panel, on a click outside it.
+    fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// The model panel's cursor: the row Enter picks.
+    fn picker_cursor(&self, cx: &App) -> usize;
+    /// The pointer is over the panel's row `ix`: the cursor moves there.
+    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>);
+    /// Pick the model panel's model `row`.
+    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>);
+    /// A control in the model panel's detail pane picked `pick` for `row`.
+    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>);
+}
+
 /// The window that shows New session.
-pub trait NewSessionHost: Sized + 'static {
+pub trait NewSessionHost: ModelPanelHost {
     /// New session's form: the picks the next session starts with.
     fn form(&self) -> &CodeForm;
     /// The form, to change a pick.
@@ -33,20 +48,10 @@ pub trait NewSessionHost: Sized + 'static {
     fn pick_machine(&mut self, pick: MachinePick, window: &mut Window, cx: &mut Context<Self>);
     /// Work where `pick` says. A worktree or a review keeps the menu open on its list; the project folder closes it.
     fn pick_workspace(&mut self, pick: WorkspacePick, window: &mut Window, cx: &mut Context<Self>);
-    /// Close the model panel, on a click outside it.
-    fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// The model panel's cursor: the row Enter picks.
-    fn picker_cursor(&self, cx: &App) -> usize;
-    /// The pointer is over the panel's row `ix`: the cursor moves there.
-    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>);
     /// Start on Auto with any agent ("Auto · any agent").
     fn pick_any_agent(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Open every model, from the calm panel's "More models".
     fn browse_all_models(&mut self, cx: &mut Context<Self>);
-    /// Pick the model panel's model `row`.
-    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>);
-    /// A control in the model panel's detail pane picked `pick` for `row`.
-    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>);
     /// The body of the where line's `menu` (project, machine or workspace), for a line with no project when `plain`.
     fn launch_menu_body(&self, menu: LaunchMenu, plain: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement;
 }

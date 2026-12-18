@@ -49,7 +49,7 @@ pub(super) use nexus_desktop_new_session::form::{
     CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, SessionPick, SessionUpdate,
     default_name, listed_pick_in, plan_only, project_pick, source_at,
 };
-use nexus_desktop_new_session::host::NewSessionHost;
+use nexus_desktop_new_session::host::{ModelPanelHost, NewSessionHost};
 use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, render_machine_menu};
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, ModeLook, ProviderLook, render_model_detail};
@@ -2909,6 +2909,31 @@ impl Workspace {
 }
 
 /// New session's drawing in `nexus-desktop-new-session` asks the window for its form and its menus.
+impl ModelPanelHost for Workspace {
+    fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_code_model_menu(window, cx);
+    }
+
+    fn picker_cursor(&self, cx: &App) -> usize {
+        self.composer.state(cx).picker.cursor
+    }
+
+    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.composer.state(cx).picker.cursor != ix {
+            self.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
+            cx.notify();
+        }
+    }
+
+    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_model_row(row, window, cx);
+    }
+
+    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
+        self.pick_detail_control(row, pick, cx);
+    }
+}
+
 impl NewSessionHost for Workspace {
     fn form(&self) -> &CodeForm {
         &self.code_form
@@ -2989,31 +3014,12 @@ impl NewSessionHost for Workspace {
         }
     }
 
-    fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_code_model_menu(window, cx);
-    }
-
-    fn picker_cursor(&self, cx: &App) -> usize {
-        self.composer.state(cx).picker.cursor
-    }
-
-    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.composer.state(cx).picker.cursor != ix {
-            self.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
-            cx.notify();
-        }
-    }
-
     fn pick_any_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_auto_any(window, cx);
     }
 
     fn browse_all_models(&mut self, cx: &mut Context<Self>) {
         Workspace::browse_all_models(self, cx);
-    }
-
-    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_model_row(row, window, cx);
     }
 
     fn launch_menu_body(&self, menu: LaunchMenu, plain: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -3023,10 +3029,6 @@ impl NewSessionHost for Workspace {
             LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
             _ => div().into_any_element(),
         }
-    }
-
-    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
-        self.pick_detail_control(row, pick, cx);
     }
 }
 

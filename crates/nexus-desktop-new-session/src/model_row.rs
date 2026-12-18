@@ -1,6 +1,6 @@
 //! One model row of the model panel: the maker's mark, the model's name, the agent that runs it, the digit that picks
 //! a pinned row, and a check on the picked one. The window works out what the row shows ([`ModelRowLook`]); a click
-//! asks it to [`NewSessionHost::pick_panel_model`].
+//! asks it to [`ModelPanelHost::pick_panel_model`].
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex};
@@ -10,7 +10,7 @@ use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip;
 
 use crate::form::{LaunchRow, PINNED_MAX, digit_badge};
-use crate::host::NewSessionHost;
+use crate::host::ModelPanelHost;
 
 /// What a model row shows, as the window works it out.
 pub struct ModelRowLook {
@@ -36,7 +36,7 @@ pub fn row_shortcut(ix: usize, favorite: bool) -> Option<String> {
 }
 
 /// The row at `ix` of the panel's rows.
-pub fn render_model_row<H: NewSessionHost>(
+pub fn render_model_row<H: ModelPanelHost>(
     host: &H,
     ix: usize,
     row: LaunchRow,
