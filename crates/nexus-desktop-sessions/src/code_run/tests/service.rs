@@ -283,6 +283,7 @@ pub fn next_with_timeout<T>(
 
 #[test]
 pub fn the_switch_off_keeps_sessions_here_and_starts_no_service() {
+    let _drafts = draft_admission::LOCAL_DRAFT_TEST.blocking_lock();
     let root = root("off");
     let data = root.join("data");
     let (runner, _events) = CodeRunner::start_with(data.clone(), GATEWAY, "g|o", switch(Arc::new(|| false)), |_| {

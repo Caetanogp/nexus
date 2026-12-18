@@ -3607,9 +3607,7 @@ impl Workbench {
     pub fn events(&self, thread_id: &str, after_seq: i64) -> Result<Vec<StoredEvent>> {
         // A screen reading the log may not have the streamed text so far (it opened the session mid-answer, or missed
         // a delta): the next delta of each stream is whole again.
-        if let Some(live) = self.live(thread_id) {
-            self.replies_reloaded(thread_id, &live);
-        }
+        self.request_reply_replay(thread_id);
         self.reader().events_after(thread_id, after_seq)
     }
 
@@ -3625,10 +3623,8 @@ impl Workbench {
     /// A page of the session's log (page.rs): the latest when `before` is None, else the one ending before it.
     pub fn events_page(&self, thread_id: &str, before: Option<i64>, limit: Option<usize>) -> Result<store::EventsPage> {
         // The latest page stands in for a read of the log (see `events`): the next delta of each stream is whole again.
-        if before.is_none()
-            && let Some(live) = self.live(thread_id)
-        {
-            self.replies_reloaded(thread_id, &live);
+        if before.is_none() {
+            self.request_reply_replay(thread_id);
         }
         self.reader().events_page(thread_id, before, limit)
     }

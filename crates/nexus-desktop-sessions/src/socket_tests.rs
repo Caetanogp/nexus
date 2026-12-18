@@ -565,6 +565,7 @@ fn the_browser_tools_answer_a_runs_client_against_a_local_page_until_the_run_end
 
 #[test]
 fn source_guard_remembers_scope_changes_even_when_the_original_scope_returns() {
+    let _drafts = draft_admission::LOCAL_DRAFT_TEST.blocking_lock();
     let (runner, dir, original) = runner("source-guard", Settings::default());
     let captured = runner.source_guard();
     assert!(captured(), "the actual runner initially owns its captured source");
@@ -591,6 +592,7 @@ fn source_guard_remembers_scope_changes_even_when_the_original_scope_returns() {
 
 #[test]
 fn queued_browser_stop_rechecks_source_and_owner_before_workbench_mutation() {
+    let _drafts = draft_admission::LOCAL_DRAFT_TEST.blocking_lock();
     let (runner, dir, original) = runner("queued-stop", Settings::default());
     assert!(
         runner.api.remote().is_none(),
