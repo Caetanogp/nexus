@@ -203,7 +203,7 @@ pub(super) fn plan_fix(facts: &PayFacts, picked: Option<&str>) -> PlanFix {
     let name = crate::subscriptions::login_name(&login.plan);
     match login.cloud {
         OnCloud::Ready(_) => PlanFix::Ready(name),
-        OnCloud::NotSetUp => PlanFix::SetUp {
+        OnCloud::NotSetUp | OnCloud::Failed(_) => PlanFix::SetUp {
             login: login.plan.clone(),
             name,
         },
