@@ -75,6 +75,46 @@ pub fn chip(id: &'static str, maker: Option<&str>, label: SharedString, open: bo
         )
 }
 
+/// What a session's model chip shows: "[mark] Opus 5.5 High", the model bright and the effort quieter.
+pub struct ModelChipLook {
+    /// The maker's mark key (the agent's, for a coding agent).
+    pub maker: &'static str,
+    pub model: SharedString,
+    /// The effort's words, when the model takes one ("High · Fast").
+    pub effort: Option<SharedString>,
+    /// A mode other than the agent's default: its icon, and whether it runs free of asks.
+    pub shield: Option<(gpui_kit::assets::IconName, bool)>,
+    /// A pick waits for the next turn or run: the chip fades.
+    pub waiting: bool,
+    pub open: bool,
+}
+
+/// The model chip of a session's strip, and of a bot's. Its caller adds the hover and what a click opens. The effort's
+/// debug selector is `{id}-effort`.
+pub fn model_chip(id: &'static str, look: ModelChipLook, palette: Palette) -> Stateful<Div> {
+    chip(id, Some(look.maker), look.model, look.open, palette)
+        .min_w_0()
+        .flex_shrink(1.)
+        .when_some(look.effort, |chip, effort| {
+            chip.child(
+                div()
+                    .flex_none()
+                    .debug_selector(move || format!("{id}-effort"))
+                    .text_color(palette.muted)
+                    .child(effort),
+            )
+        })
+        .when_some(look.shield, |chip, (icon, risky)| {
+            chip.child(
+                gpui_kit::component::Icon::new(icon)
+                    .size(px(13.))
+                    .flex_none()
+                    .text_color(if risky { palette.destructive } else { palette.muted }),
+            )
+        })
+        .when(look.waiting, |chip| chip.opacity(0.6))
+}
+
 pub fn menu_row_with_mark(
     id: impl Into<ElementId>,
     label: SharedString,
