@@ -76,6 +76,8 @@ pub fn send_shown(has_draft: bool, busy: bool, code: bool, enabled: bool, tradin
 pub struct StripTier {
     /// The machine chip shows its icon only (box under 600px).
     pub where_icons: bool,
+    /// The gauge shows its number beside its mark (box 440px and up). It goes before the model chip truncates.
+    pub gauge_number: bool,
     /// The effort has its own chip after the model (box 520px and up); under that, the model panel holds it.
     pub effort: bool,
     /// The project chip stops at 120px (box under 520px).
@@ -88,6 +90,7 @@ pub struct StripTier {
 pub fn strip_tier(width: f32) -> StripTier {
     StripTier {
         where_icons: width < 600.,
+        gauge_number: width >= 440.,
         effort: width >= 520.,
         short_project: width < 520.,
         two_rows: width < 360.,

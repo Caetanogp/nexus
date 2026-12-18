@@ -1,15 +1,15 @@
 import { deviceFingerprint } from "./pairing";
 import { describe, expect, it, vi } from "vitest";
 import type { E2eDevice } from "./api";
-import type { CodeAction, CodeControl } from "./code-control-types";
+import type { CodeAction } from "./code-control-types";
 import { createCoreClient } from "./core-client";
 import { confirmDeviceApprover, memoryDeviceTrust } from "./device-trust";
 import { approvalMessage, b64u, type DeviceKey, fromB64u, generateDeviceKey, importDeviceSecret, openEvent, sign, unlockContentKey, verify } from "./e2e";
-import { CODE_COMMAND_WAIT_MS, codeCommandCancelMessage, codeCommandMessage, codeControlMessage, controlAvailability, controlNow, controlWaitable, pendingCodeApprovals, recordClockOffset, sealCodeCommand, signCodeCommandCancel, trustedRunner } from "./remote-control";
+import { CODE_COMMAND_WAIT_MS, codeCommandCancelMessage, codeCommandMessage, controlNow, pendingCodeApprovals, recordClockOffset, sealCodeCommand, signCodeCommandCancel, trustedRunner } from "./remote-control";
 
 const threadId = "0192f3a4-0000-7000-8000-000000000001";
 const now = 1_793_959_200_000;
-const control: CodeControl = { runnerDeviceId: "dev_runner", enabled: true, expiresAt: now + 30_000 };
+const runnerDeviceId = "dev_runner";
 
 async function fiveKeys(): Promise<[DeviceKey, DeviceKey, DeviceKey, DeviceKey, DeviceKey]> {
   return [await generateDeviceKey(), await generateDeviceKey(), await generateDeviceKey(), await generateDeviceKey(), await generateDeviceKey()];
@@ -40,7 +40,7 @@ describe("encrypted Code commands", () => {
   it("delivers a signed command only the approved runner can decrypt, with the URL's thread inside", async () => {
     const { phone, runner, devices, reader } = await paired();
     const action: CodeAction = { kind: "send", text: "Fix the retry race in decoder.py" };
-    const envelope = await sealCodeCommand({ threadId, action, reader, devices, control, now });
+    const envelope = await sealCodeCommand({ threadId, action, reader, devices, runnerDeviceId, now });
     expect(envelope.expiresAt).toBe(now + 60_000);
     expect(envelope.id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
     expect(JSON.stringify(envelope)).not.toContain(action.text);
@@ -54,7 +54,7 @@ describe("encrypted Code commands", () => {
     expect(JSON.parse(new TextDecoder().decode(await openEvent(key, envelope.id, 0, bytes)))).toEqual({ version: 1, threadId, action });
     await expect(unlockContentKey(phone, envelope.id, 0, "dev_runner", locked)).rejects.toThrow();
     await expect(openEvent(key, "another-command", 0, bytes)).rejects.toThrow();
-    const next = await sealCodeCommand({ threadId, action, reader, devices, control, now });
+    const next = await sealCodeCommand({ threadId, action, reader, devices, runnerDeviceId, now });
     expect(next.id).not.toBe(envelope.id);
     expect(next.lockedKey).not.toBe(envelope.lockedKey);
     expect(next.sealed).not.toBe(envelope.sealed);
@@ -62,7 +62,7 @@ describe("encrypted Code commands", () => {
 
   it("refuses unpaired or revoked devices, forged approvals and unrelated roots", async () => {
     const { devices, reader } = await paired();
-    const seal = (changed: E2eDevice[]) => sealCodeCommand({ threadId, action: { kind: "stop" }, reader, devices: changed, control, now });
+    const seal = (changed: E2eDevice[]) => sealCodeCommand({ threadId, action: { kind: "stop" }, reader, devices: changed, runnerDeviceId, now });
     await expect(seal([])).rejects.toThrow(/Pair/);
     for (const id of ["dev_phone", "dev_runner"]) {
       await expect(seal(devices.map((device) => device.id === id ? { ...device, state: "pending" } : device))).rejects.toThrow();
@@ -118,7 +118,7 @@ describe("encrypted Code commands", () => {
     const reader = { deviceId: "dev_phone", holder: phone };
     expect((await trustedRunner(devices, { ...reader, trust: "gateway" }, "dev_runner", memoryDeviceTrust())).id).toBe("dev_runner");
     await expect(trustedRunner(devices, reader, "dev_runner", memoryDeviceTrust())).rejects.toThrow(/trusted/);
-    const envelope = await sealCodeCommand({ threadId, action: { kind: "stop" }, reader: { ...reader, trust: "gateway" }, devices, control, now });
+    const envelope = await sealCodeCommand({ threadId, action: { kind: "stop" }, reader: { ...reader, trust: "gateway" }, devices, runnerDeviceId, now });
     expect(envelope.runnerDeviceId).toBe("dev_runner");
     // A recovery key is never a runner, and a runner this phone saw revoked stays refused.
     const code: E2eDevice = { ...(await vouched("dev_code", other)), kind: "recovery_code", signingKey: null };
@@ -137,27 +137,19 @@ describe("encrypted Code commands", () => {
     await expect(trustedRunner(devices, reader, "dev_runner", store)).rejects.toThrow(/trusted/);
   });
 
-  it("keeps typed answers encrypted and refuses offline, disabled, empty or oversized commands", async () => {
+  it("keeps typed answers encrypted and refuses empty or oversized commands", async () => {
     const { runner, devices, reader } = await paired();
     const action: CodeAction = { kind: "approve", requestId: "req_1", decision: "allow", message: null, answers: { target: ["staging"], "Which branch?": "main" } };
-    const envelope = await sealCodeCommand({ threadId, action, reader, devices, control, now });
+    const envelope = await sealCodeCommand({ threadId, action, reader, devices, runnerDeviceId, now });
     const key = await unlockContentKey(runner, envelope.id, 0, "dev_runner", fromB64u(envelope.lockedKey)!);
     expect(JSON.parse(new TextDecoder().decode(await openEvent(key, envelope.id, 0, fromB64u(envelope.sealed)!)))).toEqual({ version: 1, threadId, action });
-    for (const unavailable of [{ ...control, enabled: false }, { ...control, expiresAt: now }, { ...control, runnerDeviceId: null }]) {
-      await expect(sealCodeCommand({ threadId, action, reader, devices, control: unavailable, now })).rejects.toThrow(/offline/);
-    }
-    for (const text of ["   ", "x".repeat(65_536)]) await expect(sealCodeCommand({ threadId, action: { kind: "send", text }, reader, devices, control, now })).rejects.toThrow();
+    for (const text of ["   ", "x".repeat(65_536)]) await expect(sealCodeCommand({ threadId, action: { kind: "send", text }, reader, devices, runnerDeviceId, now })).rejects.toThrow();
   });
 
   it("lets only a message wait a day for a sleeping computer, signed as v2 with its sending time", async () => {
     const { phone, runner, devices, reader } = await paired();
-    const asleep: CodeControl = { ...control, expiresAt: now - 1 };
-    expect(controlWaitable(asleep, now)).toBe(true);
-    expect(controlWaitable({ ...asleep, enabled: false }, now)).toBe(false);
-    expect(controlWaitable(control, now)).toBe(false);
     const action: CodeAction = { kind: "send", text: "Run the slow suite" };
-    await expect(sealCodeCommand({ threadId, action, reader, devices, control: asleep, now })).rejects.toThrow(/offline/);
-    const envelope = await sealCodeCommand({ threadId, action, reader, devices, control: asleep, now, waits: true });
+    const envelope = await sealCodeCommand({ threadId, action, reader, devices, runnerDeviceId, now, waits: true });
     expect(envelope).toMatchObject({ waits: true, expiresAt: now + CODE_COMMAND_WAIT_MS });
     const signature = fromB64u(envelope.signature)!;
     expect(codeCommandMessage(threadId, envelope).split("\n")[0]).toBe("nexus-code-command-v2");
@@ -166,9 +158,8 @@ describe("encrypted Code commands", () => {
     const key = await unlockContentKey(runner, envelope.id, 0, "dev_runner", fromB64u(envelope.lockedKey)!);
     expect(JSON.parse(new TextDecoder().decode(await openEvent(key, envelope.id, 0, fromB64u(envelope.sealed)!)))).toEqual({ version: 2, threadId, sentAt: now, action });
     for (const late of [{ kind: "stop" } as const, { kind: "approve", requestId: "req_1", decision: "allow", message: null, answers: null } as const]) {
-      await expect(sealCodeCommand({ threadId, action: late, reader, devices, control: asleep, now, waits: true })).rejects.toThrow(/Only a message/);
+      await expect(sealCodeCommand({ threadId, action: late, reader, devices, runnerDeviceId, now, waits: true })).rejects.toThrow(/Only a message/);
     }
-    await expect(sealCodeCommand({ threadId, action, reader, devices, control: { ...asleep, enabled: false }, now, waits: true })).rejects.toThrow(/offline/);
     const cancel = await signCodeCommandCancel(threadId, envelope.id, reader);
     expect(cancel.senderDeviceId).toBe("dev_phone");
     expect(await verify(phone.signingKey, codeCommandCancelMessage(threadId, envelope.id, "dev_phone"), fromB64u(cancel.signature)!)).toBe(true);
@@ -176,49 +167,27 @@ describe("encrypted Code commands", () => {
   });
 
   it("uses the versioned newline signature contract without serializing an action", () => {
-    expect(codeControlMessage("thread", { runnerDeviceId: "runner", enabled: true, expiresAt: 42 })).toBe("nexus-code-control-v1\nthread\nrunner\ntrue\n42");
     expect(codeCommandMessage("thread", { id: "command", senderDeviceId: "phone", runnerDeviceId: "runner", expiresAt: 42, lockedKey: "locked", sealed: "sealed" })).toBe("nexus-code-command-v1\nthread\ncommand\nphone\nrunner\n42\nlocked\nsealed");
-    expect(controlAvailability(undefined, now)).toBe("loading");
-    expect(controlAvailability({ runnerDeviceId: null, enabled: false, expiresAt: null }, now)).toBe("disabled");
-    expect(controlAvailability({ ...control, expiresAt: now }, now)).toBe("offline");
   });
 
-  it("seals by Gateway's clock when this phone's clock runs ahead", async () => {
+  it("seals by Gateway's clock from the computers list when this phone's clock runs ahead", async () => {
     const { devices, reader } = await paired();
     const ahead = now + 120_000;
-    const answered = recordClockOffset({ ...control, serverTime: now }, ahead);
-    expect(answered).toEqual({ ...control, serverTime: now });
-    expect(controlNow(answered, ahead + 5_000)).toBe(now + 5_000);
-    // A copy, or an older Gateway's answer, has no offset: this phone's own clock.
-    expect(controlNow({ ...answered }, ahead)).toBe(ahead);
-    expect(controlNow(recordClockOffset(control, ahead), ahead)).toBe(ahead);
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      vi.setSystemTime(ahead + 1_000);
-      // By this phone's clock the lease ended; by Gateway's it has 29 seconds left.
-      expect(controlAvailability(control)).toBe("offline");
-      expect(controlAvailability(answered)).toBe("ready");
-      const envelope = await sealCodeCommand({ threadId, action: { kind: "stop" }, reader, devices, control: answered });
-      expect(envelope.expiresAt).toBe(now + 1_000 + 60_000);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("records Gateway's clock offset on a control answer, and reads an older Gateway's answer by this phone's clock", async () => {
-    const client = (body: object) => createCoreClient({
+    const client = createCoreClient({
       baseUrl: "http://gateway.invalid",
-      fetch: async () => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }),
+      fetch: async () => new Response(JSON.stringify({ computers: [], serverTime: now }), { status: 200, headers: { "content-type": "application/json" } }),
     });
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      vi.setSystemTime(now + 120_000);
-      const current = await client({ ...control, serverTime: now }).codeControl(threadId);
-      expect(current).toEqual({ ...control, serverTime: now });
-      expect(controlNow(current)).toBe(now);
-      const older = await client(control).codeControl(threadId);
-      expect(older).toEqual(control);
-      expect(controlNow(older)).toBe(now + 120_000);
+      vi.setSystemTime(ahead);
+      const answered = recordClockOffset(await client.computers());
+      expect(controlNow(answered, ahead + 5_000)).toBe(now + 5_000);
+      // A copy, or an answer without Gateway's clock, has no offset: this phone's own clock.
+      expect(controlNow({ ...answered }, ahead)).toBe(ahead);
+      expect(controlNow(recordClockOffset({}), ahead)).toBe(ahead);
+      vi.setSystemTime(ahead + 1_000);
+      const envelope = await sealCodeCommand({ threadId, action: { kind: "stop" }, reader, devices, runnerDeviceId, now: controlNow(answered) });
+      expect(envelope.expiresAt).toBe(now + 1_000 + 60_000);
     } finally {
       vi.useRealTimers();
     }

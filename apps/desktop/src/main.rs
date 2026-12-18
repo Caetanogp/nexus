@@ -301,8 +301,6 @@ fn main() {
     services::server_notice::start();
     // The Gateway's notices for this build, read through the app's Gateway client (`services/client_notices.rs`).
     services::client_notices::start(gateway::current_client);
-    // Whether Nexus servers hold the organization's Remote control sessions (`services/held_sessions.rs`).
-    services::held_sessions::start(gateway::current_client);
     // The new session's background, built while the saved sign-in is read, so the first screen draws it at once. Not
     // for a launch that starts in the tray: its window may never open.
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {
@@ -328,6 +326,8 @@ fn main() {
         gpui_kit::init(cx);
         // Tooltips wait about a second, then hand off to the next control at once (`ui/tooltip.rs`).
         ui::tooltip::install(cx);
+        // A sign-in's page opens through the system's opener, which says whether a browser came up (`external_link.rs`).
+        cx.set_global(external_link::Opener::system());
         local_providers_opt_in::start(cx);
         pages::local_providers::start(cx);
         side::file_view::init_highlighting();
@@ -381,6 +381,8 @@ fn main() {
         chat_width::start(cx);
         // "Show replies" (Settings › Appearance), read once.
         workspace::start_show_replies(cx);
+        // "Mark a found setting" (Settings › Appearance), read once.
+        workspace::start_found_mark(cx);
         // The UI-thread stall log, in debug builds or with NEXUS_UI_WATCHDOG=1 (`services/watchdog.rs`).
         watchdog::start(cx);
         // Started by the login item, or menu-bar only: just the tray item, the window when asked for. With no tray,

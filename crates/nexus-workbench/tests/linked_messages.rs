@@ -199,6 +199,121 @@ async fn a_peer_cannot_wake_a_stopped_session_or_raise_its_permission_level() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// Two unbound peers that ran under `ran_as` (None: signed out), after a restart: neither is live, so only the account
+/// their runs stored can speak for them. `who` is the account signed in after the restart.
+async fn after_restart(
+    name: &str,
+    ran_as: Option<&str>,
+    who: Option<&str>,
+) -> (Setup, nexus_workbench::Workbench, String, String) {
+    let s = setup(name, Limits::default());
+    *s.host.choice_identity.lock().unwrap_or_else(|p| p.into_inner()) = ran_as.map(str::to_string);
+    let a = root(&s, new_root(&s.project, "Lead")).await;
+    let b = root(&s, new_root(&s.project, "Worker")).await;
+    s.workbench.shutdown().await;
+    *s.host.choice_identity.lock().unwrap_or_else(|p| p.into_inner()) = who.map(str::to_string);
+    let workbench = reopen(&s, Limits::default());
+    (s, workbench, a.id, b.id)
+}
+
+#[tokio::test]
+async fn a_peer_that_is_not_running_still_takes_messages_from_its_own_account() {
+    let (s, workbench, a, b) = after_restart("peer-stored-owner", Some("test-person"), Some("test-person")).await;
+    let listed = workbench
+        .list_sessions_all(&a)
+        .expect("the caller's stored account speaks for it");
+    assert!(
+        listed.iter().any(|row| row.session_id == b),
+        "the stopped peer is listed"
+    );
+    let sent = workbench
+        .message_session(&a, &b, "Review the summary.")
+        .await
+        .expect("a stopped peer of this account takes the message");
+    assert!(matches!(sent.status, MessageStatus::Started | MessageStatus::Queued));
+    answered(&workbench, &b, "Review the summary.").await;
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+#[tokio::test]
+async fn a_peer_that_is_not_running_refuses_another_account_a_signed_out_app_and_no_stored_account() {
+    let person = Some("test-person");
+    for (name, ran_as, who) in [
+        ("peer-other-owner", person, Some("other-person")),
+        ("peer-signed-out", person, None),
+        // A run that stored no account, as before Nexus kept one, never counts as this person's.
+        ("peer-no-owner", None, person),
+    ] {
+        let (s, workbench, a, b) = after_restart(name, ran_as, who).await;
+        let refused = workbench
+            .message_session(&a, &b, "Review the summary.")
+            .await
+            .expect_err("another account never reaches it");
+        assert!(refused.message.contains("unavailable"), "{who:?}: {}", refused.message);
+        assert!(workbench.list_sessions_all(&a).is_err(), "{who:?}");
+        workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(s.root);
+    }
+}
+
+#[tokio::test]
+async fn a_message_to_a_handed_off_session_names_its_successor() {
+    let s = setup("peer-handoff", Limits::default());
+    s.host
+        .extra
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert("FAKE_CLAUDE_SLOW_MS".into(), "1500".into());
+    let a = root(&s, new_root(&s.project, "Lead")).await;
+    let old = root(&s, new_root(&s.project, "Worker")).await;
+    s.workbench.send(&old.id, "slow work").await.expect("start a long turn");
+    wait_for(&s.workbench, &old.id, |events| {
+        events
+            .iter()
+            .filter(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+            .count()
+            == 2
+    })
+    .await;
+    let queued = s
+        .workbench
+        .message_session(&a.id, &old.id, "Review the summary.")
+        .await
+        .expect("a busy peer's inbox takes the message");
+    assert_eq!(queued.status, MessageStatus::Queued);
+    let next = s
+        .workbench
+        .hand_off(
+            &old.id,
+            nexus_workbench::HandOff {
+                agent: SessionAgent::Claude,
+                prompt: "Carry on.".into(),
+                title: None,
+                model: None,
+                effort: None,
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // The bounce of the queued message names the successor.
+    wait_for(&s.workbench, &a.id, |events| {
+        users(events)
+            .iter()
+            .any(|(text, _)| text.contains("<nexus-notice") && text.contains(&next.id))
+    })
+    .await;
+    until_stopped(&s.workbench, &old.id).await;
+    let refused = s
+        .workbench
+        .message_session(&a.id, &old.id, "Reply")
+        .await
+        .expect_err("an archived session takes no message");
+    assert!(refused.message.contains(&next.id), "{}", refused.message);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 #[tokio::test]
 async fn a_busy_subscriber_receives_the_result_it_requested_even_after_the_peer_moves_on() {
     let s = setup("peer-busy", Limits::default());

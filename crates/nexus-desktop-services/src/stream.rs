@@ -243,6 +243,21 @@ impl Streams {
         changed
     }
 
+    /// Drop the drafts this producer can no longer update. True when any drafts were dropped.
+    pub fn clear_source(&mut self, source: &DraftSource) -> bool {
+        let store = source.store();
+        let Some(sessions) = self.0.get_mut(&store) else {
+            return false;
+        };
+        let before = sessions.len();
+        sessions.retain(|_, session| &session.source != source);
+        let changed = sessions.len() != before;
+        if sessions.is_empty() {
+            self.0.remove(&store);
+        }
+        changed
+    }
+
     /// Remove drafts whose final text appears in a transcript read from their producer's store.
     fn settle<'a>(&mut self, store: &DraftStore, thread: &str, events: impl IntoIterator<Item = &'a WbEvent>) {
         let Some(sessions) = self.0.get_mut(store) else {
@@ -308,6 +323,11 @@ pub fn event_from(source: &DraftSource, thread: &str, event: &WbEvent) -> bool {
     streams()
         .lock()
         .is_ok_and(|mut streams| streams.event_from(source, thread, event))
+}
+
+/// Drop a producer's visible drafts. True when any drafts were dropped.
+pub fn clear_source(source: &DraftSource) -> bool {
+    streams().lock().is_ok_and(|mut streams| streams.clear_source(source))
 }
 
 /// Drop a store's published drafts.

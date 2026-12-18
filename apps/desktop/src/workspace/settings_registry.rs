@@ -713,6 +713,22 @@ impl Dest {
                         S::Appearance,
                     ),
                     field(
+                        "Mark a found setting",
+                        "How a setting you pick in Search settings shows where it is, after the page moves to it.",
+                        super::found_mark_setting::ANCHOR,
+                        &[
+                            "highlight",
+                            "focus",
+                            "flash",
+                            "animation",
+                            "search result",
+                            "found",
+                            "jump",
+                            "trace",
+                        ],
+                        S::Appearance,
+                    ),
+                    field(
                         "Agent logos",
                         "Show which agent runs each session, as Claude's or Codex's mark.",
                         "agent-logos",
@@ -748,6 +764,13 @@ impl Dest {
                         S::Shortcuts,
                     ),
                 ];
+                fields.push(field(
+                    "New design",
+                    "Split the sidebar into a rail of tabs and the picked tab's list: Work, Chat, Inbox, Board and Artifacts.",
+                    "new-design",
+                    &["sidebar", "rail", "tabs", "layout", "redesign", "beta"],
+                    S::Appearance,
+                ));
                 if !visibility.personal {
                     fields.push(field(
                         "Show team in sidebar",
@@ -1356,7 +1379,7 @@ impl SettingsSection {
             S::Page(PageId::Subscriptions) => "Connected plans",
             S::Page(PageId::Connectors) => "Your accounts",
             S::Page(PageId::ConnectorRules) => "Integrations",
-            S::Page(PageId::Agents) => "Coding agents",
+            S::Page(PageId::Agents) => crate::setup::agent::SETTINGS_PAGE,
             other => other.label(),
         }
     }
@@ -1735,7 +1758,9 @@ mod tests {
         "watch-notice-limit",
         "minimal-composer",
         "pin-prompt",
+        "found-setting",
         "show-team",
+        "new-design",
         "import-setup",
         "browse",
     ];
@@ -2181,6 +2206,19 @@ mod tests {
         // Pages keep their own titles; only the nav row names the group.
         assert_eq!(Dest::ApiKeys.title(), "API keys");
         assert_eq!(Dest::Privacy.nav_sections(&Visibility::all()).len(), 2);
+    }
+
+    /// One name for the page that holds the agents' setup: the sidebar row, the page heading, the section's own name
+    /// and the setup line's link. A person finds it by the name they read.
+    #[test]
+    fn the_setup_link_names_the_agents_page() {
+        let page = crate::setup::agent::SETTINGS_PAGE;
+        assert_eq!(Dest::Subscriptions.row_title(), page, "the sidebar row");
+        assert_eq!(Dest::Subscriptions.title(), page, "the page heading");
+        assert_eq!(S::Page(PageId::Agents).section_title(), page);
+        assert_eq!(PageId::Agents.label(), page);
+        assert_eq!(crate::setup::agent::SETTINGS_LINK, format!("{page} ›"));
+        assert!(Dest::Subscriptions.sections().contains(&S::Page(PageId::Agents)));
     }
 
     /// Cloud and Servers left This computer for Cloud machines. Old links open them there.

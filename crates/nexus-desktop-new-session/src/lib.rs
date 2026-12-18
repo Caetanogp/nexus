@@ -19,9 +19,12 @@ pub mod model_detail;
 pub mod model_panel;
 pub mod model_row;
 pub mod model_rows;
+// The panel's state machine lives with its shared parts, so the side chat runs it too.
+pub use nexus_desktop_ui::panel_state;
 pub mod place;
 pub mod review_pick;
 #[cfg(test)]
 mod test_host;
+pub mod unavailable;
 pub mod where_line;
 pub mod workspace_menu;

@@ -111,7 +111,6 @@ fn opening_cloud_uses_the_device_probe_without_assuming_the_local_account(cx: &m
         let view = super::super::code_view::new_code_view(ID.into(), window, cx);
         workspace.set_view(View::Code(view), cx);
         assert_eq!(workspace.plan_probe.host(), None, "Cloud cannot answer wb_plans");
-        let palette = crate::palette::Palette::expected_at_launch();
         assert!(matches!(
             workspace.composer_plan(),
             Some((_, PlanRead::NotReported(SessionAgent::Claude), _))
@@ -141,7 +140,7 @@ fn opening_cloud_uses_the_device_probe_without_assuming_the_local_account(cx: &m
                 expected,
                 "{email}"
             );
-            let gauge = workspace.usage_parts(palette).expect("Claude plan gauge");
+            let gauge = workspace.usage_parts().expect("Claude plan gauge");
             assert!(!gauge.hint.contains("wb_plans"), "{}", gauge.hint);
             if expected {
                 assert_eq!(gauge.text.as_deref(), Some("28%"));

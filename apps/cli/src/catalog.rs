@@ -1331,6 +1331,19 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("devices revoke --yes", "Revoke without asking"),
     (
+        "devices reset --code",
+        "The one-time code your admin gave you, for `nexus devices reset claim`",
+    ),
+    (
+        "devices reset --name",
+        "This computer's name when it claims the reset (default: nexus CLI on <hostname>)",
+    ),
+    ("devices recover --code", "The one-time device reset code"),
+    (
+        "devices recover --name",
+        "This computer's name (default: nexus CLI on <hostname>)",
+    ),
+    (
         "devices serve --install",
         "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows",
     ),

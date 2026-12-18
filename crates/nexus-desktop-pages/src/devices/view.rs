@@ -267,6 +267,9 @@ impl DevicesPage {
                             .into_any_element(),
                     ))
                     .when_some(link, |column, link| column.child(link_row(link)))
+                    .when(enabled, |column| {
+                        column.child(self.render_same_network(settings.same_network, cx))
+                    })
                     .when_some(presence, |column, presence| column.child(note(presence)))
                     .when_some(pairing, |column, pairing| column.child(note(pairing)))
                     .when_some(reason, |column, reason| column.child(note(reason)))
@@ -276,6 +279,27 @@ impl DevicesPage {
             }
             (state, _) => row(state.message_for(self.trust).into(), locked()),
         }
+    }
+
+    /// The same-network switch, under Remote control while it is on: phones on this network reach the computer
+    /// straight, not through the relay. Off by default, so the computer opens no port until the person asks.
+    fn render_same_network(&self, on: bool, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let busy = self.control_busy;
+        ui::card_row()
+            .child(ui::icon_tile(Lucide::Network, p))
+            .child(
+                ui::setting_lines(
+                    "Faster on the same network",
+                    "Phones on this computer's network connect to it directly. Off, they connect through the \
+                     encrypted relay.",
+                    p,
+                )
+                .flex_1(),
+            )
+            .child(ui::switch("phone-same-network", on, busy, p).when(!busy, |switch| {
+                switch.on_click(cx.listener(move |this, _, _, cx| this.set_same_network(!on, cx)))
+            }))
     }
 
     fn render_this_device(&self, devices: &[Device], cx: &mut Context<Self>) -> Div {
@@ -390,6 +414,14 @@ impl DevicesPage {
                             )
                             .child(ui::status("Waiting for approval", p.waiting(), p)),
                     )
+                    .when(self.org_requires_approvals, |card| {
+                        card.child(
+                            div()
+                                .px(px(16.))
+                                .pb(px(8.))
+                                .child(ui::setting_detail(super::gateway_trust::ORG_REQUIRES_APPROVALS, p)),
+                        )
+                    })
                     .child(
                         h_flex()
                             .items_start()
@@ -1167,7 +1199,7 @@ fn countdown_bar(share: f32, palette: Palette) -> Div {
 }
 
 /// A warning about trust: an icon, a title and what to do, on a red tint, so it does not rely on color alone.
-fn warning_banner(title: impl Into<SharedString>, detail: impl Into<SharedString>, palette: Palette) -> Div {
+pub(super) fn warning_banner(title: impl Into<SharedString>, detail: impl Into<SharedString>, palette: Palette) -> Div {
     h_flex()
         .items_start()
         .gap(px(10.))
@@ -1213,7 +1245,7 @@ fn actions_footer(note: &'static str, buttons: Div, palette: Palette) -> Div {
 }
 
 /// What an action did, under its card: red with an error, the body color otherwise.
-fn outcome_line(text: &str, error: bool, palette: Palette) -> Div {
+pub(super) fn outcome_line(text: &str, error: bool, palette: Palette) -> Div {
     if error {
         ui::error_line(text.to_string(), palette).mt(px(8.))
     } else {
@@ -1300,6 +1332,7 @@ impl Render for DevicesPage {
         };
         let trusted_here = self.me().is_some_and(|me| status(me, now_ms()) == Status::Trusted);
         let mut column = column
+            .children(self.render_reset(trusted_here, cx))
             .child(self.render_phone(cx))
             .children(self.render_controllers(&devices, trusted_here, cx))
             .children(self.remote_computers().cloned());

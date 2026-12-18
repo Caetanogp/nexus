@@ -1307,7 +1307,11 @@ export interface SearchHit {
   snippet: string;
 }
 
-/** Streamed text of the assistant message `id` so far (`wb:delta`). Never stored: the `text` event with that id replaces it. */
+/**
+ * Streamed text of the assistant message `id` so far (`wb:delta`). The durable `text` event with that ID replaces it.
+ * A draft may end without a `text` event. An empty whole completion or a confirmed Send Now can withdraw it.
+ * A turn or task boundary can also retire it. A later durable `text` event with the same ID is authoritative.
+ */
 export interface Delta {
   threadId: string;
   id: string;
@@ -1317,7 +1321,7 @@ export interface Delta {
   /**
    * Absent: `text` is the whole text so far. A number: `text` follows that many UTF-16 units (a string's length) of
    * the text before. An empty whole replacement withdraws the draft. An empty suffix leaves it unchanged.
-   * The core sends whole text first and after a log read (`wb_thread_events`). A later durable text event still appears.
+   * The core sends whole text first and after a log read (`wb_thread_events`).
    */
   offset?: number;
 }
@@ -1389,7 +1393,8 @@ export interface Commands {
   wb_computer_request_get: { args: { computerId: string; requestId: string }; result: import("./remote-computers").ComputerReceipt };
   wb_local_history: { args: { cursor?: string; limit?: number }; result: import("./remote-computers").LocalHistoryPage };
   wb_synced_thread_page: { args: { threadId: string; before?: number; after?: number; limit?: number }; result: import("./remote-computers").SyncedPage };
-  wb_synced_command: { args: { threadId: string; requestId: string; action: import("@nexus/kit").CodeAction }; result: import("@nexus/kit").CodeCommand };
+  /** `computerId`: the computer the session runs on. With it, the command goes over the device link when that computer is on it. */
+  wb_synced_command: { args: { threadId: string; requestId: string; action: import("@nexus/kit").CodeAction; computerId?: string }; result: import("@nexus/kit").CodeCommand };
   wb_synced_command_get: { args: { threadId: string; requestId: string }; result: import("@nexus/kit").CodeCommand };
   wb_phone_invitation_begin: { args: Record<string, never>; result: import("@nexus/kit").PhoneInvitation };
   wb_phone_invitation_poll: { args: { inviteId: string }; result: { state: "waiting" | "approving" | "connected" | "expired" | "cancelled"; deviceId: string | null; name: string | null; code: string | null } };
@@ -1398,6 +1403,8 @@ export interface Commands {
   /** `reason`: why Remote control is unavailable, or can't take commands now. Absent when nothing stands in its way. */
   wb_code_control: { args: Record<string, never>; result: { available: boolean; enabled: boolean; reason?: string } };
   wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
+  /** Whether phones on this computer's network reach it straight, without the relay. Off by default: the direct listener opens a port only while this and Remote control are on. */
+  wb_same_network_set: { args: { on: boolean }; result: Commands["wb_code_control"]["result"] };
   /** The person's answer to "Enable Remote control on this computer?", kept on this computer. A yes needs `signedInAt` (Unix ms) within 18 hours and turns Remote control on. */
   wb_remote_control_answer: { args: { accept: boolean; signedInAt?: number | null }; result: Commands["wb_code_control"]["result"] };
   /** Before sign-out, while the token works: Gateway forgets this device's yes, and the answer here goes, so the next sign-in asks again. */
@@ -1979,6 +1986,18 @@ export interface Events {
   "wb:browser-requests": BrowserRequest[];
   /** An agent changed the app through an app action: one window shows `text`, with Undo when `undo` is given. */
   "wb:app_action": AppActionNotice;
+  /** A message to session `threadId` waits on `step` before it is logged. Told only when the wait happens. */
+  "wb:send_step": SendStep;
+}
+
+/** What a message on its way to a session waits on (`send_step.rs`). */
+export interface SendStep {
+  threadId: string;
+  step:
+    | { kind: "starting" }
+    | { kind: "plan_usage" }
+    | { kind: "stopping" }
+    | { kind: "subsessions"; count: number };
 }
 
 /** What an agent's app action did, naming its session: "“Clean up” archived 2 sessions." */

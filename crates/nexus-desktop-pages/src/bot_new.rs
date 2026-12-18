@@ -3,12 +3,13 @@
 //! it. Limits and the rest change later in the bot's Overview. Create sends through the window's [`Bots`] model; the
 //! triggers are saved once the bot is made, and the dialog then hands the new bot's id to the window to open.
 //!
-//! The parts live beside it: [`choices`] (what the form offers and says), [`select`] (its selects) and [`add`] (When
-//! it runs, with its Add menu and the trigger form that opens in the list).
+//! The parts live beside it: [`choices`] (what the form offers and says), [`select`] (its selects, the trigger form's
+//! too) and [`add`] (When it runs: its Add menu and the trigger form of [`crate::trigger_sheet`], which a bot's Overview
+//! shows too).
 
 mod add;
 mod choices;
-mod select;
+pub(crate) mod select;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -18,7 +19,7 @@ use gpui_kit::*;
 use nexus_client::bots::{BotAudience, BotOwnerKind};
 use nexus_desktop_models::bots::{Bots, BotsEvent, WriteState};
 use nexus_desktop_models::bots_rows::NewBot;
-use nexus_desktop_models::bots_triggers::{AddKind, GithubEvent, TriggerDraft};
+use nexus_desktop_models::bots_triggers::TriggerDraft;
 use nexus_desktop_services::model::ModelChoice;
 use nexus_desktop_ui::facet::{Look, facet};
 use nexus_desktop_ui::glass::FloatingGround;
@@ -26,10 +27,11 @@ use nexus_desktop_ui::glass::FloatingGround;
 use self::choices::{keep_model, limits_line, model_label, model_options, name_taken, owner_help, works_in_label};
 pub use self::select::DIALOG_PRIORITY;
 pub(crate) use self::select::field_frame;
-use self::select::{Choice, Select};
+use self::select::{Choice, Select, Selects as _};
 use super::{palette, ui};
 use crate::palette::Palette;
-use crate::schedule_editor::ScheduleEditor;
+use crate::trigger_sheet::repos::RepoOffer;
+use crate::trigger_sheet::{TriggerSheet, TriggerSheetEvent};
 
 /// The coding agents a bot's sessions can run, as Gateway names them.
 pub const AGENTS: [(&str, &str); 2] = [("claude", "Claude Code"), ("codex", "Codex")];
@@ -77,19 +79,12 @@ pub struct NewBotSetup {
     pub first_name: Option<String>,
 }
 
-/// The Add menu, then the form of the kind picked.
+/// The Add menu, then the trigger form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Adding {
     None,
     Menu,
-    Sheet(AddKind),
-}
-
-/// The trigger form's text fields, made once and cleared for each new trigger.
-struct SheetFields {
-    branch: Entity<InputState>,
-    channel: Entity<InputState>,
-    prompt: Entity<InputState>,
+    Sheet,
 }
 
 pub struct NewBotForm {
@@ -108,15 +103,10 @@ pub struct NewBotForm {
     adding: Adding,
     /// The select whose menu is open.
     open: Option<Select>,
-    /// The schedule trigger's editor.
-    schedule: Entity<ScheduleEditor>,
+    /// The trigger form, open while `adding` is [`Adding::Sheet`].
+    sheet: Entity<TriggerSheet>,
     /// The trigger whose form is open in its row, when one is being changed rather than added.
     editing: Option<usize>,
-    event: GithubEvent,
-    /// The GitHub trigger's repositories picked. Empty: every repository it works in.
-    repos: Vec<String>,
-    sheet: SheetFields,
-    sheet_error: Option<&'static str>,
     /// The form's own check, under the field it names.
     error: Option<&'static str>,
     /// Create was pressed and the model is sending.
@@ -143,11 +133,7 @@ impl NewBotForm {
                 .placeholder("What should it do, and when should it tell you?")
                 .rows(4)
         });
-        let sheet = SheetFields {
-            branch: input("Any branch", window, cx),
-            channel: input("#channel", window, cx),
-            prompt: input("What it should do then", window, cx),
-        };
+        let sheet = cx.new(|cx| TriggerSheet::new("new-bot", &setup.timezone, bots.clone(), window, cx));
         let watch = cx.subscribe(&bots, |this: &mut Self, _, event: &BotsEvent, cx| match event {
             BotsEvent::Created(id) if this.sent => {
                 this.sent = false;
@@ -168,13 +154,17 @@ impl NewBotForm {
                     cx.notify();
                 }
             }),
+            cx.subscribe(&sheet, |this: &mut Self, _, event: &TriggerSheetEvent, cx| {
+                this.on_sheet(event, cx)
+            }),
         ];
-        let schedule = cx.new(|cx| ScheduleEditor::new(&setup.timezone, window, cx));
         let projects = setup
             .projects
             .first()
             .map(|project| vec![project.id.clone()])
             .unwrap_or_default();
+        let offer = RepoOffer::new(&setup.projects, &projects, true);
+        sheet.update(cx, |sheet, cx| sheet.set_offer(offer, cx));
         Self {
             bots,
             setup,
@@ -189,12 +179,8 @@ impl NewBotForm {
             triggers: Vec::new(),
             adding: Adding::None,
             open: None,
-            schedule,
-            editing: None,
-            event: GithubEvent::default(),
-            repos: Vec::new(),
             sheet,
-            sheet_error: None,
+            editing: None,
             error: None,
             sent: false,
             _watch: watch,
@@ -229,6 +215,9 @@ impl NewBotForm {
     pub fn close_panel(&mut self, cx: &mut Context<Self>) -> bool {
         if self.open.take().is_some() {
             cx.notify();
+            return true;
+        }
+        if self.adding == Adding::Sheet && self.sheet.update(cx, |sheet, cx| sheet.close_select(cx)) {
             return true;
         }
         if self.adding == Adding::None {
@@ -283,7 +272,7 @@ impl NewBotForm {
                 BotAudience::Projects
             }),
             triggers: {
-                let every = self.every_repo();
+                let every = self.repo_offer().every;
                 self.triggers
                     .iter()
                     .filter_map(|trigger| trigger.requests(&every).ok())
@@ -320,27 +309,20 @@ impl NewBotForm {
         cx.notify();
     }
 
-    /// "Every repository it works in": the repositories of the projects picked in Works in, each once.
-    fn every_repo(&self) -> Vec<String> {
-        let mut repos: Vec<String> = Vec::new();
-        for project in &self.setup.projects {
-            if self.projects.contains(&project.id) {
-                for repo in &project.repos {
-                    if !repos.contains(repo) {
-                        repos.push(repo.clone());
-                    }
-                }
-            }
-        }
-        repos
+    /// The GitHub trigger's repositories: those of the projects picked in Works in, else of every project.
+    fn repo_offer(&self) -> RepoOffer {
+        RepoOffer::new(&self.setup.projects, &self.projects, true)
     }
 
-    fn toggle_project(&mut self, id: &str) {
+    /// Pick project `id` in Works in, or take it back; the trigger form's repositories follow.
+    fn toggle_project(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(at) = self.projects.iter().position(|picked| picked == id) {
             self.projects.remove(at);
         } else {
             self.projects.push(id.to_string());
         }
+        let offer = self.repo_offer();
+        self.sheet.update(cx, |sheet, cx| sheet.set_offer(offer, cx));
     }
 
     fn render_looks(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -430,7 +412,7 @@ impl NewBotForm {
                     label: project.name.clone().into(),
                     hint: None,
                     picked: self.projects.contains(&project.id),
-                    pick: Box::new(move |this: &mut Self, _| this.toggle_project(&id)),
+                    pick: Box::new(move |this: &mut Self, cx| this.toggle_project(&id, cx)),
                 }
             })
             .collect();

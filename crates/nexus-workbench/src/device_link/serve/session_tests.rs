@@ -66,6 +66,13 @@ impl Backend for Account {
     fn supports_control(&self) -> bool {
         true
     }
+    fn delete_served_session<'a>(&'a self, computer_id: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.1
+            .lock()
+            .expect("deleted")
+            .push(format!("served:{computer_id}/{session_id}"));
+        Box::pin(async { Ok(()) })
+    }
 }
 
 struct Signed(Arc<Account>);
@@ -260,6 +267,9 @@ fn open() -> Opened {
         local: "local-a".into(),
         sync_id: sync_id.clone(),
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine: None,
+        void: Default::default(),
+        leasing: Default::default(),
     });
     let state = state(account.clone());
     let (outbox, up) = mpsc::channel(64);
@@ -610,6 +620,9 @@ fn a_run(
         local: "local-r".into(),
         sync_id,
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine: None,
+        void: Default::default(),
+        leasing: Default::default(),
     });
     (wb, run, agent, account)
 }
@@ -635,6 +648,9 @@ async fn a_host(
         local: "none".into(),
         sync_id: "none".into(),
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine: None,
+        void: Default::default(),
+        leasing: Default::default(),
     });
     let hub = Arc::new(nexus_link::local::Hub::default());
     let (_stop, stop) = tokio::sync::watch::channel(false);
@@ -771,6 +787,193 @@ async fn a_run_of_another_account_is_not_carried() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The desktop app's computer: its runner device signs, and Gateway takes each vouch it is sent.
+#[cfg(unix)]
+struct Runner {
+    identity: Identity,
+    run: Arc<ThreadRun>,
+    key: nexus_client::e2e::DeviceKey,
+    sent: std::sync::Mutex<Vec<(String, String, crate::session_sync::MachineProof)>>,
+}
+
+#[cfg(unix)]
+impl Backend for Runner {
+    fn identity(&self) -> &Identity {
+        &self.identity
+    }
+    fn allow_local_cache(&self) -> bool {
+        true
+    }
+    fn policy(&self) -> BoxFuture<'_, Result<Policy>> {
+        Box::pin(async {
+            Ok(Policy {
+                content: ContentPolicy::UserOnly,
+            })
+        })
+    }
+    fn head(&self, _: &str) -> BoxFuture<'_, Result<Option<u64>>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn key(&self, _: &str, _: Option<u64>, _: ContentPolicy) -> BoxFuture<'_, Result<Arc<dyn ContentKey>>> {
+        Box::pin(async { Ok(Arc::new(Key) as Arc<dyn ContentKey>) })
+    }
+    fn append(&self, _: Batch) -> BoxFuture<'_, Result<u64>> {
+        Box::pin(async { Ok(0) })
+    }
+    fn delete(&self, _: &str) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn link_sign(&self, message: &[u8]) -> Option<[u8; 64]> {
+        Some(self.key.sign(std::str::from_utf8(message).ok()?))
+    }
+    fn vouch_machine_device<'a>(
+        &'a self,
+        computer_id: &'a str,
+        device_id: &'a str,
+        proof: &'a crate::session_sync::MachineProof,
+    ) -> BoxFuture<'a, Result<()>> {
+        let sent = (computer_id.to_string(), device_id.to_string(), proof.clone());
+        self.sent.lock().expect("sent").push(sent);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(unix)]
+impl crate::device_link::host::Computer for Runner {
+    fn workbench(&self) -> &Workbench {
+        &self.run.wb
+    }
+    fn info(&self) -> BoxFuture<'_, Option<Info>> {
+        Box::pin(async { None })
+    }
+    fn request<'a>(&'a self, _: &'a str, _: serde_json::Value) -> BoxFuture<'a, serde_json::Value> {
+        Box::pin(async { serde_json::Value::Null })
+    }
+    fn performer(&self) -> Arc<dyn Performer> {
+        self.run.performer.clone()
+    }
+    fn owns(&self, _: &Identity, _: &str) -> Option<String> {
+        None
+    }
+    fn capabilities(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn drain(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+    fn vouches(&self) -> bool {
+        true
+    }
+}
+
+/// The runner device's host offers its computer to a carried run, and sends the run's vouch to Gateway with its own
+/// half: the run hears Gateway's answer.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_runners_host_offers_its_computer_and_sends_a_runs_vouch_to_gateway() {
+    use nexus_link::local::{Offer, Serving, Vouch};
+    let (root, dir) = (
+        std::env::temp_dir().join(format!("nexus-vouch-{}", uuid::Uuid::new_v4())),
+        short_dir(),
+    );
+    std::fs::create_dir_all(&root).expect("folder");
+    let (_wb, run, _agent, _account) = a_run(&root, crate::event::ThreadStatus::Running);
+    let runner = Arc::new(Runner {
+        identity: identity(),
+        run,
+        key: nexus_client::e2e::DeviceKey::generate(),
+        sent: Default::default(),
+    });
+    let mut state = state(Arc::new(Account(identity(), Default::default())));
+    state.backend = runner.clone();
+    let hub = Arc::new(nexus_link::local::Hub::default());
+    let (_stop, stop) = tokio::sync::watch::channel(false);
+    let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
+    let runs = tokio::spawn({
+        let (hub, dir) = (hub.clone(), dir.clone());
+        async move { hub.serve(&dir, reply, stop).await }
+    });
+    let mut attachment = loop {
+        if let Ok(attachment) = nexus_link::local::attach(&dir, vec!["t1".into()]).await {
+            break attachment;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let (outbox, up) = mpsc::channel(64);
+    let (down, inbox) = mpsc::unbounded_channel();
+    let socket = tokio::spawn(super::run(
+        runner.clone(),
+        state,
+        Link { outbox, inbox },
+        Arc::new(|| {}),
+        hub,
+    ));
+    let gateway = Gateway { up, down };
+    gateway.send(Down::Hello {
+        server_time: json!(0),
+        sessions: Vec::new(),
+        viewers_ready: false,
+    });
+    async fn next(serving: &mut mpsc::Receiver<Serving>) -> Serving {
+        tokio::time::timeout(Duration::from_secs(10), serving.recv())
+            .await
+            .expect("in time")
+            .expect("the host is up")
+    }
+    assert!(matches!(next(&mut attachment.serving).await, Serving::Open { .. }));
+    assert_eq!(
+        next(&mut attachment.serving).await,
+        Serving::Offer(Offer {
+            computer_id: "computer".into(),
+            runner_device_id: "dev_computer".into(),
+            name: "Test computer".into(),
+            generation: 1,
+        })
+    );
+    let proof = Vouch {
+        device_id: "dev_cli".into(),
+        issued_at: "2026-12-04T10:00:00.000Z".into(),
+        device_signature: nexus_link::auth::b64(&[7; 64]),
+    };
+    assert!(attachment.replier().vouch(proof.clone()).await);
+    loop {
+        match next(&mut attachment.serving).await {
+            Serving::Vouched { computer_id, refused } => {
+                assert_eq!((computer_id.as_str(), refused), ("computer", None));
+                break;
+            }
+            Serving::Down(_) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    let sent = runner.sent.lock().expect("sent").clone();
+    assert_eq!(sent.len(), 1);
+    let (computer, device, body) = &sent[0];
+    assert_eq!((computer.as_str(), device.as_str()), ("computer", "dev_cli"));
+    assert_eq!(
+        body.device_signature, proof.device_signature,
+        "the run's half, as it sent it"
+    );
+    let text = nexus_link::auth::same_machine_proof(
+        "https://gw.example",
+        "org",
+        "person-a",
+        "computer",
+        "dev_computer",
+        "dev_cli",
+        &proof.issued_at,
+    );
+    assert!(nexus_link::auth::verify(
+        &runner.key.signing_key(),
+        text.as_bytes(),
+        &body.runner_signature
+    ));
+    runs.abort();
+    socket.abort();
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn a_new_title_sends_the_list_row_again() {
     let mut opened = open();
@@ -785,5 +988,53 @@ async fn a_new_title_sends_the_list_row_again() {
         Up::Session { summary, .. } => assert_eq!(summary.title, "Fix the login page"),
         _ => unreachable!(),
     }
+    opened.close();
+}
+
+/// A CLI run that hosts the desktop app's computer never deletes old session copies under the desktop's id: the CLI
+/// store's list is the CLI computer's, and the desktop app serves its own copies. The CLI's own computer deletes them.
+#[tokio::test]
+async fn a_run_hosting_the_desktops_computer_leaves_the_desktops_copies() {
+    let opened = open();
+    opened.wb.store().sync_test_write(
+        "insert into session_server_old_copies(scope,owner,server_id) values('gw|org','person-a','s_old')",
+        [],
+    );
+    let run = |machine| ThreadRun {
+        wb: opened.wb.clone(),
+        performer: opened.agent.clone(),
+        local: "local-a".into(),
+        sync_id: opened.sync_id.clone(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine,
+        void: Default::default(),
+        leasing: Default::default(),
+    };
+    let desktop = nexus_link::local::Offer {
+        computer_id: "c_desk".into(),
+        runner_device_id: "dev_desk".into(),
+        name: "Mac".into(),
+        generation: 1,
+    };
+    let mut on_desktop = state(opened.account.clone());
+    on_desktop.info.computer_id = "c_desk".into();
+    crate::device_link::serve::delete_old_copies_once(&run(Some(desktop)), &on_desktop).await;
+    assert!(opened.deleted().is_empty(), "nothing deleted under the desktop's id");
+    assert_eq!(
+        opened.wb.store().old_server_copies(&identity()).expect("old"),
+        ["s_old"],
+        "the copy waits for the CLI's own computer"
+    );
+
+    crate::device_link::serve::delete_old_copies_once(&run(None), &state(opened.account.clone())).await;
+    assert_eq!(opened.deleted(), ["served:computer/s_old"]);
+    assert!(
+        opened
+            .wb
+            .store()
+            .old_server_copies(&identity())
+            .expect("old")
+            .is_empty()
+    );
     opened.close();
 }

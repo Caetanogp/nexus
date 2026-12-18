@@ -5,8 +5,7 @@ use gpui_kit::prelude::*;
 
 impl SideChat {
     pub fn focused(&self, window: &Window, cx: &App) -> bool {
-        self.model_input.focus_handle(cx).contains_focused(window, cx)
-            || self.input.focus_handle(cx).contains_focused(window, cx)
+        self.input.focus_handle(cx).contains_focused(window, cx)
             || self
                 .renaming
                 .as_ref()

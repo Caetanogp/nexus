@@ -59,6 +59,7 @@ pub(super) use nexus_desktop_code_view::dock_parts::{
 #[cfg(test)]
 pub(super) use nexus_desktop_code_view::dock_parts::{mode_chip_names, mode_tip_with_shift_tab, unavailable_mode_hint};
 pub(super) use nexus_desktop_composer::marks::chip;
+use nexus_desktop_composer::marks::{ModelChipLook, model_chip};
 
 /// A queue row's tooltip while its message waits for the session's machine. The row itself reads as any "On queue"
 /// row: the message waits behind another, which is what the person needs to see.
@@ -695,6 +696,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A new session the person started with Speed Fast takes fast mode once it is made. Its first turn has started,
+    /// so the agent takes it at its next model call.
+    pub(super) fn start_fast(&self, id: &str) {
+        if let Some(runs) = self.runs(id) {
+            runs.update_session(UpdateArgs {
+                thread_id: id.to_string(),
+                fast: Some(true),
+                ..UpdateArgs::default()
+            });
+        }
+    }
+
     /// Whether the session's model has fast mode (`effort::has_fast`): the model picked, else the one the agent reported
     /// running, else the one Default runs.
     pub(super) fn session_has_fast(&self, session: &CodeSession) -> bool {
@@ -1210,33 +1223,18 @@ impl Workspace {
                     .flex_shrink(1.)
                     .relative()
                     .child(
-                        chip(
+                        model_chip(
                             "code-model-chip",
-                            Some(super::model_menu::harness_mark(session.agent)),
-                            model_label.clone(),
-                            open == Some(Menu::Model),
+                            ModelChipLook {
+                                maker: super::model_menu::harness_mark(session.agent),
+                                model: model_label.clone(),
+                                effort: show_effort.then(|| effort_label.clone()),
+                                shield: mode_note.as_ref().map(|note| (note.icon, note.risky)),
+                                waiting,
+                                open: open == Some(Menu::Model),
+                            },
                             palette,
                         )
-                        .min_w_0()
-                        .flex_shrink(1.)
-                        .when(show_effort, |chip| {
-                            chip.child(
-                                div()
-                                    .flex_none()
-                                    .debug_selector(|| "code-model-chip-effort".into())
-                                    .text_color(palette.muted)
-                                    .child(effort_label.clone()),
-                            )
-                        })
-                        .when_some(mode_note.clone(), |chip, note| {
-                            chip.child(
-                                gpui_kit::component::Icon::new(note.icon)
-                                    .size(px(13.))
-                                    .flex_none()
-                                    .text_color(if note.risky { palette.destructive } else { palette.muted }),
-                            )
-                        })
-                        .when(waiting, |chip| chip.opacity(0.6))
                         // The model and effort are words on the chip. Only what it shows without words gets a
                         // tooltip: the dim of a change that applies later, and the shield of a mode.
                         .when(waiting || mode_note.is_some(), |chip| {

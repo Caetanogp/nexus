@@ -60,6 +60,49 @@ fn only_nexus_side_chats_accept_gateway_models(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_nexus_side_chat_keeps_gateways_models_it_cant_pick_listed_with_the_reason(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    let model = |id: &str, usable: bool, off: bool| crate::model::ModelChoice {
+        id: id.into(),
+        name: id.into(),
+        maker: "openai".into(),
+        hint: (!usable && !off).then(|| "Coming soon".into()),
+        usable,
+        off,
+        output_usd: None,
+    };
+    let models = [
+        model("a/usable", true, false),
+        model("a/blocked", false, true),
+        model("a/soon", false, false),
+        model(crate::model::AUTO, false, false),
+    ];
+    chat.update_in(cx, |chat, window, cx| {
+        chat.summary.agent = SessionAgent::Nexus;
+        chat.gateway_models(&models);
+        let picked: Vec<_> = chat.models.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(picked, ["a/usable"]);
+        let unusable: Vec<_> = chat
+            .unusable
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.unusable_reason()))
+            .collect();
+        assert_eq!(
+            unusable,
+            [
+                ("a/blocked", "Your organization turned this model off.".to_string()),
+                ("a/soon", "Coming soon".to_string()),
+            ]
+        );
+        chat.settings(Section::Model, window, cx);
+    });
+    // The menu draws its rows, the dim ones and Reasoning with no field for a model's identifier.
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, _| assert_eq!(chat.settings, Some(Section::Model)));
+}
+
+#[gpui_kit::test]
 fn the_menu_lists_the_side_chats_commands_then_its_agents(cx: &mut TestAppContext) {
     let rpc = Rpc::default();
     let (chat, cx) = chat(cx, &rpc);

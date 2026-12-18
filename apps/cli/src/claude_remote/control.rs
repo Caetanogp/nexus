@@ -423,6 +423,25 @@ impl Control {
     /// Types the phone's message into Claude's prompt box and sends it, unless the person has a draft there or a
     /// dialog is open. Claude Code takes a message during a turn too, after the turn's current step.
     fn send(&self, text: &str) -> Result<(), String> {
+        self.type_line(text, notices::SENT.to_string())
+    }
+
+    /// Types `/model <id>` as the person would at the computer. A turn that runs would take it as a message, so the
+    /// change waits for the turn to end.
+    fn model(&self, model: &str) -> Result<(), String> {
+        if lock(&self.0.state).running {
+            return Err("Claude Code is working. Change the model once its turn ends.".into());
+        }
+        // Claude Code's `/model` also saves the model as the default for new sessions: the notice says so.
+        let notice = format!(
+            "{} Also your default for new Claude Code sessions.",
+            notices::model_notice(model)
+        );
+        self.type_line(&format!("/model {model}"), notice)
+    }
+
+    /// Types one line into Claude's prompt box and presses Enter. `notice` goes to the session first.
+    fn type_line(&self, text: &str, notice: String) -> Result<(), String> {
         let text = clean(text);
         if text.trim().is_empty() {
             return Err("The message is empty.".into());
@@ -443,7 +462,7 @@ impl Control {
         if !paste && text.contains('\n') {
             return Err("This terminal session takes one line at a time now.".into());
         }
-        self.emit(WbEvent::notice(notices::SENT));
+        self.emit(WbEvent::notice(notice));
         let typed = if paste {
             format!("\x1b[200~{text}\x1b[201~")
         } else {
@@ -548,6 +567,7 @@ impl Control {
         match action {
             Action::Send { text } => self.send(&text),
             Action::Stop => self.stop(),
+            Action::Model { model } => self.model(&model),
             Action::Approve {
                 request_id,
                 decision,

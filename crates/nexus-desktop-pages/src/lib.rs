@@ -68,6 +68,7 @@ pub mod bots;
 /// A Code session's pull request page: not a page of Nexus UI, so it has no [`PageId`].
 pub mod pull_request;
 pub mod schedule_editor;
+mod trigger_sheet;
 
 mod agents;
 pub use agents::{CLAUDE_ROUTING, CODEX_ROUTING};
@@ -131,6 +132,8 @@ pub use cloud::{CloudAccountSaved, CloudRevision, CloudSetupChanged, GITHUB_ANCH
 pub use connectors::{authorize_url, oauth_request, row_anchor, usable_accounts};
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub use devices::register_this_computer;
+#[cfg_attr(test, allow(unused_imports))] // The workspace's new-device card calls them outside tests.
+pub use devices::{ACT_ELSEWHERE, DeviceNotices, NoticeAnswer, answer_notice, read_notices};
 
 /// A page of Nexus UI that the app can show (`nexus-desktop-models`).
 pub use crate::models::page_id::PageId;
@@ -186,6 +189,9 @@ pub struct DeviceCtx {
     pub code: Rc<dyn Fn(&App) -> CodeAccess>,
     /// The Overview first step opens Code with the current sign-in.
     pub new_code_session: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Runs a setup line's fix in this window with no account, so Install works signed out (`agents/computer_setup.rs`).
+    /// A signed-in page uses [`Ctx::fixer`].
+    pub device_fixer: Option<crate::setup::Fixer>,
 }
 
 /// A page that uses the signed-in account.

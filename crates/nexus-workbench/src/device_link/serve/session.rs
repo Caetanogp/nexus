@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nexus_link::local::Hub;
+use nexus_link::local::{Carried, Hub, Offer, Vouch};
 use nexus_link::serve::Link;
 use nexus_link::serve_message::{Down, EVENTS_PER_APPEND, Summary, Up};
 use serde_json::{Value, json};
@@ -107,6 +107,13 @@ pub(super) async fn run(
         features: Vec::new(),
     };
     let backend = state.backend.clone();
+    // The runner device offers its computer to the runs it carries, to vouch for their devices (`machine.rs`).
+    hub.offer(computer.vouches().then(|| Offer {
+        computer_id: state.info.computer_id.clone(),
+        runner_device_id: state.device.clone(),
+        name: state.info.name.clone(),
+        generation: state.info.generation,
+    }));
     serve(computer, backend, Some(state), link, full, Some((hello, hub))).await;
 }
 
@@ -204,13 +211,15 @@ async fn serve(
                 Some(down) => serving.down_or_carry(&mut uploads, carriage.as_ref().map(|(carriage, _)| carriage), down).await,
                 None => break,
             },
-            carried = from_runs => {
-                if let (Some(carried), Some((carriage, _))) = (carried, carriage.as_mut()) {
+            carried = from_runs => match (carried, carriage.as_mut()) {
+                (Some(Carried::Vouch { run, proof }), Some((carriage, _))) => serving.vouch(carriage.hub().clone(), run, proof),
+                (Some(carried), Some((carriage, _))) => {
                     for up in carriage.up(carried) {
                         serving.send(up);
                     }
                 }
-            }
+                _ => {}
+            },
             _ = tick.tick() => serving.tick(&mut uploads).await,
         }
     }
@@ -237,6 +246,19 @@ impl Serving {
             }
         }
         self.down(uploads, down).await;
+    }
+
+    /// Sends run `run`'s vouch to Gateway beside this computer's half, as its runner device, and tells the run the
+    /// answer. Only a host that offered its computer gets one ([`Hub::offer`]).
+    fn vouch(&self, hub: Arc<Hub>, run: u64, proof: Vouch) {
+        let Some(state) = self.state.clone() else { return };
+        tokio::spawn(async move {
+            let answer = crate::device_link::machine::vouch(&state, &proof).await;
+            if let Err(code) = &answer {
+                eprintln!("nexus-workbench: device link: Gateway did not take a vouch for a device here ({code})");
+            }
+            hub.vouched(run, state.info.computer_id, answer.err());
+        });
     }
 
     /// Whether this computer's own store put `session` on the server.

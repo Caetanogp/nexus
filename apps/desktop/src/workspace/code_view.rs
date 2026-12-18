@@ -4,6 +4,7 @@
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
 use super::held_send::{self, Blocker};
+use super::pending_sends;
 pub(super) use crate::models::code_turns::{EditCall, edit_calls, restored_draft, turn_answer, turn_of};
 pub(super) use crate::ui::fold_rows::tool_icon;
 use crate::ui::format;
@@ -142,6 +143,29 @@ impl Workspace {
                 .iter()
                 .flat_map(|project| &project.sessions)
                 .any(|session| session.id == view.id && session.status == Status::Running)
+    }
+
+    /// Whether the open session has a message on its way that starts the now line: sent, its turn not begun
+    /// (`pending_sends.rs`).
+    pub(super) fn sending_here(&self, view: &CodeView) -> bool {
+        pending_sends::in_transcript(self.cloud_delivering(&view.id), self.code_running())
+            && self.cloud_ui.outgoing.waiting(&view.id).next().is_some()
+    }
+
+    /// The open session's clock starts with a send that draws in its transcript, as the now line's.
+    /// What the now line says while a message is on its way: the step the workbench said it waits on, until the log
+    /// shows it.
+    fn sending_words(&self, view: &CodeView) -> String {
+        let unlogged = !self.cloud_ui.outgoing.unseen(&view.id, &view.blocks).is_empty();
+        pending_sends::words(self.cloud_ui.outgoing.step_of(&view.id).filter(|_| unlogged))
+    }
+
+    pub(super) fn start_send_clock(&mut self) {
+        let shows = matches!(&self.view, View::Code(view)
+            if pending_sends::in_transcript(self.cloud_delivering(&view.id), self.code_running()));
+        if shows && let View::Code(view) = &mut self.view {
+            view.working_since.get_or_insert_with(Instant::now);
+        }
     }
 
     /// The messages sent into the running turn that the agent has not read yet, oldest first: they wait on the
@@ -311,9 +335,9 @@ impl Workspace {
             }
             // A missing key holds the message: its setup line says what to do, and it sends once the key lands.
             if !self.hold_for_key(cx) {
-                self.composer.edit(cx, |composer, _| {
-                    composer.note = Some("Resolve the session setup item above before sending.".into())
-                });
+                let note = self.blocked_send_note(cx);
+                self.composer.edit(cx, |composer, _| composer.note = Some(note.into()));
+                super::refused_enter::drop_refused_enter(&self.composer.text, window, cx);
             }
             cx.notify();
             return;
@@ -414,41 +438,22 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     let there = matches!(runs, super::runs::Runs::There(_));
-                    // On a cloud machine, behind a message on its way, it stays here, where it can still be
-                    // rewritten, and goes once nothing is ahead of it (`outgoing.rs`). Files in pieces go at
-                    // once, as does any message to a server, which answers at once.
-                    let mut send = Some((prompt, draft));
-                    if there
-                        && self.cloud_delivering(&id)
-                        && send.as_ref().is_some_and(|(_, draft)| !draft.sends_in_pieces())
-                        && self.cloud_ui.outgoing.holds_back(&id)
-                        && let Some((text, attachments)) = send.take()
-                    {
-                        let message = crate::cloud::waiting::Message {
-                            id: 0,
-                            text,
-                            attachments,
-                            queued,
-                            ..Default::default()
-                        };
-                        // A full queue: this one goes now, behind the others on their way.
-                        if let crate::cloud::waiting::Push::Full(message) | crate::cloud::waiting::Push::Late(message) =
-                            self.cloud_ui.outgoing.hold_back(&id, message)
-                        {
-                            send = Some((message.text, message.attachments));
-                        }
-                    }
+                    let send = if there {
+                        self.hold_behind(&id, prompt, draft, queued)
+                    } else {
+                        Some((prompt, draft))
+                    };
                     if let Some((prompt, mut draft)) = send {
                         self.begin_upload(&mut draft, &prompt, window, cx);
-                        // On a server or cloud machine, the message shows until the machine answers it, by the id its
-                        // sends carry: in the transcript when it starts the next turn, else on the queue
-                        // (`outgoing.rs`).
+                        // The message shows at once: in the transcript, with the now line under it, until the session
+                        // logs it (`pending_sends.rs`), and leaves when the session answers it, by the id its sends carry
+                        // (`outgoing.rs`). While a cloud machine wakes for it, it shows where it was placed now: in the
+                        // transcript when it starts the next turn, else on the queue.
                         let message_id = nexus_desktop_sessions::send_once::new_id();
-                        if there {
-                            let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
-                            let outgoing = &mut self.cloud_ui.outgoing;
-                            outgoing.sent(&id, message_id.clone(), prompt.clone(), after, place);
-                        }
+                        let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
+                        let outgoing = &mut self.cloud_ui.outgoing;
+                        outgoing.sent(&id, message_id.clone(), prompt.clone(), after, place);
+                        self.start_send_clock();
                         runs.send(&route, message_id, prompt, draft, queued);
                     }
                     self.code_state.diff_comments.remove(&id);
@@ -497,7 +502,7 @@ impl Workspace {
     }
 
     /// Open the session view at once for a new session, its message showing, and have the runner make it.
-    fn start_pending(
+    pub(super) fn start_pending(
         &mut self,
         new: NewSession,
         submitted: Option<&super::drafts::Submission>,
@@ -520,6 +525,11 @@ impl Workspace {
             self.local_mode.starts.insert(view.id.clone(), provider_start);
         }
         self.code_form.starting = Some(view.id.clone());
+        // New session's Speed Fast goes to the session once it is made (`runs.rs`).
+        let fast = matches!(self.view, View::NewCode) && self.form_fast();
+        self.code_form.fast_start = fast.then(|| view.id.clone());
+        // Fast is for this session only: the next one starts at Standard.
+        self.code_form.fast = false;
         self.hold_section_start(&view.id, Some(&new.project_id));
         // The organization's API for one session: the next one asks again.
         self.code_form.api_once = false;
@@ -763,6 +773,7 @@ impl Workspace {
         });
         let running = self.code_running();
         let delivering = matches!(&self.view, View::Code(view) if self.cloud_delivering(&view.id));
+        let sending = matches!(&self.view, View::Code(view) if self.sending_here(view));
         let View::Code(view) = &mut self.view else {
             return;
         };
@@ -783,7 +794,7 @@ impl Workspace {
                 view.working_since.unwrap_or_else(Instant::now),
                 Instant::now(),
             ));
-        } else if starting || delivering {
+        } else if starting || delivering || sending {
             view.working_since.get_or_insert_with(Instant::now);
         } else {
             view.working_since = None;
@@ -892,12 +903,7 @@ impl Workspace {
                         self.ide_active(),
                     )))
                     .child(
-                        div()
-                            .w_full()
-                            .max_w(px(self.composer_width()))
-                            .mx_auto()
-                            .px(px(24.))
-                            .pb(px(28.))
+                        self.dock_column()
                             .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
                     ),
             )
@@ -2471,16 +2477,46 @@ impl Workspace {
                 motion::arrive(message, ElementId::Name(format!("arrive-{}", view.id).into()), 12.).into_any_element()
             });
         }
-        // A message on its way to a machine that is asleep, starting or reconnecting, which starts the next turn: at the
-        // transcript's end with one check, until the log's own message takes its place (`cloud_outgoing.rs`).
-        if self.cloud_delivering(&view.id) {
-            let outgoing =
-                self.cloud_ui
-                    .outgoing
-                    .unseen_at(&view.id, &view.blocks, super::cloud_outgoing::Place::Transcript);
-            for (ix, text) in outgoing.into_iter().enumerate() {
-                tail.push(self.render_outgoing_message(&view.id, ix, text, palette, cx));
-            }
+        // Messages sent that the session has not logged yet, where they will land, until the log's own message takes
+        // their place (`pending_sends.rs`, `cloud_outgoing.rs`).
+        let waiting = self.cloud_delivering(&view.id);
+        let outgoing = pending_sends::shown_in_transcript(
+            &self.cloud_ui.outgoing,
+            &view.id,
+            &view.blocks,
+            waiting,
+            self.code_running(),
+        );
+        for (ix, text) in outgoing.into_iter().enumerate() {
+            tail.push(self.render_outgoing_message(&view.id, ix, text, waiting, palette, cx));
+        }
+        // A message its machine refused: the bubble stays, with "Not sent", why, Try again and Edit.
+        for (ix, refused) in self.cloud_ui.outgoing.refused(&view.id).iter().enumerate() {
+            let line = super::cloud_outgoing::refused_line(
+                ix,
+                &refused.error,
+                palette,
+                cx.listener(move |this, _, _, cx| this.retry_refused(ix, cx)),
+                cx.listener(move |this, _, window, cx| this.edit_refused(ix, window, cx)),
+            );
+            tail.push(
+                v_flex()
+                    .w_full()
+                    .items_end()
+                    .gap(px(4.))
+                    .pt(px(10.))
+                    .debug_selector(move || format!("refused-message-{ix}"))
+                    .child(user_prompt(
+                        refused.text.clone(),
+                        Vec::new(),
+                        None,
+                        palette,
+                        Some(self.artifact_actions(cx)),
+                        Some(self.sent_file_opener(cx)),
+                    ))
+                    .child(line)
+                    .into_any_element(),
+            );
         }
         // Cloud startup has its own status line.
         if !cloud {
@@ -2541,13 +2577,15 @@ impl Workspace {
         (!tail.is_empty()).then(|| v_flex().gap(px(14.)).children(tail).into_any_element())
     }
 
-    /// A message on its way to session `session`'s machine that starts its next turn: the person's bubble, with one
-    /// check and what it waits for (`cloud_outgoing.rs`). It arrives as a sent message does.
+    /// A message on its way to session `session` that its log does not show yet: the person's bubble. To a machine
+    /// that is waking (`waiting`), it has one check and what it waits for (`cloud_outgoing.rs`); otherwise the now line
+    /// under it speaks (`pending_sends.rs`). It arrives as a sent message does.
     fn render_outgoing_message(
         &self,
         session: &str,
         ix: usize,
         text: &str,
+        waiting: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2565,12 +2603,14 @@ impl Workspace {
                 Some(self.artifact_actions(cx)),
                 Some(self.sent_file_opener(cx)),
             ))
-            .child(render_waiting_receipt(
-                ("outgoing-receipt", ix),
-                crate::i18n::tr(super::cloud_outgoing::WAITING_WORDS),
-                crate::i18n::tr(super::cloud_outgoing::NOT_READ_YET),
-                palette,
-            ));
+            .when(waiting, |message| {
+                message.child(render_waiting_receipt(
+                    ("outgoing-receipt", ix),
+                    crate::i18n::tr(super::cloud_outgoing::WAITING_WORDS),
+                    crate::i18n::tr(super::cloud_outgoing::NOT_READ_YET),
+                    palette,
+                ))
+            });
         motion::arrive(
             message,
             ElementId::Name(format!("arrive-outgoing-{session}-{ix}").into()),
@@ -2590,22 +2630,34 @@ impl Workspace {
             .as_ref()
             .map(|pending| start_words(&pending.new, pending.cloud.is_some()));
         let waiting = matches!(code::pending_approval(&view.blocks), Some(_));
-        if pending.is_none() && !waiting && !self.code_running() {
+        // A message on its way starts the line before its turn does (`pending_sends.rs`).
+        let sending = self.sending_here(view);
+        if pending.is_none() && !waiting && !sending && !self.code_running() {
             return None;
         }
-        let start = pending.map(|words| (words, None)).or_else(|| {
-            setup_running(&view.blocks).map(|command| ("Running the setup script".to_string(), Some(command)))
-        });
+        let start = pending
+            .map(|words| (words, None))
+            .or_else(|| {
+                setup_running(&view.blocks).map(|command| ("Running the setup script".to_string(), Some(command)))
+            })
+            .or_else(|| sending.then(|| (self.sending_words(view), None)));
         let (now, verb, target) = now_line(start, waiting, now_doing(&view.blocks), thought_summary(&view.blocks));
-        Some(working_line(
+        let line = working_line(
             now,
             verb,
             target,
             since,
-            now != Now::Waiting && view.pending.is_none(),
+            // Nothing runs to stop until the turn begins.
+            now != Now::Waiting && view.pending.is_none() && !sending,
             turn_seed(&view.id, &view.blocks),
             palette,
-        ))
+        );
+        Some(
+            div()
+                .debug_selector(|| "code-working-line".into())
+                .child(line)
+                .into_any_element(),
+        )
     }
 
     /// A session that failed because its server is not signed in to Nexus: why, then a button that opens Settings ›
@@ -2756,6 +2808,15 @@ impl Workspace {
         }
     }
 
+    pub(super) fn dock_column(&self) -> Div {
+        div()
+            .w_full()
+            .max_w(px(self.composer_width()))
+            .mx_auto()
+            .px(px(24.))
+            .pb(px(28.))
+    }
+
     /// What the dock holds: a secret request, the question or approval the agent waits on, or the composer.
     fn render_code_dock_card(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(session) = self.code_session()
@@ -2767,7 +2828,7 @@ impl Workspace {
         if let Some(session) = self.code_session()
             && let Some(request) = session.action_requests.first()
         {
-            return super::action_card::render_action_card(
+            return super::action_card::render_app_action_card(
                 &view.action_card,
                 request,
                 session.action_requests.len(),
@@ -2786,11 +2847,7 @@ impl Workspace {
             Some(Block::Approval { tool, input, .. }) if tool == PLAN_TOOL => {
                 self.render_plan(view, input, palette, cx)
             }
-            _ => v_flex()
-                .w_full()
-                .gap(px(8.))
-                .child(self.render_code_composer(view, palette, cx))
-                .into_any_element(),
+            _ => self.render_code_composer(view, palette, cx).into_any_element(),
         }
     }
 }

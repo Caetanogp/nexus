@@ -9,7 +9,6 @@
 //! breathing dot, what happens and for how long), in the line for a chat and at the strip's start for a Code session,
 //! and an arc turning on Stop's ring while there is something to stop (`Activity`). The box itself stays neutral.
 
-use crate::ui::format;
 use crate::ui::tooltip::Tip as _;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::path::PathBuf;
@@ -31,7 +30,7 @@ use crate::motion;
 use crate::palette::Palette;
 pub(super) use nexus_desktop_composer::attachment_chips::{artifact_chips, attachment_chips};
 #[rustfmt::skip]
-pub(super) use crate::ui::composer_parts::{drop_overlay, toolbar_slot, HALO_WIDTH, halo_room, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, composer_stack, composer_stack_input, composer_stack_row, line_stacks, classic_input, classic_toolbar, attach_ring, send_circle, stop_ring, composer_note_line};
+pub(super) use crate::ui::composer_parts::{drop_overlay, toolbar_slot, HALO_WIDTH, halo_room, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, composer_stack, composer_stack_input, composer_stack_row, line_stacks, classic_input, classic_toolbar, attach_ring, send_circle, stop_ring, composer_note_line, activity_dot, activity_pill};
 
 /// Whether the composer's session works or waits on the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,9 +428,9 @@ impl Workspace {
                     .when(session && !trading, |bar| {
                         bar.child(arriving(self.session_chips(palette, cx)))
                     })
-                    // The plan's 5-hour limit, after the effort; on Home, the plan chip with the account
-                    // (`account_chip.rs`).
-                    .when(code, |bar| bar.children(self.render_usage_donut(home, palette, cx)))
+                    // The gauge: who pays and what is left, after the effort
+                    // (`gauge.rs`).
+                    .when(code, |bar| bar.children(self.render_gauge(palette, cx)))
                     // Once something is stashed (`stash.rs`), after the chips, as the Nexus app's.
                     .children(self.render_stash(palette, cx))
                     .child(div().flex_1())
@@ -801,10 +800,7 @@ impl Workspace {
     fn render_activity(&self, activity: Activity, palette: Palette, cx: &Context<Self>) -> AnyElement {
         let tone = activity.kind.tone(palette);
         let still = self.activity_still(activity, cx);
-        let dot = div().size(px(6.)).flex_none().rounded_full().bg(tone);
-        let dot = if still {
-            dot.into_any_element()
-        } else if self.composer.marks.overlaid() {
+        let dot = if !still && self.composer.marks.overlaid() {
             // In the chat's dock the dot breathes in a view of its own, so its ticks keep the composer cached.
             let place = div().size(px(6.)).flex_none();
             self.composer
@@ -812,40 +808,19 @@ impl Workspace {
                 .place(super::composer_marks::Mark::Dot, tone, place)
                 .into_any_element()
         } else {
-            dot.with_animation(
-                "composer-activity-dot",
-                Animation::new(motion::BREATHE)
-                    .repeat()
-                    .with_max_fps(crate::motion::LOOP_FPS)
-                    .with_easing(pulsating_between(0.62, 1.0)),
-                |dot, delta| dot.opacity(delta),
-            )
-            .into_any_element()
+            activity_dot(tone, still)
         };
         let narrow = self.composer.state(cx).layout.control_icons;
         // The label stays English in `Activity` (it is `Copy`, and tests read it); it is translated here, where shown.
-        let label = tr(activity.label);
-        // Narrow, the dot shows the state without words: the tooltip names it.
-        let status = h_flex()
-            .id("composer-activity")
-            .when(narrow, |pill| pill.tip_status(label.clone()))
-            .h(px(28.))
-            .px(px(6.))
-            .gap(px(7.))
-            .flex_none()
-            .text_size(px(13.))
-            .text_color(palette.muted)
-            .child(dot)
-            .when(!narrow, |pill| pill.child(label))
-            .when_some(activity.since, |pill, since| {
-                pill.child(
-                    div()
-                        .font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
-                        .text_color(palette.faint)
-                        .child(format::elapsed_clock(since.elapsed())),
-                )
-            });
-        status.into_any_element()
+        activity_pill(
+            "composer-activity",
+            dot,
+            tr(activity.label),
+            activity.since,
+            narrow,
+            palette,
+        )
+        .into_any_element()
     }
 
     /// Whether a composer is on screen to take files: a chat or a Code session, the Workbench not over it.
@@ -1231,7 +1206,7 @@ impl Workspace {
             StripKind::Home { plain } => {
                 let left = self.render_where_line(plain, true, palette, cx).into_any_element();
                 let mut right = vec![self.render_launch_right(palette, cx)];
-                right.extend(self.render_usage_donut(true, palette, cx));
+                right.extend(self.render_gauge(palette, cx));
                 right.extend(self.render_stash(palette, cx));
                 (Some(left), right)
             }
@@ -1248,7 +1223,7 @@ impl Workspace {
                 if self.runner.is_some() {
                     right.push(self.session_chips(palette, cx));
                 }
-                right.extend(self.render_usage_donut(false, palette, cx));
+                right.extend(self.render_gauge(palette, cx));
                 right.extend(self.render_stash(palette, cx));
                 (pill, right)
             }

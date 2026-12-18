@@ -339,7 +339,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn set_inbox_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+    pub(super) fn set_inbox_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         if self.inbox_state.filter == filter {
             return;
         }

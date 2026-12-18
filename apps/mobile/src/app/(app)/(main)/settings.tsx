@@ -1,12 +1,10 @@
 import type { CurrentTenantResponse, SpendResponse } from "@nexus/kit";
-import { answersHeldNotice } from "@nexus/kit/held-sessions";
 import Constants from "expo-constants";
 import { useFocusEffect, type Href } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { StyleSheet, Text, useWindowDimensions } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
 import { keptConsent } from "@/consent-sheet";
-import { HeldSessionNotice } from "@/held-session-notice";
 import { signInMethodsLink } from "@/links";
 import { Footnote, PAGE_GAP, Page, Row, Section } from "@/list";
 import { OrgRow } from "@/org-row";
@@ -125,7 +123,6 @@ export default function Settings() {
     <>
       <SettingsProfile name={name} email={me?.user?.email} />
       {error ? <Footnote tone="danger">{error}</Footnote> : null}
-      <HeldSessionNotice admin={answersHeldNotice(current?.role)} org={current?.id} />
       {parts.map((part) => {
         const rows = part.rows.map((row) => (
           <Row

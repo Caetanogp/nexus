@@ -54,7 +54,7 @@ pub(super) fn cap(text: &str, max: usize) -> (String, bool) {
 }
 
 /// A tool's input, unless it is too large to sync.
-pub(super) fn input(value: Value) -> Value {
+pub(crate) fn input(value: Value) -> Value {
     if value.to_string().len() <= MAX_TEXT {
         value
     } else {

@@ -109,6 +109,30 @@ pub(super) fn shares_machine(workspace: &Workspace) -> bool {
 
 /// The workspace the session starts with, and the ones the menu offers.
 pub(super) fn workspace_picks(workspace: &Workspace) -> (WorkspacePick, Vec<WorkspacePick>) {
+    let form = &workspace.code_form;
+    // A repository with no commit has nothing to start a worktree from: the project folder is the way in.
+    let no_commits = form
+        .project
+        .as_deref()
+        .is_some_and(|project| form.base.no_commits(project));
+    let (picked, list) = workspace_picks_on(workspace);
+    if no_commits && !shares_machine(workspace) {
+        let picked = if picked == WorkspacePick::Worktree {
+            WorkspacePick::ProjectFolder
+        } else {
+            picked
+        };
+        return (
+            picked,
+            list.into_iter()
+                .filter(|pick| *pick != WorkspacePick::Worktree)
+                .collect(),
+        );
+    }
+    (picked, list)
+}
+
+fn workspace_picks_on(workspace: &Workspace) -> (WorkspacePick, Vec<WorkspacePick>) {
     let picked = WorkspacePick::of(&workspace.code_form);
     if !shares_machine(workspace) {
         return (picked, WorkspacePick::ALL.to_vec());

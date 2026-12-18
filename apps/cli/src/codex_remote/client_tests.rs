@@ -252,6 +252,30 @@ async fn a_question_the_tui_answered_reads_as_answered() {
 }
 
 #[tokio::test]
+async fn a_model_change_rides_on_the_next_turn_the_phone_starts() {
+    let (client, mut fake, mut read) = connected().await;
+    perform(
+        &client,
+        Action::Model {
+            model: "gpt-5.5".into(),
+        },
+    )
+    .await
+    .expect("task")
+    .expect("kept");
+    assert!(matches!(event(&mut read).await, WbEvent::Notice { text, .. } if text.contains("gpt-5.5")));
+    let sent = perform(&client, Action::Send { text: "fix it".into() });
+    let start = fake.answer("turn/start", json!({"turn": {"id": "turn_1"}})).await;
+    assert_eq!(start["params"]["model"], "gpt-5.5");
+    sent.await.expect("task").expect("sent");
+    // Codex keeps the model for the thread's later turns: the next turn names none.
+    let again = perform(&client, Action::Send { text: "more".into() });
+    let start = fake.answer("turn/start", json!({"turn": {"id": "turn_2"}})).await;
+    assert!(start["params"].get("model").is_none());
+    again.await.expect("task").expect("sent");
+}
+
+#[tokio::test]
 async fn a_message_starts_or_steers_a_turn_and_stop_interrupts_it() {
     let (client, mut fake, mut read) = connected().await;
     let sent = perform(&client, Action::Send { text: "fix it".into() });

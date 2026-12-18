@@ -121,6 +121,7 @@ impl Workbench {
                     return Err(watch::unsupported_error());
                 }
             }
+            let user_handoff = op == "request_user";
             let object = args.as_object_mut().ok_or("terminal_invalid_arguments")?;
             object.insert(
                 "require_user".into(),
@@ -134,13 +135,15 @@ impl Workbench {
                 object.insert("command".into(), json!("Interactive shell"));
             }
             let entry = terminals.stage(&scope, thread, self.folder(thread)?, &args)?;
-            // Checked before the state lock: the budget sits under the registry's lock, taken before an entry's. A
-            // retry of a staged command asks again; one that started already answers from its receipt below.
-            let wants_watch = watch
-                && !human
-                && op == "run"
+            let can_set_watch = {
+                let state = entry.state();
+                state.info.status == "awaitingUser" && (!user_handoff || state.info.permission_mode.is_none())
+            };
+            // The budget sits under the registry's lock, taken before an entry's.
+            let wants_watch = !human
                 && mode != PermissionMode::Plan
-                && entry.state().info.status == "awaitingUser";
+                && can_set_watch
+                && (watch || (user_handoff && self.live_steering(thread, record.summary.agent)));
             let watch_refused = wants_watch && !self.admit_watch(thread);
             {
                 let mut state = entry.state();
@@ -155,12 +158,21 @@ impl Workbench {
                         state.info.for_agent()
                     }));
                 }
+                if user_handoff && state.info.permission_mode.is_some() {
+                    let info = if human {
+                        state.info.clone()
+                    } else {
+                        state.info.for_agent()
+                    };
+                    return Ok(watch::with_refusal(json!(info), state.watch.refused));
+                }
                 state.info.permission_mode = Some(mode);
                 // Marked when staged, so a command the person approves in Ask first mode keeps it. A shell the agent
                 // opens is one the person may type into, so it keeps the person's pager.
                 state.info.agent_written = !human && !state.info.interactive;
                 // A refused watch is never requested, so no reader expects a notice for it (`pending_watch_command`).
                 state.watch.requested = wants_watch && !watch_refused;
+                state.watch.refused = watch_refused;
                 state.info.watched = state.watch.requested;
                 state.keep_running = keep_running && !human;
                 // Nobody but the person waits on a command they started; their shell waits on them.
@@ -202,32 +214,12 @@ impl Workbench {
                     process::start(&entry, human, &self.config().shell, None, marked, send_token.as_deref()),
                 )?;
             }
-            let mut view = json!(entry.view(human));
-            // The agent's short command answers in this call, as Bash does: no second call to read it.
-            let waits = !human && op == "run" && {
-                let state = entry.state();
-                !state.watch.requested
-                    && !state.keep_running
-                    && matches!(state.info.status.as_str(), "starting" | "running")
+            let view = if !human && op == "run" {
+                output_wait::run_view(&entry, &args, || self.config().scope == scope).await?
+            } else {
+                json!(entry.view(human))
             };
-            if waits {
-                let ask = output_wait::ReadAsk::of(&json!({
-                    "max_bytes": args.get("max_bytes").cloned(),
-                    "wait_ms": args.get("wait_ms").cloned(),
-                }));
-                if ask.wait_ms > 0 {
-                    let read = output_wait::read(&entry, false, ask, || self.config().scope == scope).await?;
-                    view = read["terminal"].clone();
-                    for key in ["output", "next", "end", "hasMore", "truncated", "idleMs"] {
-                        view[key] = read[key].clone();
-                    }
-                }
-            }
-            if watch_refused {
-                view["watch"] = json!("refused");
-                view["watchNote"] = json!(watch::WATCH_REFUSED);
-            }
-            return Ok(view);
+            return Ok(watch::with_refusal(view, watch_refused));
         }
         let entry = terminals.find(&scope, thread, &text(&args, "id", 128)?)?;
         if op == "submissions" {
@@ -274,6 +266,9 @@ impl Workbench {
                 }
                 if command != state.info.command {
                     state.info.interactive = false;
+                    if state.info.user_handoff {
+                        state.info.name = command.chars().take(48).collect();
+                    }
                     // The person rewrote it: it is their command now.
                     state.info.agent_written = false;
                 }

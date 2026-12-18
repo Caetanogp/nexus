@@ -3,9 +3,8 @@
  * It is a thin HTTP client, not an SDK: the API is the contract.
  */
 import { knownAgentName } from "./agent-setup";
-import { recordClockOffset } from "./code-control-clock";
-import type { CodeCommand, CodeCommandCancel, CodeCommandChanged, CodeCommandClaim, CodeCommandEnvelope, CodeCommandResult, CodeControl, CodeControlLease } from "./code-control-types";
-import type { ComputerList, ConnectedComputers, ComputerPresence, ComputerReplyEnvelope, ComputerRequest, ComputerRequestChanged, ComputerRequestClaim, ComputerRequestEnvelope, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
+import type { CodeCommand, CodeCommandCancel, CodeCommandChanged, CodeCommandClaim, CodeCommandEnvelope, CodeCommandResult } from "./code-control-types";
+import type { ComputerList, ConnectedComputers, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
 import type { DevicePresence, DevicePresenceBeat, DevicePresenceList } from "./device-presence";
 import type {
   App, AppList, AppClaim, AppDeleted, DeployAppRequest, SetAppCapRequest,
@@ -34,6 +33,12 @@ import type {
   E2eDevice,
   RegisterDeviceRequest,
   RevokeDeviceRequest,
+  DeviceNoticesResponse,
+  DismissNoticeRequest,
+  DeviceReset,
+  DeviceResetResponse,
+  CancelDeviceResetRequest,
+  ClaimDeviceResetRequest,
   TeamKeyHolderList,
   TeamKeyState,
   TeamThreadKeyList,
@@ -241,7 +246,6 @@ import type {
   VoiceToken,
   Whoami,
 } from "./api";
-import { readSessionEncryption, type SessionEncryption } from "./held-sessions";
 import { Etags, needsIfMatch, readPathOf } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
 import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
@@ -662,31 +666,6 @@ export function createCoreClient(options: CoreClientOptions) {
     return "closed";
   }
 
-  /**
-   * Rust gateway only: your computer requests' and Code commands' new states, live. `request` and `command`
-   * carry ids and state only: read the receipt then. Resolves when the stream ends; reconnect then, and read your
-   * pending receipts again, since an event sent while the stream was down is lost. A refusal (403, 404 from an older
-   * Gateway, 429, 503) rejects with a `CoreError`.
-   */
-  async function streamComputerEvents(
-    on: { request?: (event: ComputerRequestChanged) => void; command?: (event: CodeCommandChanged) => void },
-    signal?: AbortSignal,
-    onOpen?: () => void,
-  ): Promise<"closed"> {
-    const response = await send("GET", "/v1/computers/stream", undefined, undefined, undefined, signal ?? new AbortController().signal, {
-      accept: "text/event-stream",
-    });
-    if (!response.ok) await read<never>(response);
-    if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new CoreError(502, "the computers' stream answered without an event stream");
-    onOpen?.();
-    await eachEvent(response.body, (type, data) => {
-      if (type === "request" && data) on.request?.(JSON.parse(data) as ComputerRequestChanged);
-      if (type === "command" && data) on.command?.(JSON.parse(data) as CodeCommandChanged);
-      return false;
-    });
-    return "closed";
-  }
-
   /** `POST /v1/chat/voice-speech`; a refusal throws a `CoreError`. */
   async function sayVoiceSpeech(request: VoiceSpeechRequest, signal?: AbortSignal): Promise<{ contentType: string; body: ArrayBuffer }> {
     const response = await send("POST", "/v1/chat/voice-speech", request, undefined, undefined, signal, request.timestamps ? { accept: "application/json, audio/mpeg" } : undefined);
@@ -745,17 +724,9 @@ export function createCoreClient(options: CoreClientOptions) {
       call<ChatAttachment>("GET", `/v1/chat/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`),
     /** an internal decision: the organization's settings (chat retention); owners and admins change them. */
     orgSettings: () => call<OrgSettings>("GET", "/v1/orgs/settings"),
-    setOrgSettings: (settings: { chatRetentionDays?: number | null; agentSubscriptions?: boolean | null; hiddenMobilePlaces?: OrgSettings["hiddenMobilePlaces"] | null } & Record<string, unknown>) => call<OrgSettings>("PUT", "/v1/orgs/settings", settings),
+    setOrgSettings: (settings: { chatRetentionDays?: number | null; agentSubscriptions?: boolean | null; hiddenMobilePlaces?: OrgSettings["hiddenMobilePlaces"] | null; requireDeviceApprovals?: boolean | null } & Record<string, unknown>) => call<OrgSettings>("PUT", "/v1/orgs/settings", settings),
     /** Rust gateway: the organization's recovery key and its fingerprint, or `key: null`; every member reads it. */
     orgRecoveryKey: () => call<OrgRecoveryKeyState>("GET", "/v1/orgs/recovery-key"),
-    /**
-     * Whether Gateway holds the organization's Remote control sessions, and the notice about it (`held-sessions.ts`).
-     * Every member reads it. `undefined` for an answer that is not one.
-     */
-    sessionEncryption: async (): Promise<SessionEncryption | undefined> =>
-      readSessionEncryption(await call<unknown>("GET", "/v1/orgs/session-encryption")),
-    /** Owners and admins: `true` keeps end-to-end encryption, `false` lets Gateway hold the sessions now. */
-    setSessionEncryption: (endToEnd: boolean) => call<unknown>("PUT", "/v1/orgs/session-encryption", { endToEnd }),
     /** an internal decision: chat counts (never content): the organization's for owners and admins, your own otherwise. */
     chatUsage: (days?: number) => call<ChatUsageReport>("GET", `/v1/analytics/chat${search({ days })}`),
     /** `GET /v1/analytics/agents` (Rust gateway only): agent adoption per day, by route: through Nexus Gateway or on their own subscription. */
@@ -817,6 +788,16 @@ export function createCoreClient(options: CoreClientOptions) {
     recoverE2eDevice: (body: RecoverDeviceRequest) => call<E2eDevice>("POST", "/v1/devices/recover", body),
     approveE2eDevice: (id: string, body: ApproveDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/approve`, body),
     revokeE2eDevice: (id: string, body: RevokeDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/revoke`, body),
+    /** The devices you added lately, newest first, for your other devices to confirm or remove. */
+    e2eNotices: (signal?: AbortSignal) => call<DeviceNoticesResponse>("GET", "/v1/devices/notices", undefined, undefined, signal),
+    /** "It was me": hides the notice of device `id`, signed by an older trusted device (`noticeDismissMessage`). */
+    dismissE2eNotice: (id: string, body: DismissNoticeRequest) => call<void>("POST", `/v1/devices/${encodeURIComponent(id)}/notice/dismiss`, body),
+    /** The open reset of your devices that an admin started, or null. */
+    e2eDeviceReset: (signal?: AbortSignal) => call<DeviceResetResponse>("GET", "/v1/devices/reset", undefined, undefined, signal),
+    /** Cancels the open reset, signed by one of your trusted devices (`resetCancelMessage`). */
+    cancelE2eDeviceReset: (body: CancelDeviceResetRequest) => call<DeviceReset>("POST", "/v1/devices/reset/cancel", body),
+    /** Registers this device as your new root with the admin's claim code, once the reset is ready. */
+    claimE2eDeviceReset: (body: ClaimDeviceResetRequest) => call<E2eDevice>("POST", "/v1/devices/reset/claim", body),
     /** When each of your devices last said it is here. An older Gateway answers 404. */
     devicePresence: (signal?: AbortSignal) => call<DevicePresenceList>("GET", "/v1/devices/presence", undefined, undefined, signal),
     /** This device says it is here, signed by its own key (`signDevicePresence`). */
@@ -963,12 +944,8 @@ export function createCoreClient(options: CoreClientOptions) {
     /** ADR 0011, M11: your place on a thread you watch, relayed to its watchers as `presence`; `leave` when you stop. */
     postSyncedThreadPresence: (threadId: string, body: { client: string; seq?: number | null; leave?: boolean }) =>
       call<void>("POST", `/v1/threads/${encodeURIComponent(threadId)}/presence`, body),
-    /** Phone control of your own synced Code sessions. An older Gateway answers 404. Records Gateway's clock offset. */
-    codeControl: async (threadId: string, signal?: AbortSignal) => recordClockOffset(await call<CodeControl>("GET", `/v1/threads/${encodeURIComponent(threadId)}/control`, undefined, undefined, signal)),
-    setCodeControl: async (threadId: string, body: CodeControlLease) => recordClockOffset(await call<CodeControl>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/control`, body)),
+    /** A message for a sleeping computer: Gateway keeps it until the computer takes it on waking (`codeRunnerCommands`). */
     sendCodeCommand: (threadId: string, body: CodeCommandEnvelope, signal?: AbortSignal) => call<CodeCommand>("POST", `/v1/threads/${encodeURIComponent(threadId)}/commands`, body, body.id, signal),
-    codeCommands: (threadId: string, runnerDeviceId: string) =>
-      call<{ commands: CodeCommand[] }>("GET", `/v1/threads/${encodeURIComponent(threadId)}/commands${search({ runnerDeviceId })}`),
     codeRunnerCommands: (runnerDeviceId: string) => call<{ commands: CodeCommand[] }>("GET", `/v1/devices/${encodeURIComponent(runnerDeviceId)}/code-commands`),
     codeCommand: (threadId: string, id: string, signal?: AbortSignal) => call<CodeCommand>("GET", `/v1/threads/${encodeURIComponent(threadId)}/commands/${encodeURIComponent(id)}`, undefined, undefined, signal),
     claimCodeCommand: (threadId: string, id: string, body: CodeCommandClaim) =>
@@ -1045,19 +1022,6 @@ export function createCoreClient(options: CoreClientOptions) {
      * has no such route: 404 with another code.
      */
     removeComputerFromList: (computerId: string) => call<Record<string, never>>("DELETE", `/v1/computers/${encodeURIComponent(computerId)}`),
-    streamComputerEvents,
-    publishComputerPresence: (computerId: string, body: ComputerPresence) =>
-      call<ComputerPresence>("PUT", `/v1/computers/${encodeURIComponent(computerId)}/presence`, body),
-    submitComputerRequest: (computerId: string, body: ComputerRequestEnvelope, signal?: AbortSignal) =>
-      call<ComputerRequest>("POST", `/v1/computers/${encodeURIComponent(computerId)}/requests`, body, body.id, signal),
-    computerRequestInbox: (computerId: string) =>
-      call<{ requests: ComputerRequest[]; serverTime: number }>("GET", `/v1/computers/${encodeURIComponent(computerId)}/requests/inbox`),
-    computerRequest: (computerId: string, id: string, signal?: AbortSignal) =>
-      call<ComputerRequest>("GET", `/v1/computers/${encodeURIComponent(computerId)}/requests/${encodeURIComponent(id)}`, undefined, undefined, signal),
-    claimComputerRequest: (computerId: string, id: string, body: ComputerRequestClaim) =>
-      call<{ claimed: boolean; request: ComputerRequest }>("POST", `/v1/computers/${encodeURIComponent(computerId)}/requests/${encodeURIComponent(id)}/claim`, body),
-    replyComputerRequest: (computerId: string, id: string, body: ComputerReplyEnvelope) =>
-      call<ComputerRequest>("POST", `/v1/computers/${encodeURIComponent(computerId)}/requests/${encodeURIComponent(id)}/reply`, body),
     submitPhonePairingRequest: (inviterDeviceId: string, body: PhonePairingEnvelope, signal?: AbortSignal) =>
       call<PhonePairingRequest>("POST", `/v1/devices/${encodeURIComponent(inviterDeviceId)}/pairing-requests`, body, body.id, signal),
     // The pairing relay deduplicates the signed envelope by body.id. A fresh HTTP key avoids a cached pending receipt.
@@ -1101,6 +1065,12 @@ export function createCoreClient(options: CoreClientOptions) {
     setMyTheme: (choice: ThemeChoice) => call<AccountTheme>("PUT", "/v1/theme", choice),
     recoverMember: (userId: string, options: { dryRun?: boolean } = {}) =>
       call<MemberRecovered>("POST", `/v1/orgs/members/${encodeURIComponent(userId)}/recover`, options),
+    /** Admin: starts a reset of a member's devices. The answer carries the claim code, once. */
+    startMemberDeviceReset: (userId: string) => call<DeviceReset>("POST", `/v1/orgs/members/${encodeURIComponent(userId)}/device-reset`, {}),
+    /** Admin: a member's open device reset, or null. */
+    memberDeviceReset: (userId: string) => call<DeviceResetResponse>("GET", `/v1/orgs/members/${encodeURIComponent(userId)}/device-reset`),
+    /** Admin: cancels a member's open device reset. */
+    cancelMemberDeviceReset: (userId: string) => call<DeviceReset>("DELETE", `/v1/orgs/members/${encodeURIComponent(userId)}/device-reset`),
     /**
      * Rust gateway only: delete your own account, from a sign-in (an API key is refused). Refused while you
      * own a company organization (409 `owns_organization`). A deletion needs `confirm: "DELETE"`, which the person

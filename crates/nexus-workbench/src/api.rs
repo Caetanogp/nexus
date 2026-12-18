@@ -221,6 +221,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_threads",
     "wb_code_control",
     "wb_code_control_set",
+    "wb_same_network_set",
     "wb_remote_control_answer",
     "wb_remote_control_sign_out",
     "wb_control_recent",
@@ -929,9 +930,14 @@ impl Api {
                     thread_id: String,
                     request_id: String,
                     action: crate::session_sync::control::Action,
+                    #[serde(default)]
+                    computer_id: Option<String>,
                 }
                 let a: A = args_of(name, args)?;
-                json(self.synced_command(a.thread_id, a.request_id, a.action).await)
+                json(
+                    self.synced_command(a.thread_id, a.request_id, a.action, a.computer_id)
+                        .await,
+                )
             }
             "wb_synced_command_get" => {
                 #[derive(Deserialize)]
@@ -1016,6 +1022,15 @@ impl Api {
                 }
                 let choice: Choice = args_of(name, args)?;
                 json(self.set_code_control(choice.enabled).await)
+            }
+            "wb_same_network_set" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Choice {
+                    on: bool,
+                }
+                let choice: Choice = args_of(name, args)?;
+                json(self.set_same_network(choice.on).await)
             }
             "wb_remote_control_answer" => {
                 #[derive(Deserialize)]
@@ -2908,6 +2923,12 @@ impl Api {
     pub async fn set_code_control(&self, enabled: bool) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.set_code_control(enabled)).await
+    }
+
+    /// Turns the same-network path on or off ([`Workbench::same_network`]).
+    pub async fn set_same_network(&self, on: bool) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.set_same_network(on)).await
     }
 
     /// The person's answer to "Enable Remote control on this computer?" ([`crate::device_link::consent`]).

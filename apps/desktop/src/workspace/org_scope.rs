@@ -259,7 +259,6 @@ impl Workspace {
                 this.team_presence_changed(cx);
                 this.read_chat_skills(cx);
                 this.sync_bots(cx);
-                this.sync_held_notice(cx);
                 cx.notify();
             }),
             cx.subscribe(scope, |this, _, event, cx| match event {
@@ -275,18 +274,6 @@ impl Workspace {
                 OrgScopeEvent::Changed { .. } => {}
             }),
         ]
-    }
-
-    /// The held-session notice follows the account: its organization, and whether the person answers the notice
-    /// (`notice_host/held.rs`). None while signed out.
-    pub(super) fn sync_held_notice(&mut self, cx: &mut Context<Self>) {
-        let scope = self.org_scope.account(cx).map(|account| {
-            (
-                account.org.clone(),
-                crate::services::held_sessions::answers(&account.role),
-            )
-        });
-        self.notices.update(cx, |notices, cx| notices.set_held_scope(scope, cx));
     }
 
     /// The bots model follows the account: it enters the organization when bots show for this sign-in
@@ -335,7 +322,11 @@ impl Workspace {
         self.reset_chat(cx);
         let page = cx.new(|cx| crate::pages::bots::BotPage::new(bots, id.to_string(), org_name, cx));
         let links = super::bot_pay::links(cx.entity().downgrade());
-        page.update(cx, |page, cx| page.set_pay_links(links, cx));
+        let projects = self.bot_projects(cx);
+        page.update(cx, |page, cx| {
+            page.set_pay_links(links, cx);
+            page.set_projects(projects, cx);
+        });
         self.set_view(View::Bot(page), cx);
         cx.notify();
     }
@@ -354,27 +345,10 @@ impl Workspace {
         let first_name = account
             .and_then(|account| account.name.split_whitespace().next())
             .map(str::to_string);
-        let projects = self
-            .org_scope
-            .projects_mode
-            .read(cx)
-            .gateway_projects()
-            .map(|listed| {
-                listed
-                    .projects
-                    .iter()
-                    .map(|project| crate::pages::bot_new::ProjectChoice {
-                        id: project.id.clone(),
-                        name: project.name.clone(),
-                        repos: project.repos.iter().map(|repo| repo.full_name.clone()).collect(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         let setup = crate::pages::bot_new::NewBotSetup {
             org_name,
             admin,
-            projects,
+            projects: self.bot_projects(cx),
             timezone: crate::pages::bot_new::local_timezone(),
             models: self.models.clone(),
             first_name,
@@ -393,6 +367,27 @@ impl Workspace {
         }));
         entity.update(cx, |form, cx| form.focus(window, cx));
         cx.notify();
+    }
+
+    /// The organization's Gateway projects as New bot and a bot's Overview list them: where a bot can work, and the
+    /// repositories a GitHub trigger can watch. Empty until they are read.
+    fn bot_projects(&self, cx: &App) -> Vec<crate::pages::bot_new::ProjectChoice> {
+        self.org_scope
+            .projects_mode
+            .read(cx)
+            .gateway_projects()
+            .map(|listed| {
+                listed
+                    .projects
+                    .iter()
+                    .map(|project| crate::pages::bot_new::ProjectChoice {
+                        id: project.id.clone(),
+                        name: project.name.clone(),
+                        repos: project.repos.iter().map(|repo| repo.full_name.clone()).collect(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The New bot dialog over the window, while it is open.

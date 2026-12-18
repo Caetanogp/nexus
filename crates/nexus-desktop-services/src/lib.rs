@@ -39,7 +39,6 @@ pub mod gateway_call;
 pub mod gateway_identity;
 #[cfg(any(test, feature = "test-support"))]
 pub mod guest;
-pub mod held_sessions;
 pub mod http;
 pub mod idle;
 pub mod keychain;

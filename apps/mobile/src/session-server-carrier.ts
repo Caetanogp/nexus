@@ -7,16 +7,24 @@
  * Pure TypeScript with no React Native import, so vitest runs it.
  */
 import type { SessionServerClient, StoppedReason } from "@nexus/kit/session-server";
+import { isCloudComputer } from "@nexus/kit/session-server-protocol";
 import type { LinkCarrier, LinkProblem } from "./computer-links";
 
-/** Why Gateway stopped serving this phone, in the links' terms (`computer-status.ts` puts them in words). */
-const STOPPED: Record<StoppedReason, LinkProblem> = { signed_out: "phone_signed_out", revoked: "access_ended", forbidden: "forbidden" };
+/**
+ * Why Gateway stopped serving this phone, in the links' terms (`computer-status.ts` puts them in words).
+ * `approval_required` keeps its own words: the phone waits for an approval and deletes nothing.
+ */
+const STOPPED: Record<StoppedReason, LinkProblem> = { signed_out: "phone_signed_out", revoked: "access_ended", forbidden: "forbidden", approval_required: "approval_required" };
 
 /** `allowed`: this phone may use the session server now (the switch, and the person's consent). */
 export function serverCarrier(connection: SessionServerClient, allowed: () => boolean): LinkCarrier {
   const serves = (computerId: string) => allowed() && connection.serves && !!connection.computer(computerId);
+  // A cloud machine: Gateway runs its sessions and takes their commands. No device link reaches it, and Gateway sends
+  // no control state for it: its sessions take commands whenever Gateway serves them.
+  const cloud = (computerId: string) => serves(computerId) && isCloudComputer(connection.computer(computerId));
   return {
     serves,
+    linkless: cloud,
     online: (computerId) => serves(computerId) && connection.computer(computerId)?.online === true,
     state(computerId) {
       if (!allowed()) return undefined;
@@ -48,6 +56,7 @@ export function serverCarrier(connection: SessionServerClient, allowed: () => bo
       });
     },
     control(computerId, threadId) {
+      if (cloud(computerId)) return { threadId, enabled: true };
       const control = connection.control(computerId, threadId);
       return control ? { threadId, enabled: control.enabled, ...(control.reason ? { reason: control.reason } : {}) } : undefined;
     },

@@ -34,6 +34,10 @@ pub const END_TO_END_ORG: &str = "end_to_end_org";
 pub const UNAVAILABLE: &str = "session_server_unavailable";
 /// The 403 Gateway answers while it has no record of the person's yes on this device.
 pub const NOT_ENABLED: &str = "remote_control_not_enabled";
+/// The 409, and the `bye` reason, of an organization that approves new devices, while this device waits for an
+/// approval: [`State::Refused`], dialled again after the long wait. It is not a revocation, so nothing local is
+/// deleted.
+pub const DEVICE_APPROVAL_REQUIRED: &str = "device_approval_required";
 /// The header that names the `serve` contract this computer speaks, and its value: it keeps sealed copies until
 /// Gateway says every phone reads the session server (`viewersReady`). Gateway answers a computer without it as an
 /// end-to-end organization's, so an older build stays on sealed sync. It goes on the dial and on every proved call.
@@ -114,6 +118,7 @@ enum Ended {
 fn closed(code: Option<u16>, bye: Option<&str>) -> Ended {
     match (code, bye) {
         (_, Some(END_TO_END_ORG)) => Ended::Refused(END_TO_END_ORG),
+        (_, Some(DEVICE_APPROVAL_REQUIRED)) => Ended::Refused(DEVICE_APPROVAL_REQUIRED),
         (Some(1000), _) | (_, Some("replaced")) => Ended::Replaced,
         (Some(1008), _) => Ended::Revoked,
         (Some(1012), _) => Ended::Lost("gateway_restart"),

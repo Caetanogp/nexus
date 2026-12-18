@@ -35,6 +35,8 @@ impl Carriage {
         match carried {
             Carried::Up { run, message } => self.run_message(run, *message).into_iter().collect(),
             Carried::Detached { run } => self.detached(run),
+            // Not the session server's: the host sends it to Gateway itself (`session.rs`).
+            Carried::Vouch { .. } => Vec::new(),
         }
     }
 
@@ -117,7 +119,7 @@ impl Carriage {
         }
     }
 
-    pub(super) fn hub(&self) -> &Hub {
+    pub(super) fn hub(&self) -> &Arc<Hub> {
         &self.hub
     }
 }

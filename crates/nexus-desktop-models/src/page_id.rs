@@ -143,7 +143,7 @@ impl PageId {
             PageId::AgentWatches => "Watches",
             PageId::Referrals => "Referrals",
             PageId::Subscriptions => "Subscriptions",
-            PageId::Agents => "Coding agents",
+            PageId::Agents => "Agents and plans",
             PageId::Devices => "Devices",
             PageId::ApiExplorer => "API Explorer",
             PageId::Connectors => "Connections",

@@ -58,10 +58,7 @@ fn the_classic_composer_keeps_its_toolbar(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("composer-input").is_some(), "the text shows");
     assert!(cx.debug_bounds("composer-line").is_none(), "no one-line box");
     assert!(cx.debug_bounds("composer-strip").is_none(), "no strip under the box");
-    assert!(
-        cx.debug_bounds("launch-account").is_some(),
-        "the plan chip is in the toolbar"
-    );
+    assert!(cx.debug_bounds("gauge").is_some(), "the gauge is in the toolbar");
     crate::paths::set_minimal_composer_in_memory(true);
 }
 
@@ -216,10 +213,7 @@ fn the_halves_never_overlap(cx: &mut TestAppContext) {
             who.right() <= strip.right() + px(0.5),
             "at {width}px the who half ({who:?}) leaves the strip ({strip:?})"
         );
-        assert!(
-            cx.debug_bounds("launch-account").is_some(),
-            "at {width}px the plan chip shows"
-        );
+        assert!(cx.debug_bounds("gauge").is_some(), "at {width}px the gauge shows");
     }
 }
 

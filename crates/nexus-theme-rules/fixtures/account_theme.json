@@ -1,0 +1,36 @@
+{
+  "suite": "account_theme",
+  "about": "A theme as the account keeps it: web token names, light and/or dark. Other keys (name, version, layout) are not part of this check.",
+  "cases": [
+    {
+      "name": "a dark-only theme with a translucent fill",
+      "input": { "version": 1, "name": "Mine", "dark": { "nx-bg": "#101820", "nx-fg": "#E8E8E8", "nx-hover": "#ffffff14" } },
+      "expect": { "ok": true, "modes": ["dark"] }
+    },
+    {
+      "name": "both modes",
+      "input": { "light": { "nx-bg": "#ffffff", "nx-fg": "#111111" }, "dark": { "nx-bg": "#000000", "nx-fg": "#eeeeee" } },
+      "expect": { "ok": true, "modes": ["light", "dark"] }
+    },
+    {
+      "name": "a layout key is left to the layout's own check",
+      "input": { "dark": { "nx-bg": "#101820" }, "layout": { "css": "anything" } },
+      "expect": { "ok": true, "modes": ["dark"] }
+    },
+    { "name": "not an object", "input": [], "expect": { "ok": false, "code": "not_object" } },
+    { "name": "no mode", "input": { "name": "No colours" }, "expect": { "ok": false, "code": "no_mode" } },
+    { "name": "an empty mode", "input": { "dark": {} }, "expect": { "ok": false, "code": "empty_mode" } },
+    { "name": "a mode that is not an object", "input": { "dark": "#000000" }, "expect": { "ok": false, "code": "not_object" } },
+    { "name": "a token no theme may set", "input": { "dark": { "font": "#000000" } }, "expect": { "ok": false, "code": "unknown_token" } },
+    { "name": "a colour name", "input": { "dark": { "nx-bg": "red" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "five hex digits", "input": { "dark": { "nx-bg": "#12345" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a number", "input": { "dark": { "nx-bg": 255 } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "CSS smuggled in a colour", "input": { "dark": { "nx-bg": "#000000; background: red" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "grey text on grey", "input": { "light": { "nx-bg": "#777777", "nx-fg": "#888888" } }, "expect": { "ok": false, "code": "low_contrast" } },
+    {
+      "name": "one side of a pair checks against Nexus's own other side",
+      "input": { "light": { "nx-fg": "#ffffff" } },
+      "expect": { "ok": false, "code": "low_contrast" }
+    }
+  ]
+}

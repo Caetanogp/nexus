@@ -143,6 +143,46 @@ it("takes the account's copy when sync comes back on", async () => {
   expect(server.calls.writes).toBe(0);
 });
 
+it("wears Nexus's look after sign-out, on screen and at the next launch", async () => {
+  const store = await fresh();
+  await store.readAccount(gateway({ selected: "harbor", imported: [], version: 3 }));
+  store.forgetAccountTheme();
+  expect(store.colourThemeState().choice.selected).toBe("nexus");
+  expect(store.colourThemeState().worn).toBeUndefined();
+  expect(store.colourThemeState().sync).toBe(true);
+  expect((await fresh()).colourThemeState().choice.selected).toBe("nexus");
+});
+
+it("drops an answer for the old sign-in that lands after sign-out", async () => {
+  const store = await fresh();
+  const server = gateway({ selected: "harbor", imported: [], version: 3 });
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const client = {
+    myTheme: async () => {
+      await held;
+      return server.myTheme();
+    },
+    setMyTheme: server.setMyTheme,
+  };
+  const reading = store.readAccount(client);
+  store.forgetAccountTheme();
+  release();
+  await reading;
+  expect(store.colourThemeState().choice.selected).toBe("nexus");
+});
+
+it("keeps this phone's own choice at sign-out when it does not sync", async () => {
+  const store = await fresh();
+  const server = gateway({ selected: "harbor", imported: [], version: 2 });
+  await store.setColourThemeSync(false, server);
+  await store.pickColourTheme("paper", server);
+  store.forgetAccountTheme();
+  expect(store.colourThemeState().choice.selected).toBe("paper");
+  expect(store.colourThemeState().sync).toBe(false);
+  expect((await fresh()).colourThemeState().choice.selected).toBe("paper");
+});
+
 it("gives an account that never chose the phone's own choice", async () => {
   const store = await fresh();
   const server = gateway({ selected: "nexus", imported: [], version: 0 });

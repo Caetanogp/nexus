@@ -6,8 +6,9 @@ import { load, save } from "./store";
 /**
  * The colour theme this phone wears, and whether it follows the account's (`/v1/theme`).
  *
- * The choice is kept on the phone (`colour-theme`), so the first frame wears it before any request; it is the person's
- * data and goes at sign-out with the rest. The sync switch is the phone's own (`pref:colour-theme-sync`, absent = on).
+ * The choice is kept on the phone (`colour-theme`), so the first frame wears it before any request. At sign-out the
+ * account's choice goes with the rest (`forgetAccountTheme`). The sync switch is the phone's own (`pref:colour-theme-sync`,
+ * absent = on).
  * On: the account's copy is read after sign-in and when the app comes back, and a pick is saved to the account at the
  * version last read; a save from another device since (412) reads the account again and wears its copy. Off: the
  * phone never reads or writes the account, and its own choice is the whole story. Back on: the account's copy wins.
@@ -48,6 +49,8 @@ const stateOf = (choice: ThemeChoice, sync: boolean): ColourThemeState => ({
 
 let state = stateOf(readChoice(), load<boolean>(SYNC) !== false);
 const listeners = new Set<() => void>();
+/** Raised at sign-out: an answer to a read or a save sent before it must not wear that account's theme again. */
+let session = 0;
 
 const publish = (next: ColourThemeState) => {
   state = next;
@@ -76,13 +79,32 @@ function keep(choice: ThemeChoice) {
  */
 export async function readAccount(core: ThemeClient): Promise<void> {
   if (!state.sync) return;
+  const signedIn = session;
   const account = await core.myTheme();
-  if (!state.sync) return;
+  if (!state.sync || signedIn !== session) return;
   if (account.version === 0) {
-    if (state.choice.selected !== NEXUS) keep(await core.setMyTheme(state.choice));
+    if (state.choice.selected === NEXUS) return;
+    const saved = await core.setMyTheme(state.choice);
+    if (signedIn === session) keep(saved);
     return;
   }
   keep(account);
+}
+
+/**
+ * Sign-out: the account's theme goes with it, so the signed-out screens and the next person wear Nexus's look. An answer
+ * still on its way for the old sign-in is dropped. The sync switch stays: it is this phone's own. With sync off, the
+ * choice was made on this phone and never read from the account, so it stays too, as a device preference.
+ */
+export function forgetAccountTheme() {
+  session++;
+  picks++;
+  if (!state.sync) {
+    keep(state.choice);
+    return;
+  }
+  save(CHOICE, { selected: NEXUS, imported: [] });
+  publish(stateOf({ selected: NEXUS, imported: [] }, state.sync));
 }
 
 export type Picked = "kept" | "saved" | "stale" | "failed";
@@ -104,15 +126,16 @@ export async function pickColourTheme(id: string, core: ThemeClient | null | und
   keep({ ...state.choice, selected: id });
   if (!state.sync || !core) return "kept";
   const pick = ++picks;
+  const signedIn = session;
   const turn = saving.then(async (): Promise<Picked> => {
-    if (pick !== picks) return "kept";
+    if (pick !== picks || signedIn !== session) return "kept";
     try {
       const saved = await core.setMyTheme(state.choice);
-      if (pick === picks) keep(saved);
+      if (pick === picks && signedIn === session) keep(saved);
       return "saved";
     } catch (error) {
       if ((error as { status?: number } | null)?.status !== 412) return "failed";
-      if (pick === picks) await readAccount(core).catch(() => undefined);
+      if (pick === picks && signedIn === session) await readAccount(core).catch(() => undefined);
       return "stale";
     }
   });

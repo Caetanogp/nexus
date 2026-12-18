@@ -55,6 +55,8 @@ struct State {
     elsewhere: HashMap<String, String>,
     waiting: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
     closed: bool,
+    /// The phone's model, for the next turn the phone starts. Codex keeps it for the thread's later turns.
+    model: Option<String>,
 }
 
 pub struct Client {
@@ -370,10 +372,25 @@ impl Client {
                         self.request("turn/steer", params).await?
                     }
                     None => {
-                        self.request("turn/start", json!({"threadId": thread, "input": input}))
-                            .await?
+                        let model = self.lock().model.clone();
+                        let mut params = json!({"threadId": thread, "input": input});
+                        if let Some(model) = &model {
+                            params["model"] = json!(model);
+                        }
+                        self.request("turn/start", params).await?;
+                        let mut state = self.lock();
+                        if state.model == model {
+                            state.model = None;
+                        }
+                        Value::Null
                     }
                 };
+                Ok(())
+            }
+            // The app-server has no thread call that sets a model: `turn/start` takes one, for that turn and later ones.
+            Action::Model { model } => {
+                self.emit(WbEvent::notice(notices::next_model_notice(&model)));
+                self.lock().model = Some(model);
                 Ok(())
             }
             // As the desktop's Stop: the turn ends, and Codex keeps the conversation. Nothing to stop is no error.

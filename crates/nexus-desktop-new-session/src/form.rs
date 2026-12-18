@@ -71,7 +71,9 @@ pub struct LaunchList {
     pub sources: Vec<nexus_desktop_models::code_picker::Source>,
     pub missing: Vec<crate::missing_agents::MissingRow>,
     pub missing_view: crate::missing_agents::MissingView,
-    pub blocked: Vec<nexus_desktop_services::model::ModelChoice>,
+    /// The rows that can't be picked, each with its reason, under the models.
+    pub blocked: Vec<crate::unavailable::Unavailable>,
+    /// The agent whose mark Gateway's models that can't be picked take; None: each model's maker.
     pub blocked_harness: Option<SessionAgent>,
     /// The organization the blocked models' locks name.
     pub org: String,
@@ -177,6 +179,12 @@ pub struct CodeForm {
     /// `None` is the model's default.
     pub effort: Option<Effort>,
     pub mode: PermissionMode,
+    /// Speed Fast for the next session, when its model has fast mode (`effort::has_fast`). Never remembered: fast
+    /// mode costs more, so each session asks for it again.
+    pub fast: bool,
+    /// The draft view whose session starts in fast mode: once it is made, the session takes fast mode
+    /// (`CodeEvent::Created`).
+    pub fast_start: Option<String>,
     /// Who pays, as picked or remembered for this agent; `None` follows Gateway's route ([`AgentAccess::default_via`]).
     pub via: Option<Via>,
     pub local_subscription: bool,
@@ -268,6 +276,8 @@ impl Default for CodeForm {
             model: None,
             effort: None,
             mode: nexus_workbench::harness::harness(SessionAgent::Claude).default_mode(),
+            fast: false,
+            fast_start: None,
             via: None,
             local_subscription: false,
             api_once: false,
@@ -526,6 +536,30 @@ impl CodeForm {
         (self.model, self.effort) = self.saved_pair(agent);
         self.via = self.saved_via(agent);
         self.api_once = false;
+    }
+
+    /// A first run starts on Claude Code. When Claude Code is known to be missing and another coding agent is
+    /// installed, move to that agent so the form does not ask for an install the person may not need. Nothing
+    /// moves when the person, a project or a saved pick chose an agent. `installed` answers `None` until the
+    /// agents are read.
+    pub fn take_installed_default(&mut self, installed: impl Fn(SessionAgent) -> Option<bool>) -> bool {
+        let first = CodeForm::default().agent;
+        let chosen = self.defaults.agent.is_some()
+            || self.remembered["agent"]
+                .as_str()
+                .and_then(SessionAgent::parse)
+                .is_some();
+        if chosen || self.agent != first || self.provider.is_some() || installed(first) != Some(false) {
+            return false;
+        }
+        let ready = SessionAgent::ALL
+            .into_iter()
+            .filter(|agent| !matches!(agent, SessionAgent::Claude | SessionAgent::Nexus))
+            .filter(|agent| agent.supported_on_current_platform())
+            .find(|agent| installed(*agent) == Some(true));
+        let Some(agent) = ready else { return false };
+        self.take_agent(agent);
+        true
     }
 
     pub fn saved_mode(&self, agent: SessionAgent) -> PermissionMode {
@@ -953,6 +987,28 @@ mod local_acp_tests {
         assert_eq!(form.agent, SessionAgent::Codex);
         assert_eq!(form.model, None);
         assert_eq!(form.via, None);
+    }
+
+    fn only(ready: &'static [SessionAgent]) -> impl Fn(SessionAgent) -> Option<bool> {
+        move |agent| Some(ready.contains(&agent))
+    }
+
+    #[test]
+    fn a_first_run_without_claude_starts_on_the_agent_that_is_installed() {
+        let mut form = CodeForm::default();
+        assert!(form.take_installed_default(only(&[SessionAgent::Codex])));
+        assert_eq!(form.agent, SessionAgent::Codex);
+    }
+
+    #[test]
+    fn the_default_stays_while_claude_is_installed_or_unknown_or_chosen() {
+        let mut form = CodeForm::default();
+        assert!(!form.take_installed_default(only(&[SessionAgent::Claude, SessionAgent::Codex])));
+        assert!(!form.take_installed_default(|_| None));
+        assert!(!form.take_installed_default(only(&[])));
+        form.remembered = json!({ "agent": "claude" });
+        assert!(!form.take_installed_default(only(&[SessionAgent::Codex])));
+        assert_eq!(form.agent, SessionAgent::Claude);
     }
 
     /// Settings › Cloud's "Use Team API instead" saves Codex's payer whichever agent the form has.

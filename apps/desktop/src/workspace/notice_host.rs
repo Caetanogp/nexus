@@ -8,11 +8,6 @@
 //!
 //! Between the two, the notices Nexus staff send through the Gateway (`services/client_notices.rs`): the most severe
 //! one that is not dismissed, with its title, its message, Open when its link is allowed, and Dismiss, which is for good.
-//!
-//! Under the Gateway's notices, the notice that Nexus servers hold the organization's Remote control sessions
-//! (`notice_host/held.rs`).
-
-mod held;
 
 use crate::workspace::glass::FloatingGround;
 use std::time::Duration;
@@ -87,11 +82,6 @@ pub(super) struct NoticeHost {
     /// The Gateway's notices, dismissed ones marked (`services/client_notices.rs`).
     client: Vec<crate::services::client_notices::ClientNotice>,
     _client_watch: Option<Task<()>>,
-    /// Whether Nexus servers hold the organization's sessions (`services/held_sessions.rs`).
-    held: crate::services::held_sessions::Feed,
-    /// The organization this window shows, and whether the person is its owner or an admin.
-    held_scope: Option<(String, bool)>,
-    _held_watch: Option<Task<()>>,
 }
 
 impl EventEmitter<NoticeEvent> for NoticeHost {}
@@ -110,7 +100,6 @@ impl NoticeHost {
             if !panel {
                 host.follow_server_notice(cx);
                 host.follow_client_notices(cx);
-                host.follow_held_sessions(cx);
             }
             host
         });
@@ -488,7 +477,6 @@ impl Render for NoticeHost {
         let palette = crate::pages::palette(cx);
         self.card(width, palette, cx)
             .or_else(|| self.client_card(width, palette, cx))
-            .or_else(|| self.held_card(width, palette, cx))
             .or_else(|| self.server_card(width, palette, cx))
             .unwrap_or_else(|| div().into_any_element())
     }
@@ -501,6 +489,8 @@ pub(super) struct Prompts {
     pub(super) update_toast: super::update_toast::UpdateToast,
     /// The notice for a withdrawn build, in an app window (`revoked_notice.rs`).
     pub(super) revoked_notice: super::revoked_notice::RevokedNotice,
+    /// The card for a device that signed in to the person's account, its own view (`device_notice.rs`).
+    pub(super) device_notice: Entity<super::device_notice::DeviceNotice>,
     /// The one offline strip under the title bar (`offline_strip.rs`).
     pub(super) offline_strip: super::offline_strip::OfflineStrip,
     /// The review of agents an update stopped (`update_restart.rs`).
@@ -525,6 +515,7 @@ impl Prompts {
     pub(super) fn new(
         update_toast: super::update_toast::UpdateToast,
         revoked_notice: super::revoked_notice::RevokedNotice,
+        device_notice: Entity<super::device_notice::DeviceNotice>,
         offline_strip: super::offline_strip::OfflineStrip,
         crash_prompt: Entity<super::crash_prompt::CrashPrompt>,
         usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
@@ -535,6 +526,7 @@ impl Prompts {
         Self {
             update_toast,
             revoked_notice,
+            device_notice,
             offline_strip,
             update_restart: Default::default(),
             restart_prompt,
@@ -908,76 +900,6 @@ mod tests {
             notices.dismiss_client("ntc_a", cx);
             assert!(notices.client_on_screen().is_none());
             assert!(notices.client_card(NOTICE_WIDTH, palette, cx).is_none());
-        });
-    }
-
-    #[gpui_kit::test]
-    fn the_held_session_notice_follows_the_role_and_a_dismiss_for_this_organization(cx: &mut TestAppContext) {
-        use crate::services::held_sessions::{Encryption, Feed, HoldNotice, Kind};
-        let (workspace, cx) = workspace(cx);
-        let notices = workspace.read_with(cx, |workspace, _| workspace.notices.clone());
-        notices.update(cx, |notices, cx| {
-            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
-            let notice = |personal, admin_chose| HoldNotice {
-                personal,
-                held_from: Some(1_800_000_000_000),
-                waiting: true,
-                admin_chose,
-            };
-            let company = Feed {
-                encryption: Some(Encryption {
-                    end_to_end: None,
-                    notice: Some(notice(false, false)),
-                }),
-                ..Feed::default()
-            };
-            notices.set_held(company.clone(), cx);
-            assert!(notices.held_on_screen().is_none(), "no organization yet");
-            notices.set_held_scope(Some(("org_1".into(), true)), cx);
-            assert_eq!(notices.held_on_screen().unwrap().0.kind, Kind::Decide);
-            assert!(notices.held_card(NOTICE_WIDTH, palette, cx).is_some());
-            notices.set_held_scope(Some(("org_1".into(), false)), cx);
-            let (shown, key) = notices.held_on_screen().unwrap();
-            assert_eq!(shown.kind, Kind::Inform);
-            assert!(held::text(&shown).ends_with("Nexus servers store none of their sessions."));
-            // Dismissed here for this organization: gone. Another organization still sees its own.
-            notices.set_held(
-                Feed {
-                    dismissed: [key].into(),
-                    ..company.clone()
-                },
-                cx,
-            );
-            assert!(notices.held_on_screen().is_none());
-            notices.set_held_scope(Some(("org_2".into(), false)), cx);
-            assert!(notices.held_on_screen().is_some());
-            // An admin kept end-to-end encryption: nothing, for anyone.
-            notices.set_held(
-                Feed {
-                    encryption: Some(Encryption {
-                        end_to_end: Some(true),
-                        notice: Some(notice(false, true)),
-                    }),
-                    ..Feed::default()
-                },
-                cx,
-            );
-            assert!(notices.held_on_screen().is_none());
-            // A personal account, with the privacy policy.
-            notices.set_held(
-                Feed {
-                    encryption: Some(Encryption {
-                        end_to_end: None,
-                        notice: Some(notice(true, false)),
-                    }),
-                    ..Feed::default()
-                },
-                cx,
-            );
-            assert_eq!(notices.held_on_screen().unwrap().0.kind, Kind::Personal);
-            // The window's own notice goes first.
-            notices.show("Archived “Fix the build”", None, cx);
-            assert!(notices.held_on_screen().is_none());
         });
     }
 

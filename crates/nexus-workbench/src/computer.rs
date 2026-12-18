@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 mod changes;
 mod client;
+mod controller;
 mod join;
 mod link;
 pub(crate) mod link_request;
@@ -196,6 +197,26 @@ pub enum Operation {
     },
 }
 impl Operation {
+    /// The capability a computer must list to take this operation.
+    pub(crate) fn capability(&self) -> &'static str {
+        match self {
+            Self::DescribeProjects | Self::DescribeBranches { .. } => "projects",
+            Self::StartSession { .. } => "start",
+            Self::ReadSessionChanges { .. } => "changes",
+            _ => "settings",
+        }
+    }
+    /// Why a computer with `capabilities` cannot take this operation, if it cannot.
+    pub(crate) fn unsupported(&self, capabilities: &[String]) -> Option<&'static str> {
+        let has = |name: &str| capabilities.iter().any(|c| c == name);
+        if !has(self.capability()) {
+            Some("Update Nexus on this computer to use this operation.")
+        } else if self.requires_settings() && !has("settings") {
+            Some("Update Nexus on this computer to change its execution settings.")
+        } else {
+            None
+        }
+    }
     pub(crate) fn requires_settings(&self) -> bool {
         matches!(
             self,
@@ -438,13 +459,6 @@ pub struct Request {
     pub target: RequestTarget,
     pub operation: Operation,
 }
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Reply {
-    pub computer_id: String,
-    pub request_id: String,
-    pub body: serde_json::Value,
-}
 #[derive(Clone)]
 pub struct Pairing {
     pub id: String,
@@ -503,14 +517,29 @@ impl ListRemoval {
     }
 }
 
+/// Another of the person's computers, as this device dials it over the device link (`computer/controller.rs`): who
+/// answers there, and who this device is.
+#[derive(Debug, Clone)]
+pub struct LinkTarget {
+    pub scope: Scope,
+    /// This device's id: the request's `senderDeviceId`, and the recipient of its reply.
+    pub me: String,
+    /// The computer's runner device, and its Ed25519 signing key from the person's directory.
+    pub runner_device_id: String,
+    pub runner_key: [u8; 32],
+}
+
 /// Purpose-built operations. No generic workbench or arbitrary signing command crosses this boundary.
 pub trait ClientTransport: Send + Sync {
     fn computers(&self) -> BoxFuture<'_, Result<serde_json::Value>>;
+    /// `computer` as the device link reaches it: only while Gateway lists its host connection
+    /// (`GET /v1/computers/connected`) and its signed presence names a runner this device trusts. None otherwise: the
+    /// computer is unreachable.
+    fn link_target(&self, _computer: String) -> BoxFuture<'_, Result<Option<LinkTarget>>> {
+        Box::pin(async { Ok(None) })
+    }
     /// Takes an offline computer off the person's list (`DELETE /v1/computers/{computerId}`).
     fn remove_from_list(&self, computer: String) -> BoxFuture<'_, Result<ListRemoval>>;
-    fn seal_request(&self, computer: String, id: String, operation: Operation) -> BoxFuture<'_, Result<Outbound>>;
-    fn send_request(&self, outbound: Outbound) -> BoxFuture<'_, Result<CallResult>>;
-    fn get_request(&self, outbound: Outbound) -> BoxFuture<'_, Result<CallResult>>;
     fn synced_page(
         &self,
         thread: String,
@@ -518,14 +547,6 @@ pub trait ClientTransport: Send + Sync {
         after: Option<i64>,
         limit: usize,
     ) -> BoxFuture<'_, Result<serde_json::Value>>;
-    fn seal_command(
-        &self,
-        thread: String,
-        id: String,
-        action: crate::session_sync::control::Action,
-    ) -> BoxFuture<'_, Result<Outbound>>;
-    fn send_command(&self, outbound: Outbound) -> BoxFuture<'_, Result<serde_json::Value>>;
-    fn get_command(&self, thread: String, id: String) -> BoxFuture<'_, Result<serde_json::Value>>;
 }
 /// Enables the desktop pairing preview for a development or internal launch.
 pub fn remote_pairing_preview() -> bool {
@@ -538,10 +559,6 @@ pub trait Transport: ClientTransport + Send + Sync {
     fn admission_sender(&self, sender: String) -> BoxFuture<'_, Result<bool>>;
     fn device(&self) -> BoxFuture<'_, Result<Device>>;
     fn presence(&self, info: Info, enabled: bool) -> BoxFuture<'_, Result<()>>;
-    fn requests<'a>(&'a self, computer: &'a str) -> BoxFuture<'a, Result<Vec<Request>>>;
-    fn claim(&self, request: RequestTarget) -> BoxFuture<'_, Result<bool>>;
-    fn seal_reply(&self, request: RequestTarget, outcome: Outcome) -> BoxFuture<'_, Result<Reply>>;
-    fn deliver(&self, reply: Reply) -> BoxFuture<'_, Result<()>>;
     fn invitation(&self, info: Info, signed_decisions: bool) -> BoxFuture<'_, Result<Invitation>>;
     fn pairings(&self, invitation: InvitationRecord) -> BoxFuture<'_, Result<Vec<Pairing>>>;
     fn approve_pairing(&self, pairing: Pairing, admission: PairingAdmission) -> BoxFuture<'_, Result<()>>;

@@ -78,7 +78,7 @@ enum AgentStep {
     /// Nexus's own agent: Install puts the nexus CLI in place from Gateway.
     InstallNexus,
     /// An agent missing from `place`: its install command runs in the Workbench terminal, over ssh for a server.
-    /// `settings`: it is this computer's, so "Coding agents ›" shows.
+    /// `settings`: it is this computer's, so "Agents and plans ›" shows.
     Install {
         command: String,
         place: String,
@@ -88,6 +88,16 @@ enum AgentStep {
     SignIn { team_api: bool },
     /// A setting only the person can change in a file (agy's API key provider): Check again once changed.
     Change,
+}
+
+/// "Install Claude Code to send.", "Sign in to ChatGPT to send.": the setup step that stops the send.
+fn send_note(step: Option<&AgentStep>, agent: &str, plan: &str) -> String {
+    match step {
+        Some(AgentStep::Install { .. } | AgentStep::InstallNexus) => format!("Install {agent} to send."),
+        Some(AgentStep::SignIn { .. }) => format!("Sign in to {plan} to send."),
+        Some(AgentStep::Change) => format!("Finish {agent}'s setup to send."),
+        None => "Finish the setup step on this screen to send.".into(),
+    }
 }
 
 impl Item {
@@ -425,6 +435,18 @@ impl Workspace {
         items
     }
 
+    /// What Enter says when setup stops the first send: the step to do, by name. It does not say where the step is.
+    pub(super) fn blocked_send_note(&self, cx: &App) -> String {
+        let agent = self.code_form.agent;
+        let items = self.start_blocker_items(cx);
+        let step = items.iter().find_map(|item| item.step.as_ref());
+        send_note(
+            step,
+            nexus_workbench::driver::label(agent),
+            crate::pages::subscriptions::vendor(agent),
+        )
+    }
+
     fn plan_login_waiting(&self) -> bool {
         matches!(self.view, View::NewCode)
             && !self.cloud_ui.on
@@ -632,7 +654,7 @@ impl Workspace {
             AgentStep::Change => SetupLine::new(key, Lucide::KeyRound, item.title.clone())
                 .why(item.text.clone())
                 .fix("Check again", act(Fix::Recheck))
-                .fix("Coding agents ›", agent_setup::open_agent(agent)),
+                .fix(crate::setup::agent::SETTINGS_LINK, agent_setup::open_agent(agent)),
         };
         let recheck: super::agent_setup::Resume = Rc::new(move |window, cx| {
             if let Err(error) = this.update(cx, |workspace, cx| workspace.fix_start(Fix::Recheck, window, cx)) {
@@ -739,6 +761,24 @@ mod tests {
         event::{SessionAgent, Via},
     };
     use std::sync::Arc;
+
+    #[test]
+    fn enter_names_the_step_that_stops_the_send() {
+        let install = AgentStep::Install {
+            command: "curl x | bash".into(),
+            place: "this computer".into(),
+            settings: true,
+        };
+        assert_eq!(
+            super::send_note(Some(&install), "Claude Code", "Claude"),
+            "Install Claude Code to send."
+        );
+        assert_eq!(
+            super::send_note(Some(&AgentStep::SignIn { team_api: false }), "Codex", "ChatGPT"),
+            "Sign in to ChatGPT to send."
+        );
+        assert!(!super::send_note(None, "Codex", "ChatGPT").contains("above"));
+    }
 
     /// Auto on a plan with no room: the form asks before any paid run, and the organization's API applies to the next
     /// session only.
@@ -899,16 +939,24 @@ mod tests {
             let items = workspace.start_blocker_items(cx);
             assert_eq!(items.len(), 1);
             assert!(items[0].title.contains("isn't signed in"));
-            // Claude signs in from Settings › Coding agents, and Team API stays on offer.
+            // Claude signs in from Settings › Agents and plans, and Team API stays on offer.
             assert_eq!(items[0].step, Some(AgentStep::SignIn { team_api: true }));
             let palette = Palette::for_choice(ThemeChoice::Dark, gpui_kit::WindowAppearance::Dark);
             assert!(workspace.render_start_blockers(palette, cx).is_some());
             assert!(!workspace.composer_send_enabled(cx));
             workspace.submit_code("keep this draft".into(), false, window, cx);
+            let plan = crate::pages::subscriptions::vendor(SessionAgent::Claude);
             assert_eq!(
                 workspace.composer.state(cx).note.as_deref(),
-                Some("Resolve the session setup item above before sending.")
+                Some(format!("Sign in to {plan} to send.").as_str())
             );
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "keep this draft");
+            // The Enter that asked to send is not left in the draft as a blank line.
+            workspace
+                .composer
+                .text
+                .update(cx, |input, cx| input.set_value("keep this draft\n", window, cx));
+            workspace.submit_code("keep this draft".into(), false, window, cx);
             assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "keep this draft");
 
             // A lost login: it names its account and offers its sign-in again, not another account.

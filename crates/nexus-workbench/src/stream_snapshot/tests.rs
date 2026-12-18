@@ -2,6 +2,7 @@
 
 mod codex_child_stop;
 mod receipts;
+mod send_now;
 
 use super::Partial;
 use crate::driver::{Out, Protocol, Say};
@@ -20,7 +21,9 @@ struct Owner {
     identity: Mutex<String>,
     ended: Mutex<Vec<String>>,
     emitted: Mutex<Vec<Emit>>,
+    delta_published: tokio::sync::Notify,
     locked_delta_producer: OnceLock<Weak<Live>>,
+    delta_registry: OnceLock<Weak<crate::Inner>>,
 }
 impl Host for Owner {
     fn session_choice_identity(&self) -> Option<String> {
@@ -45,7 +48,19 @@ impl Host for Owner {
                 "a timer delta must reach the host while the live state is locked"
             );
         }
+        if matches!(emit, Emit::Delta(_))
+            && let Some(inner) = self.delta_registry.get().and_then(Weak::upgrade)
+        {
+            assert!(
+                inner.live.try_lock().is_ok(),
+                "the host can access the registry on emission"
+            );
+        }
+        let delta = matches!(emit, Emit::Delta(_));
         self.emitted.lock().expect("fixture emissions").push(emit);
+        if delta {
+            self.delta_published.notify_one();
+        }
     }
 }
 struct Silent;
@@ -108,6 +123,14 @@ fn fixture_for(agent: SessionAgent) -> (Workbench, Arc<Owner>, Arc<Live>) {
         .insert("side".into(), live.clone());
     (wb, owner, live)
 }
+impl Workbench {
+    fn partial_delta(&self, thread: &str, live: &Live, id: &str, parent: Option<&str>, text: &str) {
+        self.reply_delta(thread, live, (id.into(), parent.map(str::to_owned)), text);
+    }
+}
+
+mod producer;
+
 fn text(id: &str) -> WbEvent {
     WbEvent::Text {
         id: id.into(),
@@ -702,3 +725,6 @@ fn a_published_word_satisfies_its_reconnect_resend() {
         .collect();
     assert_eq!(deltas, [("reply", "One more", None)]);
 }
+
+#[path = "service_page_tests.rs"]
+mod service_page;

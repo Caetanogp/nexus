@@ -4,12 +4,10 @@
  * it waits, reads after its last again and reopens the stream from there, so it misses nothing and repeats nothing:
  * it hands on only the events that continue its last number without a gap, each once.
  *
- * Phone control's receipts ride the same stream for the thread's person (`onCommand`), and
- * `followComputerEvents` follows a person's computer requests and commands on `GET /v1/computers/stream`.
+ * Phone control's receipts ride the same stream for the thread's person (`onCommand`).
  */
 import type { SyncedEvent, SyncedEventPage, SyncedThreadAdvanced } from "./api";
 import type { CodeCommandChanged } from "./code-control-types";
-import type { ComputerRequestChanged } from "./computer-types";
 import { CoreError } from "./core-client";
 
 export interface FollowOptions {
@@ -118,49 +116,6 @@ export async function followThread(options: FollowOptions): Promise<void> {
       signal.removeEventListener("abort", stop);
     }
     options.onState?.("reconnecting");
-    await sleep(backoff(attempt), signal);
-  }
-}
-
-/**
- * Following your phone control receipts live: `CoreClient.streamComputerEvents`, reopened after a drop.
- * `onState` says `live` at each open: read your pending receipts then, since an event sent while the stream was down is
- * lost. It says `down` while the stream is closed. The follow ends when `signal` aborts, and with no retry when Gateway
- * refuses the stream for good (403, or 404 from an older Gateway): poll then.
- */
-export async function followComputerEvents(options: {
-  stream: (
-    on: { request?: (event: ComputerRequestChanged) => void; command?: (event: CodeCommandChanged) => void },
-    signal: AbortSignal,
-    onOpen: () => void,
-  ) => Promise<unknown>;
-  onRequest?: (event: ComputerRequestChanged) => void;
-  onCommand?: (event: CodeCommandChanged) => void;
-  onState?: (state: "live" | "down") => void;
-  signal: AbortSignal;
-  /** How long to wait before reconnect `attempt` (1 and up), in milliseconds. */
-  backoffMs?: (attempt: number) => number;
-}): Promise<void> {
-  const { signal } = options;
-  const backoff = options.backoffMs ?? defaultBackoff;
-  let attempt = 0;
-  while (!signal.aborted) {
-    try {
-      const open = () => {
-        attempt = 0;
-        options.onState?.("live");
-      };
-      await options.stream({ request: options.onRequest, command: options.onCommand }, signal, open);
-    } catch (error) {
-      if (signal.aborted) return;
-      if (error instanceof CoreError && (error.status === 403 || error.status === 404)) {
-        options.onState?.("down");
-        return;
-      }
-    }
-    if (signal.aborted) return;
-    attempt += 1;
-    options.onState?.("down");
     await sleep(backoff(attempt), signal);
   }
 }

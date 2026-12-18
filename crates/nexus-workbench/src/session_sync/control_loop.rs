@@ -1,12 +1,10 @@
-//! The run-once loop for phone commands. The desktop's runner and each `nexus claude` or `nexus codex` run
-//! share it. Each verified command is claimed, reserved before its side effect, performed or rejected, then finished.
-//! What "performed" means is the runner's own: a [`Performer`].
+//! The run-once pass over the commands Gateway queued for this computer while no link carried them. The device link's
+//! host drains them at start, on wake and on each host connection. Each verified command is claimed, reserved before
+//! its side effect, performed or rejected, then finished. What "performed" means is the runner's own: a [`Performer`].
 //!
-//! The desktop takes the commands of every synced thread on this computer (`control_sessions_once`). A CLI run takes
-//! only its own thread's commands ([`ThreadControl`]): two runs share one device inbox, and neither claims the other's.
+//! The desktop takes the commands of every synced thread on this computer (`control_desktop_commands_once`). A CLI run
+//! takes only its own thread's commands: two runs share one device inbox, and neither claims the other's.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -17,15 +15,13 @@ use super::control::{Action, Command, Refused};
 use super::{Backend, ContentPolicy, FailureKind, Identity, Target, remote};
 use crate::{Result, Workbench};
 
-/// How often a thread's lease is published again. Gateway keeps one for 45 seconds.
-const RENEW: Duration = Duration::from_secs(15);
 /// How long a content policy read is used again instead of read. Every run on this computer checks the policy each
 /// pass; they share one read per pass, and a changed policy still applies at the next pass.
 const POLICY_REUSE: Duration = super::CONTROL_INTERVAL;
-/// The longest wait before a failed lease, or a failed inbox read, is sent again. The wait doubles from
-/// [`super::CONTROL_INTERVAL`] with each failure in a row, so a refusal (a 429, a device Gateway does not trust) is not
-/// answered with another request every pass.
-const LEASE_RETRY_MAX: Duration = Duration::from_secs(32);
+/// The longest wait before a failed inbox read is sent again. The wait doubles from [`super::CONTROL_INTERVAL`] with
+/// each failure in a row, so a refusal (a 429, a device Gateway does not trust) is not answered with another request
+/// every pass.
+const READ_RETRY_MAX: Duration = Duration::from_secs(32);
 /// At most one notice per thread in this long for commands whose sender did not verify: a hostile Gateway could
 /// otherwise fill a session with them.
 pub(crate) const UNVERIFIED_NOTICE_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -42,10 +38,9 @@ const CLAIM_RETRY_WAIT: Duration = Duration::from_secs(1);
 
 /// What a runner does with a verified, reserved command.
 pub trait Performer: Send + Sync {
-    /// Whether this runner can apply commands now. While it cannot, its lease is disabled and no command is read.
+    /// Whether this runner can apply commands now. While it cannot, no command is read.
     fn ready(&self) -> bool;
-    /// Whether this runner's agent ended for good. A CLI run's lease then ends at once
-    /// ([`Workbench::control_thread_end`]), and the phone reads the session offline, not "Remote control off".
+    /// Whether this runner's agent ended for good: the phone then reads the session offline, not "Remote control off".
     fn ended(&self) -> bool {
         false
     }
@@ -106,220 +101,12 @@ pub fn revoked_devices(store: &crate::store::Store, identity: &super::Identity) 
     store.control_revoked(identity)
 }
 
-/// One CLI run's thread, and the lease this process last published for it. Only the lease pass writes it, so the
-/// command pass can run beside it.
-pub struct ThreadControl {
-    local: String,
-    leased: Mutex<Option<(Instant, bool)>>,
-    /// The last lease pass found Phone control on, and Gateway holds an enabled lease. The inbox is read only then.
-    open: AtomicBool,
-    /// Gateway took the run's last lease ([`Workbench::control_thread_end`]), or no longer has its thread. No lease
-    /// follows it.
-    ended: AtomicBool,
-    /// The failed leases in a row, and when the last one failed. No lease is sent again before [`lease_retry`] passes.
-    failed: Mutex<Option<(Instant, u32)>>,
-}
-
-/// How long after `failures` failed leases in a row the next one waits.
-fn lease_retry(failures: u32) -> Duration {
-    (super::CONTROL_INTERVAL * (1 << failures.min(5))).min(LEASE_RETRY_MAX)
-}
-
-impl ThreadControl {
-    /// `local` is the run's workbench thread (`cli_thread`).
-    pub fn new(local: impl Into<String>) -> Self {
-        ThreadControl {
-            local: local.into(),
-            leased: Mutex::new(None),
-            open: AtomicBool::new(false),
-            ended: AtomicBool::new(false),
-            failed: Mutex::new(None),
-        }
-    }
-
-    /// The run's workbench thread.
-    pub fn local(&self) -> &str {
-        &self.local
-    }
-
-    /// Whether Gateway took the run's last lease.
-    pub fn ended(&self) -> bool {
-        self.ended.load(Ordering::SeqCst)
-    }
-
-    /// Whether the last lease this process published was enabled.
-    pub fn enabled(&self) -> bool {
-        self.leased().is_some_and(|(_, enabled)| enabled)
-    }
-
-    fn leased(&self) -> Option<(Instant, bool)> {
-        *self.leased.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    fn lease(&self, enabled: bool) {
-        *self.leased.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), enabled));
-        *self.failed.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
-
-    /// Whether a failed lease still waits before it is sent again.
-    fn waiting(&self) -> bool {
-        self.failed
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_some_and(|(at, failures)| at.elapsed() < lease_retry(failures))
-    }
-
-    /// Counts a failed lease, or ends the run's control when Gateway no longer has its thread.
-    fn lease_failed(&self, failure: FailureKind) {
-        if failure == FailureKind::ThreadGone {
-            self.ended.store(true, Ordering::SeqCst);
-            return;
-        }
-        let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
-        let failures = failed.map_or(0, |(_, failures)| failures.saturating_add(1));
-        *failed = Some((Instant::now(), failures));
-    }
+/// How long after `failures` failed inbox reads in a row the next one waits.
+fn read_retry(failures: u32) -> Duration {
+    (super::CONTROL_INTERVAL * (1 << failures.min(5))).min(READ_RETRY_MAX)
 }
 
 impl Workbench {
-    /// Runs one CLI run's phone control until dropped. Leases renew on their own ticker: a phone command can run for
-    /// minutes, and a lapsed lease shows the terminal offline on the phone.
-    pub async fn run_thread_control(&self, control: &ThreadControl, performer: &dyn Performer) {
-        let leases = async {
-            let mut ticks = tokio::time::interval(super::CONTROL_INTERVAL);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticks.tick().await;
-                // Without the mailbox the run takes its commands over the device link (`run_thread_link`).
-                if self.legacy_mailbox() {
-                    self.control_thread_lease_once(control, performer).await;
-                }
-            }
-        };
-        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
-        let commands = async {
-            let mut ticks = tokio::time::interval(super::CONTROL_INTERVAL);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut last = Instant::now();
-            loop {
-                // A command queued for this computer wakes the pass at once. The tick stays the backstop, slower while
-                // the live stream is open ([`super::LIVE_BACKSTOP`]).
-                let ticked = tokio::select! {
-                    _ = ticks.tick() => true,
-                    () = wake.notified() => false,
-                };
-                if ticked && self.command_backstop_waits(last) {
-                    continue;
-                }
-                last = Instant::now();
-                if self.legacy_mailbox() {
-                    self.control_thread_commands_once(control, performer).await;
-                }
-            }
-        };
-        tokio::join!(leases, commands, self.control_thread_watch(control, wake.clone()));
-    }
-
-    /// Follows the live command stream (`watch_control`) while the run's inbox is open, so a run that reads no commands
-    /// opens no stream. The stream wakes on any command for this computer; the pass still reads only this thread's.
-    async fn control_thread_watch(&self, control: &ThreadControl, wake: std::sync::Arc<tokio::sync::Notify>) {
-        // A flag read: checked often, so the stream opens soon after the lease pass opens the inbox.
-        let open = |wanted: bool| async move {
-            while control.open.load(Ordering::SeqCst) != wanted {
-                tokio::time::sleep(super::INTERVAL).await;
-            }
-        };
-        loop {
-            open(true).await;
-            tokio::select! {
-                () = self.watch_control(super::Wakes { commands: wake.clone(), ..Default::default() }) => {},
-                () = open(false) => {},
-            }
-        }
-    }
-
-    /// One pass for one CLI run: publish its thread's lease, deliver its results, then run its own commands.
-    pub async fn control_thread_once(&self, control: &ThreadControl, performer: &dyn Performer) {
-        self.control_thread_lease_once(control, performer).await;
-        self.control_thread_commands_once(control, performer).await;
-    }
-
-    /// Publishes the run's lease when it is due. It is enabled only while Phone control is on here, the content policy
-    /// allows it and `performer` is ready.
-    pub async fn control_thread_lease_once(&self, control: &ThreadControl, performer: &dyn Performer) {
-        // An agent that exited does not wait for the run to finish: a disabled lease meanwhile would read as
-        // "Remote control off" on the phone.
-        if performer.ended() || control.ended() {
-            return self.control_thread_end(control).await;
-        }
-        let Some((backend, target)) = self.control_thread_target(control) else {
-            return control.open.store(false, Ordering::SeqCst);
-        };
-        let backend = backend.as_ref();
-        let enabled = performer.ready()
-            && self
-                .store()
-                .control_enabled_in(backend.identity(), backend.device_trust())
-                .unwrap_or(false)
-            && self.control_policy_allows(backend).await;
-        let due = control
-            .leased()
-            .is_none_or(|(at, was)| was != enabled || at.elapsed() >= RENEW);
-        let leased = if !due {
-            true
-        } else if control.waiting() || !self.sync_current(backend) {
-            false
-        } else {
-            match remote(backend.control_lease(&target.sync_id, enabled)).await {
-                Ok(()) => {
-                    control.lease(enabled);
-                    true
-                }
-                Err(failure) => {
-                    control.lease_failed(failure);
-                    false
-                }
-            }
-        };
-        // A lease that failed closes the inbox until a pass publishes it.
-        control.open.store(enabled && leased, Ordering::SeqCst);
-    }
-
-    /// Delivers the run's results, then runs its own commands while the lease pass found Phone control on. Publishes
-    /// no lease.
-    pub async fn control_thread_commands_once(&self, control: &ThreadControl, performer: &dyn Performer) {
-        let Some((backend, target)) = self.control_thread_target(control) else {
-            return;
-        };
-        let enabled = control.open.load(Ordering::SeqCst);
-        self.control_commands_once(backend.as_ref(), enabled, Some(&target.sync_id), performer)
-            .await;
-    }
-
-    /// Ends the run's lease, so its closed terminal reads offline within a moment. The last lease is disabled, so no
-    /// command is taken, and it lapses about a second later ([`Backend::control_lease_end`]): a disabled lease that
-    /// lasted would read as "Remote control off" on the phone, though the session ended. Once Gateway took it, the run
-    /// publishes no other lease. Without this call the last lease lapses in 45 seconds.
-    pub async fn control_thread_end(&self, control: &ThreadControl) {
-        control.open.store(false, Ordering::SeqCst);
-        if control.leased().is_none() || control.ended() || control.waiting() {
-            return;
-        }
-        let Some((backend, target)) = self.control_thread_target(control) else {
-            return;
-        };
-        if !self.sync_current(backend.as_ref()) {
-            return;
-        }
-        match remote(backend.control_lease_end(&target.sync_id)).await {
-            Ok(()) => {
-                control.lease(false);
-                control.ended.store(true, Ordering::SeqCst);
-            }
-            Err(failure) => control.lease_failed(failure),
-        }
-    }
-
     /// Whether the content policy allows Phone control. A policy read within [`POLICY_REUSE`] is used again. A failed read uses
     /// the last policy read for the same person within [`POLICY_GRACE`]. Every error looks the same here, so a lasting
     /// one turns Phone control off.
@@ -351,18 +138,8 @@ impl Workbench {
         matches!(policy, Some(ContentPolicy::UserOnly | ContentPolicy::UserAndOrgAdmins))
     }
 
-    /// The run's thread while it is bound to the person signed in now and Gateway has it.
-    fn control_thread_target(&self, control: &ThreadControl) -> Option<(std::sync::Arc<dyn Backend>, Target)> {
-        let backend = self.inner.host.session_sync()?;
-        if !self.persistent() || !backend.supports_control() || !self.sync_current(backend.as_ref()) {
-            return None;
-        }
-        let target = self.store().sync_target(&control.local).ok().flatten()?;
-        (target.identity == *backend.identity() && target.confirmed > 0 && !target.deleted).then_some((backend, target))
-    }
-
-    /// Delivers waiting results, then, when `enabled`, reads the inbox and runs each command once. With `only`, reads
-    /// only that synced thread's commands and results: another run's command is never claimed, and cannot fill the read.
+    /// Delivers waiting results, then, when `enabled`, reads the device inbox and runs each command once. With `only`,
+    /// takes only that synced thread's commands and results: another run's command is never claimed.
     pub(crate) async fn control_commands_once(
         &self,
         backend: &dyn Backend,
@@ -374,7 +151,7 @@ impl Workbench {
         if !enabled || !self.sync_current(backend) {
             return;
         }
-        // A failed read waits before the next, as a lease does: it reads the device directory too.
+        // A failed read waits before the next: it reads the device directory too.
         if self.control_read_waits() {
             return;
         }
@@ -420,13 +197,13 @@ impl Workbench {
         }
     }
 
-    /// Whether the last inbox read failed too recently for another ([`lease_retry`]).
+    /// Whether the last inbox read failed too recently for another ([`read_retry`]).
     fn control_read_waits(&self) -> bool {
         self.inner
             .control_read_failed
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .is_some_and(|(at, failures)| at.elapsed() < lease_retry(failures))
+            .is_some_and(|(at, failures)| at.elapsed() < read_retry(failures))
     }
 
     /// Counts a failed inbox read, or clears the count after one that answered.

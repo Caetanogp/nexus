@@ -40,9 +40,12 @@ pub mod connections;
 pub mod design_systems;
 pub mod device_key;
 pub mod devices;
+pub mod devices_reset;
 pub mod devices_serve;
 pub mod error;
 pub mod exports;
+#[cfg(unix)]
+pub mod grok_remote;
 pub mod host_redaction;
 pub mod images;
 pub mod instructions;
@@ -263,24 +266,21 @@ impl Io for Terminal {
         if !self.can_open || !openable(url) {
             return false;
         }
-        // Detached and silent: a failure only means the printed link is the way in.
+        // Detached and silent: the link is printed either way. A run that could not start the opener (no `xdg-open`)
+        // says so, so the person is not told a browser opened.
         match link_opener(std::env::consts::OS, url) {
-            LinkOpener::Program(program, link) => {
-                let _ = std::process::Command::new(program)
-                    .arg(link)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
-            }
+            LinkOpener::Program(program, link) => std::process::Command::new(program)
+                .arg(link)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok(),
             #[cfg(windows)]
-            LinkOpener::ShellExecute(link) => {
-                let _ = opener::open(link);
-            }
+            LinkOpener::ShellExecute(link) => opener::open(link).is_ok(),
             #[cfg(not(windows))]
-            LinkOpener::ShellExecute(_) => {}
+            LinkOpener::ShellExecute(_) => false,
         }
-        true
     }
     fn edit(&self, command: &[String], path: &std::path::Path) -> std::io::Result<i32> {
         let Some((program, args)) = command.split_first() else {

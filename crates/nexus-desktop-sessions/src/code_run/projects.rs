@@ -165,9 +165,10 @@ impl Projects {
         thread_id: String,
         request_id: String,
         action: nexus_workbench::session_sync::control::Action,
+        computer_id: Option<String>,
     ) -> Answer<serde_json::Value> {
         ask(&self.api, &self.runtime, move |api| async move {
-            api.synced_command(thread_id, request_id, action).await
+            api.synced_command(thread_id, request_id, action, computer_id).await
         })
     }
 
@@ -188,6 +189,13 @@ impl Projects {
     pub fn set_code_control(&self, enabled: bool) -> Answer<nexus_workbench::session_sync::control::Settings> {
         ask(&self.api, &self.runtime, move |api| async move {
             api.set_code_control(enabled).await
+        })
+    }
+
+    /// Turns on or off whether phones on this network reach the computer straight, without the relay.
+    pub fn set_same_network(&self, on: bool) -> Answer<nexus_workbench::session_sync::control::Settings> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.set_same_network(on).await
         })
     }
 

@@ -167,9 +167,12 @@ _version: 2
 "Couldn't load your sessions. Try again":
   es: "No se pudieron cargar tus sesiones. Reintentar"
   pt-BR: "Não foi possível carregar suas sessões. Tentar de novo"
-"No sessions yet. + starts one here.":
-  es: "Todavía no hay sesiones. + abre una aquí."
-  pt-BR: "Ainda não há sessões. + inicia uma aqui."
+"No sessions yet. Point at this folder and click + to start one.":
+  es: "Todavía no hay sesiones. Apunta a esta carpeta y pulsa + para abrir una."
+  pt-BR: "Ainda não há sessões. Aponte para esta pasta e clique em + para iniciar uma."
+"No sessions yet. Use New session at the top to start one.":
+  es: "Todavía no hay sesiones. Usa Nueva sesión, arriba, para abrir una."
+  pt-BR: "Ainda não há sessões. Use Nova sessão, no topo, para iniciar uma."
 "Move sessions here from their ⋯ menu, or drag them.":
   es: "Mueve sesiones aquí desde su menú ⋯, o arrástralas."
   pt-BR: "Mova sessões para cá pelo menu ⋯ delas, ou arraste-as."
@@ -1128,6 +1131,9 @@ _version: 2
 "Edit":
   es: "Editar"
   pt-BR: "Editar"
+"Not sent":
+  es: "No enviado"
+  pt-BR: "Não enviado"
 "Take back":
   es: "Retirar"
   pt-BR: "Retirar"
@@ -1384,24 +1390,117 @@ _version: 2
 "The machine is asleep. Wake it to open a terminal.":
   es: "La máquina está dormida. Despiértala para abrir una terminal."
   pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."
-"Nexus servers store your remote control sessions, encrypted at rest. Organizations that keep end-to-end encryption are not affected.":
-  es: "Los servidores de Nexus guardan tus sesiones de control remoto, cifradas en reposo. Las organizaciones que mantienen el cifrado de extremo a extremo no se ven afectadas."
-  pt-BR: "Os servidores do Nexus armazenam suas sessões de controle remoto, criptografadas em repouso. As organizações que mantêm a criptografia de ponta a ponta não são afetadas."
-"From {date}, Nexus servers will store your organization's remote control sessions, encrypted at rest. This lets you read and steer sessions from any device, even when the computer is asleep. Organizations that keep end-to-end encryption are not affected: Nexus servers store none of their sessions.":
-  es: "A partir del {date}, los servidores de Nexus guardarán las sesiones de control remoto de tu organización, cifradas en reposo. Así puedes leer y dirigir sesiones desde cualquier dispositivo, incluso cuando la computadora está suspendida. Las organizaciones que mantienen el cifrado de extremo a extremo no se ven afectadas: los servidores de Nexus no guardan ninguna de sus sesiones."
-  pt-BR: "A partir de {date}, os servidores do Nexus vão armazenar as sessões de controle remoto da sua organização, criptografadas em repouso. Assim você pode ler e conduzir sessões de qualquer dispositivo, mesmo com o computador em repouso. As organizações que mantêm a criptografia de ponta a ponta não são afetadas: os servidores do Nexus não armazenam nenhuma das sessões delas."
-"Soon Nexus servers will store your organization's remote control sessions, encrypted at rest. This lets you read and steer sessions from any device, even when the computer is asleep. Organizations that keep end-to-end encryption are not affected: Nexus servers store none of their sessions.":
-  es: "Pronto los servidores de Nexus guardarán las sesiones de control remoto de tu organización, cifradas en reposo. Así puedes leer y dirigir sesiones desde cualquier dispositivo, incluso cuando la computadora está suspendida. Las organizaciones que mantienen el cifrado de extremo a extremo no se ven afectadas: los servidores de Nexus no guardan ninguna de sus sesiones."
-  pt-BR: "Em breve os servidores do Nexus vão armazenar as sessões de controle remoto da sua organização, criptografadas em repouso. Assim você pode ler e conduzir sessões de qualquer dispositivo, mesmo com o computador em repouso. As organizações que mantêm a criptografia de ponta a ponta não são afetadas: os servidores do Nexus não armazenam nenhuma das sessões delas."
-"Keep end-to-end encryption":
-  es: "Mantener el cifrado de extremo a extremo"
-  pt-BR: "Manter a criptografia de ponta a ponta"
-"Start now":
-  es: "Empezar ahora"
-  pt-BR: "Começar agora"
-"Read more in our privacy policy.":
-  es: "Lee más en nuestra política de privacidad."
-  pt-BR: "Leia mais na nossa política de privacidade."
-"Nexus did not save your choice. Try again.":
-  es: "Nexus no guardó tu elección. Inténtalo de nuevo."
-  pt-BR: "O Nexus não salvou sua escolha. Tente de novo."
+"New design":
+  es: "Nuevo diseño"
+  pt-BR: "Novo design"
+"Split the sidebar into a rail of tabs and the picked tab's list: Work, Chat, Inbox, Board and Artifacts.":
+  es: "Divide la barra lateral en una columna de pestañas y la lista de la pestaña elegida: Trabajo, Chat, Bandeja de entrada, Tablero y Artefactos."
+  pt-BR: "Divide a barra lateral em uma coluna de abas e a lista da aba escolhida: Trabalho, Chat, Caixa de entrada, Quadro e Artefatos."
+"New":
+  es: "Nuevo"
+  pt-BR: "Novo"
+"Work":
+  es: "Trabajo"
+  pt-BR: "Trabalho"
+"Chat":
+  es: "Chat"
+  pt-BR: "Chat"
+"Board":
+  es: "Tablero"
+  pt-BR: "Quadro"
+"No chats yet.":
+  es: "Aún no hay chats."
+  pt-BR: "Ainda não há chats."
+"Sign in to chat.":
+  es: "Inicia sesión para chatear."
+  pt-BR: "Entre para conversar."
+"No boards yet.":
+  es: "Aún no hay tableros."
+  pt-BR: "Ainda não há quadros."
+"New bot":
+  es: "Nuevo bot"
+  pt-BR: "Novo bot"
+"All":
+  es: "Todo"
+  pt-BR: "Tudo"
+"Unread":
+  es: "No leídos"
+  pt-BR: "Não lidos"
+"Shared with me":
+  es: "Compartido conmigo"
+  pt-BR: "Compartilhado comigo"
+"Shared by me":
+  es: "Compartido por mí"
+  pt-BR: "Compartilhado por mim"
+"My drafts":
+  es: "Mis borradores"
+  pt-BR: "Meus rascunhos"
+"Mark a found setting":
+  es: "Marcar un ajuste encontrado"
+  pt-BR: "Marcar um ajuste encontrado"
+"How a setting you pick in Search settings shows where it is, after the page moves to it.":
+  es: "Cómo un ajuste que eliges en Buscar ajustes muestra dónde está, después de que la página se mueve hasta él."
+  pt-BR: "Como um ajuste que você escolhe em Buscar ajustes mostra onde está, depois que a página vai até ele."
+"Trace":
+  es: "Trazo"
+  pt-BR: "Traço"
+"Edge":
+  es: "Borde"
+  pt-BR: "Borda"
+"Fill":
+  es: "Relleno"
+  pt-BR: "Preenchimento"
+"Step back":
+  es: "Atenuar el resto"
+  pt-BR: "Atenuar o resto"
+"Name rises":
+  es: "El nombre sube"
+  pt-BR: "O nome sobe"
+"A line runs once around it, then fades.":
+  es: "Una línea lo rodea una vez y luego se desvanece."
+  pt-BR: "Uma linha o contorna uma vez e depois some."
+"Its edge lights up, then fades.":
+  es: "Su borde se ilumina y luego se desvanece."
+  pt-BR: "A borda se acende e depois some."
+"It fills as if pointed at, then fades.":
+  es: "Se rellena como al pasar el puntero y luego se desvanece."
+  pt-BR: "Ele se preenche como ao passar o ponteiro e depois some."
+"The rest of the page fades for a moment.":
+  es: "El resto de la página se atenúa un momento."
+  pt-BR: "O resto da página fica mais fraco por um momento."
+"Its name rises into place over a fill.":
+  es: "Su nombre sube a su lugar sobre un relleno."
+  pt-BR: "O nome sobe para o lugar sobre um preenchimento."
+"No mark. The page still moves to it.":
+  es: "Sin marca. La página igual se mueve hasta él."
+  pt-BR: "Sem marca. A página ainda vai até ele."
+"Draw":
+  es: "Trazo"
+  pt-BR: "Traço"
+"In":
+  es: "Entrada"
+  pt-BR: "Entrada"
+"Hold":
+  es: "Pausa"
+  pt-BR: "Pausa"
+"Fade":
+  es: "Salida"
+  pt-BR: "Saída"
+"Quick":
+  es: "Rápido"
+  pt-BR: "Rápido"
+"Calm":
+  es: "Calmo"
+  pt-BR: "Calmo"
+"{name}: draws in {draw} ms, holds {hold} ms, fades over {fade} ms.":
+  es: "{name}: se traza en {draw} ms, se mantiene {hold} ms y se desvanece en {fade} ms."
+  pt-BR: "{name}: é traçado em {draw} ms, fica {hold} ms e some em {fade} ms."
+"{name}: in {draw} ms, holds {hold} ms, fades over {fade} ms.":
+  es: "{name}: entra en {draw} ms, se mantiene {hold} ms y se desvanece en {fade} ms."
+  pt-BR: "{name}: entra em {draw} ms, fica {hold} ms e some em {fade} ms."
+"Reset to Quick":
+  es: "Volver a Rápido"
+  pt-BR: "Voltar para Rápido"
+"Reduce motion is on, so the mark shows still for the hold, then goes.":
+  es: "Reducir movimiento está activado: la marca se muestra quieta durante la pausa y luego desaparece."
+  pt-BR: "Reduzir movimento está ativado: a marca aparece parada durante a pausa e depois some."

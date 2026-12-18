@@ -6206,6 +6206,7 @@ dependencies = [
  "nexus-workbench",
  "regex",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -6339,10 +6340,12 @@ dependencies = [
  "log",
  "nexus-desktop-core",
  "nexus-remote",
+ "nexus-theme-rules",
  "nexus-workbench",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "opener",
  "raw-window-handle",
  "regex",
  "rust-i18n",
@@ -6571,6 +6574,14 @@ dependencies = [
  "nix 0.31.3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nexus-theme-rules"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "url",
 ]
 
 [[package]]

@@ -201,6 +201,9 @@ impl LocalAgentT for Claude {
                         ("ANTHROPIC_BASE_URL", Cow::Borrowed("https://api.anthropic.com")),
                         ("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", Cow::Borrowed("1")),
                         ("DISABLE_TELEMETRY", Cow::Borrowed("1")),
+                        // Same as through Gateway: on an own key Claude Code writes 5-minute cache entries, so a
+                        // pause longer than that rewrites the whole conversation. FORCE_PROMPT_CACHING_5M still wins.
+                        (PROMPT_CACHE_1H_ENV, Cow::Borrowed("1")),
                     ],
                     remove,
                     args: Vec::new(),
@@ -466,5 +469,48 @@ fn claude_model(env: &mut HashMap<String, String>, model: Option<&str>) {
         && env.get("ANTHROPIC_MODEL").is_none_or(|m| m.is_empty())
     {
         env.insert("ANTHROPIC_MODEL".into(), model.into());
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use crate::launch::Route;
+
+    fn own_key_env(env: HashMap<String, String>) -> HashMap<String, String> {
+        let credential = Credential::VendorKey {
+            vendor: nexus_providers::KeyVendor::Anthropic,
+            secret: nexus_providers::Secret::new("sk-ant-test".into()),
+        };
+        Claude
+            .launch_with_credential(
+                LaunchOptions {
+                    route: Route::Subscription,
+                    core_url: "",
+                    api_key: "",
+                    session_id: "",
+                    team: None,
+                    model: None,
+                    model_catalog: None,
+                    web_search: false,
+                    args: Vec::new(),
+                    env,
+                },
+                credential,
+            )
+            .1
+    }
+
+    #[test]
+    fn an_own_key_launch_keeps_the_prompt_cache_for_an_hour() {
+        let env = own_key_env(HashMap::new());
+        assert_eq!(env.get("ANTHROPIC_API_KEY").map(String::as_str), Some("sk-ant-test"));
+        assert_eq!(env.get(PROMPT_CACHE_1H_ENV).map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn an_own_key_launch_leaves_the_five_minute_opt_out_alone() {
+        let env = own_key_env(HashMap::from([("FORCE_PROMPT_CACHING_5M".into(), "1".into())]));
+        assert_eq!(env.get("FORCE_PROMPT_CACHING_5M").map(String::as_str), Some("1"));
     }
 }

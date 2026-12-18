@@ -31,8 +31,22 @@ pub fn take_value(reply: &mut Value) -> Option<(String, String)> {
 
 /// Return the path and grant ID after the owner registers the file.
 pub fn provided(reply: &Value, name: &str, issued: &Issued) -> Value {
-    serde_json::json!({"jsonrpc": "2.0", "id": reply["id"],
-        "result": {"content": [{"type": "text", "text": provided_text(name, issued)}], "structuredContent":{"grant_id":issued.id}, "isError": false}})
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": reply["id"],
+        "result": {
+            "content": [{"type": "text", "text": provided_text(name, issued)}],
+            "structuredContent": {
+                "grant_id": issued.id,
+                "path": issued.path.to_string_lossy(),
+                "expires_in_seconds": SECRET_TTL.as_secs(),
+                "usage": "Read the file only inside a shell command or pass its path to a tool's file option. \
+                    Never print or echo the secret. Keep it out of repository files. \
+                    If release_secret is available, call it with grant_id when finished.",
+            },
+            "isError": false,
+        },
+    })
 }
 
 /// A folder that only this user can enter: made with mode 0700, or set to it. Refuses a link in its place.
@@ -123,7 +137,7 @@ fn write_with_cleanup(base: &Path, thread: &str, value: &str, cleanup: fn(&Path)
     let failed = |error: std::io::Error| format!("Nexus could not write the secret's file: {}", error.kind());
     let dir = prepare_session_dir(base, thread)
         .map_err(|cause| format!("Nexus could not make the session's secrets folder: {cause}"))?;
-    let path = dir.join(uuid::Uuid::new_v4().simple().to_string());
+    let path = std::path::absolute(dir.join(uuid::Uuid::new_v4().simple().to_string())).map_err(failed)?;
     let mut options = std::fs::OpenOptions::new();
     // A new file only: never one that is there already, or a link.
     options.write(true).create_new(true);
