@@ -4435,6 +4435,28 @@
           "examples": []
         },
         {
+          "name": "devices recover",
+          "usage": "nexus devices recover --code C [--name N] [--json]",
+          "description": "Make this computer trusted with a one-time device reset code after the waiting period",
+          "flags": [
+            {
+              "name": "--code",
+              "value": "<C>",
+              "description": "The one-time device reset code"
+            },
+            {
+              "name": "--name",
+              "value": "<N>",
+              "description": "This computer's name (default: nexus CLI on <hostname>)"
+            },
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
           "name": "devices control",
           "usage": "nexus devices control [on|off] [--json]",
           "description": "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",

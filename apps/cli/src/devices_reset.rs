@@ -155,11 +155,11 @@ fn reset_cancel(cmd: &Cmd) -> Result<i32> {
     Ok(0)
 }
 
-fn reset_claim(cmd: &Cmd) -> Result<i32> {
+pub(crate) fn reset_claim(cmd: &Cmd) -> Result<i32> {
     let style = cmd.style;
     let Some(code) = cmd.flag_set_str("code").filter(|code| !code.trim().is_empty()) else {
         return usage(
-            "Give the code your admin gave you: nexus devices reset claim --code <code>.",
+            "Enter your one-time code with nexus devices recover --code <code>.",
             Some("`nexus devices reset` shows when it is ready."),
         );
     };
