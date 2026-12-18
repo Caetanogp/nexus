@@ -114,11 +114,11 @@ pub(super) struct CloudUi {
     refusal_note: Option<RefusalNote>,
     /// The open session whose machine was seen asleep: its tabs read it again once it answers (`cloud_asleep.rs`).
     pub slept: Option<String>,
-    /// The cloud machines, and the sessions a message went to that show as working until their own state follows it
-    /// (`session_model.rs`). It changes only through [`Workspace::cloud_event`]; the views only read it.
+    /// The cloud machines, and the messages sent to their sessions by id, each until its session's own state shows it
+    /// (`session_model.rs`, `outgoing.rs`). It changes only through [`Workspace::cloud_event`]; the views only read it.
     pub sessions: CloudSessions,
-    /// Messages on their way to a machine that has not taken them yet, shown in the queue (`outgoing.rs`).
-    pub outgoing: crate::outgoing::Outgoing,
+    /// Messages held on this computer behind one on its way, not sent yet (`held_back.rs`).
+    pub held: nexus_desktop_sessions::held_back::HeldBack,
     /// The Codex codes whose page opened already (`cloud_codex.rs`).
     pub codex_pages: super::cloud_codex::OpenedPages,
     _search: Subscription,
@@ -169,15 +169,20 @@ fn keep_start(start: &CloudStart) -> KeptStart {
 }
 
 impl CloudUi {
-    /// `machine` is gone with its sessions `ids`: no question waits, and nothing is in its queue. The model forgets it
-    /// through its own event ([`Event::Gone`]).
+    /// `machine` is gone with its sessions `ids`: no question waits, and nothing is held for them. The model forgets
+    /// it through its own event ([`Event::Gone`]).
     pub(super) fn forget(&mut self, machine: &str, ids: &HashSet<String>) {
         self.questions.answered(machine);
         // A deleted session no longer waits for its machine to answer after a sleep (`cloud_asleep.rs`).
         self.slept = self.slept.take().filter(|id| !ids.contains(id));
         for id in ids {
-            self.outgoing.forget(id);
+            self.held.forget(id);
         }
+    }
+
+    /// Whether a message sent to `session` now stays here, held back: one is on its way, or others are held already.
+    pub(super) fn holds_back(&self, session: &str) -> bool {
+        self.sessions.outgoing().waiting(session).next().is_some() || self.held.holds(session)
     }
 
     /// Forget the old owner's setup, repository choices and starts. Invalidate outstanding reads, even on re-entry.
@@ -241,7 +246,7 @@ impl CloudUi {
             refusal_note: None,
             slept: None,
             sessions,
-            outgoing: Default::default(),
+            held: Default::default(),
             codex_pages: Default::default(),
             _search: subscription,
         }
@@ -1369,12 +1374,28 @@ impl Workspace {
         Some(machine.id.clone())
     }
 
-    /// A message goes to session `session`: when its machine sleeps, the send wakes it and waits for it
-    /// (`Cloud::call`). The session shows as working from now on, with no question asked.
-    pub(super) fn sending_to_cloud(&mut self, session: &str, cx: &mut Context<Self>) {
+    /// Message `id` with `text` goes to session `session`: when its machine sleeps, the send wakes it and waits for it
+    /// (`Cloud::call`). The session shows as working from now on, with no question asked, and the message shows at
+    /// `place` until the log has it (`outgoing.rs`). `after` is the log's last message ([`crate::outgoing::last_logged`]).
+    pub(super) fn sending_to_cloud(
+        &mut self,
+        session: &str,
+        id: String,
+        text: String,
+        after: Option<i64>,
+        place: super::cloud_outgoing::Place,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(machine) = self.cloud_session_machine(session) {
-            let session = session.to_string();
-            self.cloud_event(Event::Sent { session, machine }, cx);
+            let sent = crate::session_model::Sent {
+                id,
+                session: session.to_string(),
+                machine,
+                text,
+                after,
+                place,
+            };
+            self.cloud_event(Event::Sent(sent), cx);
         }
     }
 

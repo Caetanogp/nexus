@@ -13,6 +13,7 @@ pub mod code_folds;
 pub mod code_media;
 pub mod code_run;
 pub mod editor_choice;
+pub mod held_back;
 pub mod machine_source;
 pub mod machines;
 pub mod now_line;

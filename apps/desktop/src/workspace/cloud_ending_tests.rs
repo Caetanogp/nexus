@@ -144,14 +144,8 @@ fn a_deleted_session_leaves_no_local_record_and_no_late_read_brings_it_back(cx: 
     workspace.update(cx, |workspace, cx| {
         workspace.edit_cloud_machines(|machines| machines[0].info.thread_id = Some("t_1".into()));
         workspace.projects = listed();
-        workspace.sending_to_cloud("cs_1", cx);
-        workspace.cloud_ui.outgoing.sent(
-            "t_1",
-            "m_1".into(),
-            "And the tests".into(),
-            None,
-            crate::workspace::cloud_outgoing::Place::Transcript,
-        );
+        let place = crate::workspace::cloud_outgoing::Place::Transcript;
+        workspace.sending_to_cloud("t_1", "m_1".into(), "And the tests".into(), None, place, cx);
     });
     delete(&workspace, cx);
     // The machine can leave the list before the delete answers.
@@ -163,7 +157,6 @@ fn a_deleted_session_leaves_no_local_record_and_no_late_read_brings_it_back(cx: 
             "the count and the recents follow at once"
         );
         assert_eq!(workspace.cloud_ui.sessions.sent_to().count(), 0);
-        assert_eq!(workspace.cloud_ui.outgoing.waiting("t_1").count(), 0);
 
         // A read that began before the delete lands now.
         let mut late = listed();

@@ -149,7 +149,7 @@ impl Workspace {
         match place {
             WaitingPlace::Start => self.starting_cloud().map(|start| start.waiting.clone()),
             WaitingPlace::Machine => match &self.view {
-                View::Code(view) => self.cloud_ui.outgoing.held(&view.id).cloned(),
+                View::Code(view) => self.cloud_ui.held.held(&view.id).cloned(),
                 _ => None,
             },
         }

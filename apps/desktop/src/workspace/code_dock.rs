@@ -834,7 +834,8 @@ impl Workspace {
         // turn is in the transcript instead.
         let outgoing: Vec<&str> = if self.cloud_delivering(&view.id) {
             self.cloud_ui
-                .outgoing
+                .sessions
+                .outgoing()
                 .unseen_at(&view.id, &view.blocks, super::cloud_outgoing::Place::Queue)
         } else {
             Vec::new()

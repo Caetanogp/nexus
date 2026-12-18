@@ -408,8 +408,6 @@ impl Workspace {
                 let after = crate::outgoing::last_logged(view.loaded, &view.blocks);
                 if let Some((runs, route)) = self.routed(&view.id) {
                     let id = route.thread().to_string();
-                    // To a sleeping cloud machine, the send wakes it and waits: the session shows as working.
-                    self.sending_to_cloud(&id, cx);
                     let mut draft = std::mem::take(&mut self.draft);
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
@@ -419,9 +417,8 @@ impl Workspace {
                     // once, as does any message to a server, which answers at once.
                     let mut send = Some((prompt, draft));
                     if there
-                        && self.cloud_delivering(&id)
                         && send.as_ref().is_some_and(|(_, draft)| !draft.sends_in_pieces())
-                        && self.cloud_ui.outgoing.holds_back(&id)
+                        && self.cloud_ui.holds_back(&id)
                         && let Some((text, attachments)) = send.take()
                     {
                         let message = crate::cloud::waiting::Message {
@@ -433,21 +430,20 @@ impl Workspace {
                         };
                         // A full queue: this one goes now, behind the others on their way.
                         if let crate::cloud::waiting::Push::Full(message) | crate::cloud::waiting::Push::Late(message) =
-                            self.cloud_ui.outgoing.hold_back(&id, message)
+                            self.cloud_ui.held.hold_back(&id, message)
                         {
                             send = Some((message.text, message.attachments));
                         }
                     }
                     if let Some((prompt, mut draft)) = send {
                         self.begin_upload(&mut draft, &prompt, window, cx);
-                        // On a server or cloud machine, the message shows until the machine answers it, by the id its
-                        // sends carry: in the transcript when it starts the next turn, else on the queue
-                        // (`outgoing.rs`).
+                        // To a cloud machine, the send wakes it and waits: the session shows as working. The message
+                        // shows until the machine answers it, by the id its sends carry: in the transcript when it
+                        // starts the next turn, else on the queue (`outgoing.rs`).
                         let message_id = nexus_desktop_sessions::send_once::new_id();
                         if there {
-                            let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
-                            let outgoing = &mut self.cloud_ui.outgoing;
-                            outgoing.sent(&id, message_id.clone(), prompt.clone(), after, place);
+                            let place = self.cloud_ui.sessions.outgoing().place_for(&id, self.code_running());
+                            self.sending_to_cloud(&id, message_id.clone(), prompt.clone(), after, place, cx);
                         }
                         runs.send(&route, message_id, prompt, draft, queued);
                     }
@@ -2474,10 +2470,11 @@ impl Workspace {
         // A message on its way to a machine that is asleep, starting or reconnecting, which starts the next turn: at the
         // transcript's end with one check, until the log's own message takes its place (`cloud_outgoing.rs`).
         if self.cloud_delivering(&view.id) {
-            let outgoing =
-                self.cloud_ui
-                    .outgoing
-                    .unseen_at(&view.id, &view.blocks, super::cloud_outgoing::Place::Transcript);
+            let outgoing = self.cloud_ui.sessions.outgoing().unseen_at(
+                &view.id,
+                &view.blocks,
+                super::cloud_outgoing::Place::Transcript,
+            );
             for (ix, text) in outgoing.into_iter().enumerate() {
                 tail.push(self.render_outgoing_message(&view.id, ix, text, palette, cx));
             }

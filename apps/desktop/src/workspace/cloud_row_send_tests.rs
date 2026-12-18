@@ -147,7 +147,10 @@ fn set_machine(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, machin
 
 /// What `submit_code` tells the model when a message goes to the open session.
 fn send(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    workspace.update(cx, |workspace, cx| workspace.sending_to_cloud("cs_1", cx));
+    let place = crate::workspace::cloud_outgoing::Place::Transcript;
+    workspace.update(cx, |workspace, cx| {
+        workspace.sending_to_cloud("cs_1", "m_1".into(), "Fix it".into(), None, place, cx)
+    });
 }
 
 fn tell(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, event: CodeEvent) {

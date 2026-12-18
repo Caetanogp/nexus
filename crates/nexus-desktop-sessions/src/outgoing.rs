@@ -1,11 +1,17 @@
-//! The outbox: messages sent to a session on a cloud machine or a server that the machine has not answered yet. A send
-//! to a machine that is asleep, starting or reconnecting waits for it (up to the wake's deadline), and the composer is
-//! already empty: without the outbox the message would show nowhere meanwhile. The queue shows each one, in order,
-//! under the messages the agent has, until the machine takes it (`CodeEvent::Sent`) or refuses it
-//! (`CodeEvent::Unsent`, which puts it back in the composer).
+//! The outbox: messages sent to a session on a cloud machine, by the id their sends carry
+//! ([`crate::send_once::new_id`]). A send to a machine that is asleep, starting or reconnecting waits for it (up to the
+//! wake's deadline), and the composer is already empty: without the outbox the message would show nowhere meanwhile.
 //!
-//! Each message has the id its sends carry ([`crate::send_once::new_id`]), and the answer names it. So an answer ends
-//! its own message, whatever else went to the session meanwhile: a Continue button's send, or another window's.
+//! The cloud sessions' model (`session_model.rs`) owns the outbox and is the only one that changes it. Each message
+//! goes through two steps:
+//! - [`Delivery::Sending`]: the machine has not answered it. The queue shows it, in order, under the messages the agent
+//!   has, until the machine takes it (`CodeEvent::Sent`) or refuses it (`CodeEvent::Unsent`, which puts it back in the
+//!   composer and ends it here).
+//! - [`Delivery::Taken`]: the machine took it, and the session works until its own state shows the message: a list
+//!   read has the session, or the machine sleeps again.
+//!
+//! An answer names its message's id, so it ends that message only, whatever else went to the session meanwhile: a
+//! Continue button's send, or another window's.
 //!
 //! Where one shows is decided once, when it is sent ([`Outgoing::place_for`]), so it never moves while it waits
 //! (design page "Cloud session: send into the transcript"):
@@ -18,30 +24,40 @@
 //! wake. The row goes as soon as the log has the message ([`Outgoing::unseen`]), so it never shows twice. The log's
 //! own message takes its place: at the transcript's end, or as the machine's queued row.
 //!
-//! Messages sent behind one on its way stay on this computer ([`Outgoing::hold_back`]), each as a waiting message
-//! (`cloud/waiting.rs`) the person can rewrite, take back or send now, until nothing is on its way: then the next goes
-//! ([`Outgoing::next_held`]). A message whose files go in pieces is not held: it goes at once, as before.
+//! Messages sent behind one on its way stay on this computer until nothing is on its way (`held_back.rs`).
 
-use std::collections::HashMap;
-
-use crate::cloud::waiting::{self, Push, Waiting};
 use crate::code::Block;
 
-/// The messages on their way, by session, oldest first.
+/// The messages sent to cloud sessions that their sessions do not show yet, in the order they went.
 #[derive(Default)]
 pub struct Outgoing {
-    by_session: HashMap<String, Vec<Message>>,
-    /// The messages behind those on their way, by session: still on this computer.
-    held: HashMap<String, Waiting>,
+    messages: Vec<Message>,
 }
 
-struct Message {
-    id: String,
-    text: String,
+/// One message sent to a cloud session.
+#[derive(Debug, Clone)]
+pub(crate) struct Message {
+    /// The id its sends carry, which the machine's answer names.
+    pub id: String,
+    /// The id the message was sent with.
+    pub session: String,
+    /// The cloud machine the session runs on.
+    pub machine: String,
+    pub text: String,
     /// The log's last message when this one went out. None: the log had not loaded, so nothing in it can be told
     /// from an older message with the same words.
-    after: Option<i64>,
-    place: Place,
+    pub after: Option<i64>,
+    pub place: Place,
+    pub delivery: Delivery,
+}
+
+/// Where a message to a session is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// On its way: the machine has not taken it. It may be waking or connecting.
+    Sending,
+    /// The machine took it. The session's own state shows it once a list read has the session.
+    Taken,
 }
 
 /// Where a message on its way shows until the log has it.
@@ -71,6 +87,22 @@ pub fn last_logged(loaded: bool, blocks: &[Block]) -> Option<i64> {
 }
 
 impl Outgoing {
+    pub(crate) fn push(&mut self, message: Message) {
+        self.messages.push(message);
+    }
+
+    /// The machine took message `id`. An answer to a message that never went through the outbox changes nothing.
+    pub(crate) fn taken(&mut self, id: &str) {
+        if let Some(message) = self.messages.iter_mut().find(|message| message.id == id) {
+            message.delivery = Delivery::Taken;
+        }
+    }
+
+    /// Keep only the messages `keep` returns true for.
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&Message) -> bool) {
+        self.messages.retain(keep);
+    }
+
     /// Where a message to `session` sent now shows: in the transcript when no turn runs (`running`) and no other
     /// message is on its way, else on the queue.
     pub fn place_for(&self, session: &str, running: bool) -> Place {
@@ -81,93 +113,40 @@ impl Outgoing {
         }
     }
 
-    /// Message `id` went out to `session`, whose log ended at message `after` ([`last_logged`]). It shows at `place`
-    /// until the log has it.
-    pub fn sent(&mut self, session: &str, id: String, text: String, after: Option<i64>, place: Place) {
-        self.by_session
-            .entry(session.to_string())
-            .or_default()
-            .push(Message { id, text, after, place });
+    /// Whether a message to `session` is on its way, or taken and not shown in its state yet: it works meanwhile.
+    pub fn delivering(&self, session: &str) -> bool {
+        self.messages.iter().any(|message| message.session == session)
     }
 
-    /// The machine answered message `id` to `session`: it took it, or refused it. An answer to a message that never
-    /// waited here changes nothing.
-    pub fn answered(&mut self, session: &str, id: &str) {
-        if let Some(waiting) = self.by_session.get_mut(session) {
-            waiting.retain(|message| message.id != id);
-            if waiting.is_empty() {
-                self.by_session.remove(session);
-            }
-        }
+    /// The sessions of [`Self::delivering`], by the id each message was sent with.
+    pub fn sessions(&self) -> impl Iterator<Item = &str> {
+        self.messages.iter().map(|message| message.session.as_str())
     }
 
-    /// `session` is gone: nothing is on its way to it, and nothing waits for it here.
-    pub fn forget(&mut self, session: &str) {
-        self.by_session.remove(session);
-        if let Some(held) = self.held.remove(session) {
-            held.end();
-        }
-    }
-
-    /// Whether a message sent to `session` now stays here ([`Self::hold_back`]): one is on its way, or others wait
-    /// here already.
-    pub fn holds_back(&self, session: &str) -> bool {
-        self.waiting(session).next().is_some() || self.held.get(session).is_some_and(|held| !held.messages().is_empty())
-    }
-
-    /// The messages to `session` held on this computer behind those on their way.
-    pub fn held(&self, session: &str) -> Option<&Waiting> {
-        self.held.get(session)
-    }
-
-    /// Keep `message` to `session` here, behind the others: it goes once nothing is on its way ([`Self::next_held`]).
-    /// A full queue gives it back.
-    pub fn hold_back(&mut self, session: &str, message: waiting::Message) -> Push {
-        self.held.entry(session.to_string()).or_default().push(message)
-    }
-
-    /// The next held message to send to `session`, taken off its queue, once nothing is on its way. None while one is,
-    /// while the next is being rewritten, or when none waits.
-    pub fn next_held(&mut self, session: &str) -> Option<waiting::Message> {
-        if self.waiting(session).next().is_some() {
-            return None;
-        }
-        let held = self.held.get(session)?;
-        if held.holds() {
-            return None;
-        }
-        // An empty queue is dropped before `next` would close it: the next message behind one on its way opens another.
-        if held.messages().is_empty() {
-            self.held.remove(session);
-            return None;
-        }
-        let next = held.next();
-        // It goes now, as any message: it no longer waits here.
-        held.answered();
-        next
+    fn on_its_way<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a Message> {
+        self.messages
+            .iter()
+            .filter(move |message| message.session == session && message.delivery == Delivery::Sending)
     }
 
     /// The messages still on their way to `session`, oldest first.
-    pub fn waiting(&self, session: &str) -> impl Iterator<Item = &str> {
-        self.by_session
-            .get(session)
-            .into_iter()
-            .flat_map(|waiting| waiting.iter().map(|message| message.text.as_str()))
+    pub fn waiting<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a str> {
+        self.on_its_way(session).map(|message| message.text.as_str())
     }
 
     /// Those of [`Self::waiting`] that `session`'s log does not show yet, each with where it shows. Each logged message
     /// stands for one sent.
     pub fn unseen(&self, session: &str, blocks: &[Block]) -> Vec<(&str, Place)> {
         let mut logged: Vec<(i64, &str)> = logged(blocks).collect();
-        let sent = self.by_session.get(session).into_iter().flatten();
-        sent.filter(|message| {
-            let seen = logged.iter().position(|(seq, text)| {
-                message.after.is_some_and(|after| *seq > after) && text.trim() == message.text.trim()
-            });
-            seen.map(|ix| logged.remove(ix)).is_none()
-        })
-        .map(|message| (message.text.as_str(), message.place))
-        .collect()
+        self.on_its_way(session)
+            .filter(|message| {
+                let seen = logged.iter().position(|(seq, text)| {
+                    message.after.is_some_and(|after| *seq > after) && text.trim() == message.text.trim()
+                });
+                seen.map(|ix| logged.remove(ix)).is_none()
+            })
+            .map(|message| (message.text.as_str(), message.place))
+            .collect()
     }
 
     /// Those of [`Self::unseen`] that show at `place`.
@@ -186,21 +165,16 @@ mod tests {
 
     const Q: Place = Place::Queue;
 
-    #[test]
-    fn an_answer_ends_only_the_message_it_names() {
-        let mut outgoing = Outgoing::default();
-        outgoing.sent("s1", "m_1".into(), "first".into(), None, Q);
-        outgoing.sent("s1", "m_2".into(), "second".into(), None, Q);
-        outgoing.sent("s2", "m_3".into(), "elsewhere".into(), None, Q);
-        // A Continue button's send was never in the outbox: its answer leaves the person's messages waiting. Before,
-        // the oldest message went on any answer for the session.
-        outgoing.answered("s1", "m_continue");
-        assert_eq!(outgoing.waiting("s1").collect::<Vec<_>>(), ["first", "second"]);
-        outgoing.answered("s1", "m_2");
-        assert_eq!(outgoing.waiting("s1").collect::<Vec<_>>(), ["first"]);
-        outgoing.answered("s1", "m_1");
-        assert_eq!(outgoing.waiting("s1").count(), 0);
-        assert_eq!(outgoing.waiting("s2").collect::<Vec<_>>(), ["elsewhere"]);
+    fn sent(outgoing: &mut Outgoing, id: &str, text: &str, after: Option<i64>, place: Place) {
+        outgoing.push(Message {
+            id: id.into(),
+            session: "s1".into(),
+            machine: "cm_1".into(),
+            text: text.into(),
+            after,
+            place,
+            delivery: Delivery::Sending,
+        });
     }
 
     fn user(seq: i64, text: &str) -> Block {
@@ -219,8 +193,8 @@ mod tests {
     fn a_message_the_log_shows_leaves_the_queue_once() {
         let mut outgoing = Outgoing::default();
         let mut blocks = vec![user(4, "continue")];
-        outgoing.sent("s1", "m_1".into(), "continue".into(), last_logged(true, &blocks), Q);
-        outgoing.sent("s1", "m_2".into(), "continue".into(), last_logged(true, &blocks), Q);
+        sent(&mut outgoing, "m_1", "continue", last_logged(true, &blocks), Q);
+        sent(&mut outgoing, "m_2", "continue", last_logged(true, &blocks), Q);
         assert_eq!(
             outgoing.unseen("s1", &blocks).len(),
             2,
@@ -247,7 +221,7 @@ mod tests {
     #[test]
     fn a_message_sent_before_the_log_loaded_stays() {
         let mut outgoing = Outgoing::default();
-        outgoing.sent("s1", "m_1".into(), "continue".into(), last_logged(false, &[]), Q);
+        sent(&mut outgoing, "m_1", "continue", last_logged(false, &[]), Q);
         assert_eq!(outgoing.unseen("s1", &[user(4, "continue")]), [("continue", Q)]);
     }
 
@@ -258,68 +232,19 @@ mod tests {
         let mut outgoing = Outgoing::default();
         assert_eq!(outgoing.place_for("s1", false), Place::Transcript);
         assert_eq!(outgoing.place_for("s1", true), Q, "a turn runs");
-        outgoing.sent("s1", "m_1".into(), "first".into(), None, Place::Transcript);
+        sent(&mut outgoing, "m_1", "first", None, Place::Transcript);
         assert_eq!(outgoing.place_for("s1", false), Q, "another is ahead of it");
         assert_eq!(
             outgoing.place_for("s2", false),
             Place::Transcript,
             "each session on its own"
         );
-        outgoing.sent("s1", "m_2".into(), "second".into(), None, Q);
+        sent(&mut outgoing, "m_2", "second", None, Q);
         assert_eq!(outgoing.unseen_at("s1", &[], Place::Transcript), ["first"]);
         assert_eq!(outgoing.unseen_at("s1", &[], Q), ["second"]);
-        // Its place stays once sent: the first answered, the second still waits on the composer.
-        outgoing.answered("s1", "m_1");
+        // Its place stays once sent: the first taken, the second still waits on the composer.
+        outgoing.taken("m_1");
         assert!(outgoing.unseen_at("s1", &[], Place::Transcript).is_empty());
         assert_eq!(outgoing.unseen_at("s1", &[], Q), ["second"]);
-    }
-
-    fn held(text: &str) -> waiting::Message {
-        waiting::Message {
-            text: text.into(),
-            ..waiting::Message::default()
-        }
-    }
-
-    /// Messages behind one on its way stay here, in order, and go one at a time once nothing is on its way. One being
-    /// rewritten holds those after it.
-    #[test]
-    fn messages_behind_one_on_its_way_wait_here_and_go_in_order() {
-        let mut outgoing = Outgoing::default();
-        assert!(!outgoing.holds_back("s1"));
-        outgoing.sent("s1", "m_1".into(), "first".into(), None, Place::Transcript);
-        assert!(outgoing.holds_back("s1"));
-        for text in ["second", "third"] {
-            assert!(matches!(outgoing.hold_back("s1", held(text)), Push::Queued));
-        }
-        assert!(outgoing.next_held("s1").is_none(), "first is on its way");
-        outgoing.answered("s1", "m_1");
-        let ids: Vec<u64> = outgoing
-            .held("s1")
-            .expect("held")
-            .texts()
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        let (hold, _) = waiting::Hold::new(outgoing.held("s1").cloned().expect("held"), ids[0]).expect("second waits");
-        assert!(outgoing.next_held("s1").is_none(), "second is being rewritten");
-        assert!(outgoing.holds_back("s1"), "a new message goes behind it");
-        assert!(hold.save("second, rewritten".into(), Default::default()));
-        let next = outgoing.next_held("s1").expect("second goes");
-        assert_eq!(next.text, "second, rewritten");
-        outgoing.sent("s1", next.send_id.clone(), next.text, None, Q);
-        assert!(outgoing.next_held("s1").is_none(), "second is on its way");
-        outgoing.answered("s1", &next.send_id);
-        assert_eq!(
-            outgoing.next_held("s1").map(|message| message.text).as_deref(),
-            Some("third")
-        );
-        assert!(outgoing.next_held("s1").is_none());
-        assert!(outgoing.held("s1").is_none(), "an empty queue is dropped");
-        // A queue dropped empty opens again for the next message behind one on its way.
-        outgoing.sent("s1", "m_4".into(), "fourth".into(), None, Place::Transcript);
-        assert!(matches!(outgoing.hold_back("s1", held("fifth")), Push::Queued));
-        outgoing.forget("s1");
-        assert!(outgoing.held("s1").is_none());
     }
 }

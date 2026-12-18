@@ -350,22 +350,22 @@ impl Workspace {
         let Some((runs, route)) = self.routed(session) else {
             return;
         };
-        let Some(message) = self.cloud_ui.outgoing.next_held(session) else {
+        let on_its_way = self.cloud_ui.sessions.outgoing().waiting(session).next().is_some();
+        let Some(message) = self.cloud_ui.held.next(session, on_its_way) else {
             return;
         };
         let after = match &self.view {
             View::Code(view) if view.id == session => crate::outgoing::last_logged(view.loaded, &view.blocks),
             _ => None,
         };
-        self.sending_to_cloud(session, cx);
         // It keeps the id it was given while it waited here, so the answer that names it ends it (`outgoing.rs`).
         let message_id = match message.send_id.as_str() {
             "" => nexus_desktop_sessions::send_once::new_id(),
             id => id.to_string(),
         };
         let place = super::cloud_outgoing::Place::Queue;
-        let outgoing = &mut self.cloud_ui.outgoing;
-        outgoing.sent(session, message_id.clone(), message.text.clone(), after, place);
+        let text = message.text.clone();
+        self.sending_to_cloud(session, message_id.clone(), text, after, place, cx);
         runs.send(&route, message_id, message.text, message.attachments, message.queued);
         cx.notify();
     }
@@ -386,8 +386,7 @@ impl Workspace {
                 // The machine took a message: the session's own state follows, and its queue row goes
                 // (`outgoing.rs`). The next message held here behind it goes.
                 CodeEvent::Sent { thread_id, message_id } => {
-                    self.cloud_ui.outgoing.answered(&thread_id, &message_id);
-                    self.cloud_event(crate::session_model::Event::Taken(thread_id.clone()), cx);
+                    self.cloud_event(crate::session_model::Event::Taken(message_id), cx);
                     self.flush_held_outgoing(&thread_id, cx);
                 }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
@@ -470,11 +469,11 @@ impl Workspace {
                     attachments,
                     error,
                 } => {
-                    if let Some(message_id) = &message_id {
-                        self.cloud_ui.outgoing.answered(&thread_id, message_id);
+                    // A send to this computer has no id: it never went through the outbox.
+                    if let Some(message_id) = message_id {
+                        self.cloud_event(crate::session_model::Event::Refused(message_id), cx);
                     }
                     self.code_state.voice.unsent(&thread_id, cx);
-                    self.cloud_event(crate::session_model::Event::Refused(thread_id.clone()), cx);
                     self.unsent(&thread_id, text, attachments, error, window, cx);
                     // Those held behind it go on, as they would have had they gone with it.
                     self.flush_held_outgoing(&thread_id, cx);
