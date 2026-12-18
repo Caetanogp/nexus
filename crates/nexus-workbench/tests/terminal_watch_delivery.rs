@@ -9,6 +9,42 @@ use serde_json::json;
 use support::watch::*;
 use support::*;
 
+#[tokio::test]
+async fn a_staged_command_wakes_the_agent_once_after_the_person_runs_it() {
+    let s = setup_terminal("watch-request-user");
+    let thread = idle_session(&s).await;
+    let wb = &s.workbench;
+    let at = first_endpoint(&s).await;
+    let (staged, failed) = mcp_call(
+        &at,
+        1,
+        "terminal_request_user",
+        json!({"command": "exit 0", "request_id": "staged", "reason": "Run the check"}),
+    )
+    .await;
+    assert!(!failed, "{staged}");
+    assert_eq!(staged["status"], "awaitingUser");
+    let id = staged["id"].as_str().expect("command id");
+
+    wb.terminal(
+        &thread.id,
+        "execute",
+        json!({"id": id, "command": "exit 7", "expected_command": "exit 0"}),
+        true,
+    )
+    .await
+    .expect("run the edited command");
+
+    wait_for(wb, &thread.id, |events| turn_ends(events).len() >= 2).await;
+    let notices = marker(wb, &thread.id, "after-staged").await;
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(is_notice_for(&notices[0], id, 7), "{notices:?}");
+    assert!(notices[0].contains("\"exit 7\""), "{notices:?}");
+
+    wb.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// Watched exits steer mid-turn for both Claude Code and Codex and wake an idle session into a new turn. The notice
 /// gives the command id and exit code, nothing the command printed, and never logs a `User` row.
 #[tokio::test]
