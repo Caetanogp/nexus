@@ -3,6 +3,9 @@
 //! loopback. The stand-in `claude` (nexus-workbench's src/bin/fake-claude.rs, `orchestrate`) starts a child through
 //! it, waits, and reads the child's result whole.
 
+// Over the host's Unix socket.
+#![cfg(unix)]
+
 use std::time::{Duration, Instant};
 
 use nexus_host::client::connect;

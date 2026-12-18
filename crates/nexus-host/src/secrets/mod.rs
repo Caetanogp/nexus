@@ -66,6 +66,8 @@ impl HistorySecrets {
             .remember(values);
     }
 
+    /// For the credentials socket, which Windows has none of (`git_push`).
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn remember_socket_token(&self, token: &str) -> bool {
         self.0
             .lock()

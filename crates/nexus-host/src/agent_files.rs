@@ -76,7 +76,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -595,10 +594,10 @@ fn read_private(path: &Path) -> Result<Option<String>, String> {
     if !meta.is_file() {
         return Err("it is not a regular file".into());
     }
-    if meta.permissions().mode() & 0o077 != 0 {
+    if let Some(mode) = crate::files::permission_bits(&meta).filter(|mode| mode & 0o077 != 0) {
         return Err(format!(
             "other users can read it (mode {:o}); run `chmod 600 {}`",
-            meta.permissions().mode() & 0o777,
+            mode & 0o777,
             path.display()
         ));
     }
@@ -737,7 +736,7 @@ mod tests {
     fn write(dir: &Path, name: &str, text: &str, mode: u32) {
         let path = dir.join(name);
         std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap_or_else(|e| panic!("{e}"));
+        crate::files::chmod(&path, mode).unwrap_or_else(|e| panic!("{e}"));
     }
 
     #[test]
@@ -807,13 +806,16 @@ mod tests {
         unresolved.unresolved();
         assert_eq!(native, unresolved);
 
-        write(&dir, "mcp.json", r#"{"mcpServers":{}}"#, 0o644);
-        let mut native = nexus_workbench::local_provider::NativeMcp::default();
-        files
-            .apply_local_mcp(SessionAgent::Claude, &mut args, &mut native)
-            .expect("not private");
-        assert_eq!(native, unresolved);
-        assert!(args.is_empty());
+        // A file others can read. Windows has no mode for that.
+        if cfg!(unix) {
+            write(&dir, "mcp.json", r#"{"mcpServers":{}}"#, 0o644);
+            let mut native = nexus_workbench::local_provider::NativeMcp::default();
+            files
+                .apply_local_mcp(SessionAgent::Claude, &mut args, &mut native)
+                .expect("not private");
+            assert_eq!(native, unresolved);
+            assert!(args.is_empty());
+        }
         std::fs::remove_dir_all(dir).expect("clean fixture");
     }
 
@@ -892,6 +894,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_others_can_read_is_refused_whole_and_a_fix_applies_at_once() {
         let dir = folder("mode");
@@ -1052,7 +1055,8 @@ mod tests {
         write(&dir.join("host"), "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
         let env = launch(&files, "nk_1");
         let path = dir.join("host/run/nexus-cli.json");
-        assert_eq!(env.get("NEXUS_CONFIG"), Some(&path.to_string_lossy().into_owned()));
+        // As paths: Windows reads `/` and `\` alike.
+        assert_eq!(env.get("NEXUS_CONFIG").map(PathBuf::from), Some(path.clone()));
         let saved: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
         assert_eq!(
@@ -1061,9 +1065,10 @@ mod tests {
         );
         assert!(saved.get(CLI_REDACTION_FIELD).is_none(), "off by default");
         let mode = std::fs::metadata(&path)
-            .map(|m| m.permissions().mode() & 0o777)
-            .unwrap_or_default();
-        assert_eq!(mode, 0o600);
+            .ok()
+            .and_then(|m| crate::files::permission_bits(&m))
+            .map(|mode| mode & 0o777);
+        assert_eq!(mode, cfg!(unix).then_some(0o600));
 
         // The CLI's own fields stay, and a replaced key applies to the next start.
         let mut kept = saved.clone();
@@ -1163,11 +1168,14 @@ mod tests {
                 vec!["-p".to_string()]
             );
         }
-        write(&dir, "mcp.json", servers, 0o644);
-        assert_eq!(
-            started(&files, SessionAgent::Claude, Via::Nexus, true).0,
-            vec!["-p".to_string()]
-        );
+        // A file others can read. Windows has no mode for that.
+        if cfg!(unix) {
+            write(&dir, "mcp.json", servers, 0o644);
+            assert_eq!(
+                started(&files, SessionAgent::Claude, Via::Nexus, true).0,
+                vec!["-p".to_string()]
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

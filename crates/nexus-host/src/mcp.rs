@@ -180,7 +180,7 @@ async fn request_redaction(paths: &Paths, body: Value) -> std::result::Result<Va
             .map_err(|_| Connection)?;
         host.call(REDACT_CALL, body).await.0
     } else {
-        let stream = tokio::net::UnixStream::connect(paths.socket())
+        let stream = crate::client::open_socket(&paths.socket())
             .await
             .map_err(|_| Connection)?;
         let mut host = crate::client::connect(stream, token.trim())

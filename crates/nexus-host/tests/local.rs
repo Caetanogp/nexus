@@ -12,6 +12,9 @@
 //! - Its agents get the built-in Nexus server, and their calls of the app's tools reach the app and come back.
 //! - Given the app's device key, it syncs as the app's computer; without one, it syncs nothing.
 
+// nexus-remote's `LocalService` and the service's socket and signals are Unix only.
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::BTreeMap;

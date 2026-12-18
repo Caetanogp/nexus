@@ -9,7 +9,6 @@
 //!
 //! The app's own background service never saves them: the app hands them in every hello, and its keychain keeps them.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use nexus_workbench::mcp_servers::Handed;
@@ -28,7 +27,7 @@ pub fn save(path: &Path, handed: &Handed) -> Result<(), String> {
 /// servers; the last two print one warning that names no value.
 pub fn load(path: &Path) -> Option<Handed> {
     let meta = std::fs::metadata(path).ok()?;
-    if meta.permissions().mode() & 0o077 != 0 {
+    if crate::files::permission_bits(&meta).is_some_and(|mode| mode & 0o077 != 0) {
         eprintln!(
             "nexus-host: {} can be read by others, so its MCP servers are not used. The app hands them again when it \
              connects.",
@@ -69,8 +68,8 @@ mod tests {
         let path = dir.path().join(FILE);
         assert_eq!(load(&path), None, "nothing saved yet");
         save(&path, &handed()).expect("saved");
-        let mode = std::fs::metadata(&path).expect("file").permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        let mode = crate::files::permission_bits(&std::fs::metadata(&path).expect("file")).map(|mode| mode & 0o777);
+        assert_eq!(mode, cfg!(unix).then_some(0o600));
         assert_eq!(load(&path), Some(handed()));
         // A hand-over replaces it whole.
         save(&path, &Handed::default()).expect("replaced");
@@ -82,10 +81,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join(FILE);
         save(&path, &handed()).expect("saved");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-        assert_eq!(load(&path), None);
+        // Windows has no mode that lets others read it.
+        if cfg!(unix) {
+            crate::files::chmod(&path, 0o644).expect("chmod");
+            assert_eq!(load(&path), None);
+        }
         std::fs::write(&path, "not json").expect("write");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        crate::files::chmod(&path, 0o600).expect("chmod");
         assert_eq!(load(&path), None);
     }
 

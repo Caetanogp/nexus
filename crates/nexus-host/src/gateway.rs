@@ -465,7 +465,7 @@ impl HeadlessHost {
     }
 
     /// Gives the agents their own empty CLI config, or not, whatever the switches say.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_empty_cli_config(mut self, on: bool) -> HeadlessHost {
         self.empty_cli_config = on;
         self
@@ -1488,11 +1488,12 @@ fn host_binary() -> String {
 #[path = "gateway_tools_key_tests.rs"]
 mod tools_key_tests;
 
-#[cfg(test)]
+// These start a fake agent: a shell script (`write_fake_script`), Unix only.
+#[cfg(all(test, unix))]
 #[path = "gateway_plan_sign_in_tests.rs"]
 mod plan_sign_in_tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "gateway_cli_config_tests.rs"]
 mod cli_config_tests;
 
@@ -1579,6 +1580,7 @@ mod tests {
         assert_eq!(answer(true), Ok(true));
     }
 
+    #[cfg(unix)]
     #[test]
     fn resume_hook_runs_with_a_plan_only_file_without_its_sign_in() {
         let dir = tempfile::tempdir().expect("create resume test directory");

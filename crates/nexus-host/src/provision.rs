@@ -25,9 +25,8 @@
 //! how each went. Nothing is installed.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -87,7 +86,7 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         report.insert(key.into(), Value::String(outcome.into()));
     };
     std::fs::create_dir_all(&places.root).map_err(|e| format!("Could not make {}: {e}", places.root.display()))?;
-    let _ = std::fs::set_permissions(&places.root, std::fs::Permissions::from_mode(0o700));
+    let _ = crate::files::chmod(&places.root, 0o700);
 
     // agent.env: null keeps it, an empty text removes it. mcp.json: null (or empty) removes it.
     let agent_env = match provision.agent_env.as_deref() {
@@ -209,14 +208,13 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
 fn replace(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let part = part_path(path);
     let written = (|| {
-        let mut out = OpenOptions::new()
+        let mut out = crate::files::private_file_options()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&part)?;
         out.write_all(bytes)?;
         out.sync_all()?;
-        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(mode))?;
+        crate::files::chmod(&part, mode)?;
         std::fs::rename(&part, path)
     })();
     if written.is_err() {
@@ -251,16 +249,16 @@ pub(crate) fn marked_block_in(folder: &Path, name: &str, block: Option<&str>, ma
 
 /// The lock on an agent's folder (`<folder>/.nexus-md.lock`, the folder made first), held until it is dropped. None
 /// when it cannot be taken.
-pub(crate) fn folder_lock(folder: &Path) -> Option<nix::fcntl::Flock<File>> {
+pub(crate) fn folder_lock(folder: &Path) -> Option<File> {
     std::fs::create_dir_all(folder).ok()?;
-    let lock = OpenOptions::new()
+    let lock = crate::files::private_file_options()
         .create(true)
         .truncate(false)
         .write(true)
-        .mode(0o600)
         .open(folder.join(".nexus-md.lock"))
         .ok()?;
-    nix::fcntl::Flock::lock(lock, nix::fcntl::FlockArg::LockExclusive).ok()
+    lock.lock().ok()?;
+    Some(lock)
 }
 
 /// The block between `marks` in the instructions file at `link`: the old one goes, then `block` goes last. None only
@@ -317,7 +315,8 @@ fn agent_md(link: &Path, block: Option<&str>, (begin, end): (&str, &str)) -> &'s
     let mut out = lines.join("\n");
     out.push('\n');
     let mode = std::fs::metadata(&md)
-        .map(|meta| meta.permissions().mode() & 0o7777)
+        .ok()
+        .and_then(|meta| crate::files::permission_bits(&meta))
         .unwrap_or(0o600);
     match replace(&md, out.as_bytes(), mode) {
         Ok(()) => "written",
@@ -527,7 +526,8 @@ fn first_run_marks(home: &Path, first_run: &FirstRun) -> &'static str {
     };
     text.push('\n');
     let mode = std::fs::metadata(&path)
-        .map(|meta| meta.permissions().mode() & 0o7777)
+        .ok()
+        .and_then(|meta| crate::files::permission_bits(&meta))
         .unwrap_or(0o600);
     match replace(&path, text.as_bytes(), mode) {
         Ok(()) => "set",
@@ -584,10 +584,17 @@ mod tests {
         );
     }
 
-    fn mode(path: &Path) -> u32 {
-        std::fs::metadata(path)
-            .map(|m| m.permissions().mode() & 0o777)
-            .unwrap_or(0)
+    /// Checks `path`'s mode on Unix. Windows has no modes to check.
+    fn assert_mode(path: &Path, want: u32) {
+        if cfg!(unix) {
+            let meta = std::fs::metadata(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(
+                crate::files::permission_bits(&meta).map(|mode| mode & 0o777),
+                Some(want),
+                "{}",
+                path.display()
+            );
+        }
     }
 
     fn read(path: &Path) -> String {
@@ -615,8 +622,8 @@ mod tests {
         assert_eq!(first["claude"], "set");
         let env = places.root.join("agent.env");
         assert_eq!(read(&env), "CLAUDE_CODE_OAUTH_TOKEN=x\n");
-        assert_eq!(mode(&env), 0o600);
-        assert_eq!(mode(&places.root.join("mcp.json")), 0o600);
+        assert_mode(&env, 0o600);
+        assert_mode(&places.root.join("mcp.json"), 0o600);
         // What the host reads them with takes them.
         let files = crate::agent_files::AgentFiles::new(places.root.clone());
         assert_eq!(files.agent_env(), vec![("CLAUDE_CODE_OAUTH_TOKEN".into(), "x".into())]);
@@ -626,7 +633,7 @@ mod tests {
         let claude: Value = serde_json::from_str(&read(&dir.join(".claude.json"))).unwrap_or_default();
         assert_eq!(claude["hasCompletedOnboarding"], true);
         assert_eq!(claude["autoUpdates"], false);
-        assert_eq!(mode(&dir.join(".claude.json")), 0o600);
+        assert_mode(&dir.join(".claude.json"), 0o600);
 
         let second = apply(&places, &provision).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(second["claude"], "already");
@@ -660,7 +667,7 @@ mod tests {
         let md = dir.join(".claude/CLAUDE.md");
         std::fs::write(&md, format!("Mine.\n\n{BLOCK_BEGIN}\nold\n{BLOCK_END}\n\nAlso mine.\n"))
             .unwrap_or_else(|e| panic!("{e}"));
-        std::fs::set_permissions(&md, std::fs::Permissions::from_mode(0o644)).unwrap_or_else(|e| panic!("{e}"));
+        crate::files::chmod(&md, 0o644).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(dir.join(".claude.json"), "{\"theme\":\"dark\"}").unwrap_or_else(|e| panic!("{e}"));
         let provision = HostProvision {
             instructions: Some("new".into()),
@@ -671,7 +678,7 @@ mod tests {
             read(&md),
             format!("Mine.\n\nAlso mine.\n\n{BLOCK_BEGIN}\nnew\n{BLOCK_END}\n")
         );
-        assert_eq!(mode(&md), 0o644);
+        assert_mode(&md, 0o644);
         let claude: Value = serde_json::from_str(&read(&dir.join(".claude.json"))).unwrap_or_default();
         assert_eq!(claude["theme"], "dark");
         assert_eq!(claude["hasCompletedOnboarding"], true);
@@ -690,6 +697,8 @@ mod tests {
         assert!(without_block("", BLOCK_BEGIN, BLOCK_END).is_empty());
     }
 
+    /// Unix only: a symlink on Windows needs a privilege a test cannot count on.
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_file_is_written_through() {
         let dir = temp("symlink");

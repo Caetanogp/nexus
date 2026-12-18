@@ -3,7 +3,6 @@
 //! whole. nexus-workbench's `accounts` calls it a token account: the agent keeps its own config folder and gets this
 //! token in its environment. A token is never logged and never in a report.
 
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use nexus_credentials::AGENT_ENV_FILE;
@@ -49,8 +48,8 @@ fn apply_one(root: &Path, account: &PlanAccount) -> &'static str {
 
 /// Makes `folder` and what is missing above it, and leaves it to its owner only.
 fn private_dir(folder: &Path) -> std::io::Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+    crate::files::private_dir_builder().recursive(true).create(folder)?;
+    crate::files::chmod(folder, 0o700)
 }
 
 /// The file of each account on this machine, for the redaction of what this host sends (`agent_files`).

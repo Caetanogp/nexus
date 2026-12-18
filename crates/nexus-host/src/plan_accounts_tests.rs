@@ -12,8 +12,14 @@ fn account(id: &str, token: Option<&str>) -> PlanAccount {
     }
 }
 
-fn mode(path: &Path) -> u32 {
-    std::fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+/// The mode bits (`0o777`). None on Windows, which has no modes.
+fn mode(path: &Path) -> Option<u32> {
+    crate::files::permission_bits(&std::fs::metadata(path).expect("metadata")).map(|mode| mode & 0o777)
+}
+
+/// `mode` as Unix gives it; None on Windows.
+fn unix(mode: u32) -> Option<u32> {
+    cfg!(unix).then_some(mode)
 }
 
 #[test]
@@ -32,8 +38,8 @@ fn writes_each_token_private_and_removes_only_what_is_named() {
         std::fs::read_to_string(&file).expect("the sign-in"),
         format!("CLAUDE_CODE_OAUTH_TOKEN={FAKE}\n")
     );
-    assert_eq!((mode(&folder), mode(&file)), (0o700, 0o600));
-    assert_eq!(mode(&root.join("accounts")), 0o700);
+    assert_eq!((mode(&folder), mode(&file)), (unix(0o700), unix(0o600)));
+    assert_eq!(mode(&root.join("accounts")), unix(0o700));
     assert_eq!(files(root).len(), 2);
 
     let report = apply(root, &[account("c_1", None), account("c_9", None)]);

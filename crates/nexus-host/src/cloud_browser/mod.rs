@@ -259,8 +259,7 @@ fn first_seq() -> u64 {
 
 /// Only the machine's user reads the profiles.
 fn restrict(dir: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    let _ = crate::files::chmod(dir, 0o700);
 }
 
 #[cfg(test)]

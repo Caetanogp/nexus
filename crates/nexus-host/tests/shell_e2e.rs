@@ -6,6 +6,9 @@
 //!   cargo test -p nexus-host --test shell_e2e -- --ignored --nocapture
 //! ```
 
+// Over a forwarded Unix socket.
+#![cfg(unix)]
+
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;

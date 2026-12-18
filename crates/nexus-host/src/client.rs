@@ -20,6 +20,22 @@ pub struct Connection<S> {
 /// What came in while waiting for an answer: pushed events, in order.
 pub type Pushed = Vec<Value>;
 
+/// Opens the host's Unix socket at `path`, for a host that wrote no port file.
+#[cfg(unix)]
+pub async fn open_socket(path: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> {
+    tokio::net::UnixStream::connect(path).await
+}
+
+/// Windows has no host socket: the host always listens on a loopback port there and writes its port file
+/// ([`crate::Listen::Socket`]). With no port file, no host can be reached.
+#[cfg(not(unix))]
+pub async fn open_socket(_path: &std::path::Path) -> std::io::Result<tokio::net::TcpStream> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "the host wrote no port file",
+    ))
+}
+
 /// Upgrades `stream` and says hello with `token`.
 pub async fn connect<S>(stream: S, token: &str) -> Result<Connection<S>, String>
 where

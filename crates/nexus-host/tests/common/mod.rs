@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use nexus_host::agent_files::AgentFiles;
-use nexus_host::server::{HostInfo, Hub, PROTOCOL, Server, serve_unix};
+use nexus_host::server::{HostInfo, Hub, PROTOCOL, Server};
 use nexus_workbench::api::{AgentInfo, Api, Machine};
 use nexus_workbench::event::{SessionAgent, Usage};
 use nexus_workbench::process::Spawn;
@@ -228,9 +228,15 @@ fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
         tools_host: None,
     });
     let socket = root.join("host.sock");
-    let listener = tokio::net::UnixListener::bind(&socket).unwrap_or_else(|e| panic!("{e}"));
     let (stop, stopped) = watch::channel(false);
-    tokio::spawn(serve_unix(listener, server.clone(), stopped));
+    // Windows has no host socket: its tests reach the server through `serve_socket` only.
+    #[cfg(unix)]
+    {
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap_or_else(|e| panic!("{e}"));
+        tokio::spawn(nexus_host::server::serve_unix(listener, server.clone(), stopped));
+    }
+    #[cfg(not(unix))]
+    drop(stopped);
     Running {
         root,
         socket,

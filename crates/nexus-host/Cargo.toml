@@ -53,8 +53,6 @@ reqwest = { workspace = true, features = ["rustls-no-provider"] }
 # The WebSocket, over the Unix socket (or the loopback port), and a cloud machine's line out to Gateway (its TLS is
 # nexus-remote's src/relay.rs).
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
-# One host per person (flock), the root warning (geteuid), the machine's name (gethostname), `stop` (kill).
-nix = { version = "=0.31.3", default-features = false, features = ["fs", "hostname", "signal", "user"] }
 # Session sync (src/session_sync.rs): the device key file is base64url, and its text is wiped after use.
 base64 = "=0.22.1"
 zeroize = "=1.9.1"
@@ -64,6 +62,10 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 # Codex's own config.toml, read to hand a native session's fence to the person's MCP servers (src/agent_files.rs).
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 tempfile = "=3.27.0"
+
+[target.'cfg(unix)'.dependencies]
+# The root warning (geteuid), the machine's name (gethostname), `stop` (kill), the boot service's user (getuid).
+nix = { version = "=0.31.3", default-features = false, features = ["hostname", "signal", "user"] }
 
 [dev-dependencies]
 # tests/remote.rs: a file attached in pieces is checked by its SHA-256.

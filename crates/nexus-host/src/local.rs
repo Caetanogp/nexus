@@ -201,22 +201,28 @@ pub fn main(args: &[String]) -> i32 {
     let served = runtime.block_on(async move {
         let (stop, stopped) = watch::channel(false);
         tokio::spawn(async move {
-            use tokio::signal::unix::{SignalKind, signal};
-            let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
-                signal(SignalKind::terminate()),
-                signal(SignalKind::interrupt()),
-                signal(SignalKind::hangup()),
-            ) else {
-                return;
-            };
-            loop {
-                tokio::select! {
-                    _ = term.recv() => break,
-                    _ = int.recv() => break,
-                    // No terminal to hang up: the app that started it closing is not a reason to stop.
-                    _ = hup.recv() => continue,
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{SignalKind, signal};
+                let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
+                    signal(SignalKind::terminate()),
+                    signal(SignalKind::interrupt()),
+                    signal(SignalKind::hangup()),
+                ) else {
+                    return;
+                };
+                loop {
+                    tokio::select! {
+                        _ = term.recv() => break,
+                        _ = int.recv() => break,
+                        // No terminal to hang up: the app that started it closing is not a reason to stop.
+                        _ = hup.recv() => continue,
+                    }
                 }
             }
+            // Windows has no SIGTERM: Ctrl+C (or Ctrl+Break) in its console stops it.
+            #[cfg(not(unix))]
+            let _ = tokio::signal::ctrl_c().await;
             let _ = stop.send(true);
         });
         let home = nexus_client::config::home_dir(&|name| std::env::var(name).ok());

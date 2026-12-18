@@ -29,10 +29,18 @@ use serde_json::{Value, json};
 use crate::cloud::{CloudFile, SetupFile};
 use crate::files::{Credentials, Paths};
 
+#[cfg(unix)]
 mod credentials_socket;
+#[cfg(unix)]
 mod gh;
+#[cfg(not(unix))]
+mod unsupported;
 pub(crate) use credentials_socket::CredentialRecorder;
 pub use gh::install as install_gh;
+#[cfg(not(unix))]
+use unsupported as credentials_socket;
+#[cfg(not(unix))]
+use unsupported as gh;
 
 /// The user name a GitHub token pushes as.
 pub const USERNAME: &str = "x-access-token";
@@ -553,6 +561,7 @@ fn git_value(key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     #[test]
@@ -601,6 +610,8 @@ mod tests {
         }
     }
 
+    /// Unix only: it runs `/bin/sh`.
+    #[cfg(unix)]
     #[test]
     fn the_helper_is_this_binary_quoted_for_the_shell() {
         let pairs = config_pairs(&PathBuf::from("/usr/local/bin/nexus-host"));
@@ -778,6 +789,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths.dir);
     }
 
+    /// Unix only: the host learns the token over its Unix socket.
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_helper_waits_for_the_host_to_learn_the_requested_repository_token() {
         let (url, _) = gateway(200, r#"{"repo":"sample/secondary","password":"fake-secondary-token"}"#).await;

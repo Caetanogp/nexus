@@ -25,8 +25,9 @@ env:
     apps/desktop/** crates/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/desktop.yml .github/scripts/ci_changed.py
   CARGO_TERM_COLOR: always
   # The app and the desktop crates split out of it, tested on each system. crates.yml tests them on Linux only.
+  # nexus-host is here too: the desktop app's background service runs it on each system.
   DESKTOP_CRATES: >-
-    -p nexus-desktop-gpui -p nexus-desktop-ui -p nexus-desktop-services -p nexus-desktop-models -p nexus-desktop-web
+    -p nexus-host -p nexus-desktop-gpui -p nexus-desktop-ui -p nexus-desktop-services -p nexus-desktop-models -p nexus-desktop-web
     -p nexus-desktop-agents -p nexus-desktop-voice -p nexus-desktop-chat-bar -p nexus-desktop-command-tray
     -p nexus-desktop-rich-text -p nexus-desktop-keep-awake -p nexus-desktop-setup -p nexus-desktop-gateway
     -p nexus-desktop-sessions -p nexus-desktop-pages -p nexus-desktop-side -p nexus-desktop-composer

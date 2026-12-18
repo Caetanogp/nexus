@@ -53,7 +53,9 @@ use nexus_workbench::lease::{Lease, Reserve, Work};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::net::UnixListener;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Sleep;
 use tokio_tungstenite::tungstenite::Message;
@@ -885,6 +887,7 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 }
 
 /// Accepts connections on `listener` until `stop` turns true.
+#[cfg(unix)]
 pub async fn serve_unix(listener: UnixListener, server: Arc<Server>, mut stop: watch::Receiver<bool>) {
     loop {
         tokio::select! {

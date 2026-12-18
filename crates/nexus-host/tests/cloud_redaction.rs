@@ -87,9 +87,13 @@ struct Mcp {
 
 impl Mcp {
     fn start(home: &Path, paths: &Paths, url: &str) -> Self {
-        let mut child = nexus_workbench::process::async_command(env!("CARGO_BIN_EXE_nexus-host"))
-            .arg(SERVE_ARG)
-            .env_clear()
+        let mut command = nexus_workbench::process::async_command(env!("CARGO_BIN_EXE_nexus-host"));
+        command.arg(SERVE_ARG).env_clear();
+        // Windows sockets do not start without `SystemRoot`.
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        let mut child = command
             .current_dir(home)
             .env("HOME", home)
             .env(URL_VAR, url)

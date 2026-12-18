@@ -2,6 +2,8 @@ use serde_json::json;
 
 use super::*;
 
+/// Unix only: the stand-in `gh` runs under `/bin/sh`.
+#[cfg(unix)]
 #[tokio::test]
 async fn startup_learns_the_token_from_the_gh_command() {
     let secrets = HistorySecrets::default();

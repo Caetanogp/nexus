@@ -2,6 +2,9 @@
 //! A session is created, approved, sent to, left mid-turn by its client, and caught up on reconnect with
 //! every event exactly once. A wrong token, another protocol and a browser's `Origin` are refused.
 
+// Over the host's Unix socket.
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;

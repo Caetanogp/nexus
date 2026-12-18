@@ -6,6 +6,9 @@
 //!   ([`Target::Local`]): install the built `nexus-host` (the `NEXUS_HOST_BINARY` path), start it detached, read the
 //!   token, reach it through `nexus-host proxy`, reconnect, and "Update now" (stop, database copied aside, start).
 
+// The relay runs over a Unix socket, and the bootstrap scripts run under `sh`.
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::BTreeMap;

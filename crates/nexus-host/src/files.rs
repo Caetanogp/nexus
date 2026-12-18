@@ -21,8 +21,6 @@ use nexus_credentials::{
     host_socket::TOKEN_FILE,
     machine_key::{CREDENTIALS_FILE, HOST_DIR_ENV},
 };
-use nix::errno::Errno;
-use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
@@ -168,11 +166,10 @@ impl Paths {
 /// Makes `dir` (0700, and any missing parent). `true` when this call made `dir` itself, `false` when it was there:
 /// the create's own answer, so no check runs before it and nothing can come between the two.
 fn make_dir(dir: &Path) -> std::io::Result<bool> {
-    use std::os::unix::fs::DirBuilderExt as _;
     if let Some(parent) = dir.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         create_private_dir(parent)?;
     }
-    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+    match private_dir_builder().create(dir) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(false),
         Err(e) => Err(e),
@@ -182,28 +179,83 @@ fn make_dir(dir: &Path) -> std::io::Result<bool> {
 /// The warning for a socket folder that was there and that its group or others can write to. Until the socket is
 /// made 0600 after the bind, it has the umask's mode: a private folder closed that window, a shared one does not.
 fn open_socket_folder(dir: &Path) -> Option<String> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mode = std::fs::metadata(dir).ok()?.permissions().mode();
+    let mode = permission_bits(&std::fs::metadata(dir).ok()?)?;
     (mode & 0o022 != 0).then(|| {
         format!(
             "warning: the socket's folder {} can be written by other users (mode {:o}). The socket is guarded by its \
              token; for a private folder, pass a --socket path in a folder only you can write to.",
             dir.display(),
-            mode & 0o7777
+            mode
         )
     })
 }
 
-fn set_mode(path: &Path, mode: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-        .map_err(|e| format!("Could not protect {}: {e}", path.display()))
+// File modes. Windows has none: there these do nothing, and the user profile's ACL keeps the host's folder to its
+// person, as nexus-client's `create_private_dir` and `write_private` assume.
+
+/// A file's mode bits (`0o7777`). None on Windows.
+pub(crate) fn permission_bits(meta: &std::fs::Metadata) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        Some(meta.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+/// Sets `path`'s mode. Does nothing on Windows.
+pub(crate) fn chmod(path: &Path, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Ok(())
+    }
+}
+
+/// A folder builder whose folders are 0700 from the start.
+pub(crate) fn private_dir_builder() -> std::fs::DirBuilder {
+    #[allow(unused_mut)]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder
+}
+
+/// Open options whose new file is 0600 from the start.
+pub(crate) fn private_file_options() -> std::fs::OpenOptions {
+    #[allow(unused_mut)]
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
+}
+
+/// [`chmod`], with the error said for a person.
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    chmod(path, mode).map_err(|e| format!("Could not protect {}: {e}", path.display()))
 }
 
 /// Makes a file that others can read or write 0600. Best effort: the file stays as it was on an error.
 pub(crate) fn make_private(path: &Path) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let wide = std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o077 != 0);
+    let wide = std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| permission_bits(&meta))
+        .is_some_and(|mode| mode & 0o077 != 0);
     if wide {
         let _ = set_mode(path, 0o600);
     }
@@ -296,9 +348,10 @@ const TAKE_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Held while a host runs: a second `serve` fails after [`TAKE_WAIT`] instead of fighting over the socket. The system
 /// lets go of it when the process ends, however it ends. The file holds the host's process id, for `nexus-host stop`
-/// (the app's "Update now").
+/// (the app's "Update now"). It is the standard library's file lock: `flock` on Linux and macOS, as before, and
+/// `LockFileEx` on Windows, where it also keeps other processes from reading the file while it is held.
 pub struct Lock {
-    _file: Flock<File>,
+    _file: File,
 }
 
 impl Lock {
@@ -323,24 +376,25 @@ impl Lock {
     /// Retries while the lock is busy: two probers hold a shared lock for an instant, `status` ([`Lock::held`]) and
     /// the desktop app's service (`held()` in nexus-remote's `local.rs`). Both run while a new host starts, so the
     /// app's "Update now" could otherwise refuse it. Any other error fails at once.
-    fn exclusive(mut file: File, path: &Path) -> Result<Flock<File>> {
+    fn exclusive(file: File, path: &Path) -> Result<File> {
         let started = std::time::Instant::now();
         loop {
-            match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-                Ok(locked) => return Ok(locked),
-                Err((_, e)) if e != Errno::EWOULDBLOCK => {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::Error(e)) => {
                     return Err(format!("Could not lock {}: {e}", path.display()));
                 }
-                Err(_) if started.elapsed() >= TAKE_WAIT => {
+                Err(std::fs::TryLockError::WouldBlock) if started.elapsed() >= TAKE_WAIT => {
                     return Err("A Nexus host is already running for this user.".to_string());
                 }
-                Err((unlocked, _)) => file = unlocked,
+                Err(std::fs::TryLockError::WouldBlock) => {}
             }
             std::thread::sleep(TAKE_RETRY);
         }
     }
 
-    /// The process id of the host that holds the lock now, if one does.
+    /// The process id of the host that holds the lock now, if one does. Always None on Windows, where the held lock
+    /// keeps other readers out of the file.
     pub fn holder(path: &Path) -> Option<i32> {
         if !Lock::held(path) {
             return None;
@@ -353,7 +407,7 @@ impl Lock {
         let Ok(file) = File::open(path) else {
             return false;
         };
-        Flock::lock(file, FlockArg::LockSharedNonblock).is_err()
+        file.try_lock_shared().is_err()
     }
 }
 
@@ -396,6 +450,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths.dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn makes_a_private_token_once() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -418,6 +473,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths.dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_socket_folder_that_was_there_keeps_its_mode() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -462,7 +518,9 @@ mod tests {
         assert!(!Lock::held(&paths.lock()));
         let lock = Lock::take(&paths.lock()).unwrap_or_else(|e| panic!("{e}"));
         assert!(Lock::held(&paths.lock()));
-        assert_eq!(Lock::holder(&paths.lock()), Some(std::process::id() as i32));
+        // Windows keeps other readers out of a locked file, so no one reads the holder's id there.
+        let holder = cfg!(unix).then_some(std::process::id() as i32);
+        assert_eq!(Lock::holder(&paths.lock()), holder);
         assert!(Lock::take(&paths.lock()).is_err());
         drop(lock);
         assert!(!Lock::held(&paths.lock()));
@@ -485,10 +543,10 @@ mod tests {
                 .write(true)
                 .open(&lock)
                 .unwrap_or_else(|e| panic!("{e}"));
-            let shared = Flock::lock(file, FlockArg::LockSharedNonblock).unwrap_or_else(|(_, e)| panic!("{e}"));
+            file.try_lock_shared().unwrap_or_else(|e| panic!("{e}"));
             let _ = held.send(());
             std::thread::sleep(std::time::Duration::from_millis(50));
-            drop(shared);
+            drop(file);
         });
         probing.recv().unwrap_or_else(|e| panic!("{e}"));
         let taken = Lock::take(&paths.lock());
@@ -509,7 +567,8 @@ mod tests {
             .write(true)
             .open(paths.lock())
             .unwrap_or_else(|e| panic!("{e}"));
-        let running = Flock::lock(file, FlockArg::LockExclusiveNonblock).unwrap_or_else(|(_, e)| panic!("{e}"));
+        file.try_lock().unwrap_or_else(|e| panic!("{e}"));
+        let running = file;
         let started = std::time::Instant::now();
         let second = Lock::take(&paths.lock());
         let waited = started.elapsed();
@@ -548,6 +607,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths.dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn keeps_credentials_private() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -566,6 +626,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths.dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_credentials_file_written_by_others_is_made_private() {
         use std::os::unix::fs::PermissionsExt as _;

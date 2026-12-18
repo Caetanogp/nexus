@@ -37,6 +37,8 @@ pub(crate) struct Chromium;
 impl Launch for Chromium {
     fn launch(&self, profile: PathBuf) -> BoxFuture<'static, Result<Launched, String>> {
         Box::pin(async move {
+            // Cloud machines run Linux; Windows has no root to refuse.
+            #[cfg(unix)]
             if nix::unistd::geteuid().is_root() {
                 return Err("The machine's browser does not run as root.".into());
             }

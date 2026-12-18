@@ -2,6 +2,9 @@
 //! feature, a shell opens in the project's folder with the size asked, a command ends with its exit code, a client
 //! that drops reads on from its cursor without loss, and a closed shell is gone.
 
+// Over the host's Unix socket.
+#![cfg(unix)]
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
