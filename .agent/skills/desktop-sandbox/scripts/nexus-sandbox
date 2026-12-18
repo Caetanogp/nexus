@@ -97,6 +97,9 @@ def main():
     click.add_argument("x", type=float)
     click.add_argument("y", type=float)
 
+    inspector = commands.add_parser("inspector", help="open or close GPUI's element inspector (debug builds)")
+    inspector.add_argument("name")
+
     logs = commands.add_parser("logs", help="the app's and compositor's log")
     logs.add_argument("name")
     logs.add_argument("-n", type=int, default=60)
@@ -509,6 +512,11 @@ def cmd_input(args):
     print(json.dumps(client.driver(driver_port(profile), request), indent=2))
 
 
+def cmd_inspector(args):
+    profile = running(args.name)
+    print(json.dumps(client.driver(driver_port(profile), {"cmd": "inspector"}), indent=2))
+
+
 def cmd_logs(args):
     profile = existing(args.name)
     with open(profile.log(), encoding="utf-8", errors="replace") as file:
@@ -521,7 +529,7 @@ COMMANDS = {
     "hide": lambda args: cmd_restart(args, window=False),
     "list": cmd_list, "env": cmd_env, "exec": cmd_exec, "call": cmd_call, "project": cmd_project,
     "shot": cmd_shot, "tree": cmd_tree, "action": cmd_action, "logs": cmd_logs,
-    "keys": cmd_input, "type": cmd_input, "click": cmd_input,
+    "keys": cmd_input, "type": cmd_input, "click": cmd_input, "inspector": cmd_inspector,
 }
 
 if __name__ == "__main__":

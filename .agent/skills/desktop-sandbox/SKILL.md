@@ -67,6 +67,7 @@ repositories and `~/nexus-worktrees`, and `down --purge` keeps them. Remove the 
 | `keys NAME 'tab ctrl-a'` | Press keys in the app (debug builds) |
 | `type NAME 'text'` | Type into the focused field (debug builds) |
 | `click NAME X Y` | Left-click at X Y of the window, in logical pixels (debug builds) |
+| `inspector NAME` | Open or close GPUI's element inspector; a `click` then picks the element there (debug builds) |
 | `logs NAME [-n N]` | The app's log |
 | `restart NAME` | Stop and start again with the same store: test what survives a restart |
 | `view NAME` / `hide NAME` | Restart in a window on the person's desktop, or headless again |

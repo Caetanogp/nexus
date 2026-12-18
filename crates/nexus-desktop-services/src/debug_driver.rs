@@ -17,6 +17,8 @@
 //! - `{"cmd":"keys","keys":"tab ctrl-a escape"}`: each keystroke, in order, as if pressed: `{"ok":true}`.
 //! - `{"cmd":"type","text":"Triage"}`: each character as a key press, so it lands in the focused text field.
 //! - `{"cmd":"click","x":120,"y":415}`: a left click at that point of the window, in logical pixels.
+//! - `{"cmd":"inspector"}`: opens or closes GPUI's element inspector on the front window (`ui/inspector.rs`). While it
+//!   picks, a `click` selects the element under the point instead of pressing it.
 //!
 //! The input commands go through the window's own event dispatch, never the system's: they reach only this app,
 //! so a runner can type and click in a headless sandbox while the person uses their own desktop.
@@ -47,6 +49,7 @@ enum Command {
     Keys(Vec<Keystroke>),
     Type(String),
     Click { x: f32, y: f32 },
+    Inspector,
 }
 
 /// Opens the socket when `NEXUS_DEBUG_DRIVER` names a port. Unset, it does nothing.
@@ -122,6 +125,7 @@ fn parse(line: &str) -> Result<Command, Value> {
     };
     match cmd {
         "tree" => Ok(Command::Tree),
+        "inspector" => Ok(Command::Inspector),
         "actions" => Ok(Command::Actions),
         "action" => {
             let Some(name) = request.get("name").and_then(Value::as_str) else {
@@ -175,6 +179,7 @@ async fn answer(line: &str, cx: &mut AsyncApp) -> Value {
         Ok(Command::Keys(keys)) => cx.update(|cx| input(keys.into_iter().map(Input::Key).collect(), cx)),
         Ok(Command::Type(text)) => cx.update(|cx| input(text.chars().map(|c| Input::Key(typed(c))).collect(), cx)),
         Ok(Command::Click { x, y }) => cx.update(|cx| input(vec![Input::Click(x, y)], cx)),
+        Ok(Command::Inspector) => cx.update(toggle_inspector),
         Ok(Command::Tree) => {
             // ponytail: polls for up to 2 s; the frame the tree turns on normally draws within one.
             for _ in 0..40 {
@@ -207,6 +212,18 @@ fn read_tree(cx: &mut App) -> Result<Option<Value>, Value> {
         .map_err(|error| failure("no_window", error))?;
     text.map(|text| serde_json::from_str(&text).map_err(|error| failure("no_tree", error)))
         .transpose()
+}
+
+/// Opens or closes the inspector on the front window. The key's action (`inspector::ToggleInspector`) acts on the
+/// active window only, and a virtual display has none.
+fn toggle_inspector(cx: &mut App) -> Value {
+    let Some(window) = front_window(cx) else {
+        return failure("no_window", "the app has no window");
+    };
+    match window.update(cx, |_, window, cx| nexus_desktop_ui::inspector::toggle(window, cx)) {
+        Ok(_) => json!({"ok": true}),
+        Err(error) => failure("no_window", error),
+    }
 }
 
 fn dispatch(name: &str, data: Option<Value>, cx: &mut App) -> Value {
@@ -317,6 +334,7 @@ mod tests {
     fn parses_each_command() {
         assert_eq!(parse(r#"{"cmd":"tree"}"#), Ok(Command::Tree));
         assert_eq!(parse(r#"{"cmd":"actions"}"#), Ok(Command::Actions));
+        assert_eq!(parse(r#"{"cmd":"inspector"}"#), Ok(Command::Inspector));
         assert_eq!(
             parse(r#"{"cmd":"action","name":"workspace::NewChat"}"#),
             Ok(Command::Action {
@@ -399,6 +417,24 @@ mod tests {
             json!({"ok": true})
         );
         assert_eq!(clicks.get(), 0, "a click outside the target misses it");
+        app.update(|cx| input(vec![Input::Click(20., 20.)], cx));
+        assert_eq!(clicks.get(), 1);
+    }
+
+    /// While the inspector picks, a click selects what is under it and presses nothing; closed again, clicks land.
+    #[gpui_kit::test]
+    fn the_inspector_takes_clicks_until_it_closes(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Target(seen));
+        cx.run_until_parked();
+        let app: &mut TestAppContext = cx;
+        assert_eq!(app.update(toggle_inspector), json!({"ok": true}));
+        app.run_until_parked();
+        app.update(|cx| input(vec![Input::Click(20., 20.)], cx));
+        assert_eq!(clicks.get(), 0, "the inspector picked the target");
+        app.update(toggle_inspector);
+        app.run_until_parked();
         app.update(|cx| input(vec![Input::Click(20., 20.)], cx));
         assert_eq!(clicks.get(), 1);
     }

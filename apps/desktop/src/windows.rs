@@ -600,6 +600,8 @@ fn open_app_window(primary: bool, cx: &mut App) -> Option<(AnyWindowHandle, Enti
         }
     };
     crate::frost::clear_root(window, cx);
+    // GPUI's element inspector, with NEXUS_INSPECTOR=1 in a build that has it (`ui/inspector.rs`).
+    nexus_desktop_ui::inspector::open_at_start(window, cx);
     let shell = cx.global_mut::<Shell>();
     shell.order.opened(window.window_id());
     if primary {

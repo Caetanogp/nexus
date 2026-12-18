@@ -32,6 +32,7 @@ pub mod frost;
 pub mod gauge_popover;
 pub mod glass;
 pub mod i18n;
+pub mod inspector;
 pub mod logo;
 pub mod machine_view;
 pub mod menu;
