@@ -58,6 +58,13 @@ impl Store {
             .query_row("select computer_id from computer_identity where id=1", [], |r| r.get(0))
             .map_err(sql)
     }
+    /// This computer's id, once the store's owner made it. A reader's store never makes it: None until then.
+    pub fn made_computer_id(&self) -> Result<Option<String>> {
+        self.db
+            .query_row("select computer_id from computer_identity where id=1", [], |r| r.get(0))
+            .optional()
+            .map_err(sql)
+    }
     pub(crate) fn computer_info(&self, scope: &str, owner: &str) -> Result<Info> {
         self.computer_id()?;
         let (computer_id, name) = self

@@ -4,8 +4,10 @@
 //! 1. The client sends `{ "hello": { "token": "…", "protocol": 1 } }` first, within ten seconds. The host answers
 //!    `{ "hello": { "version", "protocol", "machine", "org" } }`, or `{ "error": "…" }` and closes: a wrong token, or a
 //!    protocol it does not speak (the hello still carries its own, so the app can offer "Update now").
-//! 2. Then requests `{ "id", "call", "args" }` (the `wb_*` commands, [`nexus_workbench::api::COMMANDS`], and
-//!    `host_status`), each answered `{ "id", "ok" }` or `{ "id", "error" }`, in the order they finish.
+//! 2. Then requests `{ "id", "call", "args" }` (the `wb_*` commands, [`nexus_workbench::api::COMMANDS`],
+//!    `host_status` and `host_reserve`), each answered `{ "id", "ok" }` or `{ "id", "error" }`, in the order they
+//!    finish. `host_reserve` (`{ "for": "update" | "sleep" }`) reserves the machine for a stop: refused with
+//!    `busy: …` while work holds it ([`nexus_workbench::lease`]).
 //!    On a server or a cloud machine, the `wb_shell_*` calls also open and drive the person's own shells there
 //!    ([`nexus_workbench::shell_pty`]), for the person's own app only ([`Peer::is_the_person`]). `host_terminal`
 //!    takes the person's actions on a session's shared terminal, for the person's own app only too.
@@ -47,6 +49,7 @@ use nexus_workbench::Emit;
 use nexus_workbench::api::{Answer, Api, Push, Reply, Request};
 pub use nexus_workbench::api::{HostInfo, PROTOCOL};
 use nexus_workbench::event::ThreadStatus;
+use nexus_workbench::lease::{Lease, Reserve, Work};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -76,9 +79,12 @@ pub struct Hub {
     // Each client subscribes to one queue. Keep requests ordered with later run-end events.
     desktop: broadcast::Sender<Arc<str>>,
     activity: Arc<Mutex<Activity>>,
+    /// A turn started after an idle heartbeat ([`Hub::beat_now`]).
+    beat: Arc<tokio::sync::Notify>,
 }
 
-/// Whether a session's agent is working, or waiting for the person: a turn is in progress.
+/// Whether a session's agent is working, or waiting for the person: a turn is in progress. A turn that waits for the
+/// person's answer is work, for a cloud machine's sleep too: a stop would expire the approval.
 fn busy(status: ThreadStatus) -> bool {
     matches!(
         status,
@@ -87,20 +93,21 @@ fn busy(status: ThreadStatus) -> bool {
 }
 
 /// Whether a session's agent is working right now. A turn that waits for the person's answer (a permission prompt) is
-/// not: for a cloud machine's sleep, that counts as idle.
+/// left to its lease claim: on a cloud machine it holds the machine only for the person's answer wait.
 fn working(status: ThreadStatus) -> bool {
     matches!(status, ThreadStatus::Starting | ThreadStatus::Running)
 }
 
-/// Whether work outside a turn holds the machine awake: a sub-agent or a command left running, a wake-up the agent set,
-/// a session waiting on its subsessions, or the machine's own setup (`setup_running`: the clone and the setup script,
-/// which run with no session open). A turn's own hold is left out: [`working`] counts turns, and a turn that waits for
-/// the person's answer is idle.
-fn background_work(holds: &[nexus_workbench::awake::Hold], setup_running: bool) -> bool {
-    setup_running
-        || holds
-            .iter()
-            .any(|hold| hold.activity != nexus_workbench::awake::Activity::Turn)
+/// Whether the machine's lease holds work that no working session's status shows ([`working`]): a question to the
+/// person within its answer wait, a command, a watch, a sub-agent or a wake-up left past or under a turn, a wait on
+/// linked sessions, the machine's setup, a job in the person's own shells, or work on its way to an agent. The
+/// heartbeat's idle clock starts when that work ends, not at the turn that left it. A keep-awake hold is left out:
+/// the heartbeat reports it on its own (`heldUntil`).
+fn held_past_turns(lease: &Lease, turning: &HashSet<&str>) -> bool {
+    lease.live().any(|claim| {
+        claim.work != Work::KeepAwake
+            && !(claim.work.is_turn() && claim.work != Work::Approval && turning.contains(claim.thread.as_str()))
+    })
 }
 
 fn now_ms() -> i64 {
@@ -119,21 +126,23 @@ fn now_ms() -> i64 {
 /// memory of the moment before: if a busy session is gone from the count without an update (deleted, say), that
 /// counts as its turn ending now.
 ///
-/// A cloud machine's heartbeat ([`crate::cloud`]) also needs two more clocks: when an agent last stopped working (a
-/// permission prompt counts as stopped, [`working`]), and when the person last used the machine (`interactedAt`: the
-/// last call that is not a background read, [`nexus_remote::activity::background`]).
+/// A cloud machine's heartbeat ([`crate::cloud`]) also needs two more clocks: when the machine's work last ended (the
+/// turns, and the rest of its lease), and when the person last used the machine (`interactedAt`: the last call that
+/// is not a background read, [`nexus_remote::activity::background`]).
 #[derive(Debug)]
 struct Activity {
     /// Sessions seen busy and not yet seen otherwise.
     busy: HashSet<String>,
     /// Unix ms: when the host started, or when the last turn was seen to end.
     since: i64,
-    /// Sessions seen working (not waiting for the person) and not yet seen otherwise.
+    /// Sessions seen busy for the heartbeat's clock, and not yet seen otherwise.
     working: HashSet<String>,
-    /// Unix ms: when the host started, or when an agent was last seen to stop working.
+    /// Unix ms: when the host started, or when the machine's work was last seen to end.
     agent_since: i64,
-    /// Background work ran at the last heartbeat: a sub-agent, a command, a wake-up or a wait on subsessions.
+    /// The lease held work past the turns at the last heartbeat ([`held_past_turns`]).
     background: bool,
+    /// The last heartbeat said busy. A turn that starts after an idle one sends the next at once ([`Hub::beat_now`]).
+    reported_busy: bool,
     /// Unix ms: the last call from a client that was the person using the machine. None until the first one.
     interacted: Option<i64>,
 }
@@ -159,22 +168,26 @@ impl Activity {
             working: HashSet::new(),
             agent_since: now,
             background: false,
+            reported_busy: false,
             interacted: None,
         }
     }
 
-    /// A thread update: its session is busy or it is not, working or not.
-    fn seen(&mut self, thread: &str, status: ThreadStatus, now: i64) {
+    /// A thread update: its session is busy or it is not. True when a turn starts while the last heartbeat said idle:
+    /// Gateway must hear it before it puts the machine to sleep.
+    fn seen(&mut self, thread: &str, status: ThreadStatus, now: i64) -> bool {
         if busy(status) {
             self.busy.insert(thread.to_string());
-        } else if self.busy.remove(thread) {
+            self.working.insert(thread.to_string());
+            return !self.reported_busy;
+        }
+        if self.busy.remove(thread) {
             self.since = now;
         }
-        if working(status) {
-            self.working.insert(thread.to_string());
-        } else if self.working.remove(thread) {
+        if self.working.remove(thread) {
             self.agent_since = now;
         }
+        false
     }
 
     /// `idleSince` given how many sessions are busy right now: None while any is.
@@ -182,8 +195,8 @@ impl Activity {
         quiet_since(&mut self.busy, &mut self.since, running, now)
     }
 
-    /// `agentIdleSince` given how many agents are working right now and whether background work runs: None while
-    /// either does. When background work ends, the idle time starts then, not at the turn that left it running.
+    /// `agentIdleSince` given how many agents are working right now and whether the lease holds more work: None while
+    /// either does. When that work ends, the idle time starts then, not at the turn that left it running.
     fn agent_idle_since(&mut self, working: usize, background: bool, now: i64) -> Option<i64> {
         if background {
             self.background = true;
@@ -199,15 +212,18 @@ impl Activity {
 /// What a cloud machine's heartbeat says about its sessions ([`crate::cloud`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heartbeat {
-    /// An agent is working now, its background work runs, or the machine sets itself up (a turn waiting for a
-    /// permission answer is idle).
+    /// An agent is working now, or the machine's lease holds other work ([`nexus_workbench::lease`]): work left past
+    /// a turn, the machine's setup, a job in the person's shells. A turn waiting for the person's answer counts for
+    /// the person's answer wait ([`nexus_workbench::machine_awake::Settings::answer_wait`]), then as idle.
     pub busy: bool,
-    /// Unix ms: when the last agent stopped working. None while one works.
+    /// Unix ms: when the machine's work last ended. None while it is busy.
     pub agent_idle_since: Option<i64>,
     /// Unix ms: the person's last call. None if there was none since the host started.
     pub interacted_at: Option<i64>,
     /// Unix ms: when the machine's next scheduled run is due. None when no schedule is on and timed.
     pub next_run_at: Option<i64>,
+    /// Unix ms: until when the person or an agent asked to keep the machine awake. None when nothing holds it.
+    pub held_until: Option<i64>,
 }
 
 impl Default for Hub {
@@ -222,7 +238,14 @@ impl Hub {
             tx: broadcast::channel(PUSH_QUEUE).0,
             desktop: broadcast::channel(PUSH_QUEUE).0,
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
+            beat: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+
+    /// Until a turn starts while the last heartbeat said idle. Gateway sleeps an idle machine by the last report, so
+    /// the cloud heartbeat sends the next one at once, not up to a minute later.
+    pub async fn beat_now(&self) {
+        self.beat.notified().await;
     }
 
     /// Sends `emit` to every client connected now; with none, it is dropped (the event log keeps what matters).
@@ -230,8 +253,9 @@ impl Hub {
         // Before the early return: with no client connected, turns still start and end.
         if let Emit::Thread(thread) = emit
             && let Ok(mut activity) = self.activity.lock()
+            && activity.seen(&thread.id, thread.status, now_ms())
         {
-            activity.seen(&thread.id, thread.status, now_ms());
+            self.beat.notify_one();
         }
         if self.clients() == 0 {
             return;
@@ -446,6 +470,20 @@ impl Server {
             "host_status" => Reply {
                 id: request.id,
                 answer: match self.status() {
+                    Ok(value) => Answer::Ok(value),
+                    Err(error) => Answer::Error(error),
+                },
+            },
+            crate::keep_awake::READ_CALL | crate::keep_awake::SET_CALL => Reply {
+                id: request.id,
+                answer: match self.keep_awake(&request.call, request.args) {
+                    Ok(value) => Answer::Ok(value),
+                    Err(error) => Answer::Error(error),
+                },
+            },
+            nexus_workbench::lease::RESERVE_CALL => Reply {
+                id: request.id,
+                answer: match self.reserve(request.args) {
                     Ok(value) => Answer::Ok(value),
                     Err(error) => Answer::Error(error),
                 },
@@ -745,11 +783,12 @@ impl Server {
         let running_turns = running.len();
         let mut status = serde_json::to_value(&self.info).map_err(|e| e.to_string())?;
         status["sessions"] = Value::Array(running);
-        // Each activity that holds the computer awake, wake-ups included: the app's keep-awake setting chooses which
-        // count. `activeWork` stays for older apps, which read only it.
-        let holds = self.api.workbench().holds();
-        status["activeWork"] = json!(!holds.is_empty() || self.api.workbench().has_active_work());
-        status["holds"] = json!(holds);
+        // The machine's lease ([`nexus_workbench::lease`]): each activity that holds the computer awake, wake-ups
+        // included, and the app's keep-awake setting chooses which count. `activeWork` stays for older apps, which read
+        // only it, and for a host's replacement. Both leave out the machine's setup, which `wb_cloud_setup` reports.
+        let lease = self.api.workbench().lease();
+        status["activeWork"] = json!(lease.held_past_setup());
+        status["holds"] = json!(self.api.workbench().holds_of(&lease));
         // Additive: an older app ignores them. `idleSince` is null while a turn runs.
         status["runningTurns"] = json!(running_turns);
         // Every organization with an agent running, shown or not: the app keeps a token it switched away from until
@@ -766,24 +805,77 @@ impl Server {
         Ok(status)
     }
 
-    /// What a cloud machine's heartbeat sends: whether an agent works now, since when none has, the person's last
-    /// call, and when the next scheduled run is due.
+    /// `host_keep_awake` and `host_keep_awake_set` ([`crate::keep_awake`]).
+    fn keep_awake(&self, call: &str, args: Value) -> Result<Value, String> {
+        let awake = crate::keep_awake::of(self.api.workbench())?;
+        let asking = self.api.workbench().lease().asking();
+        let now = now_ms();
+        if call == crate::keep_awake::SET_CALL {
+            crate::keep_awake::set(&awake, args, &asking, now)
+        } else {
+            Ok(crate::keep_awake::read(&awake, &asking, now))
+        }
+    }
+
+    /// What a cloud machine's heartbeat sends: whether the machine's lease holds work now, since when it has held none,
+    /// the person's last call, when the next scheduled run is due, and until when a hold keeps the machine awake.
     pub fn heartbeat(&self) -> Result<Heartbeat, String> {
-        let threads = self.api.workbench().threads()?;
-        let next_run_at = self.api.workbench().next_schedule_at();
-        let working_now = threads.iter().filter(|t| working(t.status)).count();
-        let background = background_work(&self.api.workbench().holds(), self.api.cloud_setup_running());
+        let workbench = self.api.workbench();
+        let next_run_at = workbench.next_schedule_at();
+        let awake = workbench.machine_awake();
+        let now = now_ms();
+        // A host that cannot read its sessions cannot tell that nothing runs: it says busy rather than let a command
+        // be cut. Without a report Gateway would sleep the machine once the host is silent for long enough.
+        let threads = match workbench.threads() {
+            Ok(threads) => threads,
+            Err(error) => {
+                eprintln!("nexus-host: heartbeat: the sessions are unreadable, so the machine stays busy: {error}");
+                return Ok(Heartbeat {
+                    busy: true,
+                    agent_idle_since: None,
+                    interacted_at: self.hub.interacted_at(),
+                    next_run_at,
+                    held_until: awake.and_then(|awake| awake.hold(now)).map(|hold| hold.until),
+                });
+            }
+        };
+        let turning: HashSet<&str> = threads
+            .iter()
+            .filter(|t| working(t.status))
+            .map(|t| t.id.as_str())
+            .collect();
+        // Read before the activity's lock: it looks at the sessions and the shells.
+        let lease = workbench.lease();
+        // A question to the person holds the machine as background work does: its idle time starts when it stops.
+        let background = held_past_turns(&lease, &turning);
         let mut activity = self
             .hub
             .activity
             .lock()
             .map_err(|_| "The host's activity is unavailable.")?;
+        let busy = !turning.is_empty() || background;
+        activity.reported_busy = busy;
         Ok(Heartbeat {
-            busy: working_now > 0 || background,
-            agent_idle_since: activity.agent_idle_since(working_now, background, now_ms()),
+            busy,
+            agent_idle_since: activity.agent_idle_since(turning.len(), background, now),
             interacted_at: activity.interacted,
             next_run_at,
+            held_until: lease.held_until(),
         })
+    }
+
+    /// `host_reserve`: reserves the machine for a stop ([`nexus_workbench::Workbench::reserve`]). Refused, with what holds it, while
+    /// work holds the machine. Granted, new turns stay out until the host stops, or for
+    /// [`nexus_workbench::lease::RESERVE_FOR`].
+    fn reserve(&self, args: Value) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        struct Args {
+            #[serde(rename = "for")]
+            why: Reserve,
+        }
+        let Args { why } = serde_json::from_value(args).map_err(|error| format!("Not a reservation: {error}."))?;
+        self.api.workbench().reserve(why).map_err(|busy| busy.to_string())?;
+        Ok(json!({ "reservedMs": nexus_workbench::lease::RESERVE_FOR.as_millis() as u64 }))
     }
 }
 
@@ -1684,21 +1776,51 @@ mod tests {
         assert_eq!(activity.idle_since(0, 1400), Some(1200));
     }
 
-    /// For a cloud machine's sleep, a permission prompt is idle: `agentIdleSince` starts when the agent stops to ask,
-    /// while `idleSince` waits for the turn to end.
+    /// Gateway sleeps an idle machine by its last report. A turn that starts after an idle report asks for the next
+    /// one at once; while the last report said busy, nothing more is asked.
     #[test]
-    fn a_permission_prompt_counts_as_an_idle_agent() {
+    fn a_turn_after_an_idle_report_is_reported_at_once() {
         let mut activity = Activity::new(100);
-        assert_eq!(activity.agent_idle_since(0, false, 150), Some(100));
-        activity.seen("a", ThreadStatus::Running, 200);
-        assert_eq!(activity.agent_idle_since(1, false, 250), None);
-        activity.seen("a", ThreadStatus::Approval, 300);
-        assert_eq!(activity.agent_idle_since(0, false, 350), Some(300));
-        assert_eq!(activity.idle_since(1, 350), None);
-        activity.seen("a", ThreadStatus::Running, 400);
-        activity.seen("a", ThreadStatus::Idle, 500);
-        assert_eq!(activity.agent_idle_since(0, false, 550), Some(500));
-        assert_eq!(activity.idle_since(0, 550), Some(500));
+        assert!(activity.seen("a", ThreadStatus::Running, 200));
+        activity.reported_busy = true;
+        assert!(!activity.seen("a", ThreadStatus::Approval, 300));
+        assert!(!activity.seen("a", ThreadStatus::Idle, 400));
+        activity.reported_busy = false;
+        assert!(activity.seen("b", ThreadStatus::Starting, 500));
+    }
+
+    /// The heartbeat's idle clock follows the machine's lease past the turns that working sessions show: work left
+    /// running, the machine's setup, the person's shells, a message on its way to an agent with no turn yet, and a
+    /// question to the person until its answer wait runs out. A keep-awake hold is reported on its own.
+    #[test]
+    fn only_work_no_working_session_shows_counts_past_the_turns() {
+        use nexus_workbench::lease::Claim;
+        const NOW: i64 = 1_000_000;
+        let lease = |claims: Vec<Claim>| Lease::of(claims, NOW);
+        let turning: HashSet<&str> = ["a"].into_iter().collect();
+        assert!(!held_past_turns(&lease(vec![]), &turning));
+        assert!(!held_past_turns(&lease(vec![Claim::new("a", Work::Turn)]), &turning));
+        // A turn the session's status does not show yet (a message lined up while it reads idle).
+        assert!(held_past_turns(&lease(vec![Claim::new("b", Work::Turn)]), &turning));
+        for work in [Work::Command, Work::Watch, Work::Subagent, Work::Wakeup, Work::Shell] {
+            assert!(
+                held_past_turns(&lease(vec![Claim::new("a", work)]), &turning),
+                "{work:?}"
+            );
+        }
+        for work in [Work::Setup, Work::Starting] {
+            assert!(held_past_turns(&lease(vec![Claim::new("", work)]), &HashSet::new()));
+        }
+        let asking = Claim::new("b", Work::Approval);
+        assert!(held_past_turns(&lease(vec![asking.clone().until(NOW + 1)]), &turning));
+        assert!(
+            !held_past_turns(&lease(vec![asking.until(NOW)]), &turning),
+            "the answer wait ran out"
+        );
+        let hold = Claim::new("", Work::KeepAwake).until(NOW + 60_000);
+        let held = lease(vec![hold]);
+        assert!(!held_past_turns(&held, &HashSet::new()));
+        assert_eq!(held.held_until(), Some(NOW + 60_000));
     }
 
     /// A sub-agent or a command left running after the turn keeps the machine up; its idle time starts when it ends.
@@ -1711,33 +1833,6 @@ mod tests {
         assert_eq!(activity.agent_idle_since(0, true, 900), None);
         assert_eq!(activity.agent_idle_since(0, false, 1_000), Some(1_000));
         assert_eq!(activity.agent_idle_since(0, false, 1_100), Some(1_000));
-    }
-
-    #[test]
-    fn only_work_outside_a_turn_counts_as_background() {
-        use nexus_workbench::awake::{Activity as Held, Hold};
-        let hold = |activity| Hold {
-            activity,
-            ..serde_json::from_value(serde_json::json!({"thread": "a", "activity": "turn"})).expect("a hold")
-        };
-        assert!(!background_work(&[], false));
-        assert!(!background_work(&[hold(Held::Turn)], false));
-        assert!(background_work(&[hold(Held::Turn), hold(Held::Subagent)], false));
-        assert!(background_work(&[hold(Held::Command)], false));
-    }
-
-    /// A new machine clones and runs its setup script with no session open: that keeps it up, and its idle time starts
-    /// when the setup ends, so a long clone never meets Gateway's idle limit.
-    #[test]
-    fn the_machines_own_setup_keeps_it_busy_until_it_ends() {
-        assert!(background_work(&[], true));
-        let mut activity = Activity::new(100);
-        assert_eq!(activity.agent_idle_since(0, background_work(&[], true), 200), None);
-        assert_eq!(activity.agent_idle_since(0, background_work(&[], true), 900_000), None);
-        assert_eq!(
-            activity.agent_idle_since(0, background_work(&[], false), 1_000_000),
-            Some(1_000_000)
-        );
     }
 
     /// Only the person's calls move `interactedAt`; the app's own background reads do not.

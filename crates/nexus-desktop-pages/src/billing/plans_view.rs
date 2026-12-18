@@ -13,7 +13,7 @@ pub(super) struct PlanPicker {
 }
 
 impl BillingPage {
-    /// The plan cards, outside a free period (its card holds the choice then) and only where Pricing v3 plans sell.
+    /// The plan cards, outside a free period (its card holds the choice then) and only where plans with cloud hours sell.
     pub(super) fn render_plans(&self, billing: &Billing, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let catalogue = self.catalogue.as_ref().filter(|_| billing.trial.is_none())?;
         let cards = catalogue.cards();
@@ -114,7 +114,7 @@ impl BillingPage {
         let billed = price.as_ref().map(|price| price.interval).unwrap_or(interval);
         let choice = PlanChoice::of(plan, billed, live);
         let (yours, action) = plans::card_action(plan, billed, live);
-        let name = plans::plan_label(&plan.name);
+        let name = plans::plan_name(&plan.key);
         let priced = price.as_ref().and_then(|price| plans::price_line(plan, price));
         let working = self.busy == Some(Busy::Plan(plan.key.clone()));
         let locked = self.busy.is_some() || billing.plan_locked;

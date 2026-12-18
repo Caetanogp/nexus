@@ -68,6 +68,12 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 block2 = "0.6.1"
 # The Assistant's text cards (`contacts.rs`): this Mac's contacts, read on the Mac, through Contacts.
 objc2-contacts = { version = "0.3.2", default-features = false, features = ["std", "block2", "CNContact", "CNContactFetchRequest", "CNContactStore", "CNFetchRequest", "CNLabeledValue", "CNPhoneNumber"] }
+# Whether the screen is locked (`idle.rs`): the session dictionary CoreGraphics answers.
+core-foundation = "=0.10.1"
+
+[target.'cfg(windows)'.dependencies]
+# The time since the person's last input (`idle.rs`).
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Dictation from a chosen microphone (`dictation.rs`): PipeWire's ALSA device opened with the source's name.

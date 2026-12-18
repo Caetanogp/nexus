@@ -2,7 +2,6 @@
 //! what the host adds ([`MessageSlots`](super::MessageSlots)).
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -40,13 +39,11 @@ pub(super) fn message<H: TranscriptHost>(
         .on_click(cx.listener(move |this, _, _, cx| copy(this, seq, text.clone(), cx)))
     };
     let time = (at > 0).then(|| {
-        let exact: SharedString = code::message_time_exact(at).into();
         let time = div()
             .id((ids.message_time, seq as u64))
             .text_size(px(12.))
             .text_color(palette.faint)
             .whitespace_nowrap()
-            .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
             .child(code::message_time(at, code::now_ms()));
         message_actions::fade(ids.message_time_fade, time, frame)
     });

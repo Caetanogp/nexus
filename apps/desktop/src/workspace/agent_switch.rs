@@ -20,7 +20,7 @@ impl Workspace {
         let super::runs::Source::Machine(id) = &switch.source else {
             return None;
         };
-        self.cloud_machines.iter().find(|cloud| &cloud.id == id)?;
+        self.cloud_ui.sessions.machines().iter().find(|cloud| &cloud.id == id)?;
         crate::cloud::words::plan_refused_line(switch.target.agent, switch.target.via)
     }
 

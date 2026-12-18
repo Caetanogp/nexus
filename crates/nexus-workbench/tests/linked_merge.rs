@@ -121,7 +121,7 @@ async fn a_finished_subsession_merges_into_the_parents_branch_once_both_are_clea
         .unwrap_or_default()
         .into_iter()
         .filter_map(|e| match e.event {
-            WbEvent::Notice { text } => Some(text),
+            WbEvent::Notice { text, .. } => Some(text),
             _ => None,
         })
         .collect();

@@ -1,12 +1,12 @@
 //! The Claude account a new cloud session starts on: the one new sessions here start on (Agents and plans' Active
-//! account), so nothing about Cloud is picked apart. An account with no cloud approval yet gets it at Send, or as soon
-//! as the account chip picks it: the browser opens, a card stands in the composer's place, and the message goes out
-//! once the person approves (design: page `pag_XCayg1FnmUri`, boards S1 to S3).
+//! account), so nothing about Cloud is picked apart. An account with no cloud approval yet gets it at Send: the browser
+//! opens, a card stands in the composer's place, and the message goes out once the person approves (design: page
+//! `pag_XCayg1FnmUri`, boards S1 to S3). Set up in the plan chip's menu asks for it too (`cloud_ready.rs`).
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::allowance::plan_for;
+use nexus_workbench::allowance::{Login, plan_for};
 use nexus_workbench::event::{SessionAgent, Via};
 
 use super::cloud_view::{card, note_line, title_line};
@@ -36,14 +36,12 @@ pub(super) enum StartOn {
     Missing,
 }
 
-/// The account a new cloud session starts on, from the saved approvals and this computer's plans: `pick`, the plan
-/// account picked in the account chip (`""`: the agent's own login), else the Active one. With no Claude account
-/// signed in here, an approval saved before still starts it.
-pub(super) fn resolve(saved: &CloudAccount, plans: Option<&Reading>, waiting: bool, pick: Option<&str>) -> StartOn {
-    let login = super::cloud_account_chip::login(pick);
+/// The account a new cloud session starts on, from the saved approvals and this computer's plans: the Active one, as
+/// the plan chip picks it. With no Claude account signed in here, an approval saved before still starts it.
+pub(super) fn resolve(saved: &CloudAccount, plans: Option<&Reading>, waiting: bool) -> StartOn {
     let active = match plans {
         None => return StartOn::Reading,
-        Some(Ok(plans)) => plan_for(plans, SessionAgent::Claude, login, None),
+        Some(Ok(plans)) => plan_for(plans, SessionAgent::Claude, Login::NewSession, None),
         Some(Err(_)) => None,
     };
     let Some(active) = active else {
@@ -80,35 +78,37 @@ pub(super) fn of(workspace: &Workspace, saved: &CloudAccount) -> Option<StartOn>
         return None;
     }
     let waiting = workspace.plan_probe.waiting().contains(&SessionAgent::Claude);
-    let pick = super::cloud_account_chip::picked(workspace);
-    Some(resolve(
-        saved,
-        workspace.plan_probe.local_reading(),
-        waiting,
-        pick.as_deref(),
-    ))
+    Some(resolve(saved, workspace.plan_probe.local_reading(), waiting))
 }
 
 /// The approval a held start waits for. Dropping it cancels the approval.
 pub(super) struct Held {
-    approval: Entity<StartApproval>,
+    pub(super) approval: Entity<StartApproval>,
+    /// Set up in the plan chip's menu asked for it: the row waits instead of the card, and new sessions start on the
+    /// account once approved.
+    set_up: bool,
     _approved: Subscription,
     _drawn: Subscription,
 }
 
-/// Asks for the approval of the account the start runs on. The composer keeps its text, and sends it once approved; with
-/// no text (a pick in the account chip), nothing is sent.
+/// Asks for the approval of `account`. The composer keeps its text, and sends it once approved; with no text, nothing
+/// is sent. `set_up`: Set up in the plan chip's menu asked, so new sessions start on the account once approved.
 pub(super) fn hold(
     workspace: &mut Workspace,
     account: Option<String>,
     email: Option<String>,
+    set_up: bool,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let picks = account.clone();
     let approval = cx.new(|cx| StartApproval::start(account, email, cx));
-    let approved = cx.subscribe_in(&approval, window, |this, _, approved: &Approved, window, cx| {
+    let approved = cx.subscribe_in(&approval, window, move |this, _, approved: &Approved, window, cx| {
         this.cloud_ui.approval = None;
         this.cloud_account_read(Ok(approved.0.clone()), window, cx);
+        if set_up && !this.is_active_account(picks.as_deref()) {
+            this.pick_account(picks.clone(), cx);
+        }
         // Only from the New session it was held in, still on Cloud, with a message to send.
         let message = !this.composer.text.read(cx).value().trim().is_empty();
         if message && matches!(this.view, View::NewCode) && this.cloud_ui.on {
@@ -119,6 +119,7 @@ pub(super) fn hold(
     let drawn = cx.observe(&approval, |_, _, cx| cx.notify());
     workspace.cloud_ui.approval = Some(Held {
         approval,
+        set_up,
         _approved: approved,
         _drawn: drawn,
     });
@@ -142,6 +143,11 @@ pub(super) fn render(workspace: &Workspace, palette: Palette, cx: &mut Context<W
     let approving = &held.approval.read(cx).approving;
     let message = workspace.composer.text.read(cx).value().trim().to_string();
     let sends = !message.is_empty();
+    let failed = matches!(approving.step, Step::Failed(_));
+    // Set up's row in the plan chip's menu waits in its place; the card shows only when it fails.
+    if held.set_up && !sends && !failed {
+        return None;
+    }
     let (title, detail) = match &approving.step {
         Step::Waiting => (
             "Approve Claude for cloud sessions",
@@ -158,7 +164,6 @@ pub(super) fn render(workspace: &Workspace, palette: Palette, cx: &mut Context<W
         ),
     };
     let saving = approving.step == Step::Saving;
-    let failed = matches!(approving.step, Step::Failed(_));
     let link = approving.link.clone().filter(|_| approving.step == Step::Waiting);
     let again = held.approval.clone();
     let buttons = h_flex()

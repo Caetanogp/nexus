@@ -12,7 +12,6 @@ use std::ops::Range;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_models::code_blocks::Block;
@@ -268,9 +267,10 @@ pub type Pick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// ‹ 2 / 2 › at the left of a message's footer. An arrow with nowhere to go fades. `pick` makes the click that shows
 /// the version at an event.
 pub fn switcher(name: &'static str, seq: i64, switch: Switch, palette: Palette, pick: impl Fn(i64) -> Pick) -> Div {
-    let arrow = |id: &'static str, icon: Lucide, tip: &'static str, to: Option<i64>| {
+    let arrow = |id: &'static str, icon: Lucide, name: &'static str, to: Option<i64>| {
         let button = div()
             .id((id, seq as u64))
+            .aria_label(name)
             .size(px(24.))
             .rounded(px(tokens::radius::CONTROL))
             .flex()
@@ -282,7 +282,6 @@ pub fn switcher(name: &'static str, seq: i64, switch: Switch, palette: Palette, 
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .active(|style| style.opacity(0.7))
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                 .on_click(pick(to)),
             None => button.opacity(0.4),
         }

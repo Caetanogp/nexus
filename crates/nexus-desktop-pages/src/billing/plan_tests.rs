@@ -42,7 +42,7 @@ fn the_cards_show_pricing_v3_plans_with_their_prices() {
     // $240 a year against $300 for twelve months.
     assert_eq!(catalogue.yearly_saving(), 20);
     let plus = cards[0];
-    assert_eq!(plans::plan_label(&plus.name), "Teams Plus");
+    assert_eq!(plans::plan_name(&plus.key), "Teams Plus");
     let month = plans::card_price(plus, Interval::Month).unwrap();
     assert_eq!(
         plans::price_line(plus, &month).as_deref(),

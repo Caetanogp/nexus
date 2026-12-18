@@ -183,11 +183,24 @@ async fn a_refused_notice_gives_its_budget_slot_back() {
     let thread = idle_session(&s).await;
     let wb = &s.workbench;
 
+    // A stopped agent is woken by its notice, but an archived session's is not: the notice reaches no one.
     wb.restart(&thread.id).expect("restart");
     until_stopped(wb, &thread.id).await;
+    let archive = |archived| {
+        wb.update(
+            &thread.id,
+            nexus_workbench::ThreadPatch {
+                archived: Some(archived),
+                ..Default::default()
+            },
+        )
+        .expect("archive")
+    };
+    archive(true);
     let refused = run_watched(wb, &thread.id, "rf-0", "printf 'nobody-listens'").await;
     let events = wait_for(wb, &thread.id, |e| !undelivered(e).is_empty()).await;
     assert!(undelivered(&events)[0].contains(&refused));
+    archive(false);
 
     // `queue` starts the agent again and leaves the budget as it is.
     wb.queue(&thread.id, "wake up").await.expect("queue");

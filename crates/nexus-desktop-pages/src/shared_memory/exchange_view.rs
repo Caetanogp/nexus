@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, tooltip::Tooltip};
+use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
@@ -11,6 +11,7 @@ use super::filter::Filter;
 use crate::palette::Palette;
 use crate::ui;
 use nexus_desktop_ui::menu::{MenuTrigger, menu_box, menu_row};
+use nexus_desktop_ui::tooltip;
 
 impl SharedMemory {
     pub(super) fn exchange_controls(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -95,10 +96,13 @@ impl SharedMemory {
         };
         let clones = self.snapshot.checkouts.for_repo(key);
         row.child(
-            ui::setting_detail(detail.clone(), palette)
-                .id("memory-checkout-path")
+            div()
+                .min_w(px(0.))
+                .text_size(px(12.5))
+                .line_height(px(17.))
+                .text_color(palette.text_3())
                 .truncate()
-                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)),
+                .child(tooltip::truncated("memory-checkout-path", detail)),
         )
         .when(clones.len() < 2, |row| {
             row.child(self.choose_folder_button(palette, cx))

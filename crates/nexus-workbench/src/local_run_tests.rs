@@ -193,6 +193,7 @@ if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
             parent: None,
             orchestration: false,
             name: None,
+            fast: false,
         }),
     )
     .await

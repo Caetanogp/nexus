@@ -547,7 +547,7 @@ impl Protocol for Driver {
                 }];
                 for note in event.get("notes").and_then(Value::as_array).into_iter().flatten() {
                     if let Some(text) = note.as_str() {
-                        out.push(Out::Event(WbEvent::Notice { text: text.to_string() }));
+                        out.push(Out::Event(WbEvent::notice(text.to_string())));
                     }
                 }
                 out
@@ -809,7 +809,7 @@ mod tests {
     fn mcp_tools_show_by_their_own_names_and_ask_for_this_tool() {
         let mut nexus = Driver::new(&start(false));
         let ready = nexus.read(r#"{"type":"ready","notes":["The MCP server gone did not start: no such file"]}"#);
-        assert!(matches!(&ready[1], Out::Event(WbEvent::Notice { text }) if text.contains("gone")));
+        assert!(matches!(&ready[1], Out::Event(WbEvent::Notice { text, .. }) if text.contains("gone")));
         let ask = nexus.read(
             r#"{"type":"approve","turn":1,"ask":{"kind":"tool","name":"mcp__nexus_app__start_session","input":{"agent":"nexus"}}}"#,
         );

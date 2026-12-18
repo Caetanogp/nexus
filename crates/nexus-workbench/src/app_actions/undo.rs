@@ -152,7 +152,7 @@ impl Workbench {
         undo: Option<String>,
     ) {
         let text = audit_text(action.id, result);
-        if let Err(error) = self.append(caller, crate::event::WbEvent::Notice { text }) {
+        if let Err(error) = self.append(caller, crate::event::WbEvent::notice(text)) {
             eprintln!("nexus-workbench: {caller}: {error}");
         }
         self.inner.host.emit(crate::Emit::AppAction(Notice {

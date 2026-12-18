@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use nexus_desktop_composer::status_marks::Marks;
 use nexus_desktop_ui::buttons::glyph;
@@ -292,7 +291,6 @@ impl EdgeCue {
         } else {
             tr("Needs you")
         };
-        let tip: SharedString = tr("In {project}").replace("{project}", &cue.target.project).into();
         let arrow = match cue.edge {
             Edge::Top => Lucide::ArrowUp,
             Edge::Bottom => Lucide::ArrowDown,
@@ -327,7 +325,6 @@ impl EdgeCue {
                     .when(cue.count == 1, |title| title.child(cue.target.title.clone())),
             )
             .child(glyph(arrow, palette.icon).size(px(14.)))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .when(phase.open(), |row| {
                 row.on_click(cx.listener(|cue, _, window, cx| cue.go(window, cx)))
             });

@@ -70,7 +70,8 @@
 //! - `manycalls`: reports 500 more model calls' usage before the answer's own, as a long turn of many steps does.
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CLAUDE_DIR`, it is taken, and its text comes back as a `wait_sessions` call's result (an error
-//!   result when it starts with `ERROR `); `END` ends the turn. An interrupt ends it too.
+//!   result when it starts with `ERROR `); `NEARLIMIT` reports the plan as `nearlimit` does, within the turn; `END`
+//!   ends the turn. An interrupt ends it too.
 //! - `bgagent`: leaves a background sub-agent running past the turn. Once a file `bgagent-end` appears in
 //!   `$FAKE_CLAUDE_DIR` the sub-agent ends (a `stop_task` on it ends it as stopped); once `bgagent-turn` does, the agent
 //!   answers it in a turn of its own, as Claude Code 2.1.292 does (`nested-agents`). With `FAKE_CLAUDE_OWN_TURN_MS`,
@@ -870,7 +871,7 @@ fn main() {
                     let mut server = mcp::Server::claude(&args).expect("shared terminal server");
                     let called = server.call(
                         "terminal_run",
-                        json!({"command": "sleep 603", "request_id": "review-terminal"}),
+                        json!({"command": "sleep 603", "request_id": "review-terminal", "wait_ms": 0}),
                     );
                     out(
                         json!({"type": "assistant", "parent_tool_use_id": parent, "session_id": session,
@@ -1369,6 +1370,12 @@ fn main() {
                         let _ = std::fs::remove_file(relay);
                         if body == "END" {
                             break;
+                        }
+                        if body == "NEARLIMIT" {
+                            out(
+                                json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "unifiedWindows": {"five_hour": {"utilization": 0.95}, "seven_day": {"utilization": 0.4}}}}),
+                            );
+                            continue;
                         }
                         if body == "USAGE" {
                             out(json!({"type": "stream_event", "parent_tool_use_id": null,

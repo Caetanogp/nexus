@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 mod changes;
 mod client;
+mod controller;
 mod join;
 mod link;
 pub(crate) mod link_request;
@@ -196,6 +197,26 @@ pub enum Operation {
     },
 }
 impl Operation {
+    /// The capability a computer must list to take this operation.
+    pub(crate) fn capability(&self) -> &'static str {
+        match self {
+            Self::DescribeProjects | Self::DescribeBranches { .. } => "projects",
+            Self::StartSession { .. } => "start",
+            Self::ReadSessionChanges { .. } => "changes",
+            _ => "settings",
+        }
+    }
+    /// Why a computer with `capabilities` cannot take this operation, if it cannot.
+    pub(crate) fn unsupported(&self, capabilities: &[String]) -> Option<&'static str> {
+        let has = |name: &str| capabilities.iter().any(|c| c == name);
+        if !has(self.capability()) {
+            Some("Update Nexus on this computer to use this operation.")
+        } else if self.requires_settings() && !has("settings") {
+            Some("Update Nexus on this computer to change its execution settings.")
+        } else {
+            None
+        }
+    }
     pub(crate) fn requires_settings(&self) -> bool {
         matches!(
             self,
@@ -503,9 +524,27 @@ impl ListRemoval {
     }
 }
 
+/// Another of the person's computers, as this device dials it over the device link (`computer/controller.rs`): who
+/// answers there, and who this device is.
+#[derive(Debug, Clone)]
+pub struct LinkTarget {
+    pub scope: Scope,
+    /// This device's id: the request's `senderDeviceId`, and the recipient of its reply.
+    pub me: String,
+    /// The computer's runner device, and its Ed25519 signing key from the person's directory.
+    pub runner_device_id: String,
+    pub runner_key: [u8; 32],
+}
+
 /// Purpose-built operations. No generic workbench or arbitrary signing command crosses this boundary.
 pub trait ClientTransport: Send + Sync {
     fn computers(&self) -> BoxFuture<'_, Result<serde_json::Value>>;
+    /// `computer` as the device link reaches it: only while Gateway lists its host connection
+    /// (`GET /v1/computers/connected`) and its signed presence names a runner this device trusts. None otherwise:
+    /// the caller uses the mailbox.
+    fn link_target(&self, _computer: String) -> BoxFuture<'_, Result<Option<LinkTarget>>> {
+        Box::pin(async { Ok(None) })
+    }
     /// Takes an offline computer off the person's list (`DELETE /v1/computers/{computerId}`).
     fn remove_from_list(&self, computer: String) -> BoxFuture<'_, Result<ListRemoval>>;
     fn seal_request(&self, computer: String, id: String, operation: Operation) -> BoxFuture<'_, Result<Outbound>>;

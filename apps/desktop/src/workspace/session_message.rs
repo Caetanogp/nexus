@@ -10,7 +10,6 @@
 //! ([`Workspace::subsession_card_action`]).
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -24,6 +23,7 @@ use super::{View, Workspace, disclosure, glyph, session_message_body};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// How many lines of a folded message show under its row.
 const PREVIEW_LINES: usize = 2;
@@ -641,7 +641,7 @@ fn icon_button(id: impl Into<ElementId>, icon: Lucide, tip: SharedString, palett
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(0.7))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tip_icon(tip)
         .child(glyph(icon, palette.faint))
 }
 

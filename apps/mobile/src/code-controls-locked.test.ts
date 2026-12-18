@@ -31,7 +31,7 @@ vi.mock("./use-now", () => ({ useNow: () => 0 }));
 const { CodeControlForm } = await import("./code-controls");
 
 const control = {
-  control: { kind: "ready", control: { runnerDeviceId: "dev_mac", enabled: true, expiresAt: 0 } }, delivery: { kind: "idle" }, stop: { kind: "idle" }, viewKey: 0,
+  control: { kind: "ready" }, delivery: { kind: "idle" }, stop: { kind: "idle" }, viewKey: 0,
   canStopChecking: () => false, stopChecking: () => undefined, submit: vi.fn(), retry: vi.fn(), canCancel: () => false, cancel: vi.fn(), recheck: vi.fn(), attachWaits: () => undefined,
 };
 let host: HTMLDivElement;

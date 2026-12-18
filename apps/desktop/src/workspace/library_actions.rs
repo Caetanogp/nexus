@@ -89,8 +89,7 @@ impl Workspace {
                     .ghost()
                     .w(px(32.))
                     .h(px(32.))
-                    .accessibility_label(title.clone())
-                    .tooltip(title)
+                    .tip_icon(title)
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                         let Some(workspace) = workspace.upgrade() else {
                             return menu;

@@ -541,7 +541,8 @@ async fn agent_env_reaches_the_agent_on_the_plan_route_only() {
 }
 
 /// `host_status` says how many turns run and since when the host has had none: null while one runs (here, one waiting
-/// on an approval), the moment the last ended after.
+/// on an approval), the moment the last ended after. The heartbeat and `host_reserve` read the same lease: the turn
+/// that waits holds the machine, and once it ends a stop is granted and keeps new messages out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_status_reports_idle_time() {
     let before_start = unix_ms();
@@ -580,8 +581,42 @@ async fn host_status_reports_idle_time() {
     assert!(status["idleSince"].is_null(), "{status}");
     let interacted = status["interactedAt"].as_i64().unwrap_or_default();
     assert!(interacted >= started_at && interacted <= unix_ms(), "{status}");
-    // For a cloud machine's sleep, the agent waiting for the person's answer is idle.
-    // The session's status settles just after its approval is stored.
+    // On a cloud machine, the agent waiting for the person's answer keeps the machine up for the answer wait: 60
+    // minutes unless the person chose another. The session's status settles just after its approval is stored.
+    let awake = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    host.api
+        .workbench()
+        .set_machine_awake(std::sync::Arc::new(nexus_workbench::machine_awake::MachineAwake::load(
+            &awake.path().join("keep-awake.json"),
+        )));
+    let mut beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    for _ in 0..50 {
+        if beat.busy && beat.agent_idle_since.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert!(beat.busy && beat.agent_idle_since.is_none(), "{beat:?}");
+    assert_eq!(beat.interacted_at, Some(interacted));
+    // Within the answer wait, a sleep would expire the approval: a stop is refused.
+    let (refused, _) = connection.call("host_reserve", json!({ "for": "sleep" })).await;
+    assert!(
+        refused.as_ref().is_err_and(|error| error.starts_with("busy:")),
+        "{refused:?}"
+    );
+    let kept = call(&mut connection, "host_keep_awake", Value::Null, &mut log).await;
+    assert_eq!(kept["asking"][0]["thread"], json!(thread), "{kept}");
+    assert_eq!(kept["asking"][0]["counts"], true, "{kept}");
+    // With no answer wait, the agent waiting for the person's answer is idle.
+    let kept = call(
+        &mut connection,
+        "host_keep_awake_set",
+        json!({ "answerWaitMinutes": 0 }),
+        &mut log,
+    )
+    .await;
+    assert_eq!(kept["asking"][0]["counts"], false, "{kept}");
     let mut beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
     for _ in 0..50 {
         if !beat.busy {
@@ -592,7 +627,9 @@ async fn host_status_reports_idle_time() {
     }
     assert!(!beat.busy, "{beat:?}");
     assert!(beat.agent_idle_since.is_some_and(|t| t >= started_at), "{beat:?}");
-    assert_eq!(beat.interacted_at, Some(interacted));
+    // A host replacement still waits for the question: the session's turn holds it.
+    let status = call(&mut connection, "host_status", Value::Null, &mut log).await;
+    assert_eq!(status["activeWork"], true, "{status}");
 
     let approval = log
         .events
@@ -626,6 +663,24 @@ async fn host_status_reports_idle_time() {
     assert!(
         since >= approved_at && since <= unix_ms(),
         "{idle} (approved at {approved_at})"
+    );
+    let beat = host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        !beat.busy && beat.agent_idle_since.is_some_and(|t| t >= approved_at),
+        "{beat:?}"
+    );
+
+    // Idle now: the stop is granted, and a message sent before it comes is refused, not cut by the stop.
+    call(&mut connection, "host_reserve", json!({ "for": "update" }), &mut log).await;
+    let (sent, _) = connection
+        .call(
+            "wb_send",
+            json!({ "threadId": thread, "text": "one more thing", "images": [] }),
+        )
+        .await;
+    assert!(
+        sent.as_ref().is_err_and(|error| error.contains("updating Nexus")),
+        "{sent:?}"
     );
 
     let _ = host.stop.send(true);

@@ -181,7 +181,10 @@ and falls back to the mailbox only for computers that don't speak the link.
 
 ## 9. Not in v1
 
-WebRTC/ICE/STUN/TURN hole punching, PC-controls-PC, push notifications.
+WebRTC/ICE/STUN/TURN hole punching, push notifications.
+
+A computer that controls another one ("Other computers") takes the phone's side of the link. It dials the relay only,
+one link for each request or command, and offers no `resume`.
 
 ## 10. Reliability (feature `resume`)
 
@@ -337,6 +340,49 @@ stops hosting and attaches to the new host.
 The lock and the socket live in `link/` beside the computer's store.
 A `nexus claude` or `nexus codex` run calls `Workbench::run_thread_link`: it attaches to the host of the CLI's computer
 (`nexus devices serve`'s store), or hosts the link itself when none runs.
+The desktop app's host carries the attached runs' sessions on its own `serve` socket, so the phone sees one computer.
+While that socket is open, the host writes the account it serves to `link/serving`.
+A run of the same account attaches to the desktop app's host instead of the CLI's, and its session goes up as the
+desktop computer's.
+A run that hosts the CLI's link hands it over once the desktop app's host serves its account.
+When the desktop app's socket closes, the run goes back to the CLI's link.
+The host speaks to its runs over the socket with these lines:
+
+- `{"type":"serveOpen","account":"scope\nuser"}`: the socket is open for that account.
+- `{"type":"serveDown","message":{…}}`: one of Gateway's messages for the run's sessions, starting with `hello`.
+- `{"type":"serveUp","message":{…}}`: from the run, its sessions' rows, events, controls and command states.
+- `{"type":"serveEnded"}`: the socket closed. A session that the run showed as running shows as interrupted.
+
+One computer for each machine also holds while the desktop app does not run.
+The desktop app's host is the runner device of its computer.
+It vouches for the device of each run that it carries, so that the run can later host the link under the desktop's
+computer id.
+Gateway takes the vouch at `PUT /v1/computers/{computerId}/machine-devices/{deviceId}`, with both signatures over the
+text of `nexus_link::auth::same_machine_proof`.
+The vouch needs both devices on the machine at the same time, so it uses the same socket:
+
+- `{"type":"vouchOffer","computer":{"computerId":"…","runnerDeviceId":"…","name":"…","generation":1}}`: from the
+  desktop app's host, after `serveOpen`. A host that is not the runner device sends no offer.
+- `{"type":"vouch","proof":{"deviceId":"…","issuedAt":"…","deviceSignature":"…"}}`: from a run of the host's account,
+  once for each attachment. The signature is the run's device's standard base64 Ed25519 signature. The host sends one
+  vouch for each run to Gateway, and drops a vouch that is not valid.
+- `{"type":"vouched","computerId":"…"}`: Gateway took the vouch. The run keeps the offered computer in the CLI
+  computer store's `link_settings` (`desktop_computer`), for its own account only.
+- `{"type":"vouchRefused","computerId":"…","code":"…"}`: Gateway refused the vouch, with its error code. The run forgets
+  that computer.
+
+A run whose device is the runner device itself keeps the computer with no vouch.
+A run never answers an offer from a host of another account.
+When no host runs in the desktop's link folder, a run that keeps the desktop's computer for its account takes the lock
+in that folder and hosts the link under the desktop's computer id.
+There is one lock for each computer, so two hosts of one computer never dial Gateway at the same time.
+When the desktop app starts, it asks for the lock (`yield`), and the run hands the lock over before the desktop app
+dials Gateway.
+The run then attaches to the desktop app's host, and does not host again for 30 s.
+When the desktop app quits, the run hosts the computer again, 5 s later at the earliest.
+When Gateway refuses this device the desktop's host route (a 403, 404 or 409 on the dial, or a close with 1008), the
+run forgets that computer and hosts the CLI's own computer at once.
+
 A `request` runs through the mailbox's request code (`computer/link_request.rs`), a `command` through
 `Workbench::control_direct`, and a `watch` reads the local store (`device_link/watch.rs`).
 
@@ -360,6 +406,11 @@ Pairing reads it now.
 The organization's settings, which carry the content policy, stand one minute.
 
 `legacy_mailbox` is `Config::legacy_mailbox`; `NEXUS_LEGACY_MAILBOX=0` turns the mailbox loops off.
+
+`computer/controller.rs` is a desktop's side when it controls another computer. It dials
+`GET /v1/computers/{id}/link/connect` (`nexus_link::gateway::connect`), runs `channel::connect`, and sends one
+`request` or `command`. It does so only while `GET /v1/computers/connected` lists the computer. Otherwise the request
+goes through the mailbox, for an older computer.
 
 ### Reliability here
 

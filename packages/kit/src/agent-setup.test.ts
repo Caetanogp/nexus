@@ -191,7 +191,7 @@ describe("each agent's text", () => {
     expect(agents.map(agentLabel)).toEqual(["Claude Code", "Codex", "Antigravity", "Grok"]);
     expect(agents.map(knownAgentName)).toEqual(["Claude Code", "Codex", "Antigravity", "Grok"]);
     expect(agents.map(agentPlan)).toEqual(["Claude", "ChatGPT", "Google AI", "Grok"]);
-    expect(AGENT_LAUNCHERS).toEqual(["nexus claude", "nexus codex", "nexus agy", "nexus grok"]);
+    expect(AGENT_LAUNCHERS).toEqual(["nexus claude", "nexus codex", "nexus agy", "nexus opencode", "nexus grok"]);
   });
 
   it("lists the Gateway route of an agent without one as unavailable, with the reason the Rust client gives", () => {
@@ -233,6 +233,7 @@ describe("each agent's text", () => {
         },
         // Its own test is below.
         agentEntry(undefined, "antigravity"),
+        agentEntry(undefined, "opencode"),
         agentEntry(undefined, "grok"),
       ],
     });
@@ -246,7 +247,7 @@ describe("Antigravity", () => {
   const installed = { agent: "antigravity" as const, installed: true };
 
   it("is in the fallback answer with its Gateway route unavailable and no provider", () => {
-    expect(offlineAgentAccess().agents.map((entry) => entry.agent)).toEqual(["claude", "codex", "antigravity", "grok"]);
+    expect(offlineAgentAccess().agents.map((entry) => entry.agent)).toEqual(["claude", "codex", "antigravity", "opencode", "grok"]);
     expect(antigravity).toEqual({
       agent: "antigravity",
       name: "Antigravity",

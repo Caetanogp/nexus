@@ -1,10 +1,9 @@
-//! The where line under the composer: the project, its section, where the session runs and the workspace, as quiet
-//! chips. Each chip opens its menu beside it; the window draws the menu's body ([`NewSessionHost::launch_menu_body`]).
+//! The where line under the composer: the project, where the session runs and the workspace, as quiet chips. A
+//! session goes in a section by where it starts (a section's "+") or by a move later, so the line has no section chip. Each chip opens its menu beside it; the window draws the menu's body ([`NewSessionHost::launch_menu_body`]).
 //! The window works out what the line shows ([`WhereLook`]), and how a crowded strip sheds names (`where_fit.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_sessions::code::THIS_COMPUTER;
@@ -12,13 +11,13 @@ use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::menu::MenuTrigger;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::Tip as _;
 
 use crate::chips::{context_chip, hinted_chip};
 use crate::focus_hint::FocusHint;
 use crate::host::NewSessionHost;
 use crate::menus::{LaunchMenu, drop_for, menu_beside};
 use crate::place::RunPlace;
-use crate::section_chip::render_section_chip;
 
 /// What the where line shows, as the window works it out.
 pub struct WhereLook {
@@ -28,8 +27,6 @@ pub struct WhereLook {
     pub project: SharedString,
     /// The project chip keeps to 120 px.
     pub short_project: bool,
-    /// The section chip, as its icon alone when `Some(true)`; none when the session has no section to pick.
-    pub section: Option<bool>,
     /// Where it runs, for the machine chip; none when the account has no machines.
     pub machine: Option<RunPlace>,
     /// The machine chip's words while the session follows its project's default ("nexus's default"), over the
@@ -118,14 +115,13 @@ fn chip_with_menu<H: NewSessionHost>(
 pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: Palette, cx: &mut Context<H>) -> Div {
     let open = host.launch_menu();
     host.menu_side().track(open);
-    let side = host.menu_side().side();
     let frosted = look.frosted;
     let plain = look.plain;
 
     let project_chip = context_chip(
         "launch-project",
         Lucide::Folder,
-        look.project.clone(),
+        look.project,
         Some(open == Some(LaunchMenu::Project)),
         frosted,
         palette,
@@ -141,9 +137,6 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
         palette,
         cx,
     );
-    let section_chip = look
-        .section
-        .map(|icon_only| render_section_chip(host, look.project.clone(), side, frosted, icon_only, palette, cx));
     // No project: nothing is cloned, so there is no branch to pick.
     let branch_chip = plain.then(|| {
         context_chip(
@@ -209,7 +202,6 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
         .children(look.measure)
         // What and where sit together; the workspace follows.
         .child(project_chip)
-        .children(section_chip)
         .children(branch_chip)
         .children(machine_chip)
         .when_some(look.control_reason, |row, reason| {
@@ -230,7 +222,7 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
                     .text_size(px(13.))
                     .text_color(palette.faint)
                     .aria_label(reason)
-                    .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+                    .tip_disabled(reason)
                     .child(glyph(Lucide::Laptop, palette.faint).size(px(14.)))
                     .when(!icon_only, |label| label.child(THIS_COMPUTER)),
             )

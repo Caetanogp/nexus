@@ -5,7 +5,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -13,6 +12,7 @@ use gpui_kit::*;
 use super::{Reply, chip_fill, chip_label};
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::Workspace;
 use crate::workspace::code_dock::text_button;
 
@@ -135,7 +135,7 @@ impl Workspace {
         };
         let pencil = icon_button("stacked-reply-edit", Lucide::Pencil, editing)
             .debug_selector(|| "stacked-reply-edit".into())
-            .tooltip(move |window, cx| Tooltip::new(if editing { "Editing" } else { "Edit reply" }).build(window, cx))
+            .tip_icon(if editing { "Editing" } else { "Edit reply" })
             .on_click(cx.listener(move |this, _, window, cx| this.edit_reply(id, window, cx)));
         let head = h_flex()
             .h(px(36.))
@@ -163,7 +163,7 @@ impl Workspace {
             })
             .child(
                 icon_button("stacked-reply-remove", Lucide::X, false)
-                    .tooltip(|window, cx| Tooltip::new("Remove reply").build(window, cx))
+                    .aria_label("Remove reply")
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_reply(id, cx))),
             );
         let body = open.then(|| {

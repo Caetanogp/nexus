@@ -329,9 +329,10 @@ impl Workspace {
         match &self.view {
             // A queued message rewritten in the composer has a key of its own, so the session's draft stays parked
             // under the session's key until the edit ends (`queued_edit.rs`).
-            View::Code(view) => Some(match view.dock.rewriting() {
-                Some(seq) => super::queued_edit::edit_key(&view.id, seq),
-                None => view.id.clone(),
+            View::Code(view) => Some(match (view.dock.rewriting(), view.dock.rewriting_waiting()) {
+                (Some(seq), _) => super::queued_edit::edit_key(&view.id, seq),
+                (None, Some((id, _))) => super::queued_edit::waiting_edit_key(&view.id, id),
+                (None, None) => view.id.clone(),
             }),
             View::NewCode => {
                 let org = if self.is_local() {

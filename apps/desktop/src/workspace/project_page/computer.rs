@@ -5,7 +5,6 @@
 //! (`project_settings_here.rs`); the page only draws them.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,6 +16,7 @@ use super::general::{card_row, icon_button, section, section_head};
 use super::view::{list, small_button};
 use super::{ProjectPage, Target};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 impl ProjectPage {
     pub(super) fn render_computer(&mut self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -26,6 +26,8 @@ impl ProjectPage {
         let gateway = self.gateway_id().is_some();
         let now = std::time::Instant::now();
         self.arrival.see(here.folder.is_some(), now);
+        // The set-up ended with no folder (Cancel, here or in the dialog): the choices come back (board M2).
+        self.choices_back.see(here.setting_up.is_none(), now);
         // A folder linked just now: the parts that need it rise into place (board M1).
         let (rising, seq) = (self.arrival.rising(now), self.arrival.seq);
         let arrive = |element: Div, part: &'static str| -> AnyElement {
@@ -61,11 +63,14 @@ impl ProjectPage {
             let Some(id) = gateway else {
                 return div();
             };
+            if let Some(setting_up) = &here.setting_up {
+                return self.render_setting_up(setting_up, palette, cx);
+            }
             return self.render_folder_choices(here, id, palette, cx);
         };
         let shown = crate::paths::shown(&folder);
         let reveal = icon_button("project-here-reveal", Lucide::ExternalLink, true, palette)
-            .tooltip(|window, cx| Tooltip::new("Show in files").build(window, cx))
+            .tip_icon("Show in files")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.here_do(window, cx, |workspace, row, gateway, _, cx| {
                     Here::reveal(workspace, row, gateway, cx)

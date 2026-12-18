@@ -18,6 +18,10 @@
 //! `POST /v1/cloud/machines/{machineId}/setup-token` with `{ "grant" }` and the machine's own Nexus token, answered
 //! `{ "repo", "token" }`: a GitHub App token that may only read that repository, for an hour at most.
 //!
+//! When the app that started the session brings its own host (a developer build), Gateway writes the setup as
+//! `"heldSetup": { "forHost": "<version>", "setup": { ... } }` instead ([`HeldSetup`]): only that exact host runs it,
+//! once the app installed it, so the image's older host clones nothing.
+//!
 //! A machine made for a project names all its repositories, primary first, each with its own grant:
 //! `"setup": { "repo", "grant", "repos": [{ "repo", "grant" }, ...] }`. `repo` and `grant` are the primary's, as an
 //! older host reads them. The host clones the others beside the primary, each with its own token.
@@ -68,9 +72,13 @@ pub struct CloudFile {
     /// The Gateway to tell. When it is missing, the one the host signed in to.
     #[serde(default)]
     pub gateway_url: Option<String>,
-    /// The machine's own setup at boot, when Gateway asked for one.
+    /// The machine's own setup at boot, when Gateway asked for one. [`CloudFile::load`] also puts a [`HeldSetup`] for
+    /// this host here.
     #[serde(default)]
     pub setup: Option<SetupFile>,
+    /// A setup that waits for one exact host version ([`HeldSetup`]).
+    #[serde(default)]
+    pub held_setup: Option<HeldSetup>,
     /// A setup check's project, version and script, when Gateway made the machine for one ([`crate::setup_check`]).
     #[serde(default)]
     pub check: Option<crate::setup_check::CheckFile>,
@@ -81,6 +89,17 @@ pub struct CloudFile {
     /// The machine's git push at boot, when Gateway made it for a session that may push ([`PushFile`]).
     #[serde(default)]
     pub push: Option<PushFile>,
+}
+
+/// `cloud.json`'s `heldSetup`: `{ "forHost", "setup" }`. Gateway writes it instead of `setup` when the app that
+/// started the session brings its own host (`holdSetup`). The host baked into the machine's image knows no such key, so
+/// it clones nothing. The app's host, once the app installed it, reads it as its setup: only a host whose version is
+/// exactly `forHost` does. So a change to the boot setup runs on a fresh machine before any image has it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldSetup {
+    pub for_host: String,
+    pub setup: SetupFile,
 }
 
 /// `cloud.json`'s `project`: the project a session started from, and the project's saved setup script and its version.
@@ -195,12 +214,24 @@ impl SetupFile {
 }
 
 impl CloudFile {
-    /// None on a machine that is not a cloud machine, or with a file that cannot be read.
+    /// None on a machine that is not a cloud machine, or with a file that cannot be read. A setup held for this host
+    /// ([`HeldSetup`]) is its setup.
     pub fn load(path: &Path) -> Option<CloudFile> {
         let text = std::fs::read_to_string(path).ok()?;
         serde_json::from_str::<CloudFile>(&text)
             .ok()
             .filter(|file| !file.machine_id.trim().is_empty())
+            .map(|file| file.for_host(crate::VERSION))
+    }
+
+    /// The file as host `version` reads it: a setup held for exactly that version becomes the setup.
+    fn for_host(mut self, version: &str) -> CloudFile {
+        if self.setup.is_none()
+            && let Some(held) = self.held_setup.take_if(|held| held.for_host == version)
+        {
+            self.setup = Some(held.setup);
+        }
+        self
     }
 
     /// The project's saved setup script, if any. A setup check runs the script it checks. Else a project session runs
@@ -264,6 +295,7 @@ pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
         "interactedAt": rfc3339(beat.interacted_at),
         "oomKills": oom_kills,
         "nextRunAt": rfc3339(beat.next_run_at),
+        "heldUntil": rfc3339(beat.held_until),
     })
 }
 
@@ -587,6 +619,7 @@ mod tests {
             agent_idle_since: Some(1_700_000_000_000),
             interacted_at: None,
             next_run_at: None,
+            held_until: None,
         };
         assert_eq!(
             body(&beat, 2),
@@ -596,13 +629,16 @@ mod tests {
                 "interactedAt": null,
                 "oomKills": 2,
                 "nextRunAt": null,
+                "heldUntil": null,
             })
         );
         let scheduled = Heartbeat {
             next_run_at: Some(1_700_000_060_000),
+            held_until: Some(1_700_003_600_000),
             ..beat
         };
         assert_eq!(body(&scheduled, 0)["nextRunAt"], "2023-11-14T22:14:20.000Z");
+        assert_eq!(body(&scheduled, 0)["heldUntil"], "2023-11-14T23:13:20.000Z");
     }
 
     #[test]
@@ -641,6 +677,56 @@ mod tests {
 
     fn cloud_file(text: &str) -> CloudFile {
         serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// A setup held for a host is that host's setup alone: the image's older host clones nothing, and the app's host
+    /// sets the machine up once the app installed it.
+    #[test]
+    fn a_held_setup_is_only_its_hosts() {
+        let text = r#"{"machineId":"m1",
+            "heldSetup":{"forHost":"0.15.2+hst-1","setup":{"repo":"acme/web","grant":"g","branch":"develop"}},
+            "project":{"projectId":"prj_abcdefghijkl","folder":"Web app"}}"#;
+        let mine = cloud_file(text).for_host("0.15.2+hst-1");
+        let setup = mine.setup.as_ref().unwrap_or_else(|| panic!("no setup"));
+        assert_eq!(setup.repo, "acme/web");
+        assert_eq!(setup.branch.as_deref(), Some("develop"));
+        assert_eq!(mine.held_setup, None);
+        assert_eq!(
+            mine.project.and_then(|project| project.folder).as_deref(),
+            Some("Web app")
+        );
+
+        for other in ["0.15.2-internal.541", "0.15.2+hst-2", "0.15.2"] {
+            let theirs = cloud_file(text).for_host(other);
+            assert!(theirs.setup.is_none(), "{other} would set the machine up");
+        }
+
+        // A plain setup stays the setup, whatever else the file holds.
+        let both = cloud_file(
+            r#"{"machineId":"m1","setup":{"repo":"acme/app","grant":"g"},
+                "heldSetup":{"forHost":"0.15.2+hst-1","setup":{"repo":"acme/web","grant":"g"}}}"#,
+        )
+        .for_host("0.15.2+hst-1");
+        assert_eq!(both.setup.map(|setup| setup.repo).as_deref(), Some("acme/app"));
+    }
+
+    /// The host reads its own version when it loads the file.
+    #[test]
+    fn load_reads_a_setup_held_for_this_host() {
+        let dir = std::env::temp_dir().join(format!("nh-heldsetup-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("cloud.json");
+        let held = |version: &str| {
+            format!(
+                r#"{{"machineId":"m1","heldSetup":{{"forHost":"{version}","setup":{{"repo":"acme/web","grant":"g"}}}}}}"#
+            )
+        };
+        std::fs::write(&path, held(crate::VERSION)).unwrap_or_else(|e| panic!("{e}"));
+        let setup = CloudFile::load(&path).and_then(|file| file.setup);
+        assert_eq!(setup.map(|setup| setup.repo).as_deref(), Some("acme/web"));
+        std::fs::write(&path, held("0.0.1-other")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(CloudFile::load(&path).is_some_and(|file| file.setup.is_none()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -700,6 +786,7 @@ mod tests {
                 machine_id: "m1".into(),
                 gateway_url: Some("https://gw".into()),
                 setup: None,
+                held_setup: None,
                 check: None,
                 project: None,
                 push: None,

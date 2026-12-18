@@ -240,13 +240,6 @@ impl Range {
         }
     }
 
-    pub(super) fn tip(self) -> String {
-        match self {
-            Range::Last(days) => format!("Last {days} days"),
-            Range::Month => "Since the 1st, UTC: the budget's month".into(),
-        }
-    }
-
     /// The range's days on `today` (days since 1970), and the days it compares against. This month compares against
     /// the same days of last month, cut at its end: Nov 1 to 30 against Oct 1 to 30, Mar 1 to 31 against Feb 1 to 28.
     pub(super) fn span(self, today: i64) -> Span {

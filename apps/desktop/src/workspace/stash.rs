@@ -19,14 +19,16 @@ use super::code_dock::{menu_box, menu_label};
 use super::{View, Workspace};
 use crate::attachments::Attachment;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use nexus_desktop_ui::stash_parts::{StashRowLook, stash_button, stash_row};
 
 actions!(workspace, [StashPrompt]);
 
 /// Mod+S, as the Nexus app's `stash-prompt`.
 pub const STASH_KEY: &str = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
-/// The width of a menu row's snippet, in characters (`snippet`'s default).
-const SNIPPET: usize = 80;
+/// The most of a draft a menu row lays out, in characters. The row cuts it to its width, and its tooltip shows the
+/// rest only then (`tooltip::truncated`).
+const SNIPPET: usize = 2_000;
 
 /// A stashed draft: the composer's text and what was attached to it.
 #[derive(Clone, Default)]
@@ -295,16 +297,22 @@ impl Workspace {
         let open = self.overlay.stash_menu() && !disabled;
         let phase = crate::motion::presence("stash-menu", open, cx);
         let list = entries(cx);
-        let tooltip = crate::shortcut_label::with_hint("Stashed drafts", STASH_KEY);
-        let tooltip = (!open).then(|| SharedString::from(tooltip));
-        let button = stash_button("stash", list.len(), disabled, tooltip, palette).when(!disabled, |button| {
-            button.on_click(cx.listener(|this, _, window, cx| {
-                this.stash_menu = StashMenu { active: 0 };
-                this.toggle_overlay(Overlay::StashMenu);
-                this.focus_composer(window, cx);
-                cx.notify();
-            }))
-        });
+        let button = stash_button("stash", list.len(), disabled, palette)
+            .when(!disabled, |button| {
+                button.on_click(cx.listener(|this, _, window, cx| {
+                    this.stash_menu = StashMenu { active: 0 };
+                    this.toggle_overlay(Overlay::StashMenu);
+                    this.focus_composer(window, cx);
+                    cx.notify();
+                }))
+            })
+            .map(|button| {
+                if open {
+                    button.aria_label("Stashed drafts")
+                } else {
+                    button.tip_icon_keys("Stashed drafts", STASH_KEY)
+                }
+            });
         let mut frame = div().relative().child(button);
         if let Some(phase) = phase {
             let below = matches!(self.view, View::NewCode);

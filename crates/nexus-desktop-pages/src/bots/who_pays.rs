@@ -26,7 +26,7 @@ pub(super) const MAIN_ACCOUNT: &str = "Your Claude plan";
 pub struct PayFacts {
     /// Whether the organization lets work run on a person's plan. None until Gateway answers.
     pub plans_allowed: Option<bool>,
-    /// The person's own budget, as the sidebar's card says it. None until read.
+    /// The person's own budget, as the composer's usage popover says it. None until read.
     pub budget: Option<BudgetWords>,
     /// This computer's Claude plan usage, as the session's gauge shows it. None without a sign-in here.
     pub plan: Option<PlanWords>,

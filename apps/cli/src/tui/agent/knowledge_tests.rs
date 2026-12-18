@@ -289,10 +289,10 @@ fn the_agent_lists_come_from_the_catalog() {
     );
     let overview = if grok {
         "| Claude Code, Codex, Antigravity, OpenCode and Grok | Coding agents. For CLI sessions, use `nexus claude`, \
-         `nexus codex`, `nexus agy` and `nexus grok`. |"
+         `nexus codex`, `nexus agy`, `nexus opencode` and `nexus grok`. |"
     } else {
         "| Claude Code, Codex, Antigravity and OpenCode | Coding agents. For CLI sessions, use `nexus claude`, \
-         `nexus codex` and `nexus agy`. |"
+         `nexus codex`, `nexus agy` and `nexus opencode`. |"
     };
     assert!(read("overview", &offline).1.contains(overview));
     assert!(

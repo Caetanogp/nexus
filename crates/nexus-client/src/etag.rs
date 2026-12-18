@@ -33,6 +33,7 @@ pub(crate) const IF_MATCH_REQUIRED: &[(&str, &str)] = &[
     ("PUT", "/v1/policies/teams/{slug}"),
     ("PUT", "/v1/presence/settings"),
     ("PUT", "/v1/projects/{id}/instructions"),
+    ("PUT", "/v1/theme"),
     ("PATCH", "/v1/teams/{slug}"),
     ("DELETE", "/v1/teams/{slug}"),
 ];
@@ -158,6 +159,8 @@ mod tests {
         assert!(needs_if_match(&Method::DELETE, "/v1/teams/web%2Fa"));
         assert!(needs_if_match(&Method::PUT, "/v1/people/me/budget"));
         assert!(needs_if_match(&Method::PUT, "/v1/orgs/settings?x=1"));
+        // A colour theme picked on another device since the last read is refused 412, not overwritten.
+        assert!(needs_if_match(&Method::PUT, "/v1/theme"));
         // A sub-resource, another verb, or an empty segment is not one of them.
         assert!(!needs_if_match(&Method::POST, "/v1/chat/sessions/s1/messages"));
         assert!(!needs_if_match(&Method::DELETE, "/v1/chat/sessions/s1/share"));

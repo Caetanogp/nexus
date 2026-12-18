@@ -51,6 +51,8 @@ pub enum WindowCommand {
     /// calls. Answers `{"key", "value", "was", "changed"}`; a value managed policy holds is refused with
     /// `policy_locked`.
     SetSetting { key: String, value: Value },
+    /// Arrange the workspace as the worn theme says (`on`), or as Nexus's own. Answers `{"on", "changed"}`.
+    ThemeLayout { on: bool },
     /// Make project `name` with `repos` (`owner/name`) as New project's Create does: the window fills its dialog and
     /// presses Create, so the person sees it made. `personal` makes it only the person's. Setup is optional: the
     /// project is ready once made. Answers `{"project_id", "name", "repos"}` for a Gateway project, or `{"folder",
@@ -196,6 +198,19 @@ pub(super) fn side_pane(_: &dyn Targets, args: &Map<String, Value>) -> Result<Wi
     Ok(WindowCommand::SidePane { open })
 }
 
+pub(super) fn theme_layout_args() -> Value {
+    json!({"type": "object", "properties": {"on": {"type": "boolean",
+        "description": "True arranges the workspace as the theme says. Default false: Nexus's own layout."}},
+        "additionalProperties": false})
+}
+
+/// `layout.theme`: with no arguments, the palette's Reset layout to default.
+pub(super) fn theme_layout(_: &dyn Targets, args: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
+    Ok(WindowCommand::ThemeLayout {
+        on: flag(args, "on", false)?,
+    })
+}
+
 pub(super) fn project_create_args() -> Value {
     json!({"type": "object", "properties": {
         "name": {"type": "string", "description": "The project's name."},
@@ -282,6 +297,10 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
             }],
             None => Vec::new(),
         },
+        WindowCommand::ThemeLayout { on } if result["changed"] == true => vec![Step {
+            id: "layout.theme",
+            args: json!({ "on": !on }),
+        }],
         // A setting goes back to the value the window had before.
         WindowCommand::SetSetting { key, .. } if result["changed"] == true && !result["was"].is_null() => {
             vec![Step {
