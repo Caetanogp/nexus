@@ -22,6 +22,7 @@ import {
 import { forgetAssistantNames } from "./assistant-name";
 import { BUILD_HOSTS } from "./build-hosts";
 import { forgetImages } from "./chat-images";
+import { forgetAccountTheme } from "./colour-theme-store";
 import { forgetDeviceKey } from "./device-key";
 import { DEVELOPMENT_GATEWAY, DEVELOPMENT_NAMESPACE } from "./development";
 import { DEFAULT_GATEWAY, movedSignIn, uiOrigin, uiPage } from "./links";
@@ -180,6 +181,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // What the app kept (caches, drafts, reading places, images read, what was shared to Nexus) is the person's: it
     // goes with the sign-in.
     forgetAll();
+    forgetAccountTheme();
     forgetImages();
     forgetAssistantNames();
     await shareInbox.setAccount(null);
