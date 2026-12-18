@@ -9,14 +9,14 @@ Each row says what works today and what is coming.
 | System | How | Today |
 | --- | --- | --- |
 | macOS 11 or later, Apple silicon or Intel | `.dmg`, or the one-line installer under [macOS](#macos) | Works. Signed and notarized. |
-| macOS, with Homebrew | `brew install --cask nexus-xyz/tap/nexus-desktop` | Coming, when the tap is public. |
+| macOS, with Homebrew | Not available yet | Coming, when the tap is public. |
 | Windows 10 and 11, 64-bit | `.exe` installer, or `$env:NEXUS_INSTALL_APP = 'desktop'; irm https://api.nexus.inc/install.ps1 \| iex` | Works. Not code-signed yet. |
 | Linux x86_64, glibc 2.35 or later | `.tar.xz`, or the one-line installer under [Linux](#linux) | Works. |
 | Linux: Debian, Ubuntu, Fedora, openSUSE, any distribution | `.deb`, `.rpm`, AppImage | Coming. |
 | Arch Linux | AUR `nexus-desktop-bin` | Coming, with an AUR account. |
 | The CLI, macOS and Linux | `curl -fsSL https://nexus.inc/install.sh \| bash` | Works. |
 | The CLI, Windows (PowerShell) | `irm https://api.nexus.inc/install.ps1 \| iex` | Works. |
-| The CLI, with Homebrew | `brew install nexus-xyz/tap/nexus-cli` | Coming, when the tap is public. |
+| The CLI, with Homebrew | Not available yet | Coming, when the tap is public. |
 | The CLI, Arch Linux | AUR `nexus-inc-cli-bin` | Coming, with an AUR account. |
 
 The download page is <https://nexus.inc/download>. It always offers the newest stable release.
@@ -45,11 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/p
 
 `https://nexus.inc/install` and `https://nexus.inc/install.sh` install the CLI, not the app: see [The CLI](#the-cli).
 
-With Homebrew, once the tap is public:
-
-```sh
-brew install --cask nexus-xyz/tap/nexus-desktop
-```
+A Homebrew cask is coming, once its tap is public. Until then, use the `.dmg` or the command above.
 
 ## Windows
 
@@ -61,6 +57,8 @@ Without `NEXUS_INSTALL_APP`, this script installs only the CLI. With `desktop`, 
 manifest, downloads the installer, checks its SHA-256 and runs it. You can also download
 `nexus-desktop-<version>-windows-x86_64.exe` and run it. Then SmartScreen may say "Windows protected your PC": click
 "More info", then "Run anyway". The warning goes away when the installer is code-signed.
+The installer is not code-signed yet. To check the file first, compare `Get-FileHash` of the `.exe` with its line in
+`SHA256SUMS` from the same release: see [Verify a download](#verify-a-download).
 
 The installer installs for your user only, in `%LOCALAPPDATA%\Programs\Nexus`. It needs no administrator rights.
 
