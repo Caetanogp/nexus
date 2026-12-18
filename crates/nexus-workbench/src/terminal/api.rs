@@ -202,27 +202,11 @@ impl Workbench {
                     process::start(&entry, human, &self.config().shell, None, marked, send_token.as_deref()),
                 )?;
             }
-            let mut view = json!(entry.view(human));
-            // The agent's short command answers in this call, as Bash does: no second call to read it.
-            let waits = !human && op == "run" && {
-                let state = entry.state();
-                !state.watch.requested
-                    && !state.keep_running
-                    && matches!(state.info.status.as_str(), "starting" | "running")
+            let mut view = if !human && op == "run" {
+                output_wait::run_view(&entry, &args, || self.config().scope == scope).await?
+            } else {
+                json!(entry.view(human))
             };
-            if waits {
-                let ask = output_wait::ReadAsk::of(&json!({
-                    "max_bytes": args.get("max_bytes").cloned(),
-                    "wait_ms": args.get("wait_ms").cloned(),
-                }));
-                if ask.wait_ms > 0 {
-                    let read = output_wait::read(&entry, false, ask, || self.config().scope == scope).await?;
-                    view = read["terminal"].clone();
-                    for key in ["output", "next", "end", "hasMore", "truncated", "idleMs"] {
-                        view[key] = read[key].clone();
-                    }
-                }
-            }
             if watch_refused {
                 view["watch"] = json!("refused");
                 view["watchNote"] = json!(watch::WATCH_REFUSED);

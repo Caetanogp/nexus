@@ -7,7 +7,7 @@
 //!
 //! The person's window reads with no wait and gets each byte as it comes.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 
@@ -50,6 +50,33 @@ impl ReadAsk {
     }
 }
 
+/// Include output in the initial response for an agent run with a positive wait.
+pub(super) async fn run_view(
+    entry: &Arc<Execution>,
+    args: &Value,
+    still_valid: impl Fn() -> bool,
+) -> Result<Value, String> {
+    let ask = ReadAsk {
+        after: 0,
+        ..ReadAsk::of(args)
+    };
+    let waits = {
+        let state = entry.state();
+        // A command can exit before this check. The reader returns its buffered output immediately.
+        !state.watch.requested && !state.keep_running && state.info.started_at.is_some()
+    };
+    if !waits || ask.wait_ms == 0 {
+        return Ok(json!(entry.view(false)));
+    }
+
+    let mut read = read(entry, false, ask, still_valid).await?;
+    let mut view = read["terminal"].take();
+    for key in ["output", "next", "end", "hasMore", "truncated", "idleMs"] {
+        view[key] = read[key].take();
+    }
+    Ok(view)
+}
+
 /// When a waiting read returns: the person's window returns on the first byte, an agent's call when one of the
 /// module's rules says so.
 pub(crate) fn done(
@@ -72,7 +99,7 @@ pub(crate) fn done(
 /// Reads `entry` as `ask` says, waiting as [`done`] says. `still_valid` is checked after each pause: a false ends the
 /// read with `terminal_not_found`.
 pub(crate) async fn read(
-    entry: &std::sync::Arc<Execution>,
+    entry: &Arc<Execution>,
     human: bool,
     ask: ReadAsk,
     still_valid: impl Fn() -> bool,
@@ -145,6 +172,35 @@ pub(crate) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_run_returns_buffered_output_after_the_command_exits() {
+        let terminals = super::super::tests::test_terminals("scope", &["thread"]);
+        let args = json!({"command": "printf done; exit 3", "request_id": "fast", "wait_ms": 5000, "max_bytes": 2});
+        let entry = terminals
+            .stage("scope", "thread", std::env::temp_dir(), &args)
+            .expect("stage command");
+        {
+            let mut state = entry.state();
+            state.info.started_at = Some(1);
+            state.output.push(b"done");
+            state.info.status = "failed".into();
+            state.info.exit_code = Some(3);
+        }
+
+        let view = run_view(&entry, &args, || panic!("exited command must return without waiting"))
+            .await
+            .expect("run response");
+        assert_eq!(view["id"], entry.info().id);
+        assert_eq!(view["status"], "failed");
+        assert_eq!(view["exitCode"], 3);
+        assert_eq!(view["output"], "do");
+        assert_eq!(view["next"], 2);
+        assert_eq!(view["end"], 4);
+        assert_eq!(view["hasMore"], true);
+        assert_eq!(view["truncated"], false);
+        assert_eq!(entry.info().agent_cursor, 2);
+    }
 
     #[test]
     fn the_persons_read_returns_on_the_first_byte() {
