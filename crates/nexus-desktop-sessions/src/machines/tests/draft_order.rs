@@ -193,9 +193,12 @@ async fn a_page_applied_after_the_socket_drops_advances_catch_up() {
     tokio::time::timeout(Duration::from_secs(5), fake.page_sent.notified())
         .await
         .expect("page sent");
-    // A later push reaches Remote only after its receiver has queued the page answer.
-    fake.push_event("t-fence", json!({"kind": "notice", "text": "Page answer is queued"}));
-    until("the answer reached the old connection", || remote.holds("t-fence")).await;
+    // A later push reaches Desktop only after Remote's receiver has queued the page answer.
+    fake.push("wb:thread", super::thread("t-fence", "idle"));
+    until("the answer reached the old connection", || {
+        machines.thread(machine, "t-fence").is_some()
+    })
+    .await;
     fake.up.store(false, Ordering::SeqCst);
     remote.drop_connection();
     let page = page.await.expect("page answered before the drop");
@@ -207,7 +210,25 @@ async fn a_page_applied_after_the_socket_drops_advances_catch_up() {
         .expect("accept the page in the transcript");
     assert!(
         remote.holds(thread),
-        "an applied page must count for catch-up after a socket change"
+        "the applied page registers the session for catch-up"
     );
+    fake.push_event(thread, json!({"kind":"notice", "text":"Logged while offline"}));
+    fake.up.store(true, Ordering::SeqCst);
+    machines.reconnect(machine).expect("reconnect the machine");
+    until("the offline row reached the transcript", || {
+        machines
+            .transcript(machine, thread, false)
+            .is_some_and(|read| read.is_ok_and(|read| read.last == 2))
+    })
+    .await;
+    let service = fake.host.lock().expect("fake host");
+    let reads: Vec<_> = service
+        .events_reads
+        .iter()
+        .filter(|(id, _)| id == thread)
+        .map(|(_, after)| *after)
+        .collect();
+    assert_eq!(reads, [1], "catch-up asks only for rows after the applied page");
+    drop(service);
     machines.shutdown();
 }

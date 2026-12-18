@@ -7,21 +7,39 @@ pub(super) struct Transcript(HashMap<String, Cursor>);
 
 #[derive(Default)]
 struct Cursor {
-    /// The last row already delivered or held by a read.
+    /// Start of the initial history window. Rows before it can be read separately.
+    history_start: i64,
+    /// Last consecutive row reached from the initial history window.
     durable_through: i64,
     /// The last original row processed on this connection.
     wire_through: i64,
-    /// Applied rows the live queue has not reached yet.
+    /// Applied ranges outside the durable prefix that a push can still encounter.
     applied: Vec<RangeInclusive<i64>>,
 }
 
 impl Cursor {
-    fn apply(&mut self, mut first: i64, mut last: i64) {
-        self.durable_through = self.durable_through.max(last);
-        first = first.max(self.wire_through.saturating_add(1));
+    fn apply(&mut self, first: i64, last: i64) {
+        let older_first = first.max(self.wire_through.saturating_add(1));
+        let older_last = last.min(self.history_start.saturating_sub(1));
+        if older_first <= older_last {
+            let older = self.merge_applied(older_first, older_last);
+            self.applied.push(older);
+        }
+
+        let next = self.durable_through.saturating_add(1);
+        let first = first.max(next);
         if first > last {
             return;
         }
+        let rows = self.merge_applied(first, last);
+        if *rows.start() == next {
+            self.durable_through = *rows.end();
+        } else {
+            self.applied.push(rows);
+        }
+    }
+
+    fn merge_applied(&mut self, mut first: i64, mut last: i64) -> RangeInclusive<i64> {
         self.applied.retain(|rows| {
             if *rows.end() < first.saturating_sub(1) || *rows.start() > last.saturating_add(1) {
                 return true;
@@ -30,11 +48,12 @@ impl Cursor {
             last = last.max(*rows.end());
             false
         });
-        self.applied.push(first..=last);
+        first..=last
     }
 
     fn has_applied(&self, seq: i64) -> bool {
-        self.applied.iter().any(|rows| rows.contains(&seq))
+        (self.history_start <= seq && seq <= self.durable_through)
+            || self.applied.iter().any(|rows| rows.contains(&seq))
     }
 }
 
@@ -67,15 +86,20 @@ impl Transcript {
 
     pub(super) fn begin_connection(&mut self) {
         for cursor in self.0.values_mut() {
-            // The old connection's queue is gone. Only new reads can overtake this connection.
+            // The old queue is gone. Sparse applied rows still sit beyond the next catch-up cursor.
             cursor.wire_through = cursor.durable_through;
-            cursor.applied.clear();
+            cursor.applied.retain(|rows| *rows.end() > cursor.durable_through);
         }
     }
 
     pub(super) fn read_page(&mut self, thread: &str, rows: Option<(i64, i64)>) {
         let cursor = self.0.entry(thread.to_owned()).or_default();
         if let Some((first, last)) = rows {
+            if cursor.durable_through == 0 {
+                cursor.history_start = first;
+                cursor.durable_through = first.saturating_sub(1);
+                cursor.applied.retain(|rows| *rows.end() >= first);
+            }
             cursor.apply(first, last);
         }
     }
@@ -94,11 +118,13 @@ impl Transcript {
             }
             Source::Wire => {
                 cursor.wire_through = seq;
-                cursor.applied.retain(|rows| *rows.end() > seq);
+                cursor
+                    .applied
+                    .retain(|rows| *rows.end() >= cursor.history_start || *rows.end() > seq);
                 if applied {
                     return Delivery::Retire;
                 }
-                cursor.durable_through = cursor.durable_through.max(seq);
+                cursor.apply(seq, seq);
                 Delivery::Push
             }
         }

@@ -76,5 +76,84 @@ fn a_live_row_omitted_from_an_applied_page_still_reaches_the_transcript() {
     transcript.read_page("a", Some((4, 5)));
     assert!(matches!(transcript.observe("a", 3, Source::Wire), Delivery::Push));
     assert!(matches!(transcript.observe("a", 4, Source::Wire), Delivery::Retire));
+    assert_eq!(transcript.cursors(), [("a".into(), 1)]);
+    transcript.begin_connection();
+    assert!(matches!(transcript.observe("a", 2, Source::CatchUp), Delivery::Push));
+    assert!(matches!(transcript.observe("a", 3, Source::CatchUp), Delivery::Skip));
     assert_eq!(transcript.cursors(), [("a".into(), 5)]);
+}
+
+#[test]
+fn a_page_applied_after_a_drop_keeps_the_entire_gap_available_for_another_reconnect() {
+    let mut transcript = Transcript::default();
+    for seq in 1..=10 {
+        assert!(matches!(transcript.observe("a", seq, Source::Wire), Delivery::Push));
+    }
+    transcript.begin_connection();
+    transcript.read_page("a", Some((400, 1000)));
+
+    transcript.begin_connection();
+    assert_eq!(transcript.cursors(), [("a".into(), 10)]);
+    for seq in 11..=1000 {
+        let delivery = transcript.observe("a", seq, Source::CatchUp);
+        assert!(
+            matches!(
+                (seq, delivery),
+                (11..=399, Delivery::Push) | (400..=1000, Delivery::Skip)
+            ),
+            "catch-up delivery of row {seq}"
+        );
+    }
+    assert_eq!(transcript.cursors(), [("a".into(), 1000)]);
+}
+
+#[test]
+fn a_latest_page_keeps_the_tail_of_a_live_gap_available_after_the_socket_drops() {
+    let mut transcript = Transcript::default();
+    for seq in 1..=140 {
+        assert!(matches!(transcript.observe("a", seq, Source::Wire), Delivery::Push));
+    }
+    transcript.read_page("a", Some((151, 250)));
+    for seq in 141..=145 {
+        assert!(matches!(transcript.observe("a", seq, Source::Wire), Delivery::Push));
+    }
+
+    transcript.begin_connection();
+    assert_eq!(transcript.cursors(), [("a".into(), 145)]);
+    for seq in 146..=250 {
+        let delivery = transcript.observe("a", seq, Source::CatchUp);
+        assert!(
+            matches!(
+                (seq, delivery),
+                (146..=150, Delivery::Push) | (151..=250, Delivery::Skip)
+            ),
+            "catch-up delivery of row {seq}"
+        );
+    }
+    assert_eq!(transcript.cursors(), [("a".into(), 250)]);
+}
+
+#[test]
+fn an_initial_history_page_sets_the_start_of_catch_up() {
+    let mut transcript = Transcript::default();
+    transcript.read_page("a", Some((400, 1000)));
+    assert_eq!(transcript.cursors(), [("a".into(), 1000)]);
+    // A queued row older than the first page still belongs to the live connection.
+    assert!(matches!(transcript.observe("a", 399, Source::Wire), Delivery::Push));
+    assert!(matches!(transcript.observe("a", 400, Source::Wire), Delivery::Retire));
+
+    transcript.begin_connection();
+    assert!(matches!(transcript.observe("a", 1000, Source::CatchUp), Delivery::Skip));
+    assert!(matches!(transcript.observe("a", 1001, Source::CatchUp), Delivery::Push));
+    assert_eq!(transcript.cursors(), [("a".into(), 1001)]);
+}
+
+#[test]
+fn an_older_page_tracks_its_rows_without_extending_the_initial_window() {
+    let mut transcript = Transcript::default();
+    transcript.read_page("a", Some((26, 29)));
+    transcript.read_page("a", Some((12, 18)));
+    assert!(matches!(transcript.observe("a", 14, Source::Wire), Delivery::Retire));
+    assert!(matches!(transcript.observe("a", 19, Source::Wire), Delivery::Push));
+    assert_eq!(transcript.cursors(), [("a".into(), 29)]);
 }

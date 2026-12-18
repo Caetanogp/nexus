@@ -48,6 +48,7 @@ pub struct Host {
     /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
     pub schedules: Vec<Value>,
     events: Vec<Value>,
+    events_reads: Vec<(String, i64)>,
     /// A durable event logged after catch-up and visible in the next reply refresh page.
     reply_refresh_event: Option<Value>,
     /// Full drafts sent again when the service reads a latest page.
@@ -259,6 +260,8 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         }
         "wb_thread_events" => {
             let after = args["afterSeq"].as_i64().unwrap_or(0);
+            let thread = args["threadId"].as_str().unwrap_or_default();
+            host.events_reads.push((thread.into(), after));
             Ok(Value::Array(
                 host.events
                     .iter()
