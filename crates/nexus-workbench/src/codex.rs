@@ -694,7 +694,7 @@ impl Driver {
 
     fn steer(&mut self, turn: &str, steer: Steer) -> Vec<Out> {
         let origin = steer.origin();
-        if origin.is_some() && self.steer_echoes.is_full() {
+        if origin.is_some() && !self.steer_echoes.reserve() {
             return self.defer_steer(steer).into_iter().collect();
         }
         let client_id = Uuid::new_v4();
@@ -767,7 +767,7 @@ impl Driver {
         };
         // A recorded message proves delivery even if the request reply has yet to arrive.
         // Retire the request so a late reply cannot settle the linked steer or queue a retry.
-        let linked = echo.request_id.and_then(|id| {
+        let linked = echo.pending_request.and_then(|id| {
             let Asked::Steer { input, .. } = self.asked.remove(&id)? else {
                 return None;
             };
@@ -983,7 +983,7 @@ impl Driver {
             (Asked::Turn, Some(error)) => {
                 self.turn = Turn::Idle;
                 self.lead_replies.clear_streaming();
-                self.steer_echoes.clear();
+                self.steer_echoes.turn_ended();
                 let mut out = self.defer_steers();
                 out.push(Out::Result {
                     total_cost_usd: None,
@@ -1021,7 +1021,7 @@ impl Driver {
         }
         self.turn = Turn::Idle;
         self.lead_replies.ended(id);
-        self.steer_echoes.clear();
+        self.steer_echoes.turn_ended();
         // Ended before Codex named it: what was meant for it runs next.
         let mut out = self.defer_steers();
         let status = text(turn.get("status"));
@@ -1561,6 +1561,10 @@ impl Driver {
 }
 
 impl Protocol for Driver {
+    fn text_receipt(&mut self, seqs: &[i64]) {
+        self.steer_echoes.text_receipt(seqs);
+    }
+
     fn launch_model(&mut self, model: &str) {
         if !model.is_empty() && !nexus_client::agents::is_auto_name(Some(model)) {
             self.model = model.to_string();
