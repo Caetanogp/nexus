@@ -1980,6 +1980,18 @@ export interface Events {
   "wb:browser-requests": BrowserRequest[];
   /** An agent changed the app through an app action: one window shows `text`, with Undo when `undo` is given. */
   "wb:app_action": AppActionNotice;
+  /** A message to session `threadId` waits on `step` before it is logged. Told only when the wait happens. */
+  "wb:send_step": SendStep;
+}
+
+/** What a message on its way to a session waits on (`send_step.rs`). */
+export interface SendStep {
+  threadId: string;
+  step:
+    | { kind: "starting" }
+    | { kind: "plan_usage" }
+    | { kind: "stopping" }
+    | { kind: "subsessions"; count: number };
 }
 
 /** What an agent's app action did, naming its session: "“Clean up” archived 2 sessions." */
