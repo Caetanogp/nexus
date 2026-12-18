@@ -141,6 +141,20 @@ pub const KEYS: &[Key] = &[
         custom: &[],
     },
     Key {
+        id: "watch-pull-requests",
+        summary: "Check each session's pull request in the background and tell the person what needs fixing.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
+        id: "settle-merged",
+        summary: "A session whose pull request merges moves to Settled on its own.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
         id: "archive-merged",
         summary: "A session whose pull request merges goes to Archived, not Settled.",
         scope: Scope::Device,

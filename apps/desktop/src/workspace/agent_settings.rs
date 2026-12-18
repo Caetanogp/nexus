@@ -208,6 +208,26 @@ const SETTINGS: &[Setting] = &[
         locked: never,
     },
     Setting {
+        id: "watch-pull-requests",
+        get: |_, _| json!(shared().watches_pull_requests()),
+        set: |workspace, value, _, cx| {
+            let on = flag(value)?;
+            save_shared(workspace, |settings| settings.watch_pull_requests = Some(on), cx)?;
+            crate::pr_watch::settings_changed();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
+        id: "settle-merged",
+        get: |_, _| json!(shared().settles_merged()),
+        set: |workspace, value, _, cx| {
+            let on = flag(value)?;
+            save_shared(workspace, |settings| settings.settle_merged = Some(on), cx)
+        },
+        locked: never,
+    },
+    Setting {
         id: "archive-merged",
         get: |_, _| json!(shared().archives_merged()),
         set: |workspace, value, _, cx| {

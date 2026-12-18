@@ -197,6 +197,8 @@ impl Workspace {
                 PullAction::Send => crate::pr_watch::send(id.clone()).await,
                 PullAction::Auto(on) => crate::pr_watch::set_auto(&id, on),
                 PullAction::AgentOff => crate::pr_watch::agent_off(&id),
+                PullAction::Watch(on) => crate::pr_watch::set_person_watch(&id, on),
+                PullAction::Refresh => crate::pr_watch::read(id.clone()).await,
             };
             this.update(cx, |this, cx| {
                 this.pull_card.busy = false;
@@ -528,11 +530,84 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let fix = card::needs_fix(watch.status.as_ref());
-        if !watch.watching && !fix && !watch.agent_watch {
+        let open = watch.status.as_ref().is_some_and(|status| status.state == "OPEN");
+        let unwatched = open && !watch.watch_on;
+        let settle = !watch.auto_settle
+            && merged_and_done(&watch.pulls)
+            && self
+                .session_by_id(id)
+                .is_some_and(|session| !session.settled && !session.archived);
+        if !watch.watching && !fix && !watch.agent_watch && !watch.person_watch && !unwatched && !settle {
             return None;
         }
         let busy = self.pull_card.busy;
         let mut actions = v_flex().gap(px(6.));
+        // The person's own watch, or none at all: "Watch pull requests" is off (Settings › Desktop app).
+        if watch.person_watch {
+            let id = id.to_string();
+            actions = actions.child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(p.muted)
+                            .child("Nexus watches this one for you."),
+                    )
+                    .child(
+                        ui::ghost_button("pull-card-unwatch", "Stop watching", p).when(!busy, |button| {
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.pull_action(id.clone(), PullAction::Watch(false), cx)
+                            }))
+                        }),
+                    ),
+            );
+        } else if unwatched {
+            let (refresh, watch_one) = (id.to_string(), id.to_string());
+            actions = actions.child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(p.muted)
+                            .child("Not watched. Nexus won't tell you or the agent when it changes."),
+                    )
+                    .child(
+                        ui::ghost_button("pull-card-refresh", "Refresh", p).when(!busy, |button| {
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.pull_action(refresh.clone(), PullAction::Refresh, cx)
+                            }))
+                        }),
+                    )
+                    .child(
+                        ui::button("pull-card-watch", "Watch this one", p).when(!busy, |button| {
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.pull_action(watch_one.clone(), PullAction::Watch(true), cx)
+                            }))
+                        }),
+                    ),
+            );
+        }
+        // Merged with "Settle merged sessions" off: the person settles it here, as from the session's menu.
+        if settle {
+            let id = id.to_string();
+            actions = actions.child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(p.muted)
+                            .child("Merged. Settle the session when you're done."),
+                    )
+                    .child(
+                        ui::primary_button("pull-card-settle", "Settle", p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.settle_sessions(vec![id.clone()], cx))),
+                    ),
+            );
+        }
         if watch.agent_watch {
             let id = id.to_string();
             actions =
@@ -595,11 +670,36 @@ enum PullAction {
     Send,
     Auto(bool),
     AgentOff,
+    /// "Watch this one" and "Stop watching".
+    Watch(bool),
+    /// Reads the pull request again, with no watch running.
+    Refresh,
+}
+
+/// Whether the session's pull requests are done and one merged: none open, one merged. The card offers Settle then.
+fn merged_and_done(pulls: &[PullRequestStatus]) -> bool {
+    pulls.iter().any(|pull| pull.state == "MERGED") && !pulls.iter().any(|pull| pull.state == "OPEN")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{reads_pull, review_is_long, shows_check, starts_open};
+    use super::{merged_and_done, reads_pull, review_is_long, shows_check, starts_open};
+
+    #[test]
+    fn settle_is_offered_once_every_pull_request_ended_and_one_merged() {
+        let pull = |state: &str| {
+            nexus_pull_requests::pull_request::parse(serde_json::json!({
+                "number": 1, "title": "Sample", "state": state, "isDraft": false,
+                "url": "https://github.com/example/repo/pull/1", "mergeable": "MERGEABLE"
+            }))
+            .expect("parses")
+        };
+        assert!(!merged_and_done(&[]));
+        assert!(merged_and_done(&[pull("MERGED")]));
+        assert!(merged_and_done(&[pull("MERGED"), pull("CLOSED")]));
+        assert!(!merged_and_done(&[pull("MERGED"), pull("OPEN")]), "one still open");
+        assert!(!merged_and_done(&[pull("CLOSED")]), "closed, not merged");
+    }
 
     #[test]
     fn the_card_reads_this_computers_sessions_and_the_machine_sessions_it_has_read() {

@@ -906,6 +906,27 @@ impl Dest {
                         app,
                     ),
                     field(
+                        "Watch pull requests",
+                        "Check each session's pull request in the background and tell you what needs fixing.",
+                        "watch-pull-requests",
+                        &[
+                            "pull request",
+                            "watch",
+                            "checks",
+                            "notifications",
+                            "needs you",
+                            "ci",
+                        ],
+                        app,
+                    ),
+                    field(
+                        "Settle merged sessions",
+                        "A session whose pull request merged moves to Settled on its own.",
+                        "settle-merged",
+                        &["pull request", "merged", "settle", "settled", "auto settle", "sidebar"],
+                        app,
+                    ),
+                    field(
                         "Archive merged sessions",
                         "A session whose pull request merged goes to Archived, not Settled.",
                         "archive-merged",

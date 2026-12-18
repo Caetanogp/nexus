@@ -108,6 +108,16 @@ pub struct Settings {
     /// false ([`Settings::archives_merged`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_merged: Option<bool>,
+    /// Whether the pull request watch reads every Code session's pull request in the background and tells the person
+    /// (Settings › Desktop app, nexus-pull-requests' watch). Default false ([`Settings::watches_pull_requests`]): a
+    /// session's pull request is read when its card shows, and watched only when the person asks. Off, agents'
+    /// `watch_pull_request` is refused too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_pull_requests: Option<bool>,
+    /// Whether a Code session whose pull request merged settles on its own (Settings › Desktop app). Default false
+    /// ([`Settings::settles_merged`]): the person settles it by hand. `archive_merged` applies only while this is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle_merged: Option<bool>,
     /// Whether scripts, the `nexus` CLI and other agents may ask for access to Code sessions (src/outside/). Default
     /// false: no socket listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -404,6 +414,16 @@ impl Settings {
     /// "Archive merged sessions" (Settings › Code): off unless the person turned it on.
     pub fn archives_merged(&self) -> bool {
         self.archive_merged.unwrap_or(false)
+    }
+
+    /// "Watch pull requests" (Settings › Desktop app): off unless the person turned it on.
+    pub fn watches_pull_requests(&self) -> bool {
+        self.watch_pull_requests.unwrap_or(false)
+    }
+
+    /// "Settle merged sessions" (Settings › Desktop app): off unless the person turned it on.
+    pub fn settles_merged(&self) -> bool {
+        self.settle_merged.unwrap_or(false)
     }
 
     /// Antigravity's Sandbox switch: off unless the person turned it on.
@@ -722,6 +742,9 @@ pub struct AutoWake {
     /// The agent asked to be told (`watch_pull_request`): every change wakes it, with the switch off too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
+    /// The person watches this session's pull request ("Watch this one"), with "Watch pull requests" off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch: bool,
     /// The pull request the agent named, by URL or number; None: its branch's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
@@ -1154,6 +1177,29 @@ mod tests {
         assert!(!settings.archives_merged(), "off by default");
         let on: Settings = serde_json::from_str(r#"{"archiveMerged":true}"#).expect("the setting reads");
         assert!(on.archives_merged());
+    }
+
+    #[test]
+    fn the_pull_request_watch_and_settling_are_off_until_turned_on() {
+        let settings: Settings = serde_json::from_str("{}").expect("empty settings read");
+        assert!(!settings.watches_pull_requests(), "watch off by default");
+        assert!(!settings.settles_merged(), "settle off by default");
+        let on: Settings =
+            serde_json::from_str(r#"{"watchPullRequests":true,"settleMerged":true}"#).expect("the settings read");
+        assert!(on.watches_pull_requests());
+        assert!(on.settles_merged());
+        assert_eq!(
+            serde_json::to_value(&on).expect("the settings serialize"),
+            serde_json::json!({ "watchPullRequests": true, "settleMerged": true })
+        );
+    }
+
+    #[test]
+    fn a_persons_watch_of_one_pull_request_is_saved_only_when_on() {
+        let wake: AutoWake = serde_json::from_str(r#"{"on":false,"watch":true}"#).expect("reads");
+        assert!(wake.watch);
+        let off = serde_json::to_value(AutoWake::default()).expect("serializes");
+        assert!(off.get("watch").is_none(), "nothing saved while off");
     }
 
     /// The cloud copy of the person's files is on by default, and a file without the switch writes nothing for it.
