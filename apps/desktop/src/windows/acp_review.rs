@@ -32,18 +32,6 @@ enum Message {
     Answer(Uuid, Decision),
 }
 
-impl Message {
-    fn answer_for(self, current: Uuid) -> Option<Decision> {
-        if let Self::Answer(id, decision) = self
-            && id == current
-        {
-            Some(decision)
-        } else {
-            None
-        }
-    }
-}
-
 struct ReviewHost {
     runner: Rc<CodeRunner>,
     account: AccountGateway,
@@ -195,13 +183,11 @@ fn listen(
         while let Some(event) = events.next().await {
             pending = match event {
                 Message::Changed => Pending::load(&*surface).await,
-                answer => {
-                    let Some(decision) = answer.answer_for(request_id) else {
-                        continue;
-                    };
+                Message::Answer(id, decision) if id == request_id => {
                     let Some(review) = pending.take() else { continue };
                     review.answer(&*surface, decision).await
                 }
+                Message::Answer(..) => continue,
             };
             request_id = Uuid::new_v4();
             cx.update(|cx| {
@@ -291,6 +277,10 @@ fn refresh(window: WindowId, cx: &mut App) {
 }
 
 pub(crate) fn card(window: WindowId, cx: &App) -> Option<(Entity<ReviewCard>, &CardContent)> {
+    #[cfg(test)]
+    if let Some(TestCard(target, entity, content)) = cx.try_global() {
+        return (*target == window).then(|| (entity.clone(), content));
+    }
     let host = cx.try_global::<ReviewHost>().filter(|host| host.account.current())?;
     let shown = host.presentation.as_ref()?;
     let (_, content) = host.pending.as_ref()?;
@@ -307,4 +297,19 @@ pub(crate) fn answer(id: Uuid, entity: EntityId, window: WindowId, decision: Dec
     let Some(shown) = &host.presentation else { return false };
     (*current, shown.window, shown.entity.entity_id()) == (id, window, entity)
         && host.answers.unbounded_send(Message::Answer(id, decision)).is_ok()
+}
+
+#[cfg(test)]
+struct TestCard(WindowId, Entity<ReviewCard>, CardContent);
+
+#[cfg(test)]
+impl Global for TestCard {}
+
+#[cfg(test)]
+pub(crate) fn show_test_card(workspace: &crate::workspace::Workspace, window: &gpui_kit::Window, cx: &mut App) {
+    let id = Uuid::new_v4();
+    let mut content = CardContent::test_ready(id);
+    content.origin = view::session(workspace).map(str::to_owned);
+    let entity = cx.new(|cx| ReviewCard::new(id, content.clone(), view::input(workspace), cx));
+    cx.set_global(TestCard(window.window_handle().window_id(), entity, content));
 }

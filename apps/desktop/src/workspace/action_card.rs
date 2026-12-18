@@ -123,4 +123,4 @@ pub(super) fn render_app_action_card(
 
 #[cfg(test)]
 #[path = "action_card_tests.rs"]
-mod tests;
+pub(super) mod tests;
