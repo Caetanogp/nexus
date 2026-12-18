@@ -172,9 +172,16 @@ enum Choice {
     ChatBar,
     /// "Made with Nexus footer" (a menu, saved by `pr_footer_row`): only marks a save in progress.
     PrFooter,
+    /// "Vim mode" (`side::files::vim`): the IDE editor's keys. Off by default, and listed only with the IDE beta.
+    VimMode,
 }
 
 impl Choice {
+    /// Whether the page lists this choice: Vim mode only while the IDE mode beta is on.
+    fn listed(self, ide_beta: bool) -> bool {
+        self != Choice::VimMode || ide_beta
+    }
+
     fn of(self, settings: &Settings) -> bool {
         match self {
             Choice::FollowEdits => settings.follows_edits(),
@@ -187,6 +194,7 @@ impl Choice {
             Choice::ArchiveMerged => settings.archives_merged(),
             Choice::ChatBar => settings.opens_chat_bar(),
             Choice::PrFooter => false,
+            Choice::VimMode => settings.vim_on(),
         }
     }
 
@@ -218,6 +226,7 @@ impl Choice {
             Choice::ArchiveMerged => settings.archive_merged = Some(on),
             Choice::ChatBar => settings.chat_bar = Some(on),
             Choice::PrFooter => {}
+            Choice::VimMode => settings.vim_mode = Some(on),
         }
     }
 }
@@ -1305,6 +1314,24 @@ impl Render for DesktopAppPage {
                 "Both apps apply Keep agents running when they start.",
                 palette,
             ))
+            .children(
+                Choice::VimMode
+                    .listed(crate::services::config::ide_beta_enabled())
+                    .then(|| {
+                        v_flex().child(ui::group_head("IDE mode", palette)).child(ui::group(
+                            [Some(
+                                ui::setting_row(
+                                    "Vim mode",
+                                    "The IDE editor starts in Normal mode. Press i to type, and Esc to go back.",
+                                    self.choice_switch("app-vim-mode", Choice::VimMode, palette, cx),
+                                    palette,
+                                )
+                                .into_any_element(),
+                            )],
+                            palette,
+                        ))
+                    }),
+            )
             .child(ui::group_head("Files", palette))
             .child(files)
             .child(ui::footnote(
@@ -1387,6 +1414,24 @@ mod tests {
         assert!(!choice.of(&saved));
         let shared = nexus_desktop_core::settings::load(file.path());
         assert_eq!(shared.follow_edits, Some(false), "the Nexus app's `followEdits`");
+    }
+
+    #[test]
+    fn vim_mode_is_off_until_turned_on_and_listed_only_with_the_ide_beta() {
+        let file = crate::desktop_settings::TempFile::new("vim-mode");
+        let choice = Choice::VimMode;
+        assert!(!choice.of(&Settings::default()), "off by default");
+        let (saved, ()) = file
+            .update(|settings| {
+                choice.set(settings, true);
+                Ok(())
+            })
+            .expect("saved");
+        assert!(choice.of(&saved));
+        assert_eq!(nexus_desktop_core::settings::load(file.path()).vim_mode, Some(true));
+        assert!(!choice.listed(false), "hidden while the IDE beta is off");
+        assert!(choice.listed(true));
+        assert!(Choice::FollowEdits.listed(false));
     }
 
     #[test]

@@ -287,9 +287,18 @@ pub struct Settings {
         deserialize_with = "lenient_reply_streaming"
     )]
     pub reply_streaming: Option<nexus_workbench::reply_stream::ReplyStreaming>,
+    /// "Vim mode" (Settings › App, IDE mode beta): the IDE editor takes vim's keys. Off by default
+    /// ([`Settings::vim_on`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vim_mode: Option<bool>,
 }
 
 impl Settings {
+    /// "Vim mode": off unless the person turned it on.
+    pub fn vim_on(&self) -> bool {
+        self.vim_mode.unwrap_or(false)
+    }
+
     /// "Show replies": how an agent's reply appears while it writes it. Paragraph by paragraph unless the person
     /// chose another.
     pub fn reply_streaming(&self) -> nexus_workbench::reply_stream::ReplyStreaming {
