@@ -337,9 +337,7 @@ impl Reader for Claude {
             }
             Some("system") if str_of(line, "subtype") == Some("compact_boundary") => out.push((
                 at,
-                WbEvent::Notice {
-                    text: "Claude Code compacted the conversation to fit its context window.".into(),
-                },
+                WbEvent::notice("Claude Code compacted the conversation to fit its context window."),
             )),
             _ => {}
         }

@@ -103,7 +103,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use nexus_workbench::terminal::{WatchEnd, WatchNotice, watch_notice};
+    use nexus_workbench::terminal::{WatchEnd, WatchNotice};
 
     use super::{Words, words};
 
@@ -118,16 +118,11 @@ mod tests {
 
     #[test]
     fn the_row_says_what_happened_to_the_command() {
-        let read = watch_notice(
-            "The watched command \"cd /tmp/apps-merge && (bash restack.sh ruyvieira\" (0c3697d0-4e65-48d6-9de5-5c4cdf94100a) \
-             exited with code 0. Read its output with terminal_read.",
-        )
-        .expect("the notice in the report");
         assert_eq!(
-            words(&read),
+            words(&notice("cd /tmp/apps-merge && (bash restack.sh", WatchEnd::Exited(0))),
             Words {
                 verb: "Command finished",
-                command: "cd /tmp/apps-merge && (bash restack.sh ruyvieira".into(),
+                command: "cd /tmp/apps-merge && (bash restack.sh".into(),
                 code: Some("exit 0".into()),
                 failed: false,
             }

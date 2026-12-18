@@ -407,9 +407,11 @@ impl Control {
             self.close(asked, Decision::Expired);
             return Err(WITHDRAWN.into());
         }
-        self.emit(WbEvent::Notice {
-            text: notices::approval_notice(&asked.tool, decision, remembered),
-        });
+        self.emit(WbEvent::notice(notices::approval_notice(
+            &asked.tool,
+            decision,
+            remembered,
+        )));
         self.emit(WbEvent::ApprovalResolved {
             request_id: asked.id,
             decision,
@@ -441,9 +443,7 @@ impl Control {
         if !paste && text.contains('\n') {
             return Err("This terminal session takes one line at a time now.".into());
         }
-        self.emit(WbEvent::Notice {
-            text: notices::SENT.into(),
-        });
+        self.emit(WbEvent::notice(notices::SENT));
         let typed = if paste {
             format!("\x1b[200~{text}\x1b[201~")
         } else {
@@ -498,9 +498,7 @@ impl Control {
     fn stopped(&self) -> Result<(), String> {
         lock(&self.0.state).running = false;
         self.expire_all();
-        self.emit(WbEvent::Notice {
-            text: notices::STOPPED.into(),
-        });
+        self.emit(WbEvent::notice(notices::STOPPED));
         Ok(())
     }
 

@@ -117,9 +117,8 @@ impl Antigravity {
             }
             Body::Compacted => out.push((
                 at,
-                WbEvent::Notice {
-                    text: "Antigravity compacted the conversation to fit its context window.".into(),
-                },
+                nexus_workbench::event::NoticeKind::Compacted
+                    .notice("Antigravity compacted the conversation to fit its context window."),
             )),
             Body::Other => {}
         }

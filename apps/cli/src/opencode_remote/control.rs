@@ -267,9 +267,7 @@ impl Control {
             .ok_or("OpenCode's session is not known yet")?;
         match action {
             Action::Send { text } => {
-                self.emit(WbEvent::Notice {
-                    text: notices::SENT.into(),
-                });
+                self.emit(WbEvent::notice(notices::SENT));
                 self.api
                     .post(&format!("/api/session/{session}/prompt"), json!({"text": text}))
                     .await?;
@@ -277,9 +275,7 @@ impl Control {
             }
             // OpenCode keeps the conversation. Nothing to stop is no error.
             Action::Stop => {
-                self.emit(WbEvent::Notice {
-                    text: notices::STOPPED.into(),
-                });
+                self.emit(WbEvent::notice(notices::STOPPED));
                 self.api
                     .post(&format!("/api/session/{session}/interrupt"), json!({}))
                     .await?;
@@ -337,17 +333,21 @@ impl Control {
                     }
                     return Err(why);
                 }
-                self.emit(WbEvent::Notice {
-                    text: notices::approval_notice(&tool, decision, decision == Decision::AllowSession),
-                });
+                self.emit(WbEvent::notice(notices::approval_notice(
+                    &tool,
+                    decision,
+                    decision == Decision::AllowSession,
+                )));
             }
             Answer::Form(_) if decision == Decision::Deny => {
                 self.api
                     .delete(&format!("/api/session/{session}/form/{request_id}"))
                     .await?;
-                self.emit(WbEvent::Notice {
-                    text: notices::approval_notice(QUESTION_TOOL, Decision::Deny, false),
-                });
+                self.emit(WbEvent::notice(notices::approval_notice(
+                    QUESTION_TOOL,
+                    Decision::Deny,
+                    false,
+                )));
             }
             Answer::Form(fields) => {
                 let answers = answers
@@ -360,9 +360,11 @@ impl Control {
                         json!({"answer": answer}),
                     )
                     .await?;
-                self.emit(WbEvent::Notice {
-                    text: notices::approval_notice(QUESTION_TOOL, Decision::Allow, false),
-                });
+                self.emit(WbEvent::notice(notices::approval_notice(
+                    QUESTION_TOOL,
+                    Decision::Allow,
+                    false,
+                )));
             }
         }
         Ok(())

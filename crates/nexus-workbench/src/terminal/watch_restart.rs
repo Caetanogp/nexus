@@ -98,7 +98,9 @@ impl Workbench {
     async fn wake_restarted(&self, thread: &str, text: String) {
         let said = format!("{text}\n{REPORT_IT}");
         let context = crate::SendContext {
-            by_nexus: Some(crate::ByNexus::Notice(text.clone())),
+            by_nexus: Some(crate::ByNexus::Notice(Box::new(crate::event::WbEvent::notice(
+                text.clone(),
+            )))),
             ..crate::SendContext::default()
         };
         let sent = self.send_with(thread, &said, vec![], None, false, context).await;
@@ -110,7 +112,7 @@ impl Workbench {
 
     /// The transcript says it now; the agent hears it with the session's next message.
     fn owe_restart_notice(&self, thread: &str, text: String) {
-        self.note_watch(thread, text.clone());
+        self.note_watch(thread, crate::event::WbEvent::notice(text.clone()));
         self.inner.terminals.owe_notice(thread, text);
     }
 }

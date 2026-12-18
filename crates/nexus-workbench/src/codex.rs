@@ -882,6 +882,7 @@ impl Driver {
                 let mut out: Vec<Out> = error
                     .map(|error| {
                         Out::Event(WbEvent::Notice {
+                            kind: None,
                             text: format!(
                                 "Codex could not forget the reverted turns ({error}), so it may still refer to them."
                             ),
@@ -1045,9 +1046,9 @@ impl Driver {
                 vec![Out::Event(WbEvent::Thinking { id, text, parent })]
             }
             // A sub-agent compacting its own conversation is not the session's.
-            "contextCompaction" if done && parent.is_none() => vec![Out::Event(WbEvent::Notice {
-                text: crate::context_breakdown::CODEX_COMPACTION_NOTICE.into(),
-            })],
+            "contextCompaction" if done && parent.is_none() => vec![Out::Event(
+                crate::event::NoticeKind::Compacted.notice(crate::context_breakdown::CODEX_COMPACTION_NOTICE),
+            )],
             "commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch" => {
                 let calls = calls(item);
                 let mut out = Vec::new();
@@ -1268,9 +1269,9 @@ impl Driver {
                     // Codex goes on by itself (a background command ended, a goal is not met yet): the turn says so,
                     // or it reads as the turn before still working. After `name`, whose cursor opens the turn.
                     if own {
-                        out.push(Out::Event(WbEvent::Notice {
-                            text: "Codex started this turn on its own, without a new message.".into(),
-                        }));
+                        out.push(Out::Event(WbEvent::notice(
+                            "Codex started this turn on its own, without a new message.",
+                        )));
                     }
                     out
                 }
@@ -2457,7 +2458,7 @@ mod tests {
         );
         // The message goes once Codex answered, and a failure is said but stops nothing.
         let out = lines(&mut c, &[json!({"id":3,"error":{"message":"unknown turn"}})]);
-        assert!(matches!(&out[0], Out::Event(WbEvent::Notice { text }) if text.contains("unknown turn")));
+        assert!(matches!(&out[0], Out::Event(WbEvent::Notice { text, .. }) if text.contains("unknown turn")));
         assert_eq!(written(&out)[0]["method"], "turn/start");
         // Each turn Codex names is where a later revert would cut.
         let out = lines(&mut c, &[json!({"id":4,"result":{"turn":{"id":"turn_2b"}}})]);
@@ -2932,7 +2933,7 @@ mod tests {
             &[json!({"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_9"}}})],
         );
         assert!(
-            matches!(out.as_slice(), [Out::Cursor(id), Out::Event(WbEvent::Notice { text })]
+            matches!(out.as_slice(), [Out::Cursor(id), Out::Event(WbEvent::Notice { text, .. })]
                 if id == "turn_9" && text.contains("on its own")),
             "{out:?}"
         );

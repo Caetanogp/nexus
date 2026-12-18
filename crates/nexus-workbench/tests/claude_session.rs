@@ -1237,7 +1237,7 @@ async fn a_notice_after_the_turn_opens_no_turn() {
     let id = created.map(|t| t.id).unwrap_or_else(|e| panic!("{e}"));
     let compacted = |e: &[StoredEvent]| {
         e.iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains("compacted")))
+            .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("compacted")))
     };
     let events = wait_for(&s.workbench, &id, compacted).await;
     assert_eq!(positions(&events, "turnStart").len(), 1, "{events:#?}");
@@ -1580,7 +1580,7 @@ async fn a_refused_stop_is_an_error_and_a_notice() {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|e| match e.event {
-            WbEvent::Notice { text } => Some(text),
+            WbEvent::Notice { text, .. } => Some(text),
             _ => None,
         })
         .collect();
@@ -1693,7 +1693,7 @@ async fn a_refused_move_is_an_error_and_a_notice() {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|e| match e.event {
-            WbEvent::Notice { text } => Some(text),
+            WbEvent::Notice { text, .. } => Some(text),
             _ => None,
         })
         .collect();
@@ -2075,7 +2075,7 @@ async fn survives_quitting_in_the_middle_of_a_turn() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text == "Stopped when Nexus quit."))
+            .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text == "Stopped when Nexus quit."))
     );
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Interrupted);
     assert_eq!(s.host.ended.lock().unwrap_or_else(|p| p.into_inner()).len(), 1);
@@ -2321,7 +2321,7 @@ fn background_ended(workbench: &Workbench, id: &str) -> bool {
         .events(id, 0)
         .unwrap_or_default()
         .iter()
-        .any(|e| matches!(&e.event, WbEvent::Notice { text } if text == "What the agent left running in the background stopped with it."))
+        .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text == "What the agent left running in the background stopped with it."))
 }
 
 #[tokio::test]
@@ -2440,11 +2440,9 @@ async fn a_resume_claude_code_cannot_open_continues_from_nexuss_copy() {
         [TurnStatus::Completed, TurnStatus::Interrupted, TurnStatus::Completed]
     );
     assert!(!events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
-    assert!(
-        events.iter().any(
-            |e| matches!(&e.event, WbEvent::Notice { text } if text == nexus_workbench::resume_recovery::UNRESUMED)
-        )
-    );
+    assert!(events.iter().any(
+        |e| matches!(&e.event, WbEvent::Notice { text, .. } if text == nexus_workbench::resume_recovery::UNRESUMED)
+    ));
     // The message shows once.
     let sent = events
         .iter()
@@ -2634,11 +2632,9 @@ async fn resumes_its_own_conversation(s: &Setup, id: &str, native: &str) {
         texts(&events).last().map(String::as_str),
         Some("Message 2 of this session.")
     );
-    assert!(
-        !events.iter().any(
-            |e| matches!(&e.event, WbEvent::Notice { text } if text == nexus_workbench::resume_recovery::UNRESUMED)
-        )
-    );
+    assert!(!events.iter().any(
+        |e| matches!(&e.event, WbEvent::Notice { text, .. } if text == nexus_workbench::resume_recovery::UNRESUMED)
+    ));
     let launches = s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).clone();
     assert_eq!(launches.len(), 2);
     assert_eq!(launch_arg(&launches[1], "--resume").as_deref(), Some(native));
@@ -2759,7 +2755,7 @@ async fn saves_a_mode_change_only_once_claude_code_accepts_it() {
     assert_eq!(summary.permission_mode, PermissionMode::AcceptEdits);
     wait_for(&s.workbench, &id, |e| {
         e.iter().any(
-            |e| matches!(&e.event, WbEvent::Notice { text } if text.contains("did not take the new permission mode")),
+            |e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("did not take the new permission mode")),
         )
     })
     .await;
@@ -2968,7 +2964,7 @@ async fn a_refused_change_goes_back_to_the_value_in_force() {
     until_thread(|| last_shown(&s, &id), settled).await;
     wait_for(&s.workbench, &id, |e| {
         e.iter().any(|e| {
-            matches!(&e.event, WbEvent::Notice { text }
+            matches!(&e.event, WbEvent::Notice { text, .. }
                 if text == "Claude Code did not take the new permission mode and keeps its current one.")
         })
     })
@@ -3158,7 +3154,7 @@ async fn a_queued_message_the_agent_died_before_follows_the_resumed_turn() {
     assert!(
         !events
             .iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains("before it read")))
+            .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("before it read")))
     );
     assert!(!events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
     s.workbench.shutdown().await;
@@ -4133,7 +4129,7 @@ fn notices(events: &[StoredEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Notice { text } => Some(text.clone()),
+            WbEvent::Notice { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect()
@@ -4422,7 +4418,7 @@ async fn a_stop_names_a_send_now_message_the_agent_never_read() {
     let said = texts(&events);
     assert_eq!(heard_at(&said, "second recall"), None, "{said:?}");
     assert!(
-        events.iter().any(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains("never read") || text.contains("stopped before it read"))),
+        events.iter().any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("never read") || text.contains("stopped before it read"))),
         "nothing says the message sent now was never read: {events:#?}"
     );
     s.workbench.shutdown().await;
@@ -5728,7 +5724,7 @@ async fn moves_a_session_on_the_plan_to_the_account_with_the_most_left() {
         events
             .iter()
             .filter_map(|e| match &e.event {
-                WbEvent::Notice { text } => Some(text.clone()),
+                WbEvent::Notice { text, .. } => Some(text.clone()),
                 _ => None,
             })
             .collect()
@@ -5902,7 +5898,7 @@ async fn a_pick_moves_a_running_session_at_its_next_turn() {
         events
             .iter()
             .filter_map(|e| match &e.event {
-                WbEvent::Notice { text } => Some(text.clone()),
+                WbEvent::Notice { text, .. } => Some(text.clone()),
                 _ => None,
             })
             .collect()
@@ -6444,11 +6440,9 @@ async fn cancels_the_launch(name: &str, cancel: impl Fn(&Workbench, &str)) {
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
     assert!(texts(&events).is_empty(), "the agent ran the message: {events:#?}");
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains("before it read your last message")))
-    );
+    assert!(events.iter().any(
+        |e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("before it read your last message"))
+    ));
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     // The Nexus session is ended if the launch got as far as opening it (the stop may land before it asks).
     let ended = s.host.ended.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -6556,7 +6550,7 @@ async fn a_failed_start_says_which_queued_messages_were_never_read() {
     assert_eq!(turn_ends(&events), [TurnStatus::Error]);
     assert!(
         events.iter().any(
-            |e| matches!(&e.event, WbEvent::Notice { text } if text.contains("could not start, so it did not read your last 2 messages"))
+            |e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("could not start, so it did not read your last 2 messages"))
         ),
         "{events:#?}"
     );
@@ -7212,11 +7206,11 @@ async fn manual_compaction_uses_the_native_command_and_keeps_arguments() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains("compacted")))
+            .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains("compacted")))
     );
     let before = events
         .iter()
-        .filter(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains("compacted")))
+        .filter(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains("compacted")))
         .count();
     let error = s
         .workbench
@@ -7229,7 +7223,7 @@ async fn manual_compaction_uses_the_native_command_and_keeps_arguments() {
         before,
         events
             .iter()
-            .filter(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains("compacted")))
+            .filter(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains("compacted")))
             .count()
     );
     assert!(s.workbench.send(&id, "/not-a-command arg").await.is_err());

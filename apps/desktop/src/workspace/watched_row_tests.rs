@@ -40,7 +40,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, notices: &[&str]) -> &'a mut VisualTe
         from: None,
         inbox_ids: vec![],
     }];
-    events.extend(notices.iter().map(|text| WbEvent::Notice { text: (*text).into() }));
+    events.extend(notices.iter().map(|text| WbEvent::notice(*text)));
     let transcript = Transcript::of(
         events
             .into_iter()

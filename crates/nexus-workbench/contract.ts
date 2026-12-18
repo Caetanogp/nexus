@@ -1179,8 +1179,12 @@ export type WbEvent =
   | { kind: "revert"; turn: number; files: number }
   /** Start again before this user message, preserving the files and the dimmed history. */
   | { kind: "rewind"; before: number }
-  /** Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes"). */
-  | { kind: "notice"; text: string }
+  /**
+   * Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes").
+   * `noticeKind` says what it means: decide by it, never by `text`, which may change. Absent: it only says something,
+   * or an older core logged it.
+   */
+  | { kind: "notice"; text: string; noticeKind?: NoticeKind }
   | { kind: "agentSwitched"; from: Agent; to: Agent; text: string }
   /** A voice call held in the session ended: its end-of-call card. Nexus writes it; no agent reads it. */
   | ({ kind: "voiceCall" } & VoiceCall)
@@ -1189,6 +1193,26 @@ export type WbEvent =
   /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
   | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
   | { kind: "error"; text: string; detail: string | null };
+
+/**
+ * What a `notice` means. A reader skips a `type` it does not know, and shows the notice's `text`.
+ * - `cut`: a stop of the host cut the turn: it died (`closed`), the app quit (`quit`), or the machine shut down.
+ * - `resumed`: Nexus resumed the turn by itself, after a restart of Nexus or of the machine, or after a crash.
+ * - `agentRestarted`, `backgroundEnded`: the agent's process ended, and its background work with it.
+ * - `moved`: the session moved into a new worktree. `spendStop`: the crew spend cap stopped an automatic turn.
+ * - `compacted`: the agent compacted its conversation. `omitted`: Gateway's history did not keep this event.
+ * - `watch`: a watched command ended. `delivered`: false when the agent was not told.
+ */
+export type NoticeKind =
+  | { type: "cut"; by: "closed" | "quit" | "machineStop" }
+  | { type: "resumed"; after: "restart" | "machineRestart" | "crash" }
+  | { type: "agentRestarted" }
+  | { type: "backgroundEnded" }
+  | { type: "moved" }
+  | { type: "spendStop" }
+  | { type: "compacted" }
+  | { type: "omitted" }
+  | { type: "watch"; id: string; name: string; end: "stopped" | "noCode" | { exited: number }; delivered: boolean };
 
 /** A session's voice call as its end-of-call card shows it. Times are ms since 1970. */
 export interface VoiceCall {

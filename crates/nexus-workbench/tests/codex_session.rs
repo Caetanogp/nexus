@@ -257,7 +257,7 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     let resumed = |events: &[StoredEvent]| {
         events
             .iter()
-            .filter(|e| matches!(&e.event, WbEvent::Notice { text } if text == RESUMING))
+            .filter(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text == RESUMING))
             .count()
     };
     // The app's own service leaves the turn to the person's Continue.
@@ -266,8 +266,9 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     let cut = off.events(&id, 0).expect("events");
     assert_eq!(resumed(&cut), 0);
     assert!(
-        cut.iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text == "Stopped when this machine shut down.")),
+        cut.iter().any(
+            |e| matches!(&e.event, WbEvent::Notice { text, .. } if text == "Stopped when this machine shut down.")
+        ),
         "{cut:#?}"
     );
     off.shutdown().await;
@@ -678,12 +679,12 @@ async fn a_refused_steer_follows_the_resumed_turn_when_the_process_crashes() {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.ends_with("Resuming your turn."))),
+                .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.ends_with("Resuming your turn."))),
             "{name}"
         );
         assert!(
             !events.iter().any(|e| matches!(&e.event,
-                WbEvent::Notice { text } if text.starts_with("The agent stopped before it read"))),
+                WbEvent::Notice { text, .. } if text.starts_with("The agent stopped before it read"))),
             "{name}"
         );
         assert_eq!(
@@ -758,7 +759,7 @@ const NOTICE: &str = "Your command finished.";
 fn notice_rows(events: &[StoredEvent]) -> usize {
     events
         .iter()
-        .filter(|event| matches!(&event.event, WbEvent::Notice { text } if text == NOTICE))
+        .filter(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text == NOTICE))
         .count()
 }
 
@@ -1408,7 +1409,7 @@ async fn stop_logs_a_stopped_row_for_a_running_codex_child() {
         )
     });
     let notice = events.iter().position(|e| {
-        matches!(&e.event, WbEvent::Notice { text } if text == "What the agent left running in the background stopped with it.")
+        matches!(&e.event, WbEvent::Notice { text, .. } if text == "What the agent left running in the background stopped with it.")
     });
     assert!(
         matches!((end, notice), (Some(end), Some(notice)) if end < notice),
@@ -1698,7 +1699,7 @@ async fn resumes_the_codex_thread_after_a_crash() {
         [TurnStatus::Completed, TurnStatus::Interrupted, TurnStatus::Completed]
     );
     assert!(events.iter().any(|e| matches!(&e.event,
-        WbEvent::Notice { text } if text.starts_with("Codex stopped unexpectedly") && text.ends_with("Resuming your turn."))));
+        WbEvent::Notice { text, .. } if text.starts_with("Codex stopped unexpectedly") && text.ends_with("Resuming your turn."))));
     assert!(!events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
     assert_eq!(
         texts(&events).last().map(String::as_str),
@@ -1882,7 +1883,7 @@ async fn a_revert_drops_the_later_turns_from_the_codex_thread() {
     assert!(
         !events
             .iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains("could not forget")))
+            .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("could not forget")))
     );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -2230,7 +2231,7 @@ async fn manual_compaction_targets_one_quiet_process_without_a_prompt() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains("compacted")))
+            .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains("compacted")))
     );
     s.workbench.restart(&id).unwrap_or_else(|e| panic!("{e}"));
     assert!(s.workbench.compact(&id, None).await.is_err());

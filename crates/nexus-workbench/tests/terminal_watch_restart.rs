@@ -42,7 +42,7 @@ async fn status_of(wb: &Workbench, thread: &str, id: &str) -> String {
 fn restart_rows(events: &[nexus_workbench::event::StoredEvent]) -> usize {
     events
         .iter()
-        .filter(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains(RESTARTED)))
+        .filter(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains(RESTARTED)))
         .count()
 }
 
@@ -72,7 +72,7 @@ async fn a_watched_command_nexus_closed_on_ends_interrupted_and_the_session_is_t
     let row = events
         .iter()
         .find_map(|e| match &e.event {
-            WbEvent::Notice { text } if text.contains(RESTARTED) => Some(text.clone()),
+            WbEvent::Notice { text, .. } if text.contains(RESTARTED) => Some(text.clone()),
             _ => None,
         })
         .unwrap_or_default();
@@ -116,7 +116,7 @@ async fn a_subsession_is_started_to_hear_that_its_watched_command_ended_with_nex
     let reopened = restart(&s);
     let events = wait_for(&reopened, &child.id, |e| {
         let told = e.iter().position(
-            |row| matches!(&row.event, WbEvent::Notice { text } if text.contains(RESTARTED) && text.contains(&command)),
+            |row| matches!(&row.event, WbEvent::Notice { text, .. } if text.contains(RESTARTED) && text.contains(&command)),
         );
         told.is_some_and(|at| e[at..].iter().any(|row| matches!(row.event, WbEvent::TurnEnd { .. })))
     })

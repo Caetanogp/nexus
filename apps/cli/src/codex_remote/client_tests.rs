@@ -114,7 +114,7 @@ async fn the_phone_answers_an_approval_the_tui_also_sees() {
     );
     answered.await.expect("task").expect("answered");
     assert!(matches!(event(&mut read).await,
-        WbEvent::Notice { text } if text == "Your phone allowed Bash for this session."));
+        WbEvent::Notice { text, .. } if text == "Your phone allowed Bash for this session."));
     fake.send(json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 0}}))
         .await;
     assert!(matches!(event(&mut read).await,
@@ -214,7 +214,7 @@ async fn the_phone_answers_codex_questions_by_their_ids() {
     );
     answered.await.expect("task").expect("answered");
     assert!(matches!(event(&mut read).await,
-        WbEvent::Notice { text } if text == "Your phone answered the question."));
+        WbEvent::Notice { text, .. } if text == "Your phone answered the question."));
     fake.send(json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 3}}))
         .await;
     assert!(matches!(event(&mut read).await,
@@ -227,7 +227,7 @@ async fn the_phone_answers_codex_questions_by_their_ids() {
     assert_eq!(fake.next().await, json!({"id": 4, "result": {"answers": {}}}));
     declined.await.expect("task").expect("declined");
     assert!(matches!(event(&mut read).await,
-        WbEvent::Notice { text } if text == "Your phone declined the question."));
+        WbEvent::Notice { text, .. } if text == "Your phone declined the question."));
 }
 
 #[tokio::test]
@@ -259,7 +259,7 @@ async fn a_message_starts_or_steers_a_turn_and_stop_interrupts_it() {
     assert_eq!(start["params"]["threadId"], THREAD);
     assert_eq!(start["params"]["input"][0]["text"], "fix it");
     sent.await.expect("task").expect("sent");
-    assert!(matches!(event(&mut read).await, WbEvent::Notice { text } if text == "Your phone sent a message."));
+    assert!(matches!(event(&mut read).await, WbEvent::Notice { text, .. } if text == "Your phone sent a message."));
 
     fake.send(json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "turn_1"}}}))
         .await;

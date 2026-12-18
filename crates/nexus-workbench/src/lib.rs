@@ -222,7 +222,7 @@ use crate::changes_source::{checkpoint_prefix, seq_of};
 pub use crate::diff_source::{Commit, DiffSource, DiffTargets};
 use crate::driver::{Background, Out, Protocol, QueuedTurn, Say};
 use crate::event::{
-    AgentCapabilities, Decision, Delta, Effort, Image, LimitStop, Pending, PermissionMode, Project, Sender,
+    AgentCapabilities, Decision, Delta, Effort, Image, LimitStop, NoticeKind, Pending, PermissionMode, Project, Sender,
     SessionAgent, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary, TurnStatus, Usage,
     Via, WbEvent, Worktree,
 };
@@ -268,8 +268,8 @@ pub(crate) struct SendContext<'a> {
 
 /// The row that stands for a turn Nexus starts by itself ([`SendContext::by_nexus`]).
 pub(crate) enum ByNexus {
-    /// Log this notice in the message's place.
-    Notice(String),
+    /// Log this `Notice` row in the message's place.
+    Notice(Box<WbEvent>),
     /// The notice logged at this seq already says why: the turn goes in under it. A resume logs it before it waits
     /// to send, so a second resume sees it at once (`resume_after_update`).
     Logged(i64),
@@ -2648,12 +2648,7 @@ impl Workbench {
                     },
                 )?;
             }
-            self.append(
-                &id,
-                WbEvent::Notice {
-                    text: restart_resume::CLOSED_NOTICE.into(),
-                },
-            )?;
+            self.append(&id, restart_resume::closed_notice())?;
             record.summary.status = ThreadStatus::Interrupted;
             record.summary.listed_at = Some(now_ms());
             self.store().save_thread(&record)?;
@@ -3370,7 +3365,7 @@ impl Workbench {
             (chosen, moved)
         };
         if let Some(text) = moved {
-            self.append(thread_id, WbEvent::Notice { text })?;
+            self.append(thread_id, WbEvent::notice(text))?;
         }
         if chosen != record.summary.account {
             let gate = self.settings_gate(thread_id);
@@ -3527,7 +3522,7 @@ impl Workbench {
             }
             if let Err(error) = this.resume(&id).await {
                 let text = format!("Nexus could not continue this session on another account: {error}");
-                if let Err(error) = this.append(&id, WbEvent::Notice { text }) {
+                if let Err(error) = this.append(&id, WbEvent::notice(text)) {
                     eprintln!("nexus-workbench: {id}: {error}");
                 }
             }
@@ -3565,7 +3560,7 @@ impl Workbench {
             }
             if let Err(error) = self.resume(&thread_id).await {
                 let text = format!("Nexus could not continue this session after its plan's limit reset: {error}");
-                if let Err(error) = self.append(&thread_id, WbEvent::Notice { text }) {
+                if let Err(error) = self.append(&thread_id, WbEvent::notice(text)) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");
                 }
             }
@@ -4524,6 +4519,7 @@ impl Workbench {
             .filter(|stored| matches!(stored.event, WbEvent::TurnEnd { .. }))
             .count();
         let notice = WbEvent::Notice {
+            kind: None,
             text: format!(
                 "Forked from \"{}\" after {turn_count} {}. The files are as they were then, in a worktree of its own.",
                 s.title,
@@ -5284,12 +5280,7 @@ impl Workbench {
             {
                 // A pick moves the session where the person said: the log says so, as a rotation's move does.
                 if Self::between_turns(&live) && Self::picked_elsewhere(&summary, &live) {
-                    self.append(
-                        thread_id,
-                        WbEvent::Notice {
-                            text: self.picked_notice(&summary),
-                        },
-                    )?;
+                    self.append(thread_id, WbEvent::notice(self.picked_notice(&summary)))?;
                 }
                 self.stop_live(&live, StopReason::Move, None);
             }
@@ -5367,7 +5358,7 @@ impl Workbench {
             .transpose()?;
         let user_seq = match by_nexus {
             Some(ByNexus::Logged(seq)) => seq,
-            Some(ByNexus::Notice(text)) => self.append(thread_id, WbEvent::Notice { text })?.seq,
+            Some(ByNexus::Notice(row)) => self.append(thread_id, *row)?.seq,
             None => match (&mut inbox_delivery, message_id) {
                 (Some(admission), _) => admission.log(user)?.seq,
                 (None, Some(message_id)) => match self.log_once(thread_id, message_id, user)? {
@@ -5690,10 +5681,21 @@ impl Workbench {
             ) => Some(text.clone()),
             _ => None,
         };
+        let notice_kind = match cause {
+            TurnCause::Notice(_, kind) => kind,
+            _ => None,
+        };
         // A failed write costs only the row: the agent still gets the notice, so the caller must not send it again.
         let log_notice = || {
             if let Some(text) = &notice_text
-                && let Err(error) = self.append_from(thread_id, live, WbEvent::Notice { text: text.clone() })
+                && let Err(error) = self.append_from(
+                    thread_id,
+                    live,
+                    WbEvent::Notice {
+                        text: text.clone(),
+                        kind: notice_kind.cloned(),
+                    },
+                )
             {
                 eprintln!("nexus-workbench: {thread_id}: {error}");
             }
@@ -5800,13 +5802,15 @@ impl Workbench {
                 }
                 // A notice joins the running turn without opening a new turn or changing the person's halt.
                 (false, false, None, Some(say @ Say::Steer { .. })) if steerable || continues_notice => {
-                    if let (TurnCause::Notice(kind), Some(text)) = (cause, &notice_text) {
+                    if let (TurnCause::Notice(kind, row), Some(text)) = (cause, &notice_text) {
                         let source = state
                             .turns
                             .front()
                             .filter(|_| has_open_turn)
                             .map(|turn| turn.id.clone());
-                        state.steered_notices.push(text.clone(), kind, source, Instant::now());
+                        state
+                            .steered_notices
+                            .push(text.clone(), kind, row.cloned(), source, Instant::now());
                     }
                     let first_in_line = state.line_up(None, say);
                     (false, first_in_line, None, None)
@@ -6188,14 +6192,20 @@ impl Workbench {
     /// a turn when the agent is idle. A notice appears as Nexus's and obeys the same halt rules as linked messages.
     ///
     /// A notice the run ends before the agent reads it is dropped: `finish` counts only messages with a `User` event.
-    /// Its `Notice` row stays. A watched command's notice goes again instead (`terminal::watch::redeliver`). Readers find some notices by their text, so `text` must not match them: a
-    /// `crew_fold::PROCESS_ENDED` text, the `moving::MOVED` prefix, or the exact
-    /// `CLAUDE_COMPACTION_NOTICE` and `CODEX_COMPACTION_NOTICE` texts (`context_breakdown`).
+    /// Its `Notice` row stays, with no kind: readers decide by a row's kind, never by its words
+    /// ([`event::NoticeKind`]). A watched command's notice goes again instead (`terminal::watch::redeliver`).
     pub fn steer_notice(&self, thread_id: &str, text: &str) -> Result<()> {
-        self.deliver_notice(thread_id, text, steered_notices::NoticeKind::Other)
+        self.deliver_notice(thread_id, text, steered_notices::NoticeKind::Other, None)
     }
 
-    fn deliver_notice(&self, thread_id: &str, text: &str, kind: steered_notices::NoticeKind) -> Result<()> {
+    /// [`Workbench::steer_notice`], whose `Notice` row is logged with kind `row`.
+    fn deliver_notice(
+        &self,
+        thread_id: &str,
+        text: &str,
+        kind: steered_notices::NoticeKind,
+        row: Option<event::NoticeKind>,
+    ) -> Result<()> {
         let text = text.trim_end();
         if text.trim().is_empty() {
             return Ok(());
@@ -6218,7 +6228,7 @@ impl Workbench {
             None,
             false,
             |_| true,
-            steered_notices::TurnCause::Notice(kind),
+            steered_notices::TurnCause::Notice(kind, row.as_ref()),
         )? {
             return Err("The agent is stopping, so the notice can't reach it.".into());
         }
@@ -6706,7 +6716,7 @@ impl Workbench {
                 self.handle(&thread_id, &live, out)?;
             }
             if let Some(text) = trust.notice {
-                self.append(&thread_id, WbEvent::Notice { text })?;
+                self.append(&thread_id, WbEvent::notice(text))?;
             }
             // A stop that lands from here on cancels the launch (below), so this first turn is always recorded.
             self.begin_turn(&thread_id, &live, idle_result, Some((first, seq)), person, turn.cause())
@@ -6802,7 +6812,7 @@ impl Workbench {
         live.state().account_dir = request.account_dir.clone();
         // The person's instructions and skills from their Nexus account, on the disk before the agent reads it.
         if let Some(text) = self.inner.host.agent_context(agent).await
-            && let Err(error) = self.append(&thread_id, WbEvent::Notice { text })
+            && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
@@ -6841,7 +6851,7 @@ impl Workbench {
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
         if !mcp_servers::in_session(agent)
             && let Some(text) = mcp_servers::left_out_notice(&launch.session_mcp.left_out)
-            && let Err(error) = self.append(&thread_id, WbEvent::Notice { text })
+            && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
@@ -6866,7 +6876,7 @@ impl Workbench {
                 && !record.summary.permission_mode.allows_unasked()
             {
                 let text = harness::opencode::CHILD_READS_NOTICE;
-                if let Err(error) = self.append(&thread_id, WbEvent::Notice { text: text.into() }) {
+                if let Err(error) = self.append(&thread_id, WbEvent::notice(text)) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");
                 }
             }
@@ -6995,7 +7005,7 @@ impl Workbench {
                 return fail(self, UNSAVED.into(), Some(error));
             }
             if let Some(text) = local.mcp_warning()
-                && let Err(error) = self.append(&thread_id, WbEvent::Notice { text })
+                && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
             {
                 return fail(self, UNSAVED.into(), Some(error));
             }
@@ -7896,7 +7906,7 @@ impl Workbench {
                     self.end_main_replies(thread_id, live);
                     // The same words as the turn's error, inside the turn: the screen shows them once, as a quiet line.
                     if let (Some(_), Some(text)) = (busy_retry, &error) {
-                        self.append_from(thread_id, live, WbEvent::Notice { text: text.clone() })?;
+                        self.append_from(thread_id, live, WbEvent::notice(text.clone()))?;
                     }
                     let setup_authority = turn.setup_authority.filter(|_| {
                         let grant = live.state().grant.clone();
@@ -7986,7 +7996,7 @@ impl Workbench {
                         eprintln!("nexus-workbench: {thread_id}: the agent refused a setting change: {error}");
                         let text =
                             agent_notices::refused_change(driver::label(live.agent), change.as_ref().map(|(_, c)| c));
-                        self.append_from(thread_id, live, WbEvent::Notice { text })?;
+                        self.append_from(thread_id, live, WbEvent::notice(text))?;
                         self.change(thread_id, |_| {})?;
                     }
                     (None, Some((n, change))) => self.accepted(thread_id, live, n, change)?,
@@ -8335,8 +8345,8 @@ impl Workbench {
             if crash_resume {
                 let tail = tail.as_deref().map(|tail| format!(":\n{tail}")).unwrap_or_default();
                 eprintln!("nexus-workbench: {thread_id}: the agent crashed (exit {exit_code}){tail}");
-                let text = restart_resume::crash_notice(driver::label(live.agent));
-                crash_notice = Some(self.append_from(thread_id, live, WbEvent::Notice { text })?.seq);
+                let row = restart_resume::crash_notice(driver::label(live.agent));
+                crash_notice = Some(self.append_from(thread_id, live, row)?.seq);
             } else if crashed && !explained && resend.is_none() {
                 let agent = driver::label(live.agent);
                 let text = if initialized {
@@ -8357,25 +8367,13 @@ impl Workbench {
             } else if stop == Some(StopReason::Quit) && mid_turn {
                 let machine =
                     self.inner.shutdown.load(std::sync::atomic::Ordering::SeqCst) == Shutdown::MachineStop as u8;
-                self.append_from(
-                    thread_id,
-                    live,
-                    WbEvent::Notice {
-                        text: restart_resume::stop_notice(machine).into(),
-                    },
-                )?;
+                self.append_from(thread_id, live, restart_resume::stop_notice(machine))?;
             } else if stop == Some(StopReason::Restart) {
-                self.append_from(thread_id, live, WbEvent::Notice { text: RESTARTED.into() })?;
+                self.append_from(thread_id, live, NoticeKind::AgentRestarted.notice(RESTARTED))?;
             } else if background {
                 // Nothing else in the log says the agent is gone (it was stopped between turns, say), and the
                 // background work it reported would otherwise show as running for good.
-                self.append_from(
-                    thread_id,
-                    live,
-                    WbEvent::Notice {
-                        text: BACKGROUND_ENDED.into(),
-                    },
-                )?;
+                self.append_from(thread_id, live, NoticeKind::BackgroundEnded.notice(BACKGROUND_ENDED))?;
             }
             // The wake-up lived in the process: the person learns it will not come, and why.
             if let Some(wake) = wake {
@@ -8511,7 +8509,7 @@ impl Workbench {
             1 => format!("{lead} your last message. Send it again to continue."),
             n => format!("{lead} your last {n} messages. Send them again to continue."),
         };
-        self.append(thread_id, WbEvent::Notice { text })?;
+        self.append(thread_id, WbEvent::notice(text))?;
         Ok(())
     }
 
@@ -8880,9 +8878,7 @@ impl Workbench {
             && let Err(error) = self.append_from(
                 thread_id,
                 &live,
-                WbEvent::Notice {
-                    text: linked::spend::STOP_NOTICE.into(),
-                },
+                NoticeKind::SpendStop.notice(linked::spend::STOP_NOTICE),
             )
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
@@ -9056,7 +9052,7 @@ impl Workbench {
                     TaskAsk::Output(_) => None,
                 };
                 if let Some(text) = text {
-                    self.append(thread_id, WbEvent::Notice { text })?;
+                    self.append(thread_id, WbEvent::notice(text))?;
                 }
                 Err(error)
             }
@@ -9097,7 +9093,7 @@ impl Workbench {
         };
         // Still launching: stopped as usual (that end records nothing), and the notice goes in now.
         if !ending {
-            self.append(thread_id, WbEvent::Notice { text: RESTARTED.into() })?;
+            self.append(thread_id, NoticeKind::AgentRestarted.notice(RESTARTED))?;
         }
         Ok(())
     }

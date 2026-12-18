@@ -446,9 +446,9 @@ impl Translator {
             }
             "compact_boundary" => {
                 self.compact_boundary = true;
-                vec![Out::Event(WbEvent::Notice {
-                    text: crate::context_breakdown::CLAUDE_COMPACTION_NOTICE.into(),
-                })]
+                vec![Out::Event(
+                    crate::event::NoticeKind::Compacted.notice(crate::context_breakdown::CLAUDE_COMPACTION_NOTICE),
+                )]
             }
             _ => vec![],
         }

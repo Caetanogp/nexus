@@ -522,7 +522,7 @@ fn interrupt_then_new_turn_on_same_producer_resumes_partials() {
 fn catchup_is_incremental_and_withholds_partials_until_all_completions_are_read() {
     let (wb, _, live) = fixture();
     for _ in 0..260 {
-        wb.append_from("side", &live, WbEvent::Notice { text: "row".into() })
+        wb.append_from("side", &live, WbEvent::notice("row"))
             .expect("catchup notice appended");
     }
     wb.partial_delta("side", &live, "m", None, "current");

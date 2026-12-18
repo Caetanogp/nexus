@@ -362,9 +362,7 @@ impl Client {
         };
         match action {
             Action::Send { text } => {
-                self.emit(WbEvent::Notice {
-                    text: notices::SENT.into(),
-                });
+                self.emit(WbEvent::notice(notices::SENT));
                 let input = json!([{"type": "text", "text": text, "text_elements": []}]);
                 match turn {
                     Some(turn) => {
@@ -380,9 +378,7 @@ impl Client {
             }
             // As the desktop's Stop: the turn ends, and Codex keeps the conversation. Nothing to stop is no error.
             Action::Stop => {
-                self.emit(WbEvent::Notice {
-                    text: notices::STOPPED.into(),
-                });
+                self.emit(WbEvent::notice(notices::STOPPED));
                 if let Some(turn) = turn {
                     self.request("turn/interrupt", json!({"threadId": thread, "turnId": turn}))
                         .await?;
@@ -412,9 +408,11 @@ impl Client {
                         asked.answered = Some(decision);
                         let raw = asked.raw.clone();
                         drop(state);
-                        self.emit(WbEvent::Notice {
-                            text: notices::approval_notice(QUESTION_TOOL, decision, false),
-                        });
+                        self.emit(WbEvent::notice(notices::approval_notice(
+                            QUESTION_TOOL,
+                            decision,
+                            false,
+                        )));
                         self.send(json!({"id": raw, "result": result}));
                         return Ok(());
                     }
@@ -428,9 +426,11 @@ impl Client {
                     asked.answered = Some(decision);
                     (asked.raw.clone(), asked.tool.clone(), decision, answer)
                 };
-                self.emit(WbEvent::Notice {
-                    text: notices::approval_notice(&tool, decision, decision == Decision::AllowSession),
-                });
+                self.emit(WbEvent::notice(notices::approval_notice(
+                    &tool,
+                    decision,
+                    decision == Decision::AllowSession,
+                )));
                 self.send(json!({"id": raw, "result": {"decision": answer}}));
                 Ok(())
             }

@@ -48,10 +48,10 @@ pub(super) fn events_of(page: &HistoryPage) -> Vec<(i64, i64, WbEvent)> {
         .iter()
         .map(|event| {
             let read = match &event.body {
-                Some(body) => serde_json::from_str(body).unwrap_or_else(|_| WbEvent::Notice {
-                    text: nexus_workbench::event::UNREADABLE.into(),
-                }),
-                None => WbEvent::Notice { text: OMITTED.into() },
+                Some(body) => {
+                    serde_json::from_str(body).unwrap_or_else(|_| WbEvent::notice(nexus_workbench::event::UNREADABLE))
+                }
+                None => nexus_workbench::event::NoticeKind::Omitted.notice(OMITTED),
             };
             (event.seq, event.at, read)
         })
@@ -277,7 +277,7 @@ mod tests {
     use nexus_cloud::desktop::history::HistoryEvent;
 
     fn notice(text: &str) -> WbEvent {
-        WbEvent::Notice { text: text.into() }
+        WbEvent::notice(text)
     }
 
     fn body(text: &str) -> Option<String> {
@@ -315,7 +315,7 @@ mod tests {
             events_of(&page),
             vec![
                 (2, 20, notice("two")),
-                (3, 30, notice(OMITTED)),
+                (3, 30, nexus_workbench::event::NoticeKind::Omitted.notice(OMITTED)),
                 (4, 40, notice(nexus_workbench::event::UNREADABLE)),
             ],
             "the unknown kind keeps its number, as a pushed one does"

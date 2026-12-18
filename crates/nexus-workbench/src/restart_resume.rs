@@ -3,9 +3,9 @@
 //! person to type "continue".
 //!
 //! A restart ends a cut turn one of two ways. A hard death (OOM, a kernel panic) leaves the session running, and
-//! `recover` ends the turn with [`CLOSED_NOTICE`]. A clean stop ends it with [`stop_notice`]'s text: the machine's own
+//! `recover` ends the turn with [`closed_notice`]. A clean stop ends it with [`stop_notice`]: the machine's own
 //! shutdown (a reboot, sleep, the pre-stop hook) says the machine stopped, the app quitting says Nexus quit.
-//! [`should_resume`] reads the log after any of them and decides.
+//! [`should_resume`] reads the log after any of them and decides. It reads each notice's kind, not its words.
 //!
 //! An agent process that crashes mid-turn resumes the same way, with the same limits ([`should_resume_crash`]): its
 //! turn goes on with Continue, and the person's messages it never read follow as their own turns.
@@ -20,37 +20,53 @@
 use std::time::Duration;
 
 use crate::driver::Say;
-use crate::event::{Decision, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
+use crate::event::notice::legacy;
+use crate::event::{Cut, Decision, NoticeKind, Resumed, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
 use crate::{ByNexus, CONTINUE, SendContext, StartTurn, UpdateActivity, Workbench, now_ms};
 
 /// What `recover` says on a session that was working when the host died.
-pub(crate) const CLOSED_NOTICE: &str = "Nexus closed while this session was working.";
+const CLOSED_NOTICE: &str = "Nexus closed while this session was working.";
 /// What the app quitting says on a session it cut mid-turn.
 pub(crate) const QUIT_NOTICE: &str = "Stopped when Nexus quit.";
 /// What the machine's own shutdown says on a session it cut mid-turn: on a cloud machine Nexus did not quit.
 pub(crate) const MACHINE_STOP_NOTICE: &str = "Stopped when this machine shut down.";
 
+/// The notice `recover` writes on a session that was working when the host died.
+pub(crate) fn closed_notice() -> WbEvent {
+    NoticeKind::Cut { by: Cut::Closed }.notice(CLOSED_NOTICE)
+}
+
 /// The notice a clean stop writes on a session it cut mid-turn. `machine`: the machine shut down under the host.
-pub(crate) fn stop_notice(machine: bool) -> &'static str {
-    if machine { MACHINE_STOP_NOTICE } else { QUIT_NOTICE }
-}
-
-/// Whether `text` says that a host stop cut the turn.
-fn cut_notice(text: &str) -> bool {
-    [CLOSED_NOTICE, QUIT_NOTICE, MACHINE_STOP_NOTICE].contains(&text)
-}
-
-/// What the resume of the turn the log's last stop cut says: the machine restarted when the machine's shutdown cut it,
-/// else Nexus did.
-fn resume_notice(events: &[StoredEvent]) -> &'static str {
-    let last_cut = events.iter().rev().find_map(|stored| match &stored.event {
-        WbEvent::Notice { text } if cut_notice(text) => Some(text.as_str()),
-        _ => None,
-    });
-    if last_cut == Some(MACHINE_STOP_NOTICE) {
-        MACHINE_RESUME_NOTICE
+pub(crate) fn stop_notice(machine: bool) -> WbEvent {
+    if machine {
+        NoticeKind::Cut { by: Cut::MachineStop }.notice(MACHINE_STOP_NOTICE)
     } else {
-        RESUME_NOTICE
+        NoticeKind::Cut { by: Cut::Quit }.notice(QUIT_NOTICE)
+    }
+}
+
+/// Which stop cut the turn, when the row says a stop of the host cut it.
+fn cut_by(event: &WbEvent) -> Option<Cut> {
+    match event.notice_kind() {
+        Some(NoticeKind::Cut { by }) => Some(by),
+        _ => None,
+    }
+}
+
+/// The resume of the turn the log's last stop cut: the machine restarted when the machine's shutdown cut it, else
+/// Nexus did.
+fn resume_notice(events: &[StoredEvent]) -> WbEvent {
+    let last_cut = events.iter().rev().find_map(|stored| cut_by(&stored.event));
+    if last_cut == Some(Cut::MachineStop) {
+        NoticeKind::Resumed {
+            after: Resumed::MachineRestart,
+        }
+        .notice(MACHINE_RESUME_NOTICE)
+    } else {
+        NoticeKind::Resumed {
+            after: Resumed::Restart,
+        }
+        .notice(RESUME_NOTICE)
     }
 }
 /// What the session says when it resumes its turn by itself.
@@ -58,21 +74,15 @@ pub(crate) const RESUME_NOTICE: &str = "Nexus restarted; resuming your turn.";
 /// What the session says when it resumes a turn that the machine's own shutdown cut ([`MACHINE_STOP_NOTICE`]).
 pub(crate) const MACHINE_RESUME_NOTICE: &str = "The machine restarted; resuming your turn.";
 
-/// How the notice of a crash that resumes by itself ends ([`crash_notice`]).
-const CRASH_RESUMING: &str = "Resuming your turn.";
-
 /// What the session says when its agent crashed mid-turn and the turn resumes by itself. The exit code goes to the
 /// log, not to the person: it tells them nothing they can act on.
-pub(crate) fn crash_notice(agent: &str) -> String {
-    format!("{agent} stopped unexpectedly. {CRASH_RESUMING}")
+pub(crate) fn crash_notice(agent: &str) -> WbEvent {
+    NoticeKind::Resumed { after: Resumed::Crash }.notice(format!("{agent} stopped unexpectedly. Resuming your turn."))
 }
 
-/// A notice that says the session resumed by itself: after a restart, or after a crash.
-pub(crate) fn is_resume_notice(text: &str) -> bool {
-    text == RESUME_NOTICE
-        || text == MACHINE_RESUME_NOTICE
-        // Older logs carry the exit code: "stopped unexpectedly (exit 3). Resuming your turn."
-        || (text.contains(" stopped unexpectedly") && text.ends_with(CRASH_RESUMING))
+/// The row says the session resumed by itself: after a restart, or after a crash.
+pub(crate) fn is_resume(event: &WbEvent) -> bool {
+    event.notice_kind().is_some_and(|kind| kind.resumed())
 }
 
 /// A turn cut longer ago than this stays cut: a machine stopped mid-turn and woken days later does not go on alone.
@@ -103,13 +113,13 @@ pub(crate) fn should_resume(events: &[StoredEvent], halted: bool, now: i64) -> b
                 ended_interrupted = *status == TurnStatus::Interrupted;
                 cut = false;
             }
-            WbEvent::Notice { text } if cut_notice(text) => {
+            event if cut_by(event).is_some() => {
                 cut |= ended_interrupted;
                 // A turn that waited for the person's answer was work until the stop: an approval holds the machine
                 // ([`crate::lease::Work::Approval`]), so the wait may be long. `recover` writes its expiries at the
                 // next start, not at the stop: its turn counts from its last event.
                 if let Some(at) = expired.take()
-                    && text != CLOSED_NOTICE
+                    && cut_by(event) != Some(Cut::Closed)
                 {
                     last_work = Some(at);
                 }
@@ -150,13 +160,13 @@ fn resumes_left(events: &[StoredEvent], now: i64) -> bool {
     let mut resume_message_next = false;
     for stored in events {
         match &stored.event {
-            WbEvent::Notice { text } if is_resume_notice(text) => {
+            event if is_resume(event) => {
                 resumes += 1;
                 last_resume = Some(stored.at);
                 resume_message_next = true;
             }
             WbEvent::User { from: None, text, .. } => {
-                if !(std::mem::take(&mut resume_message_next) && text == CONTINUE) {
+                if !(std::mem::take(&mut resume_message_next) && legacy::resume_message(text)) {
                     resumes = 0;
                     last_resume = None;
                 }
@@ -208,12 +218,7 @@ impl Workbench {
                 continue;
             };
             // Logged now, before the send waits: a resume after an update sees it at once (`resume_after_update`).
-            let notice = match self.append(
-                &id,
-                WbEvent::Notice {
-                    text: resume_notice(&events).into(),
-                },
-            ) {
+            let notice = match self.append(&id, resume_notice(&events)) {
                 Ok(notice) => notice.seq,
                 Err(error) => {
                     eprintln!("nexus-workbench: {id}: {error}");

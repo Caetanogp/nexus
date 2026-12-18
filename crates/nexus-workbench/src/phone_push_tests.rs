@@ -48,7 +48,7 @@ fn a_question_and_a_finished_turn_are_pushed_and_nothing_else() {
         None,
         "the person stopped it"
     );
-    assert_eq!(decide(&WbEvent::Notice { text: "hi".into() }, &ours()), None);
+    assert_eq!(decide(&WbEvent::notice("hi"), &ours()), None);
 }
 
 #[test]

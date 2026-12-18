@@ -6,6 +6,8 @@ use serde_json::Value;
 
 mod inbox;
 pub use inbox::{InboxRelation, InboxStatus};
+pub mod notice;
+pub use notice::{Cut, NoticeKind, Resumed, WatchEnd, WatchNotice};
 
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
@@ -1278,6 +1280,16 @@ pub enum WbEvent {
     },
     Notice {
         text: String,
+        /// What the notice means, for code to decide by: its words are for the person, and may change. None: it only
+        /// says something, or it was logged before kinds ([`WbEvent::notice_kind`] reads those by their words). Not
+        /// `kind`, which names the event.
+        #[serde(
+            rename = "noticeKind",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "notice::known"
+        )]
+        kind: Option<NoticeKind>,
     },
     /// A voice call held in the session ended (the desktop's voice mode): its end-of-call card. Nexus writes it, not
     /// the agent, and no agent reads it.
@@ -1375,9 +1387,7 @@ impl WbEvent {
     /// Reads one event. One this version cannot read (a newer app or host wrote it) keeps its place as an
     /// [`UNREADABLE`] notice, so a page, a push or a catch-up never fails or leaves a gap for it.
     pub fn read_lenient(body: Value) -> WbEvent {
-        serde_json::from_value(body).unwrap_or_else(|_| WbEvent::Notice {
-            text: UNREADABLE.into(),
-        })
+        serde_json::from_value(body).unwrap_or_else(|_| WbEvent::notice(UNREADABLE))
     }
 }
 
@@ -1690,16 +1700,8 @@ mod tests {
             {"threadId": "t_1", "seq": 2, "at": 2, "event": {"kind": "fromTheFuture"}},
         ]);
         let read = serde_json::from_value::<Vec<StoredEvent>>(page).expect("the page reads");
-        assert_eq!(read[0].event, WbEvent::Notice { text: "known".into() });
-        assert_eq!(
-            (read[1].seq, &read[1].event),
-            (
-                2,
-                &WbEvent::Notice {
-                    text: UNREADABLE.into()
-                }
-            )
-        );
+        assert_eq!(read[0].event, WbEvent::notice("known"));
+        assert_eq!((read[1].seq, &read[1].event), (2, &WbEvent::notice(UNREADABLE)));
         // Its place itself must read.
         let no_seq = json!({"threadId": "t_1", "at": 1, "event": {"kind": "notice", "text": "x"}});
         assert!(serde_json::from_value::<StoredEvent>(no_seq).is_err());

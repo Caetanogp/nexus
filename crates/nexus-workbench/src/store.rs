@@ -2291,9 +2291,7 @@ pub(crate) fn read_events(
     for row in rows {
         let (seq, at, body) = row.map_err(sql)?;
         // An event this version cannot read (written by a newer one) becomes a notice, not a gap.
-        let event = serde_json::from_str(&body).unwrap_or_else(|_| WbEvent::Notice {
-            text: crate::event::UNREADABLE.into(),
-        });
+        let event = serde_json::from_str(&body).unwrap_or_else(|_| WbEvent::notice(crate::event::UNREADABLE));
         events.push(StoredEvent {
             thread_id: thread_id.into(),
             seq,
@@ -3511,9 +3509,7 @@ mod tests {
                 }),
                 inbox_ids: vec![],
             },
-            WbEvent::Notice {
-                text: "migration notice".into(),
-            },
+            WbEvent::notice("migration notice"),
         ]
     }
 

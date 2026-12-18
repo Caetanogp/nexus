@@ -518,7 +518,7 @@ impl Workbench {
             return;
         }
         let notice = |text: String| {
-            if let Err(error) = self.append(&summary.id, WbEvent::Notice { text }) {
+            if let Err(error) = self.append(&summary.id, WbEvent::notice(text)) {
                 eprintln!("nexus-workbench: {}: {error}", summary.id);
             }
         };

@@ -12,7 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use super::{Execution, State, Terminals};
-use crate::event::{SessionAgent, WbEvent};
+use crate::event::{NoticeKind, SessionAgent, WatchEnd, WatchNotice, WbEvent};
 use crate::harness::harness;
 use crate::{WatchNoticeLimit, Workbench};
 
@@ -34,7 +34,6 @@ pub(crate) use queue::{Deliver, ExitQueue};
 pub(crate) type Exited = Arc<ExitQueue>;
 
 /// The row for the first notice dropped at the current cap. Repeat drops at that cap write nothing.
-/// It never matches the notice texts other readers look for ([`Workbench::steer_notice`]).
 pub(crate) const BUDGET_SPENT: &str = "This session reached its wake-up limit for watched commands. Send a message to let watched commands wake it again.";
 
 /// What `terminal_run` returns as `watchNote` when it refuses a watch: the command runs, and no notice will come.
@@ -419,17 +418,38 @@ pub(crate) fn unsupported_error() -> String {
 /// then kills the process, and a process killed by a signal reports code 1, which says nothing: the sentence leaves
 /// the code out. `terminal_interrupt` only sends Ctrl-C, so the command's own exit decides its status and code. One
 /// whose exit status could not be read ends `failed` with none.
-fn ended(exit: &WatchExit) -> String {
-    let command = match exit.name.as_str() {
-        "" => exit.id.clone(),
-        name => format!("\"{name}\" ({})", exit.id),
+fn watch_end(exit: &WatchExit) -> WatchEnd {
+    match (exit.exit_code, exit.status.as_str()) {
+        (Some(_), "interrupted") => WatchEnd::Stopped,
+        (Some(code), _) => WatchEnd::Exited(code),
+        (None, _) => WatchEnd::NoCode,
+    }
+}
+
+/// Which command ended and how, as a sentence.
+fn ended(notice: &WatchNotice) -> String {
+    let command = match notice.name.as_str() {
+        "" => notice.id.clone(),
+        name => format!("\"{name}\" ({})", notice.id),
     };
-    let how = match (exit.exit_code, exit.status.as_str()) {
-        (Some(_), "interrupted") => "was stopped".to_string(),
-        (Some(code), _) => format!("exited with code {code}"),
-        (None, _) => "ended without an exit code".to_string(),
+    let how = match notice.end {
+        WatchEnd::Stopped => "was stopped".to_string(),
+        WatchEnd::Exited(code) => format!("exited with code {code}"),
+        WatchEnd::NoCode => "ended without an exit code".to_string(),
     };
     format!("The watched command {command} {how}.")
+}
+
+impl WatchExit {
+    /// What the row of its notice says of it. `delivered`: the agent was told.
+    pub(crate) fn notice(&self, delivered: bool) -> WatchNotice {
+        WatchNotice {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            end: watch_end(self),
+            delivered,
+        }
+    }
 }
 
 /// What the notice the agent gets says after how the command ended.
@@ -442,78 +462,24 @@ const NOT_READ: &str = " The agent was not told: its turns ended before it read 
 
 /// The notice the agent gets: the command's name, id and how it ended, never its output.
 pub(crate) fn format_notice(exit: &WatchExit) -> String {
-    format!("{}{READ_IT}", ended(exit))
+    format!("{}{READ_IT}", ended(&exit.notice(true)))
 }
 
-/// The transcript row for a notice the agent could not take, written for the person. It never matches the notice
-/// texts other readers look for ([`Workbench::steer_notice`]).
-pub(crate) fn undelivered_notice(exit: &WatchExit) -> String {
-    format!("{}{NOT_TOLD}", ended(exit))
+/// The transcript row for a notice the agent could not take, written for the person.
+pub(crate) fn undelivered_notice(exit: &WatchExit) -> WbEvent {
+    let notice = exit.notice(false);
+    let text = format!("{}{NOT_TOLD}", ended(&notice));
+    NoticeKind::Watch(notice).notice(text)
 }
 
-/// How a watched command ended, as its notice says it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatchEnd {
-    /// It exited with this code.
-    Exited(u32),
-    /// The person stopped it, or the session's scope changed.
-    Stopped,
-    /// Its exit status could not be read.
-    NoCode,
-}
-
-/// A watched command's exit notice, read back from the transcript's `Notice` row, so the app can draw it as a step
-/// and not as the sentence the agent reads. History keeps only the text, so the app reads it here, beside the
-/// functions that write it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WatchNotice {
-    /// The command's execution id.
-    pub id: String,
-    /// The name the agent saw, cleaned by [`notice_name`]; empty when it had none.
-    pub name: String,
-    pub end: WatchEnd,
-    /// False for the row that says the agent was not told ([`undelivered_notice`]).
-    pub delivered: bool,
-}
-
-/// Reads a notice written by [`format_notice`], [`undelivered_notice`] or [`redeliver::unread_notice`]; None for any
-/// other text.
-pub fn watch_notice(text: &str) -> Option<WatchNotice> {
-    let rest = text.trim().strip_prefix("The watched command ")?;
-    let (rest, delivered) = match rest.strip_suffix(READ_IT) {
-        Some(rest) => (rest, true),
-        None => (
-            rest.strip_suffix(NOT_TOLD).or_else(|| rest.strip_suffix(NOT_READ))?,
-            false,
-        ),
+/// The transcript row for a notice no turn read, after Nexus sent it again ([`redeliver::RESENDS`]).
+pub(crate) fn unread_notice(notice: &WatchNotice) -> WbEvent {
+    let notice = WatchNotice {
+        delivered: false,
+        ..notice.clone()
     };
-    let rest = rest.strip_suffix('.')?;
-    // A name never holds a double quote (`notice_name`), so the first one after it closes it.
-    let (name, id, how) = match rest.strip_prefix('"') {
-        Some(quoted) => {
-            let (name, after) = quoted.split_once("\" (")?;
-            let (id, how) = after.split_once(") ")?;
-            (name, id, how)
-        }
-        None => {
-            let (id, how) = rest.split_once(' ')?;
-            ("", id, how)
-        }
-    };
-    if id.is_empty() || id.contains(char::is_whitespace) {
-        return None;
-    }
-    let end = match how {
-        "was stopped" => WatchEnd::Stopped,
-        "ended without an exit code" => WatchEnd::NoCode,
-        how => WatchEnd::Exited(how.strip_prefix("exited with code ")?.parse().ok()?),
-    };
-    Some(WatchNotice {
-        id: id.to_string(),
-        name: name.to_string(),
-        end,
-        delivered,
-    })
+    let text = format!("{}{NOT_READ}", ended(&notice));
+    NoticeKind::Watch(notice).notice(text)
 }
 
 impl Execution {
@@ -634,7 +600,7 @@ impl Workbench {
                     exit.id
                 );
                 terminals.missed(&exit.id, NoNotice::Limit);
-                self.note_watch(thread_id, BUDGET_SPENT.into());
+                self.note_watch(thread_id, WbEvent::notice(BUDGET_SPENT));
                 return;
             }
             Slot::Dropped => {
@@ -649,6 +615,7 @@ impl Workbench {
             thread_id,
             &format_notice(exit),
             crate::steered_notices::NoticeKind::Watch,
+            Some(NoticeKind::Watch(exit.notice(true))),
         ) else {
             return;
         };
@@ -675,8 +642,9 @@ impl Workbench {
         runtime.spawn(async move {
             // The agent and the person read the same notice: no row in the person's name.
             let notice = format_notice(&exit);
+            let row = NoticeKind::Watch(exit.notice(true)).notice(notice.clone());
             let context = crate::SendContext {
-                by_nexus: Some(crate::ByNexus::Notice(notice.clone())),
+                by_nexus: Some(crate::ByNexus::Notice(Box::new(row))),
                 ..crate::SendContext::default()
             };
             if let Err(error) = this
@@ -713,7 +681,7 @@ impl Workbench {
         match self.inner.terminals.refuse_watch(thread_id, self.watch_notice_limit()) {
             None => true,
             Some(Slot::FirstDrop) => {
-                self.note_watch(thread_id, BUDGET_SPENT.into());
+                self.note_watch(thread_id, WbEvent::notice(BUDGET_SPENT));
                 false
             }
             Some(_) => false,
@@ -721,8 +689,8 @@ impl Workbench {
     }
 
     /// Writes a watch row the agent is not sent, for the person to see.
-    fn note_watch(&self, thread_id: &str, text: String) {
-        if let Err(error) = self.append(thread_id, WbEvent::Notice { text }) {
+    fn note_watch(&self, thread_id: &str, row: WbEvent) {
+        if let Err(error) = self.append(thread_id, row) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
     }

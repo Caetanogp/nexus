@@ -12,7 +12,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 
 use crate::event::{
-    AgentCapabilities, BackgroundTask, SessionAgent, StoredEvent, TaskDetail, TaskStatus, TurnStatus, WbEvent,
+    AgentCapabilities, BackgroundTask, NoticeKind, SessionAgent, StoredEvent, TaskDetail, TaskStatus, TurnStatus,
+    WbEvent,
 };
 
 use crate::harness::harness;
@@ -378,15 +379,6 @@ pub fn controls_of(node: &AgentNode, capabilities: Option<&AgentCapabilities>) -
         message_to,
     }
 }
-
-/// The core's notices for an agent process that ended without a crash. Its crashes are `error` events.
-const PROCESS_ENDED: [&str; 5] = [
-    crate::restart_resume::QUIT_NOTICE,
-    crate::restart_resume::MACHINE_STOP_NOTICE,
-    crate::restart_resume::CLOSED_NOTICE,
-    crate::BACKGROUND_ENDED,
-    crate::RESTARTED,
-];
 
 /// The tool calls that read a background command's output, and those that stop it, by name across Claude Code builds.
 const OUTPUT_TOOLS: [&str; 2] = ["BashOutput", "TaskOutput"];
@@ -1694,15 +1686,18 @@ impl FoldState {
             ),
             // The agent process failed or crashed: its background work went with it.
             WbEvent::Error { .. } => self.stop_all(at),
-            WbEvent::Notice { text } if PROCESS_ENDED.contains(&text.as_str()) => self.stop_all(at),
-            WbEvent::Notice { text } => {
-                if let Some(notice) = crate::terminal::watch_notice(text)
-                    && let Some(&target) = self.by_shell.get(&notice.id)
-                    && !self.arena[target].announced
-                {
-                    self.ended(target, notice_end(notice.end), StatusSource::Inferred, at);
+            // The agent process ended without a crash (its crashes are `error` events), or a watched command ended.
+            WbEvent::Notice { .. } => match event.notice_kind() {
+                Some(kind) if kind.process_ended() => self.stop_all(at),
+                Some(NoticeKind::Watch(notice)) => {
+                    if let Some(&target) = self.by_shell.get(&notice.id)
+                        && !self.arena[target].announced
+                    {
+                        self.ended(target, notice_end(notice.end), StatusSource::Inferred, at);
+                    }
                 }
-            }
+                _ => {}
+            },
             _ => {}
         }
     }

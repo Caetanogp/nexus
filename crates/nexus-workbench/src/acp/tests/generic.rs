@@ -70,7 +70,7 @@ fn generic_peer_uses_its_model_and_manages_its_mode() {
             .any(|out| matches!(out, Out::Init {model: Some(model), ..} if model == "configured"))
     );
     assert!(opened.iter().any(
-        |out| matches!(out, Out::Event(WbEvent::Notice { text }) if text.contains("manages its own permission mode"))
+        |out| matches!(out, Out::Event(WbEvent::Notice { text, .. }) if text.contains("manages its own permission mode"))
     ));
     assert_eq!(driver.in_force.1, PermissionMode::Default);
     assert_eq!(methods(&opened), ["session/prompt"]);

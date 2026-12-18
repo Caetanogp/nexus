@@ -196,7 +196,7 @@ impl Workbench {
         if tokio::runtime::Handle::try_current().is_ok() && self.steer_notice(thread_id, &text).is_ok() {
             return;
         }
-        if let Err(error) = self.append(thread_id, WbEvent::Notice { text }) {
+        if let Err(error) = self.append(thread_id, WbEvent::notice(text)) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
     }

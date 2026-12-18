@@ -890,7 +890,7 @@ fn pushes_name_each_event_and_carry_its_payload() {
         thread_id: "t1".into(),
         seq: 3,
         at: 1700,
-        event: WbEvent::Notice { text: "Hi".into() },
+        event: WbEvent::notice("Hi"),
     });
     assert_eq!(
         serde_json::to_value(Push::new(&event)).unwrap_or_default(),

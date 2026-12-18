@@ -114,13 +114,7 @@ mod tests {
         let events = vec![
             // Copied from the source, at its own times.
             said(1, 10, "the source's answer", None),
-            stored(
-                2,
-                100,
-                WbEvent::Notice {
-                    text: "Forked from".into(),
-                },
-            ),
+            stored(2, 100, WbEvent::notice("Forked from")),
             said(3, 110, "first try", None),
             said(4, 120, "a sub-agent's words", Some("tool_1")),
             said(5, 130, "  ", None),

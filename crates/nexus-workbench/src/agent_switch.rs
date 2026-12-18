@@ -195,7 +195,7 @@ fn way_back(events: &[StoredEvent], target: &AgentSwitch) -> Option<(i64, String
     let undone = events.iter().filter(|e| e.seq > last_turn).any(|e| match &e.event {
         WbEvent::Revert { turn, .. } => *turn < last_turn,
         WbEvent::Rewind { before, .. } => *before < at,
-        WbEvent::Notice { text } => text.starts_with(crate::moving::MOVED),
+        event @ WbEvent::Notice { .. } => event.notice_kind() == Some(crate::event::NoticeKind::Moved),
         _ => false,
     });
     (!undone).then(|| (at, left.native_id.clone()))
@@ -644,8 +644,7 @@ mod tests {
             }),
             None
         );
-        let moved = format!("{} at /tmp/x", crate::moving::MOVED);
-        assert_eq!(with(WbEvent::Notice { text: moved }), None);
+        assert_eq!(with(crate::event::NoticeKind::Moved.notice("Now in /tmp/x.")), None);
         // A revert or rewind after Claude's last turn but before the switch never reached its conversation.
         let before_switch = |event: WbEvent| {
             let events = vec![

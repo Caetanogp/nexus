@@ -98,7 +98,7 @@ async fn spontaneous(agent: SessionAgent, case: Case) {
     }
     let notices = events
         .iter()
-        .filter(|row| matches!(&row.event, WbEvent::Notice { text } if text.contains("crew spend cap")))
+        .filter(|row| matches!(&row.event, WbEvent::Notice { text, .. } if text.contains("crew spend cap")))
         .count();
     assert_eq!(notices, usize::from(matches!(case, Case::Spend)));
     if matches!((agent, case), (SessionAgent::Codex, Case::Spend)) {

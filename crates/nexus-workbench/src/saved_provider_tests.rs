@@ -398,7 +398,7 @@ fn keyed_launch_notice_child() {
     assert!(
         events
             .iter()
-            .any(|entry| matches!(&entry.event, WbEvent::Notice { text } if text == NOTICE))
+            .any(|entry| matches!(&entry.event, WbEvent::Notice { text, .. } if text == NOTICE))
     );
     std::fs::write(std::env::var_os(NOTICE_CHILD_READY).expect("ready marker"), "").expect("write ready marker");
     // Hold the keyed process open until the workbench stops it.
@@ -506,7 +506,7 @@ async fn prove_keyed_launch_and_scope_stop(root: &Path, mut new: NewThread) {
     let events = wb.events(&saved.id, 0).expect("stored events");
     let notice = events
         .iter()
-        .position(|entry| matches!(&entry.event, WbEvent::Notice { text } if text == NOTICE));
+        .position(|entry| matches!(&entry.event, WbEvent::Notice { text, .. } if text == NOTICE));
     let spawn = events
         .iter()
         .position(|entry| matches!(entry.event, WbEvent::Session { .. }));

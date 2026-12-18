@@ -179,6 +179,7 @@ impl Workbench {
             .filter(|stored| matches!(stored.event, WbEvent::TurnEnd { .. }))
             .count();
         let notice = WbEvent::Notice {
+            kind: None,
             text: format!(
                 "Side chat on \"{}\" after {turn_count} {}. It reads the session's folder and changes nothing.",
                 s.title,

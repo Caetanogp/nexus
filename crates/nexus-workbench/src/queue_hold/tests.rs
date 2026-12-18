@@ -210,7 +210,7 @@ async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
                 ..
             } => Some("completed".to_string()),
             WbEvent::TurnEnd { status, .. } => Some(format!("{status:?}")),
-            WbEvent::Notice { text } | WbEvent::Error { text, .. } => Some(text),
+            WbEvent::Notice { text, .. } | WbEvent::Error { text, .. } => Some(text),
             _ => None,
         })
         .collect();
@@ -252,7 +252,7 @@ async fn stopping_before_the_launch_opens_a_turn_keeps_the_prompt_unread() {
             [
                 crate::event::StoredEvent { event: WbEvent::TurnStart { turn_id: start }, .. },
                 crate::event::StoredEvent { event: WbEvent::TurnEnd { turn_id: end, status: TurnStatus::Interrupted, .. }, .. },
-                crate::event::StoredEvent { event: WbEvent::Notice { text }, .. }
+                crate::event::StoredEvent { event: WbEvent::Notice { text, .. }, .. }
             ] if start == end && text == "The agent stopped before it read your last message. Send it again to continue."
         ),
         "{events:#?}"
@@ -332,7 +332,7 @@ async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
     let events = workbench.events("t", 0).expect("events");
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        WbEvent::Notice { text } if text == "The agent could not start, so it did not read your last message. Send it again to continue."
+        WbEvent::Notice { text, .. } if text == "The agent could not start, so it did not read your last message. Send it again to continue."
     )), "{events:#?}");
 }
 
@@ -417,7 +417,7 @@ async fn quitting_counts_only_the_persons_steer_on_a_waiting_linked_turn() {
         .expect("events")
         .into_iter()
         .filter_map(|stored| match stored.event {
-            WbEvent::Notice { text } => Some(text),
+            WbEvent::Notice { text, .. } => Some(text),
             _ => None,
         })
         .collect();

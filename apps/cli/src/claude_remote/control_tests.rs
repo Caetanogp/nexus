@@ -98,7 +98,7 @@ fn a_phone_message_is_pasted_then_sent() {
         run.screen.take(),
         b"\x1b[200~fix the tests\nthen push\x1b[201~\r".to_vec()
     );
-    assert!(matches!(&run.events()[..], [WbEvent::Notice { text }] if text == "Your phone sent a message."));
+    assert!(matches!(&run.events()[..], [WbEvent::Notice { text, .. }] if text == "Your phone sent a message."));
 }
 
 #[test]
@@ -158,7 +158,7 @@ const STOPPED: &str = "Your phone stopped the turn.";
 fn stopped_notices(events: &[WbEvent]) -> usize {
     events
         .iter()
-        .filter(|event| matches!(event, WbEvent::Notice { text } if text == STOPPED))
+        .filter(|event| matches!(event, WbEvent::Notice { text, .. } if text == STOPPED))
         .count()
 }
 
@@ -301,7 +301,7 @@ fn an_approval_becomes_the_session_s_and_the_phone_allows_it_once() {
         Some(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}))
     );
     let events = run.events();
-    assert!(matches!(&events[0], WbEvent::Notice { text } if text == "Your phone allowed Bash."));
+    assert!(matches!(&events[0], WbEvent::Notice { text, .. } if text == "Your phone allowed Bash."));
     assert!(matches!(
         &events[1],
         WbEvent::ApprovalResolved {
@@ -346,7 +346,7 @@ fn the_phone_answers_claude_s_question_with_its_input() {
             "decision": {"behavior": "allow", "updatedInput": expected}}})
     );
     assert!(run.events().iter().any(|event| matches!(event,
-        WbEvent::Notice { text } if text == "Your phone answered the question.")));
+        WbEvent::Notice { text, .. } if text == "Your phone answered the question.")));
 }
 
 #[test]

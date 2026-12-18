@@ -139,9 +139,8 @@ impl Opencode {
             }
             "compaction" => out.push((
                 at,
-                WbEvent::Notice {
-                    text: "OpenCode compacted the conversation to fit its context window.".into(),
-                },
+                nexus_workbench::event::NoticeKind::Compacted
+                    .notice("OpenCode compacted the conversation to fit its context window."),
             )),
             "model-switched" => {
                 let model = message
@@ -149,12 +148,7 @@ impl Opencode {
                     .or_else(|| message.get("model"))
                     .and_then(Value::as_str);
                 if let Some(model) = model {
-                    out.push((
-                        at,
-                        WbEvent::Notice {
-                            text: format!("OpenCode now runs {model}."),
-                        },
-                    ));
+                    out.push((at, WbEvent::notice(format!("OpenCode now runs {model}."))));
                 }
             }
             _ => {}
