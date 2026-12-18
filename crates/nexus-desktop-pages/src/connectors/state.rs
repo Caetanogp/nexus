@@ -29,6 +29,8 @@ pub(super) struct ConnectorsPage {
     pub(super) ctx: Ctx,
     /// Whose settings this page holds.
     pub(super) side: Side,
+    /// The short list of first-run onboarding's Connect step (`setup`), not the whole page. Same state, same Connect.
+    pub(super) short: bool,
     /// What each opened connector lets agents do, read when its row first opens.
     pub(super) abilities: HashMap<String, Load<Vec<Ability>>>,
     /// The connector whose abilities list is unfolded.

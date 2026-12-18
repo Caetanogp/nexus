@@ -49,7 +49,26 @@ pub(super) fn build_locked(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    Some(build_with(ctx, side, false, window, cx))
+}
+
+/// First-run onboarding's Connect step: a short list of the tools this person can connect now (`setup`), on the same
+/// page state and with the same Connect as Settings › Integrations. The connections are read again when the window
+/// comes back to the front, so a row reads Connected once the browser step is done.
+pub fn connect_step(ctx: Ctx, window: &mut Window, cx: &mut App) -> AnyView {
+    build_with(ctx, Side::Mine, true, window, cx)
+}
+
+fn build_with(ctx: Ctx, side: Side, short: bool, window: &mut Window, cx: &mut App) -> AnyView {
     let view = cx.new(|cx| {
+        if short {
+            cx.observe_window_activation(window, |page: &mut ConnectorsPage, window, cx| {
+                if window.is_window_active() && matches!(page.connections, Load::Ready(_)) {
+                    page.load_connections(cx);
+                }
+            })
+            .detach();
+        }
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter connectors"));
         let filter_changes = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -59,6 +78,7 @@ pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<
         let mut page = ConnectorsPage {
             ctx,
             side,
+            short,
             abilities: HashMap::new(),
             abilities_open: None,
             me: Load::Loading,
@@ -81,7 +101,7 @@ pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<
         page.load(cx);
         page
     });
-    Some(view.into())
+    view.into()
 }
 
 /// Start `connector`'s OAuth for `scope` (`user` or `org`): Gateway answers with the vendor's consent page
@@ -120,11 +140,16 @@ pub fn row_anchor(connector: &str) -> Option<&'static str> {
     }
 }
 
+/// Where the rest of the connectors are: the Settings sidebar row that holds Your accounts and MCP servers. The
+/// desktop keeps it equal to that row's title.
+pub const SETTINGS_PLACE: &str = "Integrations";
+
 /// Discover (`assistant_views/discover.rs`) reads its `short_line` too.
 pub(super) mod cards;
 mod mine_view;
 mod model;
 mod org_view;
+mod setup;
 mod shelves;
 mod state;
 #[cfg(test)]
@@ -142,4 +167,4 @@ use model::list;
 use model::*;
 use shelves::*;
 use state::*;
-use view::{block, field_box, notice_line};
+use view::{block, field_box, notice_line, service_tile};

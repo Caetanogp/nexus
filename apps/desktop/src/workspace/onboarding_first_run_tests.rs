@@ -1,5 +1,5 @@
 //! A new person's first run, as the window sees it: signed out on a computer with no saved state, the browser
-//! sign-in, the code, the approval, then onboarding's three steps and the app. The account-free mode is off, as it is
+//! sign-in, the code, the approval, then onboarding's four steps and the app. The account-free mode is off, as it is
 //! for everyone without `NEXUS_BYO_PROVIDERS`. Headless: a scripted backend, no network, no credentials.
 
 use std::sync::Arc;
@@ -102,7 +102,9 @@ fn a_first_sign_in_walks_onboarding_into_the_app(cx: &mut TestAppContext) {
         workspace.onboarding_next(false, window, cx);
         assert_eq!(step(workspace), Some(Step::Plan));
         workspace.onboarding_next(true, window, cx);
-        assert_eq!(step(workspace), Some(Step::Project), "Plan can be skipped");
+        assert_eq!(step(workspace), Some(Step::Connect), "Plan can be skipped");
+        workspace.onboarding_next(true, window, cx);
+        assert_eq!(step(workspace), Some(Step::Project), "Connect can be skipped");
         workspace.onboarding_next(false, window, cx);
 
         assert!(!workspace.onboarding.active(), "the app arrives after the last step");
@@ -117,8 +119,8 @@ fn a_first_sign_in_walks_onboarding_into_the_app(cx: &mut TestAppContext) {
         assert!(state.done);
         assert_eq!(
             state.skipped,
-            vec![Step::Plan],
-            "the skipped step waits on the checklist"
+            vec![Step::Plan, Step::Connect],
+            "the skipped steps wait on the checklist"
         );
         assert!(state.checklist());
     });
@@ -177,6 +179,49 @@ fn a_flow_left_half_way_resumes_at_its_step_on_the_next_sign_in(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn the_connect_step_lists_tools_asks_for_nothing_and_skips_onto_the_checklist(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = signed_out(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        sign_in(workspace, &backend, window, cx);
+        workspace.onboarding_next(false, window, cx);
+        workspace.onboarding_next(false, window, cx);
+        assert_eq!(step(workspace), Some(Step::Connect), "Connect follows Plan");
+        // No account has arrived in this window: the step says so and still lets the person go on.
+        assert!(workspace.onboarding.flow.as_ref().unwrap().connect.is_none());
+        let back = Step::Connect.prev();
+        assert_eq!(back, Some(Step::Plan), "Back goes to Plan");
+
+        workspace.onboarding_next(true, window, cx);
+        assert_eq!(step(workspace), Some(Step::Project), "Skip goes on");
+        let state = workspace.onboarding.state.clone().expect("the flow's state is kept");
+        assert_eq!(state.skipped, vec![Step::Connect]);
+        assert_eq!(
+            state.skipped.first().map(|step| step.task()),
+            Some("Connect your tools")
+        );
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui_kit::test]
+fn continuing_from_the_connect_step_leaves_nothing_on_the_checklist(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = signed_out(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        sign_in(workspace, &backend, window, cx);
+        workspace.onboarding_next(false, window, cx);
+        workspace.onboarding_next(false, window, cx);
+        workspace.onboarding_next(false, window, cx);
+        assert_eq!(step(workspace), Some(Step::Project), "Continue always works");
+        let state = workspace.onboarding.state.clone().expect("the flow's state is kept");
+        assert!(state.skipped.is_empty());
+    });
+}
+
+#[gpui_kit::test]
 fn the_project_picked_in_onboarding_opens_the_first_session_there(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
@@ -195,6 +240,7 @@ fn the_project_picked_in_onboarding_opens_the_first_session_there(cx: &mut TestA
         }];
         sign_in(workspace, &backend, window, cx);
         workspace.onboarding_next(false, window, cx);
+        workspace.onboarding_next(true, window, cx);
         workspace.onboarding_next(true, window, cx);
         assert_eq!(step(workspace), Some(Step::Project));
         // The project row's click.

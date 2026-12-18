@@ -1,5 +1,5 @@
-//! First-run onboarding's saved state. The flow is sign-in, then three optional
-//! steps about this computer: Look, Plan and Project. This file keeps which step the flow is on, which steps the person
+//! First-run onboarding's saved state. The flow is sign-in, then four optional
+//! steps: Look, Plan, Connect and Project. This file keeps which step the flow is on, which steps the person
 //! skipped, and whether the flow is done. It lives in this build's settings file (`onboarding`), per computer, as the
 //! three steps are. The screens are `workspace/onboarding.rs`.
 //!
@@ -18,17 +18,19 @@ use serde::{Deserialize, Serialize};
 pub enum Step {
     Look,
     Plan,
+    Connect,
     Project,
 }
 
 impl Step {
-    pub const ALL: [Step; 3] = [Step::Look, Step::Plan, Step::Project];
+    pub const ALL: [Step; 4] = [Step::Look, Step::Plan, Step::Connect, Step::Project];
 
     /// The progress bar's label.
     pub fn label(self) -> &'static str {
         match self {
             Step::Look => "Look",
             Step::Plan => "Plan",
+            Step::Connect => "Connect",
             Step::Project => "Project",
         }
     }
@@ -38,6 +40,7 @@ impl Step {
         match self {
             Step::Look => "Choose how Nexus looks",
             Step::Plan => "Link your Claude or ChatGPT plan",
+            Step::Connect => "Connect your tools",
             Step::Project => "Open a project",
         }
     }
@@ -220,12 +223,15 @@ mod tests {
     fn a_skipped_step_goes_on_the_checklist_and_leaves_it_when_done() {
         let mut state = State::start();
         assert_eq!(state.advance(Step::Look, false), Some(Step::Plan));
-        assert_eq!(state.advance(Step::Plan, true), Some(Step::Project));
+        assert_eq!(state.advance(Step::Plan, true), Some(Step::Connect));
+        assert_eq!(state.advance(Step::Connect, true), Some(Step::Project));
         assert_eq!(state.advance(Step::Project, false), None);
         assert!(state.done);
-        assert_eq!(state.skipped, vec![Step::Plan]);
+        assert_eq!(state.skipped, vec![Step::Plan, Step::Connect]);
         assert!(state.checklist());
         state.revisited(Step::Plan, false);
+        assert_eq!(state.skipped, vec![Step::Connect]);
+        state.revisited(Step::Connect, false);
         assert!(state.skipped.is_empty());
         assert!(!state.checklist());
     }
@@ -237,7 +243,7 @@ mod tests {
         state.later(Step::Plan);
         assert!(state.done);
         assert_eq!(state.pending(), None);
-        assert_eq!(state.skipped, vec![Step::Plan, Step::Project]);
+        assert_eq!(state.skipped, vec![Step::Plan, Step::Connect, Step::Project]);
     }
 
     #[test]
@@ -266,6 +272,36 @@ mod tests {
         assert_eq!(Step::Look.prev(), None);
         assert_eq!(Step::Look.next(), Some(Step::Plan));
         assert_eq!(Step::Project.next(), None);
-        assert_eq!(Step::Project.prev(), Some(Step::Plan));
+        assert_eq!(Step::Plan.next(), Some(Step::Connect));
+        assert_eq!(Step::Connect.next(), Some(Step::Project));
+        assert_eq!(Step::Project.prev(), Some(Step::Connect));
+    }
+
+    #[test]
+    fn the_steps_run_in_this_order_with_these_words() {
+        assert_eq!(Step::ALL.map(Step::label), ["Look", "Plan", "Connect", "Project"]);
+        assert_eq!(Step::Connect.task(), "Connect your tools");
+    }
+
+    /// A computer that saved its flow before Connect existed: its steps and its checklist read as they were, and a
+    /// person on Plan goes on to Connect, not back.
+    #[test]
+    fn a_state_saved_before_the_connect_step_still_loads_and_goes_on() {
+        let old = serde_json::json!({"step": "plan", "skipped": ["look"], "done": false});
+        let mut state: State = serde_json::from_value(old).expect("an old state loads");
+        assert_eq!(state.skipped, vec![Step::Look]);
+        assert_eq!(State::at_launch(Some(state.clone())).1, Some(Step::Plan));
+        assert_eq!(state.advance(Step::Plan, false), Some(Step::Connect));
+        let project = serde_json::json!({"step": "project", "skipped": ["plan"], "done": false});
+        let state: State = serde_json::from_value(project).expect("an old state loads");
+        assert_eq!(
+            state.pending(),
+            Some(Step::Project),
+            "a person past Plan is not sent back"
+        );
+        let finished = serde_json::json!({"done": true, "skipped": ["plan", "project"]});
+        let state: State = serde_json::from_value(finished).expect("an old state loads");
+        assert_eq!(state.pending(), None);
+        assert!(state.checklist());
     }
 }

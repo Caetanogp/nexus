@@ -131,38 +131,7 @@ impl ConnectorsPage {
                 Side::Mine => card.connector.usable != Access::Usable,
                 Side::Org => matches!(card.group(), Group::Unavailable | Group::Off),
             };
-        let end: AnyElement = if self.side == Side::Mine && quick_connect(card, rights) {
-            let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
-            let in_flight = self.busy.as_deref() == Some(format!("{name}|user|connect").as_str());
-            let id = SharedString::from(format!("connector-quick-{name}"));
-            let label = if in_flight { "Connecting…" } else { "Connect" };
-            if busy {
-                ui::disabled_button(id, label, palette).into_any_element()
-            } else {
-                let target = name.clone();
-                let connect_card = card.clone();
-                ui::button(id, label, palette)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        // The row's own press would toggle it: this one connects, and opens the row so its line
-                        // ("Approve it at … in your browser") shows.
-                        cx.stop_propagation();
-                        if this.open.as_deref() != Some(target.as_str()) {
-                            this.toggle(&connect_card, window, cx);
-                        }
-                        this.start_oauth(target.clone(), "user", cx);
-                    }))
-                    .into_any_element()
-            }
-        } else {
-            let state = match self.side {
-                Side::Mine => row_status(card, rights),
-                Side::Org => org_status(card),
-            };
-            match state {
-                Some(state) => ui::status(state.label, tone_color(state.tone, palette), palette).into_any_element(),
-                None => div().into_any_element(),
-            }
-        };
+        let end = self.row_end(card, rights, true, palette, cx);
         let head = ui::card_focusable(
             ui::card_edge(ui::card_row(), edge.above(open)).id(SharedString::from(format!("connector-{name}"))),
             palette,
@@ -201,6 +170,51 @@ impl ConnectorsPage {
         match super::row_anchor(&name) {
             Some(anchor) => self.ctx.settings_fields.card_field(anchor, block, None, edge, cx),
             None => block,
+        }
+    }
+
+    /// A row's end: Connect where the row offers it, else its one status. Settings and onboarding's Connect step draw
+    /// it alike, so Connect is one action (`start_oauth`). `open_row` opens the row's well under it, as Settings does.
+    pub(super) fn row_end(
+        &self,
+        card: &Card,
+        rights: Rights,
+        open_row: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = card.connector.name.clone();
+        if self.side == Side::Mine && quick_connect(card, rights) {
+            let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
+            let in_flight = self.busy.as_deref() == Some(format!("{name}|user|connect").as_str());
+            let id = SharedString::from(format!("connector-quick-{name}"));
+            let label = if in_flight { "Connecting…" } else { "Connect" };
+            if busy {
+                ui::disabled_button(id, label, palette).into_any_element()
+            } else {
+                let target = name.clone();
+                let connect_card = card.clone();
+                ui::button(id, label, palette)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // The row's own press would toggle it: this one connects, and opens the row so its line
+                        // ("Approve it at … in your browser") shows.
+                        cx.stop_propagation();
+                        if open_row && this.open.as_deref() != Some(target.as_str()) {
+                            this.toggle(&connect_card, window, cx);
+                        }
+                        this.start_oauth(target.clone(), "user", cx);
+                    }))
+                    .into_any_element()
+            }
+        } else {
+            let state = match self.side {
+                Side::Mine => row_status(card, rights),
+                Side::Org => org_status(card),
+            };
+            match state {
+                Some(state) => ui::status(state.label, tone_color(state.tone, palette), palette).into_any_element(),
+                None => div().into_any_element(),
+            }
         }
     }
 
@@ -565,7 +579,7 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
 
 /// A connector's logo on its tile, the marks the conversation's connector calls use (`assets::connector`), or its first
 /// letter where the app has no mark.
-fn service_tile(name: &str, palette: Palette) -> Div {
+pub(super) fn service_tile(name: &str, palette: Palette) -> Div {
     match crate::assets::connector(name) {
         Some((path, color)) => ui::mark_tile(path, color, palette),
         None => ui::letter_tile(name, palette),
@@ -617,6 +631,7 @@ impl Render for ConnectorsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         match self.side {
+            _ if self.short => self.render_setup_rows(palette, cx),
             Side::Mine => self.render_mine_page(palette, cx),
             Side::Org => self.render_org_page(palette, cx),
         }

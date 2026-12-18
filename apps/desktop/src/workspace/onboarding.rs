@@ -1,10 +1,12 @@
-//! First-run onboarding: after sign-in, three optional steps about this computer, then
+//! First-run onboarding: after sign-in, four optional steps, then
 //! the app. Its saved state and its rules are `crate::onboarding`.
 //!
 //! - Look: theme, text size, transparency (its presets and Fine-tune), conversation width, reduce motion, agent logos
 //!   and open at login, beside a live screen of the app. The theme, the text size, the transparency and the motion apply to the
 //!   whole window at once; the width shows on the screen.
 //! - Plan: Settings › Agents and plans, embedded, so linking a Claude, ChatGPT or Google AI plan runs the same sign-in.
+//! - Connect: the tools this person can connect now (GitHub, Slack, Gmail and the like), from Settings › Integrations'
+//!   own list (`onboarding_connect.rs`).
 //! - Project: the projects on this computer, or a new folder.
 //!
 //! Every step can be skipped; "Set up later" skips the rest. A skipped step stays on the sidebar's checklist ("Finish
@@ -52,6 +54,8 @@ struct Flow {
     run: usize,
     /// Plan's embedded Agents and plans page, built when the step opens.
     plans: Option<AnyView>,
+    /// Connect's short list of tools, built when the step opens.
+    connect: Option<AnyView>,
     /// Plan's install: its name and its terminal. Onboarding has no Workbench, so the install shows here, where the
     /// person sees its output and answers a prompt (a password).
     install: Option<(SharedString, Entity<Terminal>)>,
@@ -76,10 +80,11 @@ pub(super) struct Onboarding {
 }
 
 impl Onboarding {
-    /// Drop the account's embedded Agents and plans page.
+    /// Drop the account's embedded Agents and plans page, and Connect's list.
     pub(super) fn forget_plans(&mut self) {
         if let Some(flow) = &mut self.flow {
             flow.plans = None;
+            flow.connect = None;
         }
     }
 
@@ -189,6 +194,7 @@ impl Workspace {
             revisit,
             run: self.onboarding.runs,
             plans: None,
+            connect: None,
             install: None,
             pick: None,
         });
@@ -204,10 +210,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// `NEXUS_OPEN_PAGE=setup`, `setup/plan` or `setup/project`: Set up Nexus as the person menu starts it, at that step.
+    /// `NEXUS_OPEN_PAGE=setup`, `setup/plan`, `setup/connect` or `setup/project`: Set up Nexus as the person menu starts it, at that step.
     pub(super) fn open_setup_at(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let step = match path {
             "setup/plan" => Step::Plan,
+            "setup/connect" => Step::Connect,
             "setup/project" => Step::Project,
             _ => Step::Look,
         };
@@ -234,8 +241,32 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Build the Connect list once the step is open and its account has arrived, including a resumed first run.
+    fn open_onboarding_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let needs_list = self
+            .onboarding
+            .flow
+            .as_ref()
+            .is_some_and(|flow| flow.step == Step::Connect && flow.connect.is_none());
+        if !needs_list {
+            return;
+        }
+        let built = self.page_ctx(cx).map(|ctx| {
+            // A view test mounts the list without asking a Gateway.
+            #[cfg(test)]
+            if cx.has_global::<layout_tests::OfflinePlanPage>() {
+                return cx.new(|_| EmptyView).into();
+            }
+            crate::pages::connect_step(ctx, window, cx)
+        });
+        if let Some(flow) = &mut self.onboarding.flow {
+            flow.connect = built;
+        }
+    }
+
     /// Build the Plan page once the step is open and its account has arrived, including a resumed first run.
     pub(super) fn open_onboarding_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_onboarding_connect(window, cx);
         let needs_plans = self
             .onboarding
             .flow
@@ -397,6 +428,11 @@ impl Workspace {
         let body = match step {
             Step::Look => self.render_onboarding_look(&rise, palette, columns, cx),
             Step::Plan => self.render_onboarding_plan(&rise, palette, cx),
+            Step::Connect => connect::render(
+                self.onboarding.flow.as_ref().and_then(|flow| flow.connect.clone()),
+                &rise,
+                palette,
+            ),
             Step::Project => self.render_onboarding_project(&rise, palette, cx),
         };
         let top_right = if revisit {
@@ -468,6 +504,7 @@ impl Workspace {
         let skip_label = match step {
             Step::Look => "Skip",
             Step::Plan => "Use credits for now",
+            Step::Connect => "Skip",
             Step::Project => "Start without a project",
         };
         let skip = ghost("onboarding-skip", skip_label, palette)
@@ -998,7 +1035,7 @@ fn step_width(step: Step, window_width: Pixels) -> f32 {
         Step::Look if available >= LOOK_WIDTH => LOOK_WIDTH,
         Step::Look => preview_screen_w(window_width) + 2. * FRAME,
         Step::Plan => 760.,
-        Step::Project => 620.,
+        Step::Connect | Step::Project => 620.,
     })
 }
 
@@ -1337,6 +1374,9 @@ mod wording_tests;
 #[cfg(test)]
 #[path = "onboarding_layout_tests.rs"]
 mod layout_tests;
+
+#[path = "onboarding_connect.rs"]
+mod connect;
 
 #[cfg(test)]
 #[path = "onboarding_sidebar_tests.rs"]
