@@ -25,6 +25,15 @@ pub(super) fn read_device_trust(value: &Value) -> DeviceTrust {
     }
 }
 
+/// The line a pending device shows when its organization turned on "Require approvals for new devices".
+pub(super) const ORG_REQUIRES_APPROVALS: &str = "Your organization requires approval for new devices.";
+
+/// Whether the organization requires approvals (`orgRequiresApprovals`). Then `trust` is `approvals` too. An absent
+/// or non-boolean value reads as false.
+pub(super) fn read_org_requires_approvals(value: &Value) -> bool {
+    value.get("orgRequiresApprovals").and_then(Value::as_bool) == Some(true)
+}
+
 /// The parts of the Devices page that show. The devices list and Remote control show in both modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Parts {
@@ -79,8 +88,22 @@ pub(super) fn control_detail(trust: DeviceTrust, enabled: bool) -> &'static str 
 
 #[cfg(test)]
 mod tests {
-    use super::{DeviceTrust, Parts, control_detail, parts, read_device_trust};
+    use super::{DeviceTrust, Parts, control_detail, parts, read_device_trust, read_org_requires_approvals};
     use serde_json::json;
+
+    #[test]
+    fn an_org_that_requires_approvals_reads_as_approvals_and_says_so() {
+        let required = json!({ "trust": "approvals", "orgRequiresApprovals": true, "devices": [] });
+        assert!(read_org_requires_approvals(&required));
+        assert_eq!(read_device_trust(&required), DeviceTrust::Approvals);
+        for other in [
+            json!({ "trust": "gateway", "orgRequiresApprovals": false }),
+            json!({ "trust": "approvals" }),
+            json!({ "orgRequiresApprovals": "true" }),
+        ] {
+            assert!(!read_org_requires_approvals(&other), "{other}");
+        }
+    }
 
     #[test]
     fn reads_the_mode_and_takes_anything_else_as_approvals() {

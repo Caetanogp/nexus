@@ -77,7 +77,7 @@ export type LinkStatus = "idle" | "connecting" | "live" | "offline";
 /** Why a computer can't be reached, in terms the screens put in words (`computer-status.ts` `linkStateText`). */
 export type LinkProblem =
   | "revoked" | "remote_control_off" | "policy" | "computer_signed_out" | "taken_over" | "access_ended" | "phone_signed_out"
-  | "forbidden" | "not_found" | "auth";
+  | "forbidden" | "not_found" | "auth" | "approval_required";
 
 /** A computer's link as the person sees it (section 10.4). */
 export type LinkState =

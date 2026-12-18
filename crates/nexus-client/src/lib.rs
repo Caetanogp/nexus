@@ -68,6 +68,7 @@ pub mod commit_trailer;
 pub mod computers;
 pub mod config;
 pub mod connectors;
+pub mod countries;
 pub mod design_systems;
 pub mod device;
 pub mod devices;

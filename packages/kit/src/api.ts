@@ -4243,7 +4243,12 @@ export interface OrgSettings extends Partial<ArtifactSharingSettings>, Partial<W
    * Changing it needs `synced_sessions.manage_policy`.
    */
   webSessionViewer?: boolean;
-  defaults: { chatRetentionDays: number; agentSubscriptions: boolean; growthEvents?: boolean; chatSuggestions?: boolean; hiddenMobilePlaces?: MobilePlace[]; sessionContent?: SessionContent; multiplayerSessions?: boolean; cloudHistory?: boolean; webSessionViewer?: boolean } & Partial<ArtifactSharingSettings> &
+  /**
+   * Whether a person's new device needs a trusted device's approval before it opens sessions (Rust gateway; off by
+   * default). On, the session server refuses an unapproved device: 409 `device_approval_required`.
+   */
+  requireDeviceApprovals?: boolean;
+  defaults: { chatRetentionDays: number; agentSubscriptions: boolean; growthEvents?: boolean; chatSuggestions?: boolean; hiddenMobilePlaces?: MobilePlace[]; sessionContent?: SessionContent; multiplayerSessions?: boolean; cloudHistory?: boolean; webSessionViewer?: boolean; requireDeviceApprovals?: boolean } & Partial<ArtifactSharingSettings> &
     Partial<WebSearchSettings>;
   updatedAt?: string;
 }
@@ -4506,6 +4511,8 @@ export interface DeviceList {
    * at once, with no approver. Absent from an older Gateway: read that as `approvals`.
    */
   trust?: "approvals" | "gateway";
+  /** Whether the organization requires a trusted device to approve each new device. Absent from an older Gateway. */
+  orgRequiresApprovals?: boolean;
 }
 
 /** `POST /v1/devices`: your first device is trusted at once; anything later is pending until a trusted device approves it. */
@@ -4567,6 +4574,84 @@ export interface RevokeDeviceRequest {
   revokerDeviceId: string;
   /** Ed25519 over `nexus-device-revoke:v1:{deviceId}`, base64url. */
   signature: string;
+}
+
+/** A device a person added, which their older devices see until one dismisses it or revokes the device. */
+export interface DeviceNotice {
+  deviceId: string;
+  name: string;
+  /** ISO 3166 alpha-2 country of the request that added it, or null when Gateway does not know it. */
+  country: string | null;
+  /** Milliseconds since the epoch. */
+  createdAt: number;
+  state: "trusted" | "pending";
+}
+
+/** `GET /v1/devices/notices`: newest first. A client hides the notice for its own device. */
+export interface DeviceNoticesResponse {
+  notices: DeviceNotice[];
+}
+
+/**
+ * `POST /v1/devices/{id}/notice/dismiss`: "It was me". Only a device older than the new one dismisses
+ * (403 `dismisser_not_older`). "Not me" is `RevokeDeviceRequest`.
+ */
+export interface DismissNoticeRequest {
+  dismisserDeviceId: string;
+  /** Ed25519 over `nexus-device-notice-dismiss:v1:{deviceId}`, base64url. */
+  signature: string;
+}
+
+/** Where a device reset is. A later Gateway may add states: read an unknown one as closed. */
+export type DeviceResetState = "waiting" | "canceled" | "claimed" | "expired" | (string & {});
+
+/**
+ * A reset of a person's devices that an admin starts: once `readyAt` passes, a new device claims it with the
+ * claim code and becomes the person's new root. Until then any trusted device of the person cancels it.
+ * Times are milliseconds since the epoch.
+ */
+export interface DeviceReset {
+  id: string;
+  tenantId: string;
+  personId: string;
+  /** The admin who started it. */
+  startedBy: string;
+  state: DeviceResetState;
+  createdAt: number;
+  readyAt: number;
+  expiresAt: number;
+  closedAt: number | null;
+  /** Who canceled or claimed it. */
+  closedBy: string | null;
+  /** The device that claimed it. */
+  deviceId: string | null;
+  /** Only in the admin's answer to a start: give it to the person out of band. */
+  claimCode?: string;
+}
+
+/** `GET /v1/devices/reset`, `GET /v1/orgs/members/{userId}/device-reset`: the open reset, or null. */
+export interface DeviceResetResponse {
+  reset: DeviceReset | null;
+}
+
+/** `POST /v1/devices/reset/cancel`, signed by one of the person's trusted devices. */
+export interface CancelDeviceResetRequest {
+  resetId: string;
+  deviceId: string;
+  /** Ed25519 over `nexus-device-reset-cancel:v1:{resetId}`, base64url. */
+  signature: string;
+}
+
+/**
+ * `POST /v1/devices/reset/claim`: the new device's keys and the admin's claim code. Before `readyAt` Gateway
+ * answers 409 `device_reset_not_ready`; a wrong code is 403 `invalid_claim_code`.
+ */
+export interface ClaimDeviceResetRequest {
+  resetId: string;
+  claimCode: string;
+  name: string;
+  encryptionKey: string;
+  signingKey: string;
 }
 
 /**

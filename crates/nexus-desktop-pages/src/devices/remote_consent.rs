@@ -51,6 +51,11 @@ pub(super) fn ask(settings: &Settings, reopened: bool, fresh: bool) -> Ask {
 const END_TO_END: &str =
     "Your organization keeps sessions end-to-end encrypted, so Remote control stays on the encrypted path.";
 
+/// The session server's refusal while this device waits for an approval in an organization that approves new
+/// devices. Nothing on this computer is deleted: it serves again once a trusted device approves it.
+pub(super) const APPROVAL_REQUIRED: &str = "Approve this device from one of your trusted devices. Your organization \
+                                            requires approval for new devices.";
+
 /// The Remote control panel's line for the session server: why an end-to-end organization stays on the encrypted
 /// path, and after a yes where the sessions are. None while it connects, or when it is down for a moment.
 pub(super) fn server_line(settings: &Settings) -> Option<&'static str> {
@@ -63,6 +68,7 @@ pub(super) fn server_line(settings: &Settings) -> Option<&'static str> {
     match settings.server.as_deref()? {
         "up" => Some("Nexus Gateway holds this computer's sessions for your signed-in devices."),
         "refused:end_to_end_org" => Some(END_TO_END),
+        "refused:device_approval_required" => Some(APPROVAL_REQUIRED),
         "store_full" => Some(
             "Nexus Gateway's session store is full. New history stays on this computer and does not reach your \
              other devices.",
@@ -169,7 +175,7 @@ impl DevicesPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ask, Settings, ask, server_line, switch_asks};
+    use super::{APPROVAL_REQUIRED, Ask, Settings, ask, server_line, switch_asks};
 
     fn settings(available: bool, consent: Option<bool>) -> Settings {
         Settings {
@@ -234,6 +240,12 @@ mod tests {
         assert!(server_line(&with("refused:end_to_end_org")).is_some_and(|line| line.contains("end-to-end")));
         assert!(server_line(&end_to_end(None)).is_some_and(|line| line.contains("end-to-end")));
         assert!(server_line(&with("store_full")).is_some_and(|line| line.contains("full")));
+        assert_eq!(
+            server_line(&with("refused:device_approval_required")),
+            Some(APPROVAL_REQUIRED),
+            "a device that waits for approval says so, not a generic error"
+        );
+        assert!(APPROVAL_REQUIRED.starts_with("Approve this device from one of your trusted devices."));
         assert_eq!(server_line(&with("down:network")), None, "a short outage says nothing");
         let said_no = Settings {
             consent: Some(false),

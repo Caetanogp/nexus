@@ -4401,6 +4401,40 @@
           "examples": []
         },
         {
+          "name": "devices notices",
+          "usage": "nexus devices notices [--json]",
+          "description": "Devices that signed in to your account in the last 7 days, other than this computer. Not you? Revoke it",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "devices reset",
+          "usage": "nexus devices reset [status|claim --code C [--name N]|cancel] [--json]",
+          "description": "A reset of your devices that an owner or an admin started. On a trusted device, `cancel` stops it. On a new computer, `claim` makes it your trusted device with your admin's one-time code, after a one-hour wait",
+          "flags": [
+            {
+              "name": "--code",
+              "value": "<C>",
+              "description": "The one-time code your admin gave you, for `nexus devices reset claim`"
+            },
+            {
+              "name": "--name",
+              "value": "<N>",
+              "description": "This computer's name when it claims the reset (default: nexus CLI on <hostname>)"
+            },
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
           "name": "devices control",
           "usage": "nexus devices control [on|off] [--json]",
           "description": "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",

@@ -34,6 +34,12 @@ import type {
   E2eDevice,
   RegisterDeviceRequest,
   RevokeDeviceRequest,
+  DeviceNoticesResponse,
+  DismissNoticeRequest,
+  DeviceReset,
+  DeviceResetResponse,
+  CancelDeviceResetRequest,
+  ClaimDeviceResetRequest,
   TeamKeyHolderList,
   TeamKeyState,
   TeamThreadKeyList,
@@ -745,7 +751,7 @@ export function createCoreClient(options: CoreClientOptions) {
       call<ChatAttachment>("GET", `/v1/chat/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`),
     /** an internal decision: the organization's settings (chat retention); owners and admins change them. */
     orgSettings: () => call<OrgSettings>("GET", "/v1/orgs/settings"),
-    setOrgSettings: (settings: { chatRetentionDays?: number | null; agentSubscriptions?: boolean | null; hiddenMobilePlaces?: OrgSettings["hiddenMobilePlaces"] | null } & Record<string, unknown>) => call<OrgSettings>("PUT", "/v1/orgs/settings", settings),
+    setOrgSettings: (settings: { chatRetentionDays?: number | null; agentSubscriptions?: boolean | null; hiddenMobilePlaces?: OrgSettings["hiddenMobilePlaces"] | null; requireDeviceApprovals?: boolean | null } & Record<string, unknown>) => call<OrgSettings>("PUT", "/v1/orgs/settings", settings),
     /** Rust gateway: the organization's recovery key and its fingerprint, or `key: null`; every member reads it. */
     orgRecoveryKey: () => call<OrgRecoveryKeyState>("GET", "/v1/orgs/recovery-key"),
     /**
@@ -817,6 +823,16 @@ export function createCoreClient(options: CoreClientOptions) {
     recoverE2eDevice: (body: RecoverDeviceRequest) => call<E2eDevice>("POST", "/v1/devices/recover", body),
     approveE2eDevice: (id: string, body: ApproveDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/approve`, body),
     revokeE2eDevice: (id: string, body: RevokeDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/revoke`, body),
+    /** The devices you added lately, newest first, for your other devices to confirm or remove. */
+    e2eNotices: (signal?: AbortSignal) => call<DeviceNoticesResponse>("GET", "/v1/devices/notices", undefined, undefined, signal),
+    /** "It was me": hides the notice of device `id`, signed by an older trusted device (`noticeDismissMessage`). */
+    dismissE2eNotice: (id: string, body: DismissNoticeRequest) => call<void>("POST", `/v1/devices/${encodeURIComponent(id)}/notice/dismiss`, body),
+    /** The open reset of your devices that an admin started, or null. */
+    e2eDeviceReset: (signal?: AbortSignal) => call<DeviceResetResponse>("GET", "/v1/devices/reset", undefined, undefined, signal),
+    /** Cancels the open reset, signed by one of your trusted devices (`resetCancelMessage`). */
+    cancelE2eDeviceReset: (body: CancelDeviceResetRequest) => call<DeviceReset>("POST", "/v1/devices/reset/cancel", body),
+    /** Registers this device as your new root with the admin's claim code, once the reset is ready. */
+    claimE2eDeviceReset: (body: ClaimDeviceResetRequest) => call<E2eDevice>("POST", "/v1/devices/reset/claim", body),
     /** When each of your devices last said it is here. An older Gateway answers 404. */
     devicePresence: (signal?: AbortSignal) => call<DevicePresenceList>("GET", "/v1/devices/presence", undefined, undefined, signal),
     /** This device says it is here, signed by its own key (`signDevicePresence`). */
@@ -1101,6 +1117,12 @@ export function createCoreClient(options: CoreClientOptions) {
     setMyTheme: (choice: ThemeChoice) => call<AccountTheme>("PUT", "/v1/theme", choice),
     recoverMember: (userId: string, options: { dryRun?: boolean } = {}) =>
       call<MemberRecovered>("POST", `/v1/orgs/members/${encodeURIComponent(userId)}/recover`, options),
+    /** Admin: starts a reset of a member's devices. The answer carries the claim code, once. */
+    startMemberDeviceReset: (userId: string) => call<DeviceReset>("POST", `/v1/orgs/members/${encodeURIComponent(userId)}/device-reset`, {}),
+    /** Admin: a member's open device reset, or null. */
+    memberDeviceReset: (userId: string) => call<DeviceResetResponse>("GET", `/v1/orgs/members/${encodeURIComponent(userId)}/device-reset`),
+    /** Admin: cancels a member's open device reset. */
+    cancelMemberDeviceReset: (userId: string) => call<DeviceReset>("DELETE", `/v1/orgs/members/${encodeURIComponent(userId)}/device-reset`),
     /**
      * Rust gateway only: delete your own account, from a sign-in (an API key is refused). Refused while you
      * own a company organization (409 `owns_organization`). A deletion needs `confirm: "DELETE"`, which the person
