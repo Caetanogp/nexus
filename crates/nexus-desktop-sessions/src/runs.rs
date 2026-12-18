@@ -364,28 +364,44 @@ impl Runs {
                 crate::code_run::runtime().spawn(async move {
                     place.wait().await;
                     let sent = async {
-                        let session = relay.session_there(&thread_id).await?;
-                        let files = relay.machines.upload(&relay.machine, &session, &attachments).await?;
+                        let session = relay
+                            .session_there(&thread_id)
+                            .await
+                            .map_err(crate::send_once::Failed::refused)?;
+                        let files = relay
+                            .machines
+                            .upload(&relay.machine, &session, &attachments)
+                            .await
+                            .map_err(crate::send_once::Failed::refused)?;
                         let images = crate::attachments::session_images(&attachments);
                         // An older host must refuse files rather than take the text and drop them (`relayedCall`).
                         let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
-                        let mut args = json!({ "threadId": session, "text": text, "images": images, "files": files });
+                        // Every send of this message carries its id: a lost answer goes again to a host that keeps
+                        // them, and the agent is told once (`send_once`). An older host ignores it.
+                        let mut args = json!({
+                            "threadId": session, "text": text, "images": images, "files": files,
+                            "messageId": crate::send_once::new_id(),
+                        });
                         // Only when set: an older host ignores it, and the message joins the turn.
                         if queued {
                             args["queued"] = Value::Bool(true);
                         }
-                        relay
-                            .request(call, args)
-                            .await
-                            .map_err(|_| "The server's answer was lost.".to_string())?
+                        let keeps_ids = relay
+                            .machines
+                            .offers(&relay.machine, nexus_workbench::send_once::FEATURE);
+                        crate::send_once::send(keeps_ids, &crate::send_once::RETRY_AFTER, || {
+                            let answer = relay.request(call, args.clone());
+                            async move { answer.await.map_err(|_| crate::send_once::ANSWER_LOST.to_string())? }
+                        })
+                        .await
                     };
                     let event = match sent.await {
                         Ok(_) => CodeEvent::Sent(thread_id),
-                        Err(error) => CodeEvent::Unsent {
+                        Err(failed) => CodeEvent::Unsent {
                             thread_id,
                             text,
                             attachments,
-                            error: relay.plain_error(&error),
+                            error: relay.plain_error(&failed.say()),
                         },
                     };
                     let _ = events.unbounded_send(event);

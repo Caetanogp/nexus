@@ -26,6 +26,7 @@ pub mod queue_hold;
 pub mod repo_groups;
 mod result_revisions;
 pub mod runs;
+pub mod send_once;
 pub mod service;
 pub mod session_key;
 pub mod transcript_reading;

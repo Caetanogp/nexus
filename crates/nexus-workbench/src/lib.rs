@@ -162,6 +162,7 @@ pub mod scripts;
 pub mod secret_files;
 pub mod send_back;
 mod send_now_hold;
+pub mod send_once;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_notices;
@@ -254,6 +255,8 @@ pub(crate) struct SendContext<'a> {
     /// in the transaction that logs it.
     inbox_ids: Vec<i64>,
     setup_authority: Option<app_actions::setup_rights::Authority>,
+    /// The sender's id for the person's message ([`send_once`]): its `User` row is logged once per id.
+    message_id: Option<&'a str>,
     /// Nexus starts this turn by itself (a resume, a retry): the agent gets the text, and the log shows a notice in its
     /// place. The transcript never shows a message the person did not write.
     by_nexus: Option<ByNexus>,
@@ -5123,6 +5126,21 @@ impl Workbench {
         context: &str,
         queued: bool,
     ) -> Result<()> {
+        self.send_message_once(thread_id, text, images, context, queued, None)
+            .await
+    }
+
+    /// [`Workbench::send_message_as`], logged once per `message_id` ([`send_once`]): a send with an id already logged
+    /// does nothing.
+    pub async fn send_message_once(
+        &self,
+        thread_id: &str,
+        text: &str,
+        images: Vec<Image>,
+        context: &str,
+        queued: bool,
+        message_id: Option<&str>,
+    ) -> Result<()> {
         self.send_with(
             thread_id,
             text,
@@ -5133,6 +5151,7 @@ impl Workbench {
                 mentions: context,
                 queued,
                 typed_by_person: true,
+                message_id,
                 ..Default::default()
             },
         )
@@ -5200,6 +5219,7 @@ impl Workbench {
             admitted_execution,
             inbox_ids,
             setup_authority,
+            message_id,
             by_nexus,
         } = context;
         let _update_activity = UpdateActivity::begin(self)?;
@@ -5330,9 +5350,14 @@ impl Workbench {
         let user_seq = match by_nexus {
             Some(ByNexus::Logged(seq)) => seq,
             Some(ByNexus::Notice(text)) => self.append(thread_id, WbEvent::Notice { text })?.seq,
-            None => match &mut inbox_delivery {
-                Some(admission) => admission.log(user)?.seq,
-                None => self.append(thread_id, user)?.seq,
+            None => match (&mut inbox_delivery, message_id) {
+                (Some(admission), _) => admission.log(user)?.seq,
+                (None, Some(message_id)) => match self.log_once(thread_id, message_id, user)? {
+                    Some(user) => user.seq,
+                    // A send with this id, made at the same time, logged it first.
+                    None => return Ok(None),
+                },
+                (None, None) => self.append(thread_id, user)?.seq,
             },
         };
         if let Some(batch) = &batch {

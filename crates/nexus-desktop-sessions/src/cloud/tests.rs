@@ -800,7 +800,6 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
 /// Message `text`, typed while the session started.
 fn typed(text: &str) -> Message {
     Message {
-        id: 0,
         text: text.into(),
         ..Message::default()
     }
@@ -932,10 +931,11 @@ async fn a_replacement_session_gets_the_starts_files_once() {
     assert_eq!(files[1]["threadId"].as_str(), Some(replacement.as_str()));
 }
 
-/// A lost answer is the case that must not resend: the host may have the message, so it is tried once, not put back,
-/// and the error says to look in the session. A refusal, which proves it did not arrive, is put back.
+/// A message that may have reached a host that does not keep ids is not put back: the error says to look in the
+/// session. Any other failure puts it back first, with the same id, so its next send reaches the agent once.
 #[tokio::test]
-async fn a_lost_answer_is_not_sent_again_but_a_refusal_is() {
+async fn a_message_that_may_have_arrived_is_not_sent_again_but_a_refusal_is() {
+    use crate::send_once::Failed;
     let waiting = Waiting::default();
     for text in ["one", "two"] {
         assert!(matches!(waiting.push(typed(text)), Push::Queued));
@@ -943,19 +943,36 @@ async fn a_lost_answer_is_not_sent_again_but_a_refusal_is() {
     let tried = Mutex::new(Vec::new());
     let lost = super::send_each(&waiting, |message| {
         tried.lock().expect("tried").push(message.text.clone());
-        async { Err(super::LOST.to_string()) }
+        async {
+            Err(Failed {
+                error: crate::send_once::ANSWER_LOST.into(),
+                lost: true,
+                keeps_ids: false,
+            })
+        }
     })
     .await;
-    assert!(lost.is_err_and(|error| error.starts_with(super::LOST) && error.contains("not sent again")));
+    assert!(lost.is_err_and(|error| error.contains("may have reached")));
     // Sent once, and "two" waits for the next send, "one" is not put back.
     assert_eq!(*tried.lock().expect("tried"), ["one"]);
     let left: Vec<String> = waiting.texts().into_iter().map(|(_, text)| text).collect();
     assert_eq!(left, ["two"]);
 
-    let refused = super::send_each(&waiting, |_| async { Err("The host refused the message.".to_string()) }).await;
+    let two = waiting.next().expect("two");
+    let id = two.send_id.clone();
+    assert!(id.starts_with("m_"), "{id}");
+    waiting.put_back(two);
+    let refused = super::send_each(&waiting, |_| async {
+        Err(Failed::refused("The host refused the message.".into()))
+    })
+    .await;
     assert_eq!(refused, Err("The host refused the message.".into()));
-    let left: Vec<String> = waiting.texts().into_iter().map(|(_, text)| text).collect();
-    assert_eq!(left, ["two"], "a refused message goes back");
+    let back = waiting.next().expect("a refused message goes back");
+    assert_eq!(
+        (back.text.as_str(), back.send_id.as_str()),
+        ("two", id.as_str()),
+        "with its id"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

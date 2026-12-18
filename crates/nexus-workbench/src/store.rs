@@ -67,6 +67,9 @@ pub use identity::UnknownThread;
 #[path = "store/pushed_branches.rs"]
 mod pushed_branches;
 
+#[path = "store/sent_messages.rs"]
+mod sent_messages;
+
 #[path = "store/inbox.rs"]
 mod inbox;
 mod inbox_notes;
@@ -879,6 +882,7 @@ impl Store {
         db.execute_batch(local_children::SCHEMA).map_err(sql)?;
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
+        db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -1763,6 +1767,8 @@ impl Store {
         tx.execute("delete from linked_report_texts where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from pushed_branches where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from sent_messages where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
             .map_err(sql)?;

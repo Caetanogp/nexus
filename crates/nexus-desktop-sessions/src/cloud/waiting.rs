@@ -16,6 +16,9 @@ pub const MAX_WAITING: usize = 20;
 pub struct Message {
     /// Names it while it waits ([`Waiting::push`] sets it): a position moves when the front goes out to send.
     pub id: u64,
+    /// Names it to the host ([`crate::send_once`]): each send of it carries this id, so it reaches the agent once.
+    /// [`Waiting::push`] sets it.
+    pub send_id: String,
     pub text: String,
     pub attachments: Draft,
     /// It waits for the running turn to end (`wb_send`'s `queued`). Send now clears it ([`Waiting::send_now`]).
@@ -81,6 +84,7 @@ impl Waiting {
             State::Open => {
                 queue.last_id += 1;
                 message.id = queue.last_id;
+                message.send_id = crate::send_once::new_id();
                 queue.messages.push_back(message);
                 Push::Queued
             }
@@ -249,7 +253,6 @@ mod tests {
 
     fn message(text: &str) -> Message {
         Message {
-            id: 0,
             text: text.into(),
             ..Message::default()
         }
