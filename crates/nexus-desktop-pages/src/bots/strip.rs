@@ -25,7 +25,7 @@ impl BotPage {
         let right: Vec<AnyElement> = self
             .render_model_chip(bot, palette, window, cx)
             .into_iter()
-            .chain(self.render_gauge(bot, palette, cx))
+            .chain(self.render_gauge(bot, super::pay_strip::GaugeAt::Strip, palette, cx))
             .chain(self.render_stash(palette, cx))
             .collect();
         h_flex()

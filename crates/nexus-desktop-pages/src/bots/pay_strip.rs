@@ -7,6 +7,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::{Bot, BotPays};
@@ -178,9 +179,18 @@ impl BotPage {
         cx.notify();
     }
 
-    /// The session's gauge in the bot's strip: the payer's mark and what is left, and the shared popover. None where
-    /// the bot runs on the person's own runner, whose sign-in pays.
-    pub(super) fn render_gauge(&mut self, bot: &Bot, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The session's gauge: the payer's mark and what is left, and the shared popover. None where the bot runs on the
+    /// person's own runner, whose sign-in pays. In the strip it is the session's chip, and its popover rises over it.
+    /// On the Overview (design page "Bot Overview: who pays moves into the gauge", board O1) the chip also names what
+    /// pays, the bot's login or the budget, with a chevron, and its popover drops under it: the row sits high on the
+    /// page.
+    pub(super) fn render_gauge(
+        &mut self,
+        bot: &Bot,
+        at: GaugeAt,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let facts = self.pay_facts(cx);
         let strip = who_pays::strip(bot, &facts, self.picked())?;
         let (used, low) = match strip.gauge.unwrap_or(Gauge::Empty) {
@@ -194,8 +204,18 @@ impl BotPage {
             Payer::Budget => format!("Runs on the {}", who_pays::budget_name(&facts.org)),
         }
         .into();
-        let gauge = usage_gauge("bot-pay-gauge", hint, open, palette)
-            .debug_selector(|| "bot-pay-gauge".into())
+        // On the Overview, what pays by name: the login the bot runs on (none while unread), or the budget in full.
+        let name = match (at, strip.payer) {
+            (GaugeAt::Strip, _) => None,
+            (GaugeAt::Overview, Payer::Plan) => self.bot_login_name(cx),
+            (GaugeAt::Overview, Payer::Budget) => Some(who_pays::budget_name(&facts.org)),
+        };
+        let (id, chip) = match at {
+            GaugeAt::Strip => ("bot-pay-gauge", usage_gauge("bot-pay-gauge", hint, open, palette)),
+            GaugeAt::Overview => ("bot-overview-account", overview_chip(hint, open, palette)),
+        };
+        let gauge = chip
+            .debug_selector(move || id.into())
             .menu_trigger(
                 open,
                 cx,
@@ -203,13 +223,25 @@ impl BotPage {
                 |this, window, cx| this.toggle_gauge(window, cx),
             )
             .child(gauge_mark(mark_for(payer), used, low, palette))
-            .children(used.map(|used| format!("{used}%")));
+            .children(used.map(|used| format!("{used}%")))
+            .children(name.map(|name| div().min_w_0().truncate().text_color(palette.foreground).child(name)))
+            .when(at == GaugeAt::Overview, |chip| {
+                chip.child(
+                    Icon::new(if open { Lucide::ChevronUp } else { Lucide::ChevronDown })
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(palette.icon),
+                )
+            });
         let card = crate::motion::presence("bot-pay-gauge-card", open, cx).map(|phase| {
             let look = self.gauge_look(bot, &strip, payer, &facts, palette, cx);
             let body = glass_menu_box("bot-pay-gauge-box", GAUGE_WIDTH, palette)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_gauge(cx)))
                 .child(gauge_popover(look, palette));
-            pop_layer(phase.menu("bot-pay-gauge-pop", 4., body))
+            match at {
+                GaugeAt::Strip => pop_layer(phase.menu("bot-pay-gauge-pop", 4., body)).into_any_element(),
+                GaugeAt::Overview => drop_layer(phase.menu("bot-pay-gauge-pop", -4., body)).into_any_element(),
+            }
         });
         Some(div().relative().child(gauge).children(card).into_any_element())
     }
@@ -532,3 +564,49 @@ fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
 fn pop_layer(pop: impl IntoElement) -> impl IntoElement {
     menu_layer(pop.into_any_element(), Anchor::BottomRight)
 }
+
+/// The Overview's Account row: the strip's gauge chip, padded and pulled back so its mark lines up with the column, and
+/// the whole row taking a fill on hover. It names what pays itself, so it needs no hover hint.
+fn overview_chip(hint: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
+    gpui_kit::component::h_flex()
+        .id("bot-overview-account")
+        .role(Role::Button)
+        .aria_label(hint)
+        .min_w_0()
+        .h(px(GAUGE_HEIGHT))
+        .px(px(OVERVIEW_PAD))
+        .ml(px(-OVERVIEW_PAD))
+        .gap(px(8.))
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .text_color(palette.faint)
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.hover))
+        .when(open, |chip| chip.bg(palette.menu_hover))
+}
+
+/// A pop-up under the Overview's Account row: its top 4px under the row, its left edge on the row's.
+fn drop_layer(pop: impl IntoElement) -> impl IntoElement {
+    div().absolute().left(px(-OVERVIEW_PAD)).top(px(GAUGE_HEIGHT)).child(
+        deferred(
+            anchored()
+                .anchor(Anchor::TopLeft)
+                .offset(point(px(0.), px(4.)))
+                .snap_to_window_with_margin(px(12.))
+                .child(pop),
+        )
+        .with_priority(1),
+    )
+}
+
+/// Where the gauge sits: the chat's strip, or the Overview's Account row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GaugeAt {
+    Strip,
+    Overview,
+}
+
+/// The Overview's row pads the chip by this much and pulls it back as far, so the mark lines up with the column.
+const OVERVIEW_PAD: f32 = 8.;
+/// The gauge chip's height (`usage_gauge`).
+const GAUGE_HEIGHT: f32 = 26.;

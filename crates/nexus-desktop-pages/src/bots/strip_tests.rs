@@ -256,33 +256,35 @@ fn a_company_bot_has_no_choice_of_payer(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("bot-pays-plan").is_none(), "no choice");
 }
 
-/// The Overview has the chat's controls (board O1): Who pays as the switch, whose pick saves, and the Account gauge
-/// only while the plan pays.
+/// The Overview has one Account row and no switch (design page "Bot Overview: who pays moves into the gauge", board
+/// O1): the row opens the gauge's popover, under it, where Who pays changes; the row stays when the budget pays.
 #[gpui_kit::test]
-fn the_overview_has_the_switch_and_the_account_gauge(cx: &mut TestAppContext) {
+fn the_overview_account_row_opens_the_gauge_where_who_pays_changes(cx: &mut TestAppContext) {
     let mut on_plan = bot(None);
     on_plan["pays"] = json!("plan");
     let (page, gateway, cx) = linked(cx, on_plan, vec![]);
     paid(&page, cx, vec![login(None, OnCloud::Ready(String::new()))]);
     page.update(cx, |page, cx| page.set_tab(super::super::Tab::Overview, cx));
     draw(cx);
-    assert!(cx.debug_bounds("bot-overview-pay-switch").is_some(), "the switch");
-    assert!(
-        cx.debug_bounds("bot-overview-account").is_some(),
-        "the plan pays: its login"
-    );
+    assert!(cx.debug_bounds("gauge-pay-switch").is_none(), "no switch on the page");
+    let row = cx
+        .debug_bounds("bot-overview-account")
+        .expect("the plan pays: the Account row");
+    click(cx, "bot-overview-account");
+    let switch = cx.debug_bounds("gauge-pay-switch").expect("the popover opens");
+    assert!(switch.top() > row.bottom(), "under the row");
     let mut on_budget = bot(None);
     on_budget["pays"] = json!("credits");
     gateway.set(BOT, on_budget);
-    click(cx, "bot-overview-pays-budget");
+    click(cx, "bot-pays-budget");
     assert_eq!(patches(&gateway), [json!({ "pays": "credits" })]);
     assert!(
-        cx.debug_bounds("bot-overview-account").is_none(),
-        "the budget: no login"
+        cx.debug_bounds("bot-overview-account").is_some(),
+        "the budget pays: the row stays"
     );
 }
 
-/// A company bot's Overview says which budget pays and why, with no switch.
+/// A company bot's Overview has the Account row too: its popover names the budget, with no switch.
 #[gpui_kit::test]
 fn a_company_bots_overview_names_its_budget(cx: &mut TestAppContext) {
     let mut company = bot(None);
@@ -290,8 +292,10 @@ fn a_company_bots_overview_names_its_budget(cx: &mut TestAppContext) {
     let (page, _, cx) = linked(cx, company, vec![]);
     page.update(cx, |page, cx| page.set_tab(super::super::Tab::Overview, cx));
     draw(cx);
-    assert!(cx.debug_bounds("bot-overview-pays").is_some());
-    assert!(cx.debug_bounds("bot-overview-pay-switch").is_none());
+    assert!(cx.debug_bounds("bot-overview-account").is_some());
+    click(cx, "bot-overview-account");
+    assert!(cx.debug_bounds("bot-pay-usage").is_some(), "the popover opens");
+    assert!(cx.debug_bounds("gauge-pay-switch").is_none(), "a fact, not a switch");
 }
 
 /// A run waiting for a plan on Cloud: its note's Set up asks for the approval of the login the run takes, in place

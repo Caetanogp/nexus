@@ -374,19 +374,16 @@ impl BotPage {
             .into_any_element()
     }
 
-    /// Who pays and Account, with the chat's controls (design page "Bots pick a plan the desktop way", board O1): the
-    /// gauge's two-option switch, then the bot's login as the strip's gauge, only while the plan pays. A company bot
-    /// shows its budget and why. None where the bot runs on the person's own runner.
+    /// Account: the bot's gauge with the name of what pays, the bot's login or the budget (design page "Bot Overview:
+    /// who pays moves into the gauge", board O1). It shows for every payer, a company bot's too: its popover is where
+    /// Who pays changes, as in the chat. None where the bot runs on the person's own runner.
     fn render_pays(&mut self, bot: &Bot, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use super::pay_strip::{pay_reasons, pay_segments};
-        use super::who_pays::{self, Lock, Payer};
-        use nexus_desktop_ui::gauge_popover::{click, pay_switch};
-
-        let facts = self.pay_facts(cx);
-        let strip = self.pay_strip(bot, cx)?;
-        let field = |key: &'static str, value: AnyElement| {
+        let gauge = self.render_gauge(bot, super::pay_strip::GaugeAt::Overview, palette, cx)?;
+        Some(
             h_flex()
+                .debug_selector(|| "bot-overview-pays".into())
                 .w_full()
+                .max_w(px(COLUMN))
                 .items_start()
                 .gap(px(12.))
                 .child(
@@ -396,60 +393,9 @@ impl BotPage {
                         .pt(px(5.))
                         .text_size(px(13.))
                         .text_color(palette.muted)
-                        .child(key),
+                        .child("Account"),
                 )
-                .child(v_flex().flex_1().min_w_0().gap(px(4.)).child(value))
-        };
-        let reasons = v_flex()
-            .gap(px(2.))
-            .children(pay_reasons(bot, &strip, &facts.org, palette));
-        let who = if strip.locked == Some(Lock::Company) {
-            v_flex()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .pt(px(4.))
-                        .text_size(px(13.))
-                        .child(who_pays::budget_name(&facts.org)),
-                )
-                .child(reasons)
-                .into_any_element()
-        } else {
-            let saving = matches!(self.bots.read(cx).saving(&self.id), WriteState::Sending);
-            let pick = |payer: Payer| {
-                (!saving).then(|| click(cx.listener(move |this: &mut BotPage, _, _, cx| this.pick_payer(payer, cx))))
-            };
-            let options = pay_segments(bot, &strip, &facts.org, "bot-overview-pays", &pick);
-            v_flex()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .w(px(SWITCH_WIDTH))
-                        .child(pay_switch("bot-overview-pay-switch", options, palette)),
-                )
-                .child(reasons)
-                .into_any_element()
-        };
-        let account = (strip.payer == Payer::Plan && strip.locked.is_none())
-            .then(|| self.render_gauge(bot, palette, cx))
-            .flatten()
-            .map(|gauge| {
-                let name = self.bot_login_name(cx);
-                h_flex()
-                    .debug_selector(|| "bot-overview-account".into())
-                    .gap(px(8.))
-                    .child(gauge)
-                    .children(name.map(|name| div().text_size(px(13.)).child(name)))
-                    .into_any_element()
-            });
-        Some(
-            v_flex()
-                .debug_selector(|| "bot-overview-pays".into())
-                .w_full()
-                .max_w(px(COLUMN))
-                .gap(px(12.))
-                .child(field("Who pays", who))
-                .children(account.map(|account| field("Account", account)))
+                .child(h_flex().flex_1().min_w_0().child(gauge))
                 .into_any_element(),
         )
     }
@@ -457,8 +403,6 @@ impl BotPage {
 
 /// The Overview's field names, in one column.
 const KEY_WIDTH: f32 = 96.;
-/// The Who pays switch, wide enough for "Acme budget" beside "Claude plan".
-const SWITCH_WIDTH: f32 = 280.;
 
-/// The Overview's column: Who pays and When it runs.
+/// The Overview's column: Account and When it runs.
 const COLUMN: f32 = 620.;

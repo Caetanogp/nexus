@@ -339,9 +339,9 @@ fn who_pays(who: WhoPays, palette: Palette) -> Div {
     }
 }
 
-/// The bots' two-option switch on its own, as a bot's Overview shows it beside "Who pays": a track with a segment per
-/// option. The popover draws the same one.
-pub fn pay_switch(id: &'static str, options: Vec<PaySegment>, palette: Palette) -> Stateful<Div> {
+/// The bots' two-option switch: a track with a segment per option. Only the popover draws it: a bot's Overview opens
+/// the popover from its Account row rather than showing the switch on the page.
+fn pay_switch(id: &'static str, options: Vec<PaySegment>, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
         .debug_selector(move || id.into())
