@@ -11,6 +11,8 @@
 //! (`nexus devices control`). Under approvals it admits only the phones this computer granted with a connection code
 //! (`nexus devices phone`, the desktop's Connect phone and Approve phone), and under Gateway's trust any of the person's
 //! trusted devices, as the desktop does. When the desktop app answers the phone on this computer, the service waits.
+//! While the desktop app does not run and a run was vouched for on its computer, the service's link host carries its
+//! sessions under the desktop's computer, and starts none there (`device_link/away.rs`).
 
 mod host;
 pub mod install;
@@ -245,6 +247,12 @@ fn config(host: &ServeHost, places: &Places) -> Config {
         subsessions: false,
         // A phone connects with a signed decision, and its approval grants it this computer (`phone.rs`).
         remote_pairing_preview: true,
+        // While the desktop app does not run, the service hosts its computer when a run was vouched for there.
+        desktop_link: places
+            .desktop
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|data| data.join(nexus_workbench::device_link::LINK_DIR)),
         ..Config::default()
     }
 }

@@ -393,6 +393,14 @@ When the desktop app quits, the run hosts the computer again, 5 s later at the e
 When Gateway refuses this device the desktop's host route (a 403, 404 or 409 on the dial, or a close with 1008), the
 run forgets that computer and hosts the CLI's own computer at once.
 
+`nexus devices serve` does the same with the computer that a run kept in its store.
+While the desktop app does not run, the service hosts the link under the desktop's computer id, and not its own.
+It uses the same lock and the same hand-over.
+After the desktop app quits, the service moves only when it sees the folder free at two looks 5 s apart.
+On the desktop's computer the service carries its own sessions, and refuses every request with `unavailable`.
+It starts no session there: the desktop's Remote control switch, its phones' grants and its projects are in the
+desktop's store, so the service cannot admit a request for the desktop.
+
 A `request` runs through the computer's request code (`computer/link_request.rs`), a `command` through
 `Workbench::control_direct`, and a `watch` reads the local store (`device_link/watch.rs`).
 

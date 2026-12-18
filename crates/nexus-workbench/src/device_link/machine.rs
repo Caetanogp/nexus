@@ -41,6 +41,19 @@ pub(super) fn keep(store: &Path, identity: &Identity, offer: &Offer) {
     }
 }
 
+/// The desktop's computer as a host that is not its runner device names it: not available or on for requests here.
+pub(super) fn info(offer: &Offer) -> crate::computer::Info {
+    crate::computer::Info {
+        available: false,
+        computer_id: offer.computer_id.clone(),
+        name: offer.name.clone(),
+        enabled: false,
+        scope: None,
+        runner_device_id: Some(offer.runner_device_id.clone()),
+        generation: offer.generation,
+    }
+}
+
 /// Forgets `computer_id` for `identity`: Gateway refused the vouch, or refuses this device that computer now.
 pub(super) fn forget(store: &Path, identity: &Identity, computer_id: &str) {
     if kept(store, identity).is_some_and(|offer| offer.computer_id == computer_id)

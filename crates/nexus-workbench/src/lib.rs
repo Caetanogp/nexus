@@ -704,6 +704,10 @@ pub struct Config {
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
+    /// The desktop app's link folder on this machine, for `nexus devices serve`. While the desktop app does not run, a
+    /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
+    /// and by default.
+    pub desktop_link: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -741,6 +745,7 @@ impl Default for Config {
             control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
+            desktop_link: None,
         }
     }
 }
