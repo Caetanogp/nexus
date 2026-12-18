@@ -85,6 +85,21 @@ impl Work {
     fn holds_an_update(self) -> bool {
         !matches!(self, Work::Shell | Work::KeepAwake)
     }
+
+    /// What it is, for the person who asked for a stop that it refused.
+    fn words(self) -> &'static str {
+        match self {
+            Work::Turn | Work::Linked | Work::Starting => "an agent is working",
+            Work::Approval => "an agent waits for your answer",
+            Work::Command => "a command runs in the background",
+            Work::Watch => "a watched command runs",
+            Work::Subagent => "a sub-agent runs",
+            Work::Wakeup => "an agent wakes up soon",
+            Work::Setup => "the machine sets itself up",
+            Work::Shell => "a job runs in your shell",
+            Work::KeepAwake => "someone asked to keep it awake",
+        }
+    }
 }
 
 /// One piece of work that holds the machine now.
@@ -204,10 +219,15 @@ impl Lease {
     /// ([`Lease::held`]). An update waits for every claim but the person's shells and a keep-awake hold: it waits for
     /// a question past its answer wait too, since only a sleep lets the person's answer wait run out.
     pub fn held_for(&self, why: Reserve) -> bool {
-        match why {
-            Reserve::Sleep => self.held(),
-            Reserve::Update => self.claims.iter().any(|claim| claim.work.holds_an_update()),
-        }
+        self.holding(why).next().is_some()
+    }
+
+    /// The claims that hold the machine against a stop for `why` ([`Lease::held_for`]).
+    pub fn holding(&self, why: Reserve) -> impl Iterator<Item = &Claim> {
+        self.claims.iter().filter(move |claim| match why {
+            Reserve::Sleep => claim.live(self.now),
+            Reserve::Update => claim.work.holds_an_update(),
+        })
     }
 
     /// Whether work a host replacement would end holds the machine (`host_status`'s `activeWork`): what
@@ -276,23 +296,31 @@ impl Reserve {
     }
 }
 
-/// A reservation refused: work still holds the machine.
+/// A reservation for a stop refused: work still holds the machine against it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Busy(pub Lease);
+pub struct Busy(pub Lease, pub Reserve);
+
+/// How a refusal starts ([`Busy`]'s text): a client tells it from other errors by this code alone, and shows the rest
+/// to the person as it is. The phone's Put to sleep does (`packages/kit/src/cloud-relay.ts`).
+pub const BUSY: &str = "busy: ";
 
 impl std::fmt::Display for Busy {
+    /// `busy: This machine is still in use: an agent waits for your answer and a command runs in the background.`
+    /// It names only the work that holds the machine against this stop, each kind once.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut kinds: Vec<String> = Vec::new();
-        for claim in self.0.claims() {
-            let kind = serde_json::to_value(claim.work)
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            if !kinds.contains(&kind) {
-                kinds.push(kind);
+        let mut words: Vec<&str> = Vec::new();
+        for claim in self.0.holding(self.1) {
+            let said = claim.work.words();
+            if !words.contains(&said) {
+                words.push(said);
             }
         }
-        write!(f, "busy: Work still holds this machine ({}).", kinds.join(", "))
+        let list = match words.split_last() {
+            Some((last, [])) => (*last).to_string(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => "work holds it".to_string(),
+        };
+        write!(f, "{BUSY}This machine is still in use: {list}.")
     }
 }
 
@@ -417,7 +445,7 @@ impl Workbench {
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         let lease = self.lease_of(&try_lock(&lives), outside);
         if lease.held_for(why) {
-            return Err(Busy(lease));
+            return Err(Busy(lease, why));
         }
         *self.reserved() = Some(Reserved {
             why,

@@ -1,5 +1,5 @@
 import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
-import { openCloudRelay, relayApprove, relayRename, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket } from "@nexus/kit/cloud-relay";
+import { openCloudRelay, relayApprove, relayRename, relayReserveSleep, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket, type SleepReservation } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
 
 type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
@@ -95,6 +95,20 @@ export class CloudSteer {
   ): Promise<T> {
     const threadId = thread(target);
     return run(await this.host(target, onWake), threadId);
+  }
+
+  /**
+   * Reserves machine `machineId` for a sleep through its host (`relayReserveSleep`). It never wakes the machine. A host
+   * the phone cannot reach now holds no turn it could cut, so the sleep goes ahead unchecked.
+   */
+  async reserveSleep(machineId: string): Promise<SleepReservation> {
+    let relay: CloudRelay;
+    try {
+      relay = this.relay?.open() ? this.relay : await this.dial(machineId);
+    } catch {
+      return { kind: "unchecked" };
+    }
+    return relayReserveSleep(relay);
   }
 
   /** Closes the stream; the next action opens it again. */

@@ -1,4 +1,5 @@
 import { CoreError, type CoreClient } from "@nexus/kit";
+import type { SleepReservation } from "@nexus/kit/cloud-relay";
 import { expect, it, vi } from "vitest";
 import { cloudEnd, type CloudEndTarget } from "./cloud-end";
 
@@ -16,11 +17,29 @@ function setup() {
 
 it("puts the machine to sleep without checking work or ending the session", async () => {
   const { core, check, flow } = setup();
-  await flow.sleep(target);
+  await flow.sleep(target, { force: false });
   expect(core.sleepCloudMachine).toHaveBeenCalledWith("cm_1");
   expect(check).not.toHaveBeenCalled();
   expect(core.deleteCloudMachine).not.toHaveBeenCalled();
   expect(core.stopCloudSession).not.toHaveBeenCalled();
+});
+
+it("reserves the machine before it sleeps, and leaves it awake while work holds it", async () => {
+  const { core } = setup();
+  const reserve = vi.fn<(machineId: string) => Promise<SleepReservation>>().mockResolvedValue({ kind: "reserved" });
+  const flow = cloudEnd(core, undefined, reserve);
+  await expect(flow.sleep(target, { force: false })).resolves.toMatchObject({ kind: "slept" });
+  expect(reserve).toHaveBeenCalledBefore(core.sleepCloudMachine);
+
+  core.sleepCloudMachine.mockClear();
+  reserve.mockResolvedValue({ kind: "held", why: "This machine is still in use: an agent is working." });
+  await expect(flow.sleep(target, { force: false })).resolves.toEqual({ kind: "held", why: "This machine is still in use: an agent is working." });
+  expect(core.sleepCloudMachine).not.toHaveBeenCalled();
+
+  reserve.mockClear();
+  await expect(flow.sleep(target, { force: true })).resolves.toMatchObject({ kind: "slept" });
+  expect(reserve).not.toHaveBeenCalled();
+  expect(core.sleepCloudMachine).toHaveBeenCalledWith("cm_1");
 });
 
 it("leaves the machine and session in place if it finds unpushed commits", async () => {

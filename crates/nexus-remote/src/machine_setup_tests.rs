@@ -214,7 +214,7 @@ impl Link for NewMachine {
                 let id = request["id"].clone();
                 let answer = match request["call"].as_str() {
                     Some(nexus_workbench::lease::RESERVE_CALL) if machine.held.load(Ordering::SeqCst) => {
-                        json!({ "id": id, "error": "busy: Work still holds this machine (approval)." })
+                        json!({ "id": id, "error": "busy: This machine is still in use: an agent waits for your answer." })
                     }
                     Some(nexus_workbench::lease::RESERVE_CALL) => {
                         machine.reserved.fetch_add(1, Ordering::SeqCst);

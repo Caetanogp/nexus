@@ -78,7 +78,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const view = useCloudSession(core, id, thread);
   const steer = useCloudSteer(core, `${id}:${thread ?? ""}`);
   const { refresh: refreshCloud } = useCloud(core, false);
-  const flow = cloudEnd(core);
+  const flow = cloudEnd(core, undefined, (machineId) => steer.reserveSleep(machineId));
   usePushAsk();
   const [showTranscriptViews, setShowTranscriptViews] = useState(false);
   const savedView = useStored<TranscriptView>("choice", `cloud-transcript-view:${id}`);
@@ -248,15 +248,19 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
 
   const target = hostMachine ? { machineId: hostMachine.id, machineState: hostMachine.state, sessionId: row.sessionId } : null;
   const canSleep = hostMachine?.state === "ready" && !row.asleep;
-  const sleep = () => {
-    if (!target || !canSleep) return;
+  const sleep = (force: boolean) => {
+    if (!target || !canSleep || (force && (menu?.kind !== "held" || menu.machineId !== target.machineId))) return;
     void act("sleep", async () => {
       setMenu(null);
-      const machine = await flow.sleep(target);
+      const slept = await flow.sleep(target, { force });
+      if (slept.kind === "held") {
+        if (mounted.current && navigation.isFocused()) setMenu({ kind: "held", machineId: target.machineId, why: slept.why });
+        return undefined;
+      }
       refreshCloud();
       if (mounted.current) {
         steer.close();
-        view.applySleep(machine);
+        view.applySleep(slept.machine);
         setQueued(false);
         setSlept(true);
       }

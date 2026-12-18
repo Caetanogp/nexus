@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cloudFileProblem, openCloudRelay, relayApprove, relayChangedTurns, relayChanges, relayCloseSideChat, relayCommit,
-  relayDiff, relayDiffTargets, RelayError, relayGitState, relayPullRequest, relayRename, relaySend, relaySendFiles,
+  relayDiff, relayDiffTargets, RelayError, relayGitState, relayPullRequest, relayRename, relayReserveSleep, relaySend, relaySendFiles,
   relaySideChats, relayStartSideChat, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay,
   type RelaySocket,
 } from "./cloud-relay";
@@ -61,6 +61,30 @@ describe("a cloud machine's stream", () => {
     expect(socket.sent[1]).toEqual({ id: 1, call: "wb_thread_update", args: { threadId: "t_1", title: "Fix the login page" } });
     socket.receive({ id: 1, ok: { id: "t_1" } });
     await expect(renaming).resolves.toEqual({ id: "t_1" });
+  });
+
+  it("reserves a sleep on a host that takes it, says what holds a busy one, and asks an older host nothing", async () => {
+    const socket = new FakeSocket();
+    const opening = openCloudRelay(socket);
+    socket.open();
+    socket.receive({ hello: { protocol: 1, features: ["reserve"] } });
+    const relay = await opening;
+    const granted = relayReserveSleep(relay);
+    expect(socket.sent[1]).toEqual({ id: 1, call: "host_reserve", args: { for: "sleep" } });
+    socket.receive({ id: 1, ok: { reservedMs: 120000 } });
+    await expect(granted).resolves.toEqual({ kind: "reserved" });
+
+    const refused = relayReserveSleep(relay);
+    socket.receive({ id: 2, error: "busy: This machine is still in use: an agent waits for your answer." });
+    await expect(refused).resolves.toEqual({ kind: "held", why: "This machine is still in use: an agent waits for your answer." });
+
+    const failed = relayReserveSleep(relay);
+    socket.receive({ id: 3, error: "The host's sessions are unreadable." });
+    await expect(failed).rejects.toThrow("unreadable");
+
+    const { relay: older, socket: olderSocket } = await greeted();
+    await expect(relayReserveSleep(older)).resolves.toEqual({ kind: "unchecked" });
+    expect(olderSocket.sent).toHaveLength(1);
   });
 
   it("passes the host's refusal of the hello on, and closes", async () => {

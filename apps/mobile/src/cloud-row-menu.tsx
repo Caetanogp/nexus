@@ -3,7 +3,7 @@ import { Platform } from "react-native";
 import { useCore } from "@/auth";
 import { cloudEnd } from "@/cloud-end";
 import { cloudEndTarget, cloudPinId, cloudRowActionKeys, endCloudRows, type CloudRowActionKey } from "@/cloud-row-actions";
-import { CloudEndWarning, type CloudEndWarningStep, type EndAction } from "@/cloud-session-menu";
+import { CloudEndWarning, CloudSleepHeld, type CloudEndWarningStep, type EndAction } from "@/cloud-session-menu";
 import { cloudError, type CloudListRow } from "@/cloud-sessions";
 import { forgetCloudRow, useCloud } from "@/cloud-store";
 import { haptic } from "@/haptics";
@@ -24,8 +24,9 @@ type SwipeColors = Record<"pin" | "archive", Pick<SwipeAction, "color" | "ink">>
 /**
  * A cloud session row's long-press menu and swipe, the same in Recents (`chats.tsx`) and the drawer
  * (`drawer-sessions.tsx`): Pin, Rename, Put to sleep, Archive, Archive with subsessions and Delete
- * (`cloud-row-actions.ts` says which a row gets). Archive and Delete go through `cloud-end.ts`, with the session
- * screen's warning sheet when unpushed work may be lost; an ended row leaves every list at once. Render `sheets` once.
+ * (`cloud-row-actions.ts` says which a row gets). Put to sleep, Archive and Delete go through `cloud-end.ts`, with the
+ * session screen's sheets when work holds the machine or unpushed work may be lost; an ended row leaves every list at
+ * once. Render `sheets` once.
  */
 export function useCloudRowActions(pins: Pins) {
   const core = useCore();
@@ -33,6 +34,7 @@ export function useCloudRowActions(pins: Pins) {
   const { refresh } = useCloud(core, false);
   const [warning, setWarning] = useState<Warning | null>(null);
   const [renaming, setRenaming] = useState<{ row: CloudListRow; title: string } | null>(null);
+  const [held, setHeld] = useState<{ row: CloudListRow; why: string } | null>(null);
   const ending = useRef(false);
   const flow = cloudEnd(core);
   const later = (step: () => void) => setTimeout(step, AFTER_ROW_MENU_MS);
@@ -56,13 +58,16 @@ export function useCloudRowActions(pins: Pins) {
     }).finally(() => { ending.current = false; });
   };
 
-  const sleep = (row: CloudListRow) => {
+  const sleep = (row: CloudListRow, force: boolean) => {
     const target = cloudEndTarget(row);
     if (!target) return;
-    void flow.sleep(target).then(() => {
+    // A stream of its own, as Rename's: the host reserves its machine before Gateway puts it to sleep.
+    const steer = createCloudSteer(core);
+    void cloudEnd(core, undefined, (machineId) => steer.reserveSleep(machineId)).sleep(target, { force }).then((slept) => {
+      if (slept.kind === "held") return later(() => setHeld({ row, why: slept.why }));
       refresh();
       toast({ text: `Put “${row.title}” to sleep`, haptic: "success" });
-    }, failed);
+    }, failed).finally(() => steer.dispose());
   };
 
   const rename = () => {
@@ -92,7 +97,7 @@ export function useCloudRowActions(pins: Pins) {
       case "rename": return {
         key, label: "Rename", icon: { ios: "pencil", android: "edit" }, onPress: () => later(() => setRenaming({ row, title: row.title })),
       };
-      case "sleep": return { key, label: "Put to sleep", icon: { ios: "moon.zzz", android: "bedtime" }, onPress: () => sleep(row) };
+      case "sleep": return { key, label: "Put to sleep", icon: { ios: "moon.zzz", android: "bedtime" }, onPress: () => sleep(row, false) };
       case "archive": return {
         key, label: "Archive", icon: { ios: "archivebox", android: "archive" }, onPress: () => end("archive", [row], false, row.title, false),
       };
@@ -122,6 +127,12 @@ export function useCloudRowActions(pins: Pins) {
       {warning ? <CloudEndWarning step={warning.step} onClose={() => setWarning(null)} onEnd={(action, force) => {
         setWarning(null);
         if (force && action === warning.step.action) end(action, warning.rows, true, warning.title, warning.tree);
+      }} /> : null}
+    </Sheet>
+    <Sheet visible={held !== null} onClose={() => setHeld(null)}>
+      {held ? <CloudSleepHeld why={held.why} onClose={() => setHeld(null)} onSleep={() => {
+        setHeld(null);
+        sleep(held.row, true);
       }} /> : null}
     </Sheet>
     <Sheet visible={renaming !== null} onClose={() => setRenaming(null)}>

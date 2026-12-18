@@ -8,7 +8,8 @@ import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { useTheme } from "@/theme";
 
 export type EndAction = "archive" | "delete";
-export type CloudSessionMenuStep = { kind: "menu" } | { kind: "sideChats" } | { kind: "warning"; action: EndAction; machineId: string; worktrees: string[] };
+export type CloudSessionMenuStep = { kind: "menu" } | { kind: "sideChats" } | { kind: "warning"; action: EndAction; machineId: string; worktrees: string[] }
+  | { kind: "held"; machineId: string; why: string };
 
 export function CloudSessionMenuButton({ disabled, loading, onPress }: { disabled: boolean; loading: boolean; onPress: () => void }) {
   const theme = useTheme();
@@ -28,19 +29,21 @@ export function CloudSessionMenu({ step, title, canSleep, target, onAsk, onClose
   target: SteerTarget;
   onAsk: () => void;
   onClose: () => void;
-  onSleep: () => void;
+  onSleep: (force: boolean) => void;
   onEnd: (action: EndAction, force: boolean) => void;
 }) {
   return <Sheet visible={step !== null} onClose={onClose}>
     {step?.kind === "warning" ? (
       <CloudEndWarning step={step} onClose={onClose} onEnd={onEnd} />
+    ) : step?.kind === "held" ? (
+      <CloudSleepHeld why={step.why} onClose={onClose} onSleep={() => onSleep(true)} />
     ) : step?.kind === "sideChats" ? (
       <CloudSideChatSheet key={`${target.machineId}:${target.threadId}`} target={target} />
     ) : (
       <>
         <SheetTitle>{title}</SheetTitle>
         <SheetRow label="Ask about this session" onPress={onAsk} />
-        {canSleep ? <SheetRow label="Put to sleep" onPress={onSleep} /> : null}
+        {canSleep ? <SheetRow label="Put to sleep" onPress={() => onSleep(false)} /> : null}
         <SheetRow label="Archive" onPress={() => onEnd("archive", false)} />
         <SheetRow label="Delete" tone="danger" onPress={() => onEnd("delete", false)} />
         <Footnote>Archive and Delete permanently remove the cloud machine and its files.</Footnote>
@@ -73,6 +76,19 @@ export function CloudEndWarning({ step, onClose, onEnd }: {
     <Footnote>This permanently deletes the cloud machine and its files.</Footnote>
     <SheetRow label="Keep the session" onPress={onClose} />
     <SheetRow label={step.action === "archive" ? "Archive anyway" : "Delete anyway"} tone="danger" onPress={() => onEnd(step.action, true)} />
+  </>;
+}
+
+/**
+ * Put to sleep, refused by the machine's host: `why` is the host's words for the work that holds it. The person keeps
+ * the machine awake (it sleeps by itself once the work ends), or puts it to sleep anyway, which cuts that work.
+ */
+export function CloudSleepHeld({ why, onClose, onSleep }: { why: string; onClose: () => void; onSleep: () => void }) {
+  return <>
+    <SheetTitle>{why}</SheetTitle>
+    <Footnote>It goes to sleep by itself once this work is done. Sleeping now stops the work.</Footnote>
+    <SheetRow label="Keep it awake" onPress={onClose} />
+    <SheetRow label="Sleep anyway" tone="danger" onPress={onSleep} />
   </>;
 }
 

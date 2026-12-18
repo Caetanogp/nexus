@@ -55,6 +55,8 @@ export interface CloudRelay {
   /** Whether the stream still takes calls. */
   open(): boolean;
   close(): void;
+  /** What the host said it takes, in its hello. */
+  readonly features?: readonly string[];
 }
 
 export class RelayError extends Error {
@@ -93,7 +95,8 @@ export function openCloudRelay(
     if (socket.readyState !== CLOSED) socket.close();
     options.onClose?.();
   };
-  const relay: CloudRelay = {
+  const relay: CloudRelay & { features: string[] } = {
+    features: [],
     call(name, args, timeoutMs) {
       if (ended || socket.readyState !== OPEN) return Promise.reject(new RelayError("The session's machine is not connected.", "closed"));
       const id = next++;
@@ -156,7 +159,9 @@ export function openCloudRelay(
           socket.close();
           return;
         }
-        if (message.hello && typeof message.hello === "object") {
+        if (isRecord(message.hello)) {
+          const features = message.hello.features;
+          if (Array.isArray(features)) relay.features = features.filter((feature): feature is string => typeof feature === "string");
           greeted = true;
           clearTimeout(helloTimer);
           resolve(relay);
@@ -198,6 +203,34 @@ export interface RelayApproval {
   decision: "allow" | "allowSession" | "deny";
   message: string | null;
   answers: Record<string, string | string[]> | null;
+}
+
+/** A host that reserves its machine for a stop says so in its hello (nexus-workbench `lease::RESERVE_FEATURE`). */
+export const RESERVE_FEATURE = "reserve";
+/** How the host's refusal of a reservation starts (nexus-workbench `lease::BUSY`). The rest is for the person. */
+export const RESERVE_BUSY = "busy: ";
+
+/**
+ * A sleep reservation's outcome. `held`: work holds the machine, and `why` says what, for the person. `unchecked`: the
+ * host is too old to reserve, so nothing was checked.
+ */
+export type SleepReservation = { kind: "reserved" } | { kind: "held"; why: string } | { kind: "unchecked" };
+
+/**
+ * Reserves the machine for a sleep (`host_reserve`): the host refuses while work holds it, and keeps new turns out for
+ * two minutes once it grants it. Any other error is passed on.
+ */
+export async function relayReserveSleep(relay: CloudRelay): Promise<SleepReservation> {
+  if (!relay.features?.includes(RESERVE_FEATURE)) return { kind: "unchecked" };
+  try {
+    await relay.call("host_reserve", { for: "sleep" });
+    return { kind: "reserved" };
+  } catch (error) {
+    if (error instanceof RelayError && error.kind === "host" && error.message.startsWith(RESERVE_BUSY)) {
+      return { kind: "held", why: error.message.slice(RESERVE_BUSY.length) };
+    }
+    throw error;
+  }
 }
 
 /** The desktop's Send: `wb_send` with the text alone. A message to a busy agent waits for its turn (`queued`). */
