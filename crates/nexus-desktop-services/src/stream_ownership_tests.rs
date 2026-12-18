@@ -41,6 +41,26 @@ fn a_stale_withdrawal_leaves_the_current_source_in_control() {
 }
 
 #[test]
+fn clearing_a_service_preserves_local_and_machine_drafts() {
+    let mut streams = Streams::default();
+    let service = DraftSource::BackgroundService;
+    let server = DraftSource::Machine("server".into());
+    let mut local = delta("local", "Local", None);
+    local.thread_id = "local".into();
+    let mut remote = delta("remote", "Server", None);
+    remote.thread_id = "remote".into();
+    assert!(streams.delta_from(&DraftSource::InProcess, &local));
+    assert!(streams.delta_from(&server, &remote));
+    assert!(streams.delta_from(&service, &delta("reply", "Service", None)));
+
+    assert!(streams.clear_source(&service));
+    assert!(!streams.delta_from(&service, &delta("reply", " late tail", Some(7))));
+    assert_eq!(streams.text(&DraftStore::Local, "t"), None);
+    assert_eq!(streams.text(&DraftStore::Local, "local").as_deref(), Some("Local"));
+    assert_eq!(streams.text(&server.store(), "remote").as_deref(), Some("Server"));
+}
+
+#[test]
 fn same_thread_in_distinct_stores_keeps_both_drafts_and_suffixes() {
     let mut streams = Streams::default();
     let service = DraftSource::BackgroundService;

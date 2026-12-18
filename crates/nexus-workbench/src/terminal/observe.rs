@@ -98,6 +98,7 @@ impl Workbench {
         };
         let now = crate::now_ms();
         let info = Info {
+            user_handoff: false,
             id: uuid::Uuid::new_v4().to_string(),
             name: command.chars().take(48).collect(),
             interactive: false,

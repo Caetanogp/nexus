@@ -267,6 +267,13 @@ impl Engine {
         }
     }
 
+    pub async fn set_same_network(&self, on: bool) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_same_network_set", json!({"on":on})).await,
+            None => self.api.set_same_network(on).await,
+        }
+    }
+
     pub async fn answer_remote_control(
         &self,
         accept: bool,

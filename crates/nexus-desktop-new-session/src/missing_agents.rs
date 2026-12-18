@@ -122,6 +122,11 @@ pub fn terminal_command(
     server: Option<(&str, &str)>,
     terminal_on: Option<&str>,
 ) -> Option<String> {
+    let on_server = server.is_some_and(|(id, _)| terminal_on == Some(id));
+    // A shell on the server runs the server's command, not the one for this computer's system.
+    if on_server && let Some(coding) = agent.coding() {
+        return Some(coding.entry().install.command.to_string());
+    }
     let ssh = server.filter(|(id, _)| terminal_on != Some(*id)).map(|(_, ssh)| ssh);
     install_command(agent, gateway, ssh)
 }

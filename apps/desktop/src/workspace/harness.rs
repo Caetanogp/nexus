@@ -81,6 +81,21 @@ impl Workspace {
         self.code_agents.iter().find(|info| info.agent == agent)
     }
 
+    /// A first New session starts on Claude Code. When this computer has no Claude Code but has another agent, the
+    /// form takes that agent, so the first send does not stop on an install the person may not need.
+    pub(super) fn default_to_installed_agent(&mut self) {
+        if !matches!(self.view, View::NewCode) || self.cloud_ui.on || self.harness_machine().is_some() {
+            return;
+        }
+        let agents = &self.code_agents;
+        self.code_form.take_installed_default(|agent| {
+            agents
+                .iter()
+                .find(|info| info.agent == agent)
+                .map(|info| info.path.is_some())
+        });
+    }
+
     pub(super) fn refresh_harness(&mut self, cx: &mut Context<Self>) {
         self.refresh_harness_for(self.harness_machine().map(str::to_owned), cx);
     }
@@ -95,6 +110,7 @@ impl Workspace {
                     if let Ok(agents) = answer.await {
                         let _ = this.update(cx, |this, cx| {
                             this.code_agents = agents;
+                            this.default_to_installed_agent();
                             cx.notify();
                         });
                     }

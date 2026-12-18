@@ -102,7 +102,7 @@ impl Workspace {
 
     pub(super) fn finish_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let View::Code(view) = &mut self.view else { return };
-        let presenting = self.code_state.card_input.presenting;
+        let presenting = self.code_state.card_input.presenting();
         let start = view.start_card.answer.finish(presenting, window, cx);
         let action = view.action_card.finish(presenting, window, cx);
         if !start

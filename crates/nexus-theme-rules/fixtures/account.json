@@ -1,0 +1,30 @@
+{
+  "suite": "account",
+  "about": "The account's choice and the theme it puts on. `worn` is the id worn, or null for Nexus's own look.",
+  "cases": [
+    { "name": "a built-in", "input": { "selected": "harbor", "imported": [], "version": 2 }, "expect": { "ok": true, "worn": "harbor", "modes": ["dark"] } },
+    { "name": "a light built-in", "input": { "selected": "paper" }, "expect": { "ok": true, "worn": "paper", "modes": ["light"] } },
+    { "name": "Nexus's own look", "input": { "selected": "nexus", "imported": [{ "id": "custom-mine", "theme": { "dark": { "nx-bg": "#101820" } } }] }, "expect": { "ok": true, "worn": null } },
+    {
+      "name": "an imported theme",
+      "input": { "selected": "custom-mine", "imported": [{ "id": "custom-mine", "theme": { "name": "Mine", "dark": { "nx-bg": "#101820" } } }], "version": 3 },
+      "expect": { "ok": true, "worn": "custom-mine", "modes": ["dark"] }
+    },
+    { "name": "no selection", "input": { "imported": [] }, "expect": { "ok": false, "code": "bad_account" } },
+    {
+      "name": "an imported theme the account does not hold",
+      "input": { "selected": "custom-other", "imported": [{ "id": "custom-mine", "theme": { "dark": { "nx-bg": "#101820" } } }] },
+      "expect": { "ok": false, "code": "unknown_choice" }
+    },
+    {
+      "name": "an id that is not a custom id is left out",
+      "input": { "selected": "Custom-Mine", "imported": [{ "id": "Custom-Mine", "theme": { "dark": { "nx-bg": "#101820" } } }] },
+      "expect": { "ok": false, "code": "unknown_choice" }
+    },
+    {
+      "name": "the selected imported theme does not read well",
+      "input": { "selected": "custom-grey", "imported": [{ "id": "custom-grey", "theme": { "light": { "nx-bg": "#777777", "nx-fg": "#888888" } } }] },
+      "expect": { "ok": false, "code": "low_contrast" }
+    }
+  ]
+}

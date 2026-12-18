@@ -19,6 +19,8 @@ use crate::event::{InboxStatus, Sender, SessionAgent, ThreadStatus};
 use crate::store::{InboxKind, InboxRow, ThreadRecord};
 use crate::{SendContext, Workbench};
 
+const UNAVAILABLE: &str = "That session is unavailable for messages in this account.";
+
 /// The subscriptions, in memory: they end with the app. A result they caught waits in its subscriber's inbox as a
 /// `subscription` note (`store::inbox_notes`), so it survives a restart.
 #[derive(Debug, Default)]
@@ -485,13 +487,16 @@ impl Workbench {
         if let Some(owner) = bound {
             return Ok(self.session_sync_identity(&owner.identity.scope).as_ref() == Some(&owner.identity));
         }
-        // Unbound logs have no durable account identity. A current authenticated run can speak for itself.
         let Some(active_identity) = self.inner.host.session_choice_identity() else {
             return Ok(false);
         };
-        Ok(self
-            .live(id)
-            .is_some_and(|live| live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope)))
+        // A current run speaks for itself. An unbound session that is not running has the account of its last
+        // signed-in run (`store::reach`); one that never ran signed in since Nexus kept it stays unreachable.
+        if let Some(live) = self.live(id) {
+            return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
+        }
+        let owner = self.reader().owner_identity(id, &self.config().scope)?;
+        Ok(owner == Some(active_identity))
     }
 
     pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
@@ -505,28 +510,34 @@ impl Workbench {
         {
             return refuse(OrchCode::BadInput, super::inbox::SIDE_CHAT_TARGET);
         }
+        let archived = target.as_ref().is_some_and(|record| record.summary.archived);
         let target = target.filter(|record| {
             record.scope == caller.scope
                 && self.in_scope(&record.scope)
                 && record.summary.orchestration
-                && !record.summary.archived
                 && !record.summary.side_chat
         });
-        if let Some(target) = target
-            && self.peer_owned(&caller.summary.id)?
-            && self.peer_owned(target_id)?
-        {
-            if let Some(limit) = self.tree_limit(caller)
-                && self.root_of(&target)? != self.root_of(caller)?
-            {
+        let owned = target.is_some() && self.peer_owned(&caller.summary.id)? && self.peer_owned(target_id)?;
+        if let Some(target) = target.filter(|_| owned) {
+            let confined = match self.tree_limit(caller) {
+                Some(limit) if self.root_of(&target)? != self.root_of(caller)? => Some(limit),
+                _ => None,
+            };
+            if archived {
+                // A handed-off session's work goes on in its successor: say which, to a caller that could reach it.
+                if confined.is_none()
+                    && let Some(next) = self.reader().successor(target_id, &caller.scope)?
+                {
+                    return refuse(OrchCode::BadInput, super::inbox::frame::handed_off(&next));
+                }
+                return refuse(OrchCode::BadInput, UNAVAILABLE);
+            }
+            if let Some(limit) = confined {
                 return refuse(OrchCode::ProjectUntrusted, limit);
             }
             return Ok(target);
         }
-        refuse(
-            OrchCode::BadInput,
-            "That session is unavailable for messages in this account.",
-        )
+        refuse(OrchCode::BadInput, UNAVAILABLE)
     }
 
     /// Whether session `thread_id` is at work: in a turn, with a message waiting, stopping, or starting.

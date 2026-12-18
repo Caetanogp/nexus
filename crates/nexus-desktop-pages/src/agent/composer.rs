@@ -366,7 +366,7 @@ impl AgentPage {
             );
         let mut picker = v_flex()
             .id("agent-model-menu")
-            .w(px(260.))
+            .w(px(320.))
             .max_h(px(320.))
             .overflow_y_scroll();
         if let Some(note) = no_model_note(view, &self.ctx.org_name) {
@@ -389,7 +389,16 @@ impl AgentPage {
                 );
         } else {
             for (index, (id, label, hint)) in words::MODEL_PICKS.iter().enumerate() {
-                picker = picker.child(model_row(index, id, label, Some(hint), &view.model, palette, cx));
+                picker = picker.child(model_row(
+                    index,
+                    id,
+                    label,
+                    Some(hint),
+                    "nexus",
+                    &view.model,
+                    palette,
+                    cx,
+                ));
             }
             let mut makers: Vec<&str> = Vec::new();
             for option in &view.models {
@@ -415,6 +424,7 @@ impl AgentPage {
                         &option.id,
                         &option.name,
                         None,
+                        &option.maker,
                         &view.model,
                         palette,
                         cx,
@@ -489,43 +499,35 @@ fn menu_row(index: usize, row: &Row, active: bool, palette: Palette, cx: &mut Co
         })
 }
 
+/// One model of the picker, as the model panel draws it (`model_panel_parts::model_row`): the maker's mark, the name,
+/// a quiet hint, and a check on the saved one.
+#[allow(clippy::too_many_arguments)]
 fn model_row(
     slot: usize,
     id: &str,
     label: &str,
     hint: Option<&&str>,
+    maker: &str,
     saved: &str,
     palette: Palette,
     cx: &mut Context<AgentPage>,
 ) -> Stateful<Div> {
-    let picked = id == saved;
+    use nexus_desktop_ui::model_panel_parts::{RowParts, model_row};
+    let parts = RowParts {
+        name: label.to_string(),
+        runs_by: hint.map(|hint| hint.to_string()),
+        mark: Some(nexus_desktop_composer::marks::maker_mark(maker, 13., palette)),
+        badge: None,
+        picked: id == saved,
+        cursor: false,
+    };
     let id = id.to_string();
-    h_flex()
-        .id(ElementId::NamedInteger("agent-model-row".into(), slot as u64))
-        .px(px(8.))
-        .py(px(7.))
-        .gap(px(12.))
-        .justify_between()
-        .rounded(px(8.))
-        .text_size(px(13.))
-        .text_color(palette.foreground)
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.menu_hover))
-        .on_click(cx.listener(move |this, _, window, cx| this.choose_model(&id, window, cx)))
-        .child(div().child(if picked {
-            format!("{label} ·")
-        } else {
-            label.to_string()
-        }))
-        .when_some(hint.map(|hint| hint.to_string()), |line, hint| {
-            line.child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.5))
-                    .text_color(super::quiet_ink(palette))
-                    .child(hint),
-            )
-        })
+    model_row(
+        ElementId::NamedInteger("agent-model-row".into(), slot as u64),
+        parts,
+        palette,
+    )
+    .on_click(cx.listener(move |this, _, window, cx| this.choose_model(&id, window, cx)))
 }
 
 /// A chip: the word in a pill with a remove mark.

@@ -68,6 +68,44 @@ fn unchanged(store: &Store, row: &FixtureThread) -> Result<()> {
 }
 
 #[test]
+fn custom_thread_lookup_requires_the_current_claim() -> Result<()> {
+    let store = Store::in_memory()?;
+    let row = thread(history("org", 1, 1)?, "one", "current", ThreadStatus::Idle);
+    insert(&store, &row)?;
+    let original = Uuid::nil();
+    let replacement = Uuid::new_v4();
+    let scope = &row.scope;
+    let id = &row.id;
+
+    assert_eq!(store.custom_thread_matching_run(scope, id, original)?.title, row.title);
+    assert_eq!(
+        store
+            .custom_thread_matching_run(scope, id, replacement)
+            .expect_err("a different claim must not read the row"),
+        "Unknown custom session."
+    );
+    store.end_custom_run(scope, id, original, RunEnd::ProcessExited)?;
+    assert_eq!(
+        store
+            .custom_thread_matching_run(scope, id, original)
+            .expect_err("releasing the claim must remove access"),
+        "Unknown custom session."
+    );
+    store.claim_custom_resume(scope, id, replacement, |_| Ok(()))?;
+    assert_eq!(
+        store
+            .custom_thread_matching_run(scope, id, original)
+            .expect_err("the last claimant must not read the resumed run"),
+        "Unknown custom session."
+    );
+    assert_eq!(
+        store.custom_thread_matching_run(scope, id, replacement)?.title,
+        row.title
+    );
+    Ok(())
+}
+
+#[test]
 fn history_requires_a_trusted_account_and_installation() -> Result<()> {
     assert!(history(" ", 1, 1).is_err());
     assert!(history("org", 0, 1).is_err());

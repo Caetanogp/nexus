@@ -1,5 +1,5 @@
 //! The card of the sign-in Nexus runs (`subscriptions/sign_in.rs`), under its row or under the list. Three steps,
-//! each with its mark: "Browser opened", "Waiting for sign-in", "Read your plan". Codex's
+//! each with its mark: "Prepare sign-in", "Waiting for sign-in", "Read your plan". Codex's
 //! device code shows the code itself. A failure says what the login said, with Try again and a terminal instead.
 
 use std::time::Instant;
@@ -11,7 +11,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
 
-use super::super::subscriptions::login::Mode;
+use super::super::subscriptions::login::{Mode, sentence};
 use super::super::subscriptions::sign_in::{SignIn, Step};
 use super::super::subscriptions::{sign_in_hint, vendor};
 use super::super::{palette, ui};
@@ -71,13 +71,30 @@ pub(super) fn no_plan(agent: SessionAgent, name: &str) -> String {
     )
 }
 
-/// Why the sign-in failed.
+fn punctuate(mut text: String) -> String {
+    if !text.ends_with(['.', '!', '?', '…']) {
+        text.push('.');
+    }
+    text
+}
+
+/// Why the sign-in stopped.
 pub(super) fn failure(agent: SessionAgent, step: &Step) -> Option<String> {
     match step {
-        Step::NotStarted(reason) => Some(reason.clone()),
-        Step::Failed(Some(line)) => Some(format!("The sign-in did not finish. {} said: {line}", said_by(agent))),
-        Step::Failed(None) => Some("The sign-in did not finish.".into()),
-        Step::TimedOut => Some("The sign-in took longer than 15 minutes.".into()),
+        Step::Cancelled => Some("Sign-in was cancelled.".into()),
+        Step::TimedOut => Some("Sign-in timed out. Try again with a fresh sign-in link.".into()),
+        Step::Failed(reason) => Some(reason.as_deref().and_then(sentence).map(punctuate).unwrap_or_else(|| {
+            format!(
+                "{} did not finish signing in. Try again or use the terminal.",
+                said_by(agent)
+            )
+        })),
+        Step::NotStarted(reason) => Some(sentence(reason).map(punctuate).unwrap_or_else(|| {
+            format!(
+                "Could not start {}. Check the installation and try again.",
+                said_by(agent)
+            )
+        })),
         _ => None,
     }
 }
@@ -201,6 +218,12 @@ pub(super) fn card(
         })
     };
 
+    let device = || {
+        action("Use a code instead", "device", false, |plans, cx| {
+            plans.use_device_code(cx)
+        })
+    };
+    let can_switch = nexus_desktop_agents::ui(agent).device_code() && shown.mode == Mode::Browser;
     let mut body = v_flex().gap(px(12.));
     if shown.terminal {
         body = body
@@ -212,13 +235,19 @@ pub(super) fn card(
             .child(h_flex().justify_end().child(close()));
     } else if let Some(why) = failure(agent, &shown.step) {
         body = body
-            .child(ui::error_line(why, palette))
+            .child(if shown.step == Step::Cancelled {
+                ui::setting_detail(why, palette)
+            } else {
+                ui::error_line(why, palette)
+            })
             .child(
                 h_flex()
                     .gap(px(8.))
                     .child(action("Try again", "again", true, |plans, cx| {
                         plans.try_sign_in_again(cx)
                     }))
+                    .flex_wrap()
+                    .when(can_switch, |row| row.child(device()))
                     .child(terminal_toggle())
                     .child(div().flex_1())
                     .child(close()),
@@ -251,6 +280,10 @@ pub(super) fn card(
                 .child(close()),
         );
     } else if let (Mode::DeviceCode, Some((code, expires_at)), Step::Waiting) = (shown.mode, &shown.code, &shown.step) {
+        let link = shown
+            .link
+            .clone()
+            .unwrap_or_else(|| "https://auth.openai.com/codex/device".into());
         let left = minutes_left(*expires_at, Instant::now());
         body = body
             .child(
@@ -285,18 +318,16 @@ pub(super) fn card(
             .child(
                 h_flex()
                     .gap(px(8.))
+                    .flex_wrap()
                     .map(|row| {
                         if left == 0 {
                             row.child(action("Get a new code", "new-code", true, |plans, cx| {
                                 plans.use_device_code(cx)
                             }))
                         } else {
-                            row.child(copy_button(code.clone(), "Copy code", "copy-code")).children(
-                                shown
-                                    .link
-                                    .clone()
-                                    .map(|link| open_button(link, "Open the page", "open")),
-                            )
+                            row.child(copy_button(code.clone(), "Copy code", "copy-code"))
+                                .child(open_button(link.clone(), "Open page", "open"))
+                                .child(copy_button(link, "Copy link", "copy-link"))
                         }
                     })
                     .child(div().flex_1())
@@ -304,7 +335,12 @@ pub(super) fn card(
             );
     } else {
         let labels = [
-            "Browser opened".to_string(),
+            if shown.mode == Mode::DeviceCode {
+                "Get a device code"
+            } else {
+                "Prepare sign-in"
+            }
+            .to_string(),
             if shown.step == Step::Waiting {
                 format!("Waiting for sign-in with {}", vendor(agent))
             } else {
@@ -334,41 +370,37 @@ pub(super) fn card(
                         )
                 })),
         );
-        if shown.step == Step::Waiting {
+        if matches!(shown.step, Step::Starting | Step::Waiting) {
+            // The CLI requests a browser, but it cannot tell us whether a tab opened.
+            if let Some(link) = &shown.link {
+                // Keep OAuth state and challenges out of the visible URL.
+                let destination = link.split(['?', '#']).next().unwrap_or_default();
+                body = body.child(ui::setting_detail(
+                    format!("Browser didn’t open? Open or copy the link for {destination}."),
+                    palette,
+                ));
+            }
             body = body.child(
                 h_flex()
+                    .flex_wrap()
                     .gap(px(8.))
-                    .children(
-                        shown
-                            .link
-                            .clone()
-                            .map(|link| open_button(link, "Open the page again", "open")),
-                    )
-                    .children(
-                        shown
-                            .link
-                            .clone()
-                            .map(|link| copy_button(link, "Copy link", "copy-link")),
-                    )
-                    .when(nexus_desktop_agents::ui(agent).device_code(), |row| {
-                        row.child(action("Use a code instead", "device", false, |plans, cx| {
-                            plans.use_device_code(cx)
-                        }))
+                    .when_some(shown.link.clone(), |row, link| {
+                        row.child(open_button(link.clone(), "Open page", "open"))
+                            .child(copy_button(link, "Copy link", "copy-link"))
                     })
+                    .when(can_switch, |row| row.child(device()))
                     .child(div().flex_1())
                     .child(cancel()),
             );
-            if nexus_desktop_agents::ui(agent).pastes_code() {
+            if shown.step == Step::Waiting && nexus_desktop_agents::ui(agent).pastes_code() {
                 body = body.child(paste_part(page, shown, palette, cx));
             }
-            body = body.child(
-                h_flex().child(action("Having trouble?", "terminal-toggle", false, |plans, cx| {
-                    plans.toggle_sign_in_part(false, cx)
-                })),
-            );
-            if shown.terminal_open {
-                body = body.child(terminal_part(page, shown, copied, palette));
-            }
+        }
+    }
+    if !shown.terminal && matches!(shown.step, Step::Starting | Step::Waiting) {
+        body = body.child(h_flex().child(terminal_toggle()));
+        if shown.terminal_open {
+            body = body.child(terminal_part(page, shown, copied, palette));
         }
     }
     if framed {
@@ -388,8 +420,14 @@ fn paste_part(page: &AgentsPage, shown: &Shown, palette: Palette, cx: &mut Conte
     let id = |what: &str| SharedString::from(format!("plans-sign-in-{what}-{}", agent.as_str()));
     let toggle = {
         let plans = page.plans.clone();
-        ui::ghost_button(id("paste-toggle"), "The browser shows a code? Paste it here", palette)
-            .on_click(move |_, _, cx| plans.update(cx, |plans, cx| plans.toggle_sign_in_part(true, cx)))
+        let input = page.code_input.clone();
+        ui::ghost_button(id("paste-toggle"), "The browser shows a code? Paste it here", palette).on_click(
+            move |_, window, cx| {
+                // This field belongs to the page and can outlive a cancelled sign-in.
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+                plans.update(cx, |plans, cx| plans.toggle_sign_in_part(true, cx));
+            },
+        )
     };
     let refused = shown.last_line.clone().filter(|_| shown.code_sent);
     v_flex()
@@ -494,17 +532,33 @@ mod tests {
                 &Step::Failed(Some("OAuth error: invalid_grant".into()))
             )
             .as_deref(),
-            Some("The sign-in did not finish. Claude Code said: OAuth error: invalid_grant")
+            Some("OAuth error: invalid_grant.")
         );
         assert_eq!(
             failure(SessionAgent::Codex, &Step::TimedOut).as_deref(),
-            Some("The sign-in took longer than 15 minutes.")
+            Some("Sign-in timed out. Try again with a fresh sign-in link.")
         );
         assert_eq!(failure(SessionAgent::Codex, &Step::Waiting), None);
         assert_eq!(
             no_plan(SessionAgent::Codex, "ada@acme.test"),
             "ada@acme.test has no ChatGPT plan, so Codex cannot pay with it."
         );
+    }
+
+    #[test]
+    fn an_empty_or_malformed_failure_still_has_a_way_forward() {
+        for reason in [None, Some("}".into()), Some(" [ ] ".into()), Some(" ".into())] {
+            let why = failure(SessionAgent::Codex, &Step::Failed(reason)).unwrap();
+            assert!(why.contains("Try again") && !why.contains(['}', '[', ']']));
+        }
+        for step in [
+            Step::Starting,
+            Step::Reading,
+            Step::Duplicate("demo".into()),
+            Step::NoPlan("demo".into()),
+        ] {
+            assert!(failure(SessionAgent::Claude, &step).is_none());
+        }
     }
 
     #[test]

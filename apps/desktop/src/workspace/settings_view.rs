@@ -101,6 +101,8 @@ pub(super) struct SettingsState {
     pub shell: Shell,
     /// Transparency's Fine-tune: open or not, and its sliders (`transparency_tune.rs`).
     pub tune: transparency_tune::Tune,
+    /// "Mark a found setting"'s Fine-tune: open or not, and its sliders (`found_mark_setting.rs`).
+    pub found_tune: super::found_mark_setting::FoundTune,
     /// Language's picker: its menu, and "Back to …" after a change (`language_picker.rs`).
     pub language: super::language_picker::Picker,
     _subscription: Subscription,
@@ -137,6 +139,7 @@ impl SettingsState {
             shortcuts: cx.new(|cx| super::shortcuts_page::ShortcutsPage::new(window, cx)),
             shell,
             tune: Default::default(),
+            found_tune: Default::default(),
             language: Default::default(),
             _subscription: subscription,
         }
@@ -511,6 +514,13 @@ impl Workspace {
                     .fields
                     .field("reduce-motion", self.render_reduce_motion(palette, cx), None, cx),
             )
+            .child({
+                let row = super::found_mark_setting::FoundTune::render(self, palette, cx);
+                self.settings
+                    .shell
+                    .fields
+                    .field(super::found_mark_setting::ANCHOR, row, None, cx)
+            })
             .child(self.settings.shell.fields.field(
                 "assistant-sounds",
                 self.render_assistant_sounds(palette, cx),
@@ -534,6 +544,12 @@ impl Workspace {
                     .shell
                     .fields
                     .field("pin-prompt", self.render_pin_prompt(palette, cx), None, cx),
+            )
+            .child(
+                self.settings
+                    .shell
+                    .fields
+                    .field("new-design", self.render_new_design(palette, cx), None, cx),
             )
             .when(!personal, |page| {
                 page.child(
@@ -935,6 +951,42 @@ impl Workspace {
             );
         v_flex().child(row).children(
             self.row_failure("show-team")
+                .map(|why| error_line(why, palette).mt(px(6.))),
+        )
+    }
+
+    /// New design: the sidebar as a rail of tabs beside the picked tab's list (`sidebar_rail.rs`). Off until turned on.
+    /// Kept on this computer. The sidebar draws again in every window, so the switch applies at once.
+    fn render_new_design(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = crate::paths::new_design();
+        let row = h_flex()
+            .pt(px(14.))
+            .gap(px(16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(tr("New design")))
+                    .child(note(
+                        tr("Split the sidebar into a rail of tabs and the picked tab's list: Work, Chat, Inbox, Board and Artifacts."),
+                        palette,
+                    )),
+            )
+            .children(self.row_status_tag("new-design", palette))
+            .child(
+                ui::switch("settings-new-design", on, false, palette).on_click(cx.listener(move |this, _, _, cx| {
+                    let status = match crate::paths::save_new_design(!on) {
+                        Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                    };
+                    this.set_row_status("new-design", status, cx);
+                    // The sidebar draws in a view of its own, in every window.
+                    cx.refresh_windows();
+                })),
+            );
+        v_flex().child(row).children(
+            self.row_failure("new-design")
                 .map(|why| error_line(why, palette).mt(px(6.))),
         )
     }

@@ -17,10 +17,11 @@
 # reviewer. The controls are the code and the checks: the workflow that reads a secret is main's, which a reviewed
 # pull request merged, and a run builds only a commit on main with a green `desktop` run. Only the `release` job reads
 # the signing secrets in `release`. The `plan` and `host` jobs read no secret. Every secret is in `release`, for every
-# channel. The `publish` job, which writes the bucket, reads none, and runs in `release` too. In a publishing run, the
-# Linux and Windows builds run in `release` too, for one secret only: BRAND_ASSETS_KEY, the read-only deploy key of the
-# private nexus-xyz/nexus-brand, which holds Nexus's app icons (the tree carries them too, TRADEMARKS.md). A rehearsal
-# builds with the tree's icons.
+# channel. The `publish` job, which writes the bucket, reads none, and runs in `release` too. The `build` and `host` jobs
+# run in `release-build`, which also takes only main: its identity writes the build cache (below) and nothing else. In
+# a publishing run, the Linux and Windows builds also read its one secret: BRAND_ASSETS_KEY, the read-only deploy key
+# of the private nexus-xyz/nexus-brand, which holds Nexus's app icons (the tree carries them too, TRADEMARKS.md).
+# `release` holds its own deploy key there, for the `release` job. A rehearsal builds with the tree's icons.
 #
 # What a release publishes, in this order:
 #   1. `<folder>/<version>/` on the downloads bucket: the packages, the hosts, each file's `.sig`, that version's own
@@ -53,7 +54,16 @@
 # (a JSON object of GitHub login to Slack user id). Without it, the notice names their login.
 #
 # Cost: four desktop builds with thin LTO (Linux, Windows, and macOS for Apple silicon and for Intel) and two host
-# builds, with no cache (a release does not trust one). The `release` job signs and notarizes two Mac disk images.
+# builds. The `release` job signs and notarizes two Mac disk images.
+#
+# The build cache: sccache keeps each compiled crate in the GCS bucket BUILD_CACHE_BUCKET, under `release/`. Only the
+# account GCP_BUILD_CACHE_SERVICE_ACCOUNT writes it, and only a job in `release-build` gets that identity, so only this
+# workflow on main reads or writes it. That account can write nothing else, and the publishers do not trust
+# `release-build`. No pull request run, and no GitHub Actions cache (which pull_request_target
+# workflows share with main), can put a crate in it. sccache keys each crate by its sources, flags, environment and
+# compiler, so a cached crate is the one this build would compile. It cannot cache the app's binaries, proc macros, or
+# the thin LTO at the final link: those compile in every run. Without the variables, or when the bucket fails, a build
+# compiles every crate, as before. apps/desktop/packaging/RELEASE.md says how to set the bucket up.
 # Configuration: apps/desktop/packaging/RELEASE.md lists the environment's secrets and variables.
 name: release
 
@@ -332,10 +342,13 @@ jobs:
             runner: windows-2022
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
-    # Only for BRAND_ASSETS_KEY, and only where this job packages (macOS is packaged in `release`).
-    environment: ${{ needs.plan.outputs.publish == 'true' && matrix.platform != 'macos' && needs.plan.outputs.environment || '' }}
+    # `release-build`, for the build cache's identity, and for BRAND_ASSETS_KEY where this job packages (macOS is
+    # packaged in `release`). The job reads no other secret. Not `release`: the publishers trust that environment's
+    # identity, and this job runs every dependency's build script.
+    environment: ${{ needs.plan.outputs.environment && 'release-build' || '' }}
     permissions:
       contents: read
+      id-token: write # the build cache's identity
     env:
       # The version the build carries. It picks the update channel and names the packages.
       NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
@@ -356,6 +369,61 @@ jobs:
       - name: Install Rust
         shell: bash
         run: rustup toolchain install --no-self-update
+      # The build cache (the header, "The build cache"). The same four steps are in the `host` job.
+      - name: Check the build cache
+        id: cache
+        shell: bash
+        env:
+          HAS_CACHE: ${{ vars.BUILD_CACHE_BUCKET != '' && vars.GCP_BUILD_CACHE_SERVICE_ACCOUNT != '' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        run: |
+          if [[ "$HAS_CACHE" == true ]]; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=No build cache::The release-build environment lacks BUILD_CACHE_BUCKET, GCP_BUILD_CACHE_SERVICE_ACCOUNT or GCP_WORKLOAD_IDENTITY_PROVIDER. This build compiles every crate."
+          fi
+      # Each build cache step may fail without failing the build: the build then compiles every crate.
+      - name: Sign in to the build cache
+        id: cache-auth
+        if: steps.cache.outputs.on == 'true'
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_BUILD_CACHE_SERVICE_ACCOUNT }}
+      # A version this install-action lists for every runner here. A version it does not list falls back to
+      # cargo-binstall, which needs unzip, which Windows runners lack.
+      - name: Install sccache
+        id: cache-install
+        if: steps.cache-auth.outcome == 'success'
+        continue-on-error: true
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: sccache@0.20.1
+          fallback: none
+      - name: Use the build cache
+        if: steps.cache-install.outcome == 'success'
+        shell: bash
+        env:
+          SCCACHE_GCS_BUCKET: ${{ vars.BUILD_CACHE_BUCKET }}
+          SCCACHE_GCS_KEY_PATH: ${{ steps.cache-auth.outputs.credentials_file_path }}
+        run: |
+          # One server for the whole job. A cache the server cannot reach later compiles locally, so the cache never
+          # fails a build: it only makes one slower.
+          export SCCACHE_GCS_KEY_PREFIX=release SCCACHE_GCS_RW_MODE=READ_WRITE SCCACHE_IDLE_TIMEOUT=0 \
+            SCCACHE_IGNORE_SERVER_IO_ERROR=1
+          if ! sccache --start-server; then
+            echo "::warning title=No build cache::sccache did not start. This build compiles every crate."
+            exit 0
+          fi
+          {
+            echo "RUSTC_WRAPPER=sccache"
+            echo "SCCACHE_GCS_BUCKET=$SCCACHE_GCS_BUCKET"
+            echo "SCCACHE_GCS_KEY_PATH=$SCCACHE_GCS_KEY_PATH"
+            echo "SCCACHE_GCS_KEY_PREFIX=$SCCACHE_GCS_KEY_PREFIX"
+            echo "SCCACHE_GCS_RW_MODE=$SCCACHE_GCS_RW_MODE"
+            echo "SCCACHE_IDLE_TIMEOUT=0"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+          } >> "$GITHUB_ENV"
       # Nexus's app icons, from the private nexus-xyz/nexus-brand, in `apps/desktop/assets/icons/`, which the packaging
       # scripts prefer over the neutral stand-ins in `assets/held/`. A publishing run stops without them.
       - name: Check the brand key
@@ -365,7 +433,7 @@ jobs:
           SET_BRAND_ASSETS_KEY: ${{ secrets.BRAND_ASSETS_KEY != '' }}
         run: |
           if [[ "$SET_BRAND_ASSETS_KEY" != true ]]; then
-            echo "::error::The release environment lacks BRAND_ASSETS_KEY. Nothing was built with Nexus's icons."
+            echo "::error::The release-build environment lacks BRAND_ASSETS_KEY. Nothing was built with Nexus's icons."
             exit 1
           fi
       - name: Check out Nexus's icons
@@ -469,6 +537,11 @@ jobs:
             echo "::error::The x86_64 app did not start under Rosetta (exit $status)."
             exit 1
           fi
+      # Hits, misses and the crates sccache could not cache (the app's binaries, proc macros), for the next tuning.
+      - name: Build cache statistics
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        shell: bash
+        run: sccache --show-stats | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.platform == 'macos' && format('unsigned-macos-{0}', matrix.arch) || format('package-{0}', matrix.platform) }}
@@ -483,8 +556,11 @@ jobs:
     if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    # `release-build`, only for the build cache's identity, as in `build`. The job reads no secret.
+    environment: ${{ needs.plan.outputs.environment && 'release-build' || '' }}
     permissions:
       contents: read
+      id-token: write # the build cache's identity
     env:
       NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
     steps:
@@ -498,6 +574,57 @@ jobs:
           rustup toolchain install --no-self-update
           rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
           python3 -m pip install --quiet ziglang==0.15.2 cargo-zigbuild==0.24.0
+      # The build cache: the same four steps as in the `build` job.
+      - name: Check the build cache
+        id: cache
+        env:
+          HAS_CACHE: ${{ vars.BUILD_CACHE_BUCKET != '' && vars.GCP_BUILD_CACHE_SERVICE_ACCOUNT != '' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        run: |
+          if [[ "$HAS_CACHE" == true ]]; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=No build cache::The release-build environment lacks BUILD_CACHE_BUCKET, GCP_BUILD_CACHE_SERVICE_ACCOUNT or GCP_WORKLOAD_IDENTITY_PROVIDER. This build compiles every crate."
+          fi
+      # Each build cache step may fail without failing the build: the build then compiles every crate.
+      - name: Sign in to the build cache
+        id: cache-auth
+        if: steps.cache.outputs.on == 'true'
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_BUILD_CACHE_SERVICE_ACCOUNT }}
+      # A version this install-action lists for every runner here. A version it does not list falls back to
+      # cargo-binstall, which needs unzip, which Windows runners lack.
+      - name: Install sccache
+        id: cache-install
+        if: steps.cache-auth.outcome == 'success'
+        continue-on-error: true
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: sccache@0.20.1
+          fallback: none
+      - name: Use the build cache
+        if: steps.cache-install.outcome == 'success'
+        env:
+          SCCACHE_GCS_BUCKET: ${{ vars.BUILD_CACHE_BUCKET }}
+          SCCACHE_GCS_KEY_PATH: ${{ steps.cache-auth.outputs.credentials_file_path }}
+        run: |
+          export SCCACHE_GCS_KEY_PREFIX=release SCCACHE_GCS_RW_MODE=READ_WRITE SCCACHE_IDLE_TIMEOUT=0 \
+            SCCACHE_IGNORE_SERVER_IO_ERROR=1
+          if ! sccache --start-server; then
+            echo "::warning title=No build cache::sccache did not start. This build compiles every crate."
+            exit 0
+          fi
+          {
+            echo "RUSTC_WRAPPER=sccache"
+            echo "SCCACHE_GCS_BUCKET=$SCCACHE_GCS_BUCKET"
+            echo "SCCACHE_GCS_KEY_PATH=$SCCACHE_GCS_KEY_PATH"
+            echo "SCCACHE_GCS_KEY_PREFIX=$SCCACHE_GCS_KEY_PREFIX"
+            echo "SCCACHE_GCS_RW_MODE=$SCCACHE_GCS_RW_MODE"
+            echo "SCCACHE_IDLE_TIMEOUT=0"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+          } >> "$GITHUB_ENV"
       - name: Build, check and compress
         run: |
           mkdir -p "$RUNNER_TEMP/out"
@@ -518,6 +645,9 @@ jobs:
             echo "::error::nexus-host says '$said', not version $NEXUS_DESKTOP_BUILD_VERSION."
             exit 1
           fi
+      - name: Build cache statistics
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-host
