@@ -301,6 +301,8 @@ fn main() {
     services::server_notice::start();
     // The Gateway's notices for this build, read through the app's Gateway client (`services/client_notices.rs`).
     services::client_notices::start(gateway::current_client);
+    // Whether Nexus servers hold the organization's Remote control sessions (`services/held_sessions.rs`).
+    services::held_sessions::start(gateway::current_client);
     // The new session's background, built while the saved sign-in is read, so the first screen draws it at once. Not
     // for a launch that starts in the tray: its window may never open.
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {

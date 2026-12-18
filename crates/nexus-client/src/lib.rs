@@ -96,6 +96,7 @@ pub mod providers;
 pub mod qr;
 mod rate_limit;
 pub mod runner;
+pub mod session_encryption;
 pub mod session_share;
 pub mod sessions;
 mod shared_read;

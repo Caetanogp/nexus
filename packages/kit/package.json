@@ -17,6 +17,7 @@
     "./device-trust-pin": "./src/device-trust-pin.ts",
     "./recovery": "./src/recovery.ts",
     "./remote-control": "./src/remote-control.ts",
+    "./held-sessions": "./src/held-sessions.ts",
     "./computer-sessions": "./src/computer-sessions.ts",
     "./computer-settings": "./src/computer-settings.ts",
     "./device-presence": "./src/device-presence.ts",

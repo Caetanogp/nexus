@@ -241,6 +241,7 @@ import type {
   VoiceToken,
   Whoami,
 } from "./api";
+import { readSessionEncryption, type SessionEncryption } from "./held-sessions";
 import { Etags, needsIfMatch, readPathOf } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
 import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
@@ -747,6 +748,14 @@ export function createCoreClient(options: CoreClientOptions) {
     setOrgSettings: (settings: { chatRetentionDays?: number | null; agentSubscriptions?: boolean | null; hiddenMobilePlaces?: OrgSettings["hiddenMobilePlaces"] | null } & Record<string, unknown>) => call<OrgSettings>("PUT", "/v1/orgs/settings", settings),
     /** Rust gateway: the organization's recovery key and its fingerprint, or `key: null`; every member reads it. */
     orgRecoveryKey: () => call<OrgRecoveryKeyState>("GET", "/v1/orgs/recovery-key"),
+    /**
+     * Whether Gateway holds the organization's Remote control sessions, and the notice about it (`held-sessions.ts`).
+     * Every member reads it. `undefined` for an answer that is not one.
+     */
+    sessionEncryption: async (): Promise<SessionEncryption | undefined> =>
+      readSessionEncryption(await call<unknown>("GET", "/v1/orgs/session-encryption")),
+    /** Owners and admins: `true` keeps end-to-end encryption, `false` lets Gateway hold the sessions now. */
+    setSessionEncryption: (endToEnd: boolean) => call<unknown>("PUT", "/v1/orgs/session-encryption", { endToEnd }),
     /** an internal decision: chat counts (never content): the organization's for owners and admins, your own otherwise. */
     chatUsage: (days?: number) => call<ChatUsageReport>("GET", `/v1/analytics/chat${search({ days })}`),
     /** `GET /v1/analytics/agents` (Rust gateway only): agent adoption per day, by route: through Nexus Gateway or on their own subscription. */
