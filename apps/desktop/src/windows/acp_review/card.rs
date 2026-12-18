@@ -8,22 +8,20 @@ use super::state::{Decision, Pending, State};
 pub(crate) struct CardContent {
     pub(crate) origin: Option<String>,
     pub(crate) request: ActionRequest,
+    in_dock: bool,
     actions: &'static [(&'static str, Decision)],
 }
 
 impl CardContent {
     pub(super) fn new(id: Uuid, pending: &Pending) -> Self {
-        const APPROVE: (&str, Decision) = ("Approve and save", Decision::Approve);
-        const DECLINE: (&str, Decision) = ("Decline", Decision::Decline);
-        const RETRY: (&str, Decision) = ("Retry review", Decision::Retry);
-        let (name, detail, actions): (_, _, &[_]) = match &pending.state {
+        let (name, detail) = match &pending.state {
             State::Ready(save) | State::SaveFailed(save) => {
                 let preview = save.preview();
                 let mut text = describe(preview.declaration());
                 if matches!(pending.state, State::SaveFailed(_)) {
                     text.push_str("\nCould not save the profile. Approve again to retry the save.");
                 }
-                (Some(preview.name()), text, &[DECLINE, APPROVE])
+                (Some(preview.name()), text)
             }
             State::Blocked(review) | State::PreparationFailed(review) => {
                 let preview = review.preview();
@@ -36,12 +34,10 @@ impl CardContent {
                 }
                 if matches!(pending.state, State::PreparationFailed(_)) {
                     text.push_str("\nCould not prepare the save. Retry to review the profile again.");
-                    (Some(preview.name()), text, &[DECLINE, RETRY])
-                } else {
-                    (Some(preview.name()), text, &[DECLINE])
                 }
+                (Some(preview.name()), text)
             }
-            State::LoadFailed => (None, "Could not load the pending ACP profile.".into(), &[RETRY]),
+            State::LoadFailed(_) => (None, "Could not load the pending ACP profile.".into()),
         };
         Self {
             origin: pending.origin.as_ref().map(|origin| origin.session_id.clone()),
@@ -54,7 +50,23 @@ impl CardContent {
                 ),
                 detail,
             },
-            actions,
+            in_dock: !matches!(pending.state, State::LoadFailed(_)),
+            actions: actions_for(&pending.state),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_ready(id: Uuid) -> Self {
+        Self {
+            origin: Some("fixture".into()),
+            request: ActionRequest {
+                id: id.to_string(),
+                action: acp_setup::PROPOSE.into(),
+                question: "Save ACP profile?".into(),
+                detail: "A profile".into(),
+            },
+            in_dock: true,
+            actions: actions_for(&State::<(), (), ()>::Ready(())),
         }
     }
 
@@ -62,10 +74,20 @@ impl CardContent {
         self.actions
     }
 
-    pub(crate) fn approvable(&self) -> bool {
-        self.actions
-            .iter()
-            .any(|(_, decision)| matches!(decision, Decision::Approve))
+    pub(crate) fn in_dock(&self) -> bool {
+        self.in_dock
+    }
+}
+
+pub(super) fn actions_for<R, S, D>(state: &State<R, S, D>) -> &'static [(&'static str, Decision)] {
+    const APPROVE: (&str, Decision) = ("Approve and save", Decision::Approve);
+    const DECLINE: (&str, Decision) = ("Decline", Decision::Decline);
+    const RETRY: (&str, Decision) = ("Retry review", Decision::Retry);
+    match state {
+        State::Ready(_) | State::SaveFailed(_) => &[DECLINE, APPROVE],
+        State::Blocked(_) => &[DECLINE],
+        State::PreparationFailed(_) | State::LoadFailed(Some(_)) => &[DECLINE, RETRY],
+        State::LoadFailed(None) => &[RETRY],
     }
 }
 

@@ -60,8 +60,8 @@ use serde_json::{Map, Value, json};
 
 mod acp_proposals;
 pub use acp_proposals::{
-    AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError, AcpProposalSavePreview,
-    AcpProposalSurface,
+    AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
+    AcpProposalSavePreview, AcpProposalSurface,
 };
 
 use crate::app_socket::AppSocket;

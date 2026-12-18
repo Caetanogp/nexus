@@ -12,7 +12,7 @@ use super::approval_keys::{ApprovalKeys, Focus, KeyAnswer, answer_key};
 use super::card_input::CardInput;
 use super::code_dock::answer_button;
 use super::{View, Workspace};
-use crate::windows::acp_review::{CardContent, Decision, Placement};
+use crate::windows::acp_review::{CardContent, Decision};
 
 pub(crate) struct ReviewCard {
     id: Uuid,
@@ -24,7 +24,7 @@ pub(crate) struct ReviewCard {
 }
 
 impl ReviewCard {
-    pub(crate) fn new(id: Uuid, content: CardContent, window: &Window, cx: &mut App) -> Self {
+    pub(crate) fn new(id: Uuid, content: CardContent, frame: CardInput, cx: &mut App) -> Self {
         let mut action = ActionCard::new(cx);
         action.prepare(Some(ActionTarget {
             session: content.origin.clone().unwrap_or_default(),
@@ -35,7 +35,7 @@ impl ReviewCard {
             content,
             action,
             keys: ApprovalKeys::new(cx),
-            frame: CardInput::new(window),
+            frame,
             presented: false,
         }
     }
@@ -58,8 +58,10 @@ impl ReviewCard {
     fn key(&mut self, target: &Rc<ActionTarget>, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         let focus = if self.keys.allow.is_focused(window) {
             Focus::Allow
-        } else {
+        } else if self.action.focus.is_focused(window) {
             Focus::Card
+        } else {
+            Focus::Field
         };
         let modifiers = event.keystroke.modifiers;
         if modifiers.control || modifiers.platform || modifiers.alt || modifiers.shift {
@@ -72,7 +74,8 @@ impl ReviewCard {
             false,
         ) {
             cx.stop_propagation();
-            if answer == KeyAnswer::Allow && !event.is_held {
+            let fresh = self.frame.take_fresh(event);
+            if answer == KeyAnswer::Allow && fresh {
                 self.answer(target, Decision::Approve, window, cx);
             }
         }
@@ -81,7 +84,6 @@ impl ReviewCard {
 
 impl Render for ReviewCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.frame.begin_draw(window);
         let palette = cx.global::<crate::pages::Theme>().0;
         let action = &self.action;
         let Some(target) = action.render_target(&self.content.request.id).cloned() else {
@@ -119,13 +121,11 @@ impl Render for ReviewCard {
             }))
             .child(buttons)
             .into_any_element();
-        self.action.finish_with_focus(self.frame.presenting, false, window, cx);
-        if self.frame.presenting && !self.presented {
+        self.action
+            .finish_with_focus(self.frame.presenting(), false, window, cx);
+        if self.frame.presenting() && !self.presented {
             self.presented = true;
             self.keys.shown();
-            if self.keys.take_due() == Some(false) && self.content.approvable() {
-                self.keys.allow.focus(window, cx);
-            }
         }
         built
     }
@@ -138,14 +138,57 @@ pub(crate) fn identity(workspace: &Workspace, cx: &App) -> Option<crate::windows
 pub(crate) fn session(workspace: &Workspace) -> Option<&str> {
     match &workspace.view {
         View::Code(view) => Some(&view.id),
-        _ => None,
+        View::Chat
+        | View::NewCode
+        | View::Library
+        | View::Inbox
+        | View::TeamSessions
+        | View::Docs
+        | View::Issues
+        | View::Settings(_)
+        | View::Models
+        | View::Page(_)
+        | View::Pull(_)
+        | View::Resources(_)
+        | View::Bot(_) => None,
     }
 }
 
-pub(super) fn shown(workspace: &Workspace, cx: &App) -> bool {
-    card(workspace, Placement::Dock, cx).is_some() || card(workspace, Placement::Window, cx).is_some()
+/// Use the dock only where the proposing session's primary composer is visible.
+fn use_dock(workspace: &Workspace, content: &CardContent) -> bool {
+    let View::Code(view) = &workspace.view else {
+        return false;
+    };
+    content.in_dock()
+        && content.origin.as_deref() == Some(&view.id)
+        && workspace.runner.is_some()
+        && workspace
+            .code_session()
+            .is_none_or(|session| session.start_choices.is_empty() && session.action_requests.is_empty())
+        && workspace.open_secret_request().is_none()
+        && !matches!(
+            crate::code::pending_approval(&view.blocks),
+            Some(crate::code::Block::Approval { .. })
+        )
+        && view.agent_switch.is_none()
+        && !workspace.agent_view_open()
+        && !workspace.ide_active()
 }
 
-pub(super) fn card(workspace: &Workspace, placement: Placement, cx: &App) -> Option<Entity<ReviewCard>> {
-    crate::windows::acp_review::card(workspace.window_handle.window_id(), placement, cx)
+pub(super) fn dock_card(workspace: &Workspace, cx: &App) -> Option<Entity<ReviewCard>> {
+    let (card, content) = crate::windows::acp_review::card(workspace.window_handle.window_id(), cx)?;
+    use_dock(workspace, content).then_some(card)
 }
+
+pub(super) fn window_card(workspace: &Workspace, center_shown: bool, cx: &App) -> Option<Entity<ReviewCard>> {
+    let (card, content) = crate::windows::acp_review::card(workspace.window_handle.window_id(), cx)?;
+    (!center_shown || !use_dock(workspace, content)).then_some(card)
+}
+
+pub(crate) fn input(workspace: &Workspace) -> CardInput {
+    workspace.code_state.card_input.clone()
+}
+
+#[cfg(test)]
+#[path = "acp_review_tests.rs"]
+mod tests;
