@@ -33,7 +33,6 @@ use crate::motion;
 use crate::pages::PageId;
 use crate::palette::Palette;
 use crate::ui::format::{compact_caps, usd_rounded_cents};
-use crate::ui::tooltip::Tip as _;
 
 /// Wide enough for a long work email beside its plan, and two meters under it.
 const WIDTH: f32 = 320.;
