@@ -123,7 +123,7 @@ pub fn render_more_models_row<H: NewSessionHost>(
         .text_size(px(13.))
         .text_color(palette.muted)
         .when(cursor, |item| item.bg(palette.menu_hover))
-        .on_mouse_move(cx.listener(move |this: &mut H, _: &MouseMoveEvent, _, cx| this.hover_panel_row(rows, cx)))
+        .when(!cursor, |item| item.hover(|style| style.bg(palette.hover)))
         .on_click(cx.listener(|this: &mut H, _: &ClickEvent, _, cx| this.browse_all_models(cx)))
         .child(Icon::new(Lucide::LayoutGrid).size(px(13.)).text_color(palette.icon))
         .child(div().flex_1().child("More models"))

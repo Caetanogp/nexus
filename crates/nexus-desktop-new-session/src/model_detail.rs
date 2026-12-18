@@ -1,4 +1,5 @@
-//! The model panel's right pane for the highlighted row: the agent's mark, the model's name and its pin, then the
+//! The model panel's right pane for the shown row: the agent's mark, the model's name and its pin, whether it is in
+//! use (with a "Use" button when it isn't), then the
 //! local provider or the CLI subscription (or who pays, on a server), Reasoning, Speed and Permissions. The window
 //! works out what the pane shows ([`DetailLook`]); a control asks it to [`ModelPanelHost::pick_detail`]. A control on
 //! a row that is not picked picks it first, and the panel stays open.
@@ -14,8 +15,11 @@ use nexus_desktop_ui::tooltip::{self, Tip as _};
 use nexus_workbench::event::{Effort, PermissionMode};
 use nexus_workbench::provider::InstanceId;
 
+use nexus_desktop_ui::buttons::primary_button;
+
 use crate::form::LaunchRow;
 use crate::host::ModelPanelHost;
+use crate::panel_state::PanelEvent;
 
 /// What a control in the pane picks for its row.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +84,11 @@ pub struct DetailLook {
     pub mode_words: (&'static str, &'static str),
     /// The pane edits an open session.
     pub in_session: bool,
+    /// The pane's row is the one in use: its controls change it. When it isn't, the pane previews it with a "Use"
+    /// button, and a control uses it first (`panel_state.rs`).
+    pub in_use: bool,
+    /// The name of the model in use, for a pane that previews another one.
+    pub using: Option<String>,
 }
 
 /// A control's click: ask the window to pick `pick` for `row`.
@@ -90,6 +99,31 @@ fn pick<H: ModelPanelHost>(
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let row = row.clone();
     cx.listener(move |this: &mut H, _: &ClickEvent, _, cx| this.pick_detail(row.clone(), pick.clone(), cx))
+}
+
+/// Under the head: "In use", or what is in use and a button that uses the shown model instead.
+fn in_use_line<H: ModelPanelHost>(
+    in_use: bool,
+    using: Option<String>,
+    name: &SharedString,
+    palette: Palette,
+    cx: &mut Context<H>,
+) -> Div {
+    let line = div().text_size(px(12.)).text_color(palette.faint);
+    if in_use {
+        return v_flex().child(line.debug_selector(|| "launch-detail-in-use".into()).child("In use"));
+    }
+    let words = match using {
+        Some(using) => format!("Not in use · you use {using}"),
+        None => "Not in use".to_string(),
+    };
+    v_flex().gap(px(8.)).items_start().child(line.child(words)).child(
+        primary_button("launch-detail-use", format!("Use {name}"), palette)
+            .debug_selector(|| "launch-detail-use".into())
+            .on_click(cx.listener(|this: &mut H, _: &ClickEvent, window, cx| {
+                this.panel_event(PanelEvent::UseShown, window, cx)
+            })),
+    )
 }
 
 /// The pane for `row`.
@@ -124,10 +158,15 @@ pub fn render_model_detail<H: ModelPanelHost>(
                 .truncate()
                 .text_size(px(14.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(tooltip::truncated("launch-detail-name-text", name)),
+                .child(tooltip::truncated("launch-detail-name-text", name.clone())),
         )
         .children(look.pin);
-    let mut pane = v_flex().p(px(14.)).gap(px(12.)).child(head);
+    let mut pane =
+        v_flex()
+            .p(px(14.))
+            .gap(px(12.))
+            .child(head)
+            .child(in_use_line(look.in_use, look.using, &name, palette, cx));
     if let Some(note) = look.configured {
         pane = pane.child(div().text_size(px(12.)).text_color(palette.muted).child(note));
     }

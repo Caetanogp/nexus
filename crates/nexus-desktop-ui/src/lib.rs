@@ -44,6 +44,7 @@ pub mod note_link;
 pub mod os_motion;
 pub mod palette;
 pub mod panel_motion;
+pub mod panel_state;
 pub mod permission_cards;
 pub mod prose;
 pub mod queue_drag;

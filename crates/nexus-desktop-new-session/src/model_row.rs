@@ -1,15 +1,16 @@
 //! One model row of the model panel: the maker's mark, the model's name, the agent that runs it, the digit that picks
 //! a pinned row, and a check on the picked one. The window works out what the row shows ([`ModelRowLook`]); a click
-//! asks it to [`ModelPanelHost::pick_panel_model`]. The row is the shared one (`model_panel_parts::model_row`), which
-//! the side chat and the Assistant page draw too.
+//! goes to [`ModelPanelHost::panel_event`], and the pointer only lightens the row. The row is the shared one
+//! (`model_panel_parts::model_row`), which the side chat and the Assistant page draw too.
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::model_panel_parts::{RowParts, model_row};
 use nexus_desktop_ui::palette::Palette;
 
-use crate::form::{LaunchRow, PINNED_MAX, digit_badge};
+use crate::form::{PINNED_MAX, digit_badge};
 use crate::host::ModelPanelHost;
+use crate::panel_state::row_click;
 
 /// What a model row shows, as the window works it out.
 pub struct ModelRowLook {
@@ -38,7 +39,6 @@ pub fn row_shortcut(ix: usize, favorite: bool) -> Option<String> {
 pub fn render_model_row<H: ModelPanelHost>(
     host: &H,
     ix: usize,
-    row: LaunchRow,
     look: ModelRowLook,
     palette: Palette,
     cx: &mut Context<H>,
@@ -53,10 +53,9 @@ pub fn render_model_row<H: ModelPanelHost>(
     };
     model_row(("launch-row", ix), parts, palette)
         .debug_selector(move || format!("launch-row-{ix}"))
-        .on_mouse_move(cx.listener(move |this: &mut H, _: &MouseMoveEvent, _, cx| this.hover_panel_row(ix, cx)))
-        .on_click(
-            cx.listener(move |this: &mut H, _: &ClickEvent, window, cx| this.pick_panel_model(row.clone(), window, cx)),
-        )
+        .on_click(cx.listener(move |this: &mut H, event: &ClickEvent, window, cx| {
+            this.panel_event(row_click(ix, event), window, cx)
+        }))
         .into_any_element()
 }
 

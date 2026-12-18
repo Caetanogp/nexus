@@ -80,12 +80,24 @@ impl Workspace {
 
     /// Pick a Gateway row for the open chat: the model of its next message.
     pub(super) fn pick_chat_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.use_chat_row(row, true, window, cx);
+    }
+
+    /// Make a Gateway row the open chat's model, then close the panel when `close` says so: a click keeps it open
+    /// (`panel_state.rs`).
+    pub(super) fn use_chat_row(&mut self, row: LaunchRow, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let model = row.model.as_deref().and_then(|id| pickable(&self.models, id)).cloned();
         if row.agent != SessionAgent::Nexus || (row.model.is_some() && model.is_none()) {
             return;
         }
-        self.overlay.close_launch_menu();
-        self.pick_model(model, window, cx);
+        if close {
+            self.overlay.close_launch_menu();
+            self.pick_model(model, window, cx);
+        } else {
+            self.model = model;
+            self.capture_gateway_choices(cx);
+            cx.notify();
+        }
     }
 
     /// The open chat's model chip shows the model's maker and opens the model panel.

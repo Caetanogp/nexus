@@ -27,7 +27,7 @@ pub struct RowParts {
     pub badge: Option<AnyElement>,
     /// The model the session runs, or the one the next session or message will.
     pub picked: bool,
-    /// The keyboard's cursor is on it.
+    /// The panel's cursor is on it: the row the right pane shows. Hover never sets it.
     pub cursor: bool,
 }
 
@@ -44,8 +44,9 @@ pub fn model_row(id: impl Into<ElementId>, parts: RowParts, palette: Palette) ->
         .rounded(px(7.))
         .cursor_pointer()
         .text_size(px(13.))
+        // The shown row has the selected fill; the pointer only lightens the others, and never moves the cursor.
         .when(parts.cursor, |item| item.bg(palette.menu_hover))
-        .hover(|style| style.bg(palette.menu_hover))
+        .when(!parts.cursor, |item| item.hover(|style| style.bg(palette.hover)))
         .children(parts.mark)
         .child(
             div()
