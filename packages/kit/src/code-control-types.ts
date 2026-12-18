@@ -1,23 +1,4 @@
 /** Encrypted commands for the owner's paired devices. Gateway never receives an action in plaintext. */
-export interface CodeControl {
-  runnerDeviceId: string | null;
-  enabled: boolean;
-  /** The runner's lease, in Unix milliseconds. */
-  expiresAt: number | null;
-  /**
-   * Gateway's clock when it answered, in Unix milliseconds. An older Gateway leaves it out. `CoreClient.codeControl`
-   * records it with the time the answer arrived, so `controlNow` reads Gateway's clock later (`code-control-clock.ts`).
-   */
-  serverTime?: number;
-}
-
-export interface CodeControlLease {
-  runnerDeviceId: string;
-  enabled: boolean;
-  expiresAt: number;
-  signature: string;
-}
-
 export type CodeAction =
   | { kind: "send"; text: string }
   | { kind: "stop" }
@@ -55,8 +36,7 @@ export interface CodeCommand extends CodeCommandEnvelope {
 }
 
 /**
- * `command`: a Code command's new stored state, on the thread's stream and on `GET /v1/computers/stream`,
- * for the thread's person only. Ids and state, never ciphertext: read the receipt with `codeCommand`.
+ * `command`: a Code command's new stored state, on the thread's stream, for the thread's person only. Ids and state, never ciphertext: read the receipt with `codeCommand`.
  */
 export interface CodeCommandChanged {
   threadId: string;

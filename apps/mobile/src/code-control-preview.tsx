@@ -103,7 +103,7 @@ export function CodeControlPreview({ initial = "Approval" }: { initial?: Scenari
       setEvents((held) => [...held, ...fresh, { kind: "turnEnd", status: action.kind === "stop" ? "interrupted" : "completed" }]);
     }, 3500));
   };
-  const control: ControlState = scenario === "Offline" ? { kind: "offline", waits: { computer: PREVIEW_COMPUTER } } : { kind: "ready", control: { runnerDeviceId: "preview-computer", enabled: true, expiresAt: Date.now() + 60_000 } };
+  const control: ControlState = scenario === "Offline" ? { kind: "offline", waits: { computer: PREVIEW_COMPUTER } } : { kind: "ready" };
   const waiting = delivery.kind === "queued" && !!delivery.waitsFor;
   const cancel = async () => { if (delivery.kind === "queued") setDelivery({ ...delivery, kind: "cancelled" }); };
 

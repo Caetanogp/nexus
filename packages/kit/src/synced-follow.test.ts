@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SyncedEvent, SyncedEventPage, SyncedThreadAdvanced } from "./api";
 import type { CodeCommandChanged } from "./code-control-types";
-import type { ComputerRequestChanged } from "./computer-types";
 import { CoreError } from "./core-client";
-import { contiguous, followComputerEvents, followThread, type FollowOptions } from "./synced-follow";
+import { contiguous, followThread, type FollowOptions } from "./synced-follow";
 
 const THREAD = "0192f3a4-5b6c-7d8e-9fa0-b1c2d3e4f506";
 const event = (seq: number): SyncedEvent => ({ seq, at: seq, agent: "claude" });
@@ -206,27 +205,6 @@ describe("synced sessions: following live", () => {
     expect(live).toBe(1);
     controller.abort();
     await done;
-  });
-
-  it("follows the computers' stream, reopens it, and stops for good on a 404", async () => {
-    const requests: ComputerRequestChanged[] = [];
-    const states: string[] = [];
-    let opened = 0;
-    const done = followComputerEvents({
-      stream: async (on, _signal, onOpen) => {
-        opened += 1;
-        if (opened === 3) throw new CoreError(404, "not found");
-        onOpen();
-        on.request?.({ computerId: "k1", id: `r${opened}`, state: "replied" });
-      },
-      onRequest: (event) => void requests.push(event),
-      onState: (state) => void states.push(state),
-      signal: new AbortController().signal,
-      backoffMs: () => 0,
-    });
-    await expect(done).resolves.toBeUndefined();
-    expect(requests.map((one) => one.id)).toEqual(["r1", "r2"]);
-    expect(states).toEqual(["live", "down", "live", "down", "down"]);
   });
 
   it("keeps only the events that continue the last number, in order, once", () => {

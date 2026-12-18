@@ -66,29 +66,6 @@ export interface ComputerReplyEnvelope {
   signature: string;
 }
 
-export interface ComputerRequest {
-  envelope: ComputerRequestEnvelope;
-  requestHash: string;
-  state: "queued" | "claimed" | "replied" | "expired";
-  reply: ComputerReplyEnvelope | null;
-  serverTime: number;
-}
-
-/**
- * `request` on `GET /v1/computers/stream`: a computer request's new stored state. Ids and state, never
- * ciphertext: read the receipt with `computerRequest`.
- */
-export interface ComputerRequestChanged {
-  computerId: string;
-  id: string;
-  state: ComputerRequest["state"];
-}
-
-export interface ComputerRequestClaim {
-  runnerDeviceId: string;
-  signature: string;
-}
-
 export interface ComputerStartSettings {
   agent: string;
   model: string | null;

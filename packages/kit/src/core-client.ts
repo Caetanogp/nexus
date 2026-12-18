@@ -3,9 +3,8 @@
  * It is a thin HTTP client, not an SDK: the API is the contract.
  */
 import { knownAgentName } from "./agent-setup";
-import { recordClockOffset } from "./code-control-clock";
-import type { CodeCommand, CodeCommandCancel, CodeCommandChanged, CodeCommandClaim, CodeCommandEnvelope, CodeCommandResult, CodeControl, CodeControlLease } from "./code-control-types";
-import type { ComputerList, ConnectedComputers, ComputerPresence, ComputerReplyEnvelope, ComputerRequest, ComputerRequestChanged, ComputerRequestClaim, ComputerRequestEnvelope, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
+import type { CodeCommand, CodeCommandCancel, CodeCommandChanged, CodeCommandClaim, CodeCommandEnvelope, CodeCommandResult } from "./code-control-types";
+import type { ComputerList, ConnectedComputers, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
 import type { DevicePresence, DevicePresenceBeat, DevicePresenceList } from "./device-presence";
 import type {
   App, AppList, AppClaim, AppDeleted, DeployAppRequest, SetAppCapRequest,
@@ -668,31 +667,6 @@ export function createCoreClient(options: CoreClientOptions) {
     return "closed";
   }
 
-  /**
-   * Rust gateway only: your computer requests' and Code commands' new states, live. `request` and `command`
-   * carry ids and state only: read the receipt then. Resolves when the stream ends; reconnect then, and read your
-   * pending receipts again, since an event sent while the stream was down is lost. A refusal (403, 404 from an older
-   * Gateway, 429, 503) rejects with a `CoreError`.
-   */
-  async function streamComputerEvents(
-    on: { request?: (event: ComputerRequestChanged) => void; command?: (event: CodeCommandChanged) => void },
-    signal?: AbortSignal,
-    onOpen?: () => void,
-  ): Promise<"closed"> {
-    const response = await send("GET", "/v1/computers/stream", undefined, undefined, undefined, signal ?? new AbortController().signal, {
-      accept: "text/event-stream",
-    });
-    if (!response.ok) await read<never>(response);
-    if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new CoreError(502, "the computers' stream answered without an event stream");
-    onOpen?.();
-    await eachEvent(response.body, (type, data) => {
-      if (type === "request" && data) on.request?.(JSON.parse(data) as ComputerRequestChanged);
-      if (type === "command" && data) on.command?.(JSON.parse(data) as CodeCommandChanged);
-      return false;
-    });
-    return "closed";
-  }
-
   /** `POST /v1/chat/voice-speech`; a refusal throws a `CoreError`. */
   async function sayVoiceSpeech(request: VoiceSpeechRequest, signal?: AbortSignal): Promise<{ contentType: string; body: ArrayBuffer }> {
     const response = await send("POST", "/v1/chat/voice-speech", request, undefined, undefined, signal, request.timestamps ? { accept: "application/json, audio/mpeg" } : undefined);
@@ -979,12 +953,8 @@ export function createCoreClient(options: CoreClientOptions) {
     /** ADR 0011, M11: your place on a thread you watch, relayed to its watchers as `presence`; `leave` when you stop. */
     postSyncedThreadPresence: (threadId: string, body: { client: string; seq?: number | null; leave?: boolean }) =>
       call<void>("POST", `/v1/threads/${encodeURIComponent(threadId)}/presence`, body),
-    /** Phone control of your own synced Code sessions. An older Gateway answers 404. Records Gateway's clock offset. */
-    codeControl: async (threadId: string, signal?: AbortSignal) => recordClockOffset(await call<CodeControl>("GET", `/v1/threads/${encodeURIComponent(threadId)}/control`, undefined, undefined, signal)),
-    setCodeControl: async (threadId: string, body: CodeControlLease) => recordClockOffset(await call<CodeControl>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/control`, body)),
+    /** A message for a sleeping computer: Gateway keeps it until the computer takes it on waking (`codeRunnerCommands`). */
     sendCodeCommand: (threadId: string, body: CodeCommandEnvelope, signal?: AbortSignal) => call<CodeCommand>("POST", `/v1/threads/${encodeURIComponent(threadId)}/commands`, body, body.id, signal),
-    codeCommands: (threadId: string, runnerDeviceId: string) =>
-      call<{ commands: CodeCommand[] }>("GET", `/v1/threads/${encodeURIComponent(threadId)}/commands${search({ runnerDeviceId })}`),
     codeRunnerCommands: (runnerDeviceId: string) => call<{ commands: CodeCommand[] }>("GET", `/v1/devices/${encodeURIComponent(runnerDeviceId)}/code-commands`),
     codeCommand: (threadId: string, id: string, signal?: AbortSignal) => call<CodeCommand>("GET", `/v1/threads/${encodeURIComponent(threadId)}/commands/${encodeURIComponent(id)}`, undefined, undefined, signal),
     claimCodeCommand: (threadId: string, id: string, body: CodeCommandClaim) =>
@@ -1061,19 +1031,6 @@ export function createCoreClient(options: CoreClientOptions) {
      * has no such route: 404 with another code.
      */
     removeComputerFromList: (computerId: string) => call<Record<string, never>>("DELETE", `/v1/computers/${encodeURIComponent(computerId)}`),
-    streamComputerEvents,
-    publishComputerPresence: (computerId: string, body: ComputerPresence) =>
-      call<ComputerPresence>("PUT", `/v1/computers/${encodeURIComponent(computerId)}/presence`, body),
-    submitComputerRequest: (computerId: string, body: ComputerRequestEnvelope, signal?: AbortSignal) =>
-      call<ComputerRequest>("POST", `/v1/computers/${encodeURIComponent(computerId)}/requests`, body, body.id, signal),
-    computerRequestInbox: (computerId: string) =>
-      call<{ requests: ComputerRequest[]; serverTime: number }>("GET", `/v1/computers/${encodeURIComponent(computerId)}/requests/inbox`),
-    computerRequest: (computerId: string, id: string, signal?: AbortSignal) =>
-      call<ComputerRequest>("GET", `/v1/computers/${encodeURIComponent(computerId)}/requests/${encodeURIComponent(id)}`, undefined, undefined, signal),
-    claimComputerRequest: (computerId: string, id: string, body: ComputerRequestClaim) =>
-      call<{ claimed: boolean; request: ComputerRequest }>("POST", `/v1/computers/${encodeURIComponent(computerId)}/requests/${encodeURIComponent(id)}/claim`, body),
-    replyComputerRequest: (computerId: string, id: string, body: ComputerReplyEnvelope) =>
-      call<ComputerRequest>("POST", `/v1/computers/${encodeURIComponent(computerId)}/requests/${encodeURIComponent(id)}/reply`, body),
     submitPhonePairingRequest: (inviterDeviceId: string, body: PhonePairingEnvelope, signal?: AbortSignal) =>
       call<PhonePairingRequest>("POST", `/v1/devices/${encodeURIComponent(inviterDeviceId)}/pairing-requests`, body, body.id, signal),
     // The pairing relay deduplicates the signed envelope by body.id. A fresh HTTP key avoids a cached pending receipt.
