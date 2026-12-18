@@ -13,8 +13,9 @@ const missing = () => json({ error: { message: "Not found", code: "not_found" } 
 
 /**
  * `online`: Gateway lists the runner's computer presence unexpired, though the session's lease has lapsed (`asleep`).
+ * `presenceRunner`: the runner device the computer `computer-1` lists, when it is not the lease's device.
  */
-async function setup({ lose = "none", locked = false, supported = true, delayPost = false, refuseRetry = false, asleep = false, online = false, gateway }: { lose?: "none" | "stored" | "missing"; locked?: boolean; supported?: boolean; delayPost?: boolean; refuseRetry?: boolean; asleep?: boolean; online?: boolean; gateway?: Map<string, CodeCommand> } = {}) {
+async function setup({ lose = "none", locked = false, supported = true, delayPost = false, refuseRetry = false, asleep = false, online = false, presenceRunner, gateway }: { lose?: "none" | "stored" | "missing"; locked?: boolean; supported?: boolean; delayPost?: boolean; refuseRetry?: boolean; asleep?: boolean; online?: boolean; presenceRunner?: string; gateway?: Map<string, CodeCommand> } = {}) {
   // Gateway's receipts, by command id: a message and a Stop can be outstanding together. `gateway` keeps them across a
   // simulated app restart.
   const stored = gateway ?? new Map<string, CodeCommand>();
@@ -50,7 +51,7 @@ async function setup({ lose = "none", locked = false, supported = true, delayPos
       if (url.pathname === "/v1/computers") {
         const now = Date.now();
         // Unsigned: the phone reads only whether the runner device's presence is unexpired.
-        const presence = { runnerDeviceId: FIXTURE.deviceId, name: "Studio", expiresAt: now + (online ? 30_000 : -1_000) };
+        const presence = { computerId: "computer-1", runnerDeviceId: presenceRunner ?? FIXTURE.deviceId, name: "Studio", expiresAt: now + (online ? 30_000 : -1_000) };
         return json({ computers: [presence], serverTime: now });
       }
       if (url.pathname.endsWith("/keys")) return locked ? missing() : json(fixtureKeyCopy());
@@ -108,6 +109,30 @@ describe("a session whose lease lapsed", () => {
       await vi.waitFor(() => expect(session.snapshot().control).toEqual({ kind: "offline", online: { computer: fixtureDevice().name } }));
     } finally {
       session.pause();
+    }
+  });
+
+  it("counts its computer's presence when the lease names a device that computer vouches for", async () => {
+    // The CLI holds the lease; the desktop app is the computer's runner and vouches for the CLI as on the same machine.
+    const { session } = await setup({ asleep: true, online: true, presenceRunner: "dev_desktop" });
+    const vouches = { value: false };
+    const links = {
+      live: () => false, online: () => false, control: () => undefined,
+      subscribe: () => () => {}, watch: () => () => {},
+      runsOn: async (computerId: string, deviceId: string) => vouches.value && computerId === "computer-1" && deviceId === FIXTURE.deviceId,
+    } as unknown as ComputerLinks;
+    try {
+      await vi.waitFor(() => expect(session.snapshot().control).toEqual({ kind: "offline", waits: { computer: fixtureDevice().name } }));
+      session.attachLink(links, "computer-1");
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      // No verified vouch: still asleep.
+      expect(session.snapshot().control).toEqual({ kind: "offline", waits: { computer: fixtureDevice().name } });
+      vouches.value = true;
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(session.snapshot().control).toEqual({ kind: "offline", online: { computer: fixtureDevice().name } });
+    } finally {
+      session.pause();
+      session.attachLink(undefined, undefined);
     }
   });
 

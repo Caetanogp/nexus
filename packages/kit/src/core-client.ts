@@ -976,6 +976,11 @@ export function createCoreClient(options: CoreClientOptions) {
      */
     connectedComputers: (signal?: AbortSignal) => call<ConnectedComputers>("GET", "/v1/computers/connected", undefined, undefined, signal),
     /**
+     * The devices that each computer's runner vouches for as on the same machine, unchecked: read them with
+     * `machine-devices.ts`, which verifies each row. A person token only. An older Gateway answers 404.
+     */
+    machineDevices: (signal?: AbortSignal) => call<unknown>("GET", "/v1/computers/machine-devices", undefined, undefined, signal),
+    /**
      * Device link v1: the phone's leg of a link to one of your computers through Gateway's blind relay
      * (`GET /v1/computers/{id}/link/connect`, a WebSocket). `proof` is the device's signed headers
      * (`link/gateway-leg.ts`). `open` makes the platform's WebSocket from the address and the headers.
