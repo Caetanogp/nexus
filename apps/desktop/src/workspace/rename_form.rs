@@ -47,11 +47,14 @@ pub(super) struct RenameForm {
 }
 
 impl RenameForm {
-    /// A focused field holding `title`.
+    /// A focused field holding `title`, with the caret at its end and in view.
     fn new(title: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
             state.set_value(title, window, cx);
+            // `set_value` puts the caret at the end but shows the start, so a title wider than the field hid the
+            // caret. Show the end: the field clamps the offset to its text, so a short title does not move.
+            state.set_scroll_offset(point(px(f32::MIN), px(0.)), cx);
             state
         });
         let input_events = cx.subscribe(&input, |_, state, event: &InputEvent, cx| match event {
