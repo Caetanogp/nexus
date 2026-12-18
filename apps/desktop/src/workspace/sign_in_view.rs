@@ -413,6 +413,20 @@ fn lede(key_mode: bool) -> &'static str {
     }
 }
 
+/// The primary button's words. After a failure the same button says "Try again", so a person who sees an error
+/// knows pressing it starts the sign-in over.
+fn primary_label(key_mode: bool, busy: bool, byo: bool, failed: bool) -> &'static str {
+    match (key_mode, busy) {
+        (true, true) => "Checking the key…",
+        // Nexus gives the code and its page first; the browser opens once they arrive.
+        (false, true) => "Getting a sign-in code…",
+        _ if failed => "Try again",
+        (true, false) => "Sign in",
+        (false, false) if byo => "Sign in",
+        (false, false) => "Continue with your browser",
+    }
+}
+
 #[cfg(test)]
 mod lede_tests {
     use super::lede;
@@ -421,6 +435,19 @@ mod lede_tests {
     fn the_browser_step_says_it_also_creates_an_account_and_the_key_step_does_not() {
         assert!(lede(false).contains("creates your account"));
         assert!(!lede(true).contains("account"));
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::primary_label;
+
+    #[test]
+    fn a_failed_sign_in_offers_try_again_and_a_busy_one_keeps_its_progress_words() {
+        assert_eq!(primary_label(false, false, false, false), "Continue with your browser");
+        assert_eq!(primary_label(false, false, false, true), "Try again");
+        assert_eq!(primary_label(true, false, false, true), "Try again");
+        assert_eq!(primary_label(false, true, false, true), "Getting a sign-in code…");
     }
 }
 
@@ -436,6 +463,7 @@ impl SignIn {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let key_mode = self.key_mode;
+        let error_shown = error.is_some();
         let mut column = vec![rise(
             parts::heading(
                 if key_mode {
@@ -465,14 +493,7 @@ impl SignIn {
             column.push(rise(parts::field("API key", &self.key, palette), "key", 2));
         }
         let byo = screen.byo;
-        let label = match (key_mode, busy) {
-            (true, true) => "Checking the key…",
-            (true, false) => "Sign in",
-            // Nexus gives the code and its page first; the browser opens once they arrive.
-            (false, true) => "Getting a sign-in code…",
-            (false, false) if byo => "Sign in",
-            (false, false) => "Continue with your browser",
-        };
+        let label = primary_label(key_mode, busy, byo, error_shown);
         let primary = parts::button(
             "sign-in",
             Button::Primary,

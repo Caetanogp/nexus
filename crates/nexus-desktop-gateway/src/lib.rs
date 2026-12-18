@@ -3845,7 +3845,9 @@ fn log_sign_in(token: &Option<String>) {
 /// (`nexus-client`'s wording), anything else as Gateway said it.
 fn friendly(error: &nexus_client::Error) -> String {
     match error {
-        nexus_client::Error::Transport(_) => "Can't reach the Gateway. Check the address and your connection.".into(),
+        nexus_client::Error::Transport(_) => {
+            "Nexus could not be reached. Check your internet connection, then try again.".into()
+        }
         other => other.to_string(),
     }
 }
@@ -3864,6 +3866,21 @@ mod friendly_tests {
             details: None,
         }
         .into()
+    }
+
+    #[test]
+    fn an_unreachable_nexus_says_so_in_a_new_persons_words() {
+        for transport in [
+            nexus_client::error::Transport::Unreachable("connection refused".into()),
+            nexus_client::error::Transport::Timeout,
+        ] {
+            let text = friendly(&transport.into());
+            assert_eq!(
+                text,
+                "Nexus could not be reached. Check your internet connection, then try again."
+            );
+            assert!(!text.contains("Gateway"), "{text}");
+        }
     }
 
     #[test]
