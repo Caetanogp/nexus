@@ -22,6 +22,7 @@ use crate::code;
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 #[cfg(test)]
 #[path = "cloud_child_tree_tests.rs"]
@@ -323,6 +324,97 @@ impl Workspace {
         let library_selected = matches!(self.view, View::Library);
         let scrolled = sb.filter.scroll.offset().y < px(0.);
         let selecting = self.selecting(sb);
+        // Each place by its id (`theme_layout::PLACES`), in Nexus's order; a theme may arrange them.
+        let mut places: Vec<(&'static str, AnyElement)> = Vec::new();
+        // The Assistant first, above New session, with the Nexus mark and its state (brand v5 A21). Only with an agent
+        // API, as the Nexus app's `sidebar-places.tsx` (`agent/gate.tsx`). While the window shows bots, the Bots group
+        // takes its place; its shortcut and the palette still open it.
+        if self.assistant_available() && !self.bots_shown(cx) {
+            let row = self.assistant.row;
+            places.push((
+                "assistant",
+                place_row_with(
+                    "your-agent",
+                    assistant_mark(row.thinking, palette),
+                    tr("Nexus"),
+                    matches!(self.view, View::Page(crate::pages::PageId::Agent)),
+                    palette,
+                )
+                .child(assistant_state(row, self.assistant.paused, palette))
+                .on_click(sb.ask(SidebarEvent::OpenAssistant))
+                .into_any_element(),
+            ));
+        }
+        places.push((
+            "new-session",
+            place_row(
+                "new-session",
+                Lucide::SquarePen,
+                tr("New session"),
+                chat_selected,
+                palette,
+            )
+            .child(shortcut_hint(NEW_HINT, palette))
+            .on_click(sb.ask(SidebarEvent::NewSession))
+            .into_any_element(),
+        ));
+        // Search, third among the places; the same palette the head's icon opens.
+        places.push((
+            "search",
+            place_row(
+                "search",
+                Lucide::Search,
+                tr("Search"),
+                self.overlay.palette().is_some(),
+                palette,
+            )
+            .child(shortcut_hint(SEARCH_HINT, palette))
+            .on_click(sb.ask(SidebarEvent::OpenSearch))
+            .into_any_element(),
+        ));
+        if self.account_gateway().is_some() {
+            places.push((
+                "inbox",
+                place_row(
+                    "inbox",
+                    Lucide::Inbox,
+                    tr("Inbox"),
+                    matches!(self.view, View::Inbox),
+                    palette,
+                )
+                .when(self.inbox_state.unread > 0, |row| {
+                    row.child(count(self.inbox_state.unread, palette))
+                })
+                .on_click(sb.ask(SidebarEvent::OpenInbox))
+                .into_any_element(),
+            ));
+            places.push((
+                "artifacts",
+                place_row(
+                    "artifacts",
+                    Lucide::FileText,
+                    tr("Artifacts"),
+                    library_selected,
+                    palette,
+                )
+                .on_click(sb.ask(SidebarEvent::OpenLibrary))
+                .into_any_element(),
+            ));
+        }
+        // More, last: Find a session and the sidebar's other less used tools (sidebar crate, `more.rs`).
+        places.push((
+            "more",
+            sb.render_more_row(palette, self.working_here()).into_any_element(),
+        ));
+        let layout = super::theme_layout::worn();
+        let order = layout.as_ref().and_then(|layout| layout.places.as_deref());
+        let ids = nexus_desktop_ui::theme_layout::arrange(places.iter().map(|(id, _)| *id), order);
+        let mut arranged = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(at) = places.iter().position(|(place, _)| *place == id) {
+                arranged.push(places.swap_remove(at).1);
+            }
+        }
         v_flex()
             .w(px(self.sidebar_width()))
             .h_full()
@@ -331,71 +423,7 @@ impl Workspace {
                 v_flex()
                     .px(px(8.))
                     .gap(px(1.))
-                    // The Assistant first, above New session, with the Nexus mark and its state (brand v5 A21). Only
-                    // with an agent API, as the Nexus app's `sidebar-places.tsx` (`agent/gate.tsx`). While the window
-                    // shows bots, the Bots group takes its place; its shortcut and the palette still open it.
-                    .when(self.assistant_available() && !self.bots_shown(cx), |places| {
-                        let row = self.assistant.row;
-                        places.child(
-                            place_row_with(
-                                "your-agent",
-                                assistant_mark(row.thinking, palette),
-                                tr("Nexus"),
-                                matches!(self.view, View::Page(crate::pages::PageId::Agent)),
-                                palette,
-                            )
-                            .child(assistant_state(row, self.assistant.paused, palette))
-                            .on_click(sb.ask(SidebarEvent::OpenAssistant)),
-                        )
-                    })
-                    .child(
-                        place_row(
-                            "new-session",
-                            Lucide::SquarePen,
-                            tr("New session"),
-                            chat_selected,
-                            palette,
-                        )
-                        .child(shortcut_hint(NEW_HINT, palette))
-                        .on_click(sb.ask(SidebarEvent::NewSession)),
-                    )
-                    // Search, third among the places; the same palette the head's icon opens.
-                    .child(
-                        place_row(
-                            "search",
-                            Lucide::Search,
-                            tr("Search"),
-                            self.overlay.palette().is_some(),
-                            palette,
-                        )
-                        .child(shortcut_hint(SEARCH_HINT, palette))
-                        .on_click(sb.ask(SidebarEvent::OpenSearch)),
-                    )
-                    .children(self.account_gateway().is_some().then(|| {
-                        place_row(
-                            "inbox",
-                            Lucide::Inbox,
-                            tr("Inbox"),
-                            matches!(self.view, View::Inbox),
-                            palette,
-                        )
-                        .when(self.inbox_state.unread > 0, |row| {
-                            row.child(count(self.inbox_state.unread, palette))
-                        })
-                        .on_click(sb.ask(SidebarEvent::OpenInbox))
-                    }))
-                    .children(self.account_gateway().is_some().then(|| {
-                        place_row(
-                            "artifacts",
-                            Lucide::FileText,
-                            tr("Artifacts"),
-                            library_selected,
-                            palette,
-                        )
-                        .on_click(sb.ask(SidebarEvent::OpenLibrary))
-                    }))
-                    // More, last: Find a session and the sidebar's other less used tools (sidebar crate, `more.rs`).
-                    .child(sb.render_more_row(palette, self.working_here()))
+                    .children(arranged)
                     // In select mode the places can't be picked: they step back (`sidebar_select.rs`).
                     .when(selecting, |places| places.opacity(0.4)),
             )
@@ -456,10 +484,6 @@ impl Workspace {
                         );
                         if self.account_gateway().is_some() {
                             groups.extend(self.render_following(palette, cx).map(IntoElement::into_any_element));
-                            groups.extend(
-                                self.render_team_presence(palette, cx)
-                                    .map(IntoElement::into_any_element),
-                            );
                         }
                         groups
                     })),
@@ -471,12 +495,11 @@ impl Workspace {
                     .then(|| self.render_cloud_strip(palette, cx))
                     .flatten(),
             )
-            // In select mode the bar takes the footer's place: the status cards step out, as the places step back, so
-            // no card of another radius and fill stacks under the bar (`sidebar_select.rs`). Errors (the cloud strip)
-            // stay.
+            // In select mode the bar takes the footer's place: the Team section and the status cards step out, as the
+            // places step back, so nothing stacks under the bar (`sidebar_select.rs`). Errors (the cloud strip) stay.
             .children(
                 (!selecting && self.account_gateway().is_some())
-                    .then(|| self.render_sidebar_budget(sb, palette, cx))
+                    .then(|| self.render_sidebar_team(palette, cx))
                     .flatten(),
             )
             .children(
@@ -881,7 +904,7 @@ impl Workspace {
                 machine.is_none_or(|id| {
                     self.servers.iter().any(|server| {
                         server.id == id && matches!(server.status, nexus_remote::machine::Status::Connected { .. })
-                    }) || self.cloud_machines.iter().any(|machine| {
+                    }) || self.cloud_ui.sessions.machines().iter().any(|machine| {
                         machine.id == id && matches!(machine.status, nexus_remote::machine::Status::Connected { .. })
                     })
                 })
@@ -1009,15 +1032,11 @@ impl Workspace {
                         .on_click(|_, _, cx| cx.stop_propagation())
                 } else {
                     let ready = ready.clone();
-                    button
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.groups.section_pending = None;
-                            this.open_new_in_gateway(&lead, ready.clone(), window, cx);
-                        }))
+                    button.tip_icon(tip).on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.groups.section_pending = None;
+                        this.open_new_in_gateway(&lead, ready.clone(), window, cx);
+                    }))
                 }
             });
             let ready = if gateway { None } else { ready };
@@ -1043,9 +1062,7 @@ impl Workspace {
                             Lucide::Plus,
                             palette,
                         )
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                        })
+                        .tip_icon(tip)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             // A project's "+" files nothing in a section, even with New session open from one's.

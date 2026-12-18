@@ -57,7 +57,7 @@ async fn a_result_resume_recovers_when_claude_lost_the_saved_conversation() {
     let events = wait_for(&s.workbench, &lead, |events| {
         events.iter().any(|row| {
             matches!(&row.event,
-            WbEvent::Notice { text } if text == nexus_workbench::resume_recovery::UNRESUMED)
+            WbEvent::Notice { text, .. } if text == nexus_workbench::resume_recovery::UNRESUMED)
         })
     })
     .await;

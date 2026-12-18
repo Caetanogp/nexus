@@ -91,7 +91,7 @@ impl Workbench {
             && let Some(parent) = child.summary.parent_thread_id.as_deref()
         {
             let text = merged_notice(&child.summary.title, branch, into);
-            if let Err(error) = self.append(parent, WbEvent::Notice { text }) {
+            if let Err(error) = self.append(parent, WbEvent::notice(text)) {
                 eprintln!("nexus-workbench: {parent}: {error}");
             }
         }

@@ -135,6 +135,17 @@ impl<T: ReceiveData> DataOffer<T> {
     }
 }
 
+/// Nexus: the image `item` holds when it holds no text.
+fn image_only(item: &ClipboardItem) -> Option<&Image> {
+    if item.text().is_some() {
+        return None;
+    }
+    item.entries().iter().find_map(|entry| match entry {
+        ClipboardEntry::Image(image) => Some(image),
+        _ => None,
+    })
+}
+
 impl Clipboard {
     pub fn new(connection: Connection, loop_handle: LoopHandle<'static, ()>) -> Self {
         Self {
@@ -174,8 +185,27 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
-        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
+    /// Nexus: the mime types to offer for the contents: an image's own type for an image with no text, else text.
+    /// Upstream offers text only, so an image copied in the app never reached other programs.
+    pub fn offered_mime_types(&self) -> Vec<String> {
+        match self.contents.as_ref().and_then(image_only) {
+            Some(image) => vec![image.format.mime_type().to_string()],
+            None => TEXT_MIME_TYPES.iter().map(|mime_type| mime_type.to_string()).collect(),
+        }
+    }
+
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        let Some(contents) = self.contents.as_ref() else {
+            return;
+        };
+        // Nexus: an image goes out in the format `offered_mime_types` offered.
+        if let Some(image) = image_only(contents) {
+            if image.format.mime_type() == mime_type {
+                self.send_bytes(fd, image.bytes.clone());
+            }
+            return;
+        }
+        if let Some(text) = contents.text() {
             self.send_bytes(fd, text.as_bytes().to_owned());
         }
     }

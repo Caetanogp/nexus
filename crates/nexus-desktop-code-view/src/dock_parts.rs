@@ -15,6 +15,7 @@ use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::{menu_divider, menu_label, menu_row};
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_workbench::event::{PermissionMode, SessionAgent};
 
 /// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
@@ -193,7 +194,8 @@ pub fn queue_tag(label: SharedString, palette: Palette) -> Div {
 }
 
 /// The permission mode's chip after the effort (`composer-foot`'s `mode`): a quiet shield at the agent's default, the
-/// mode's name otherwise, and only a red icon of its own for the riskiest mode. Its tooltip names the mode, with ⇧Tab.
+/// mode's name otherwise, and only a red icon of its own for the riskiest mode. Icon only, its tooltip names the mode,
+/// with ⇧Tab.
 pub fn mode_chip(
     id: &'static str,
     agent: SessionAgent,
@@ -213,11 +215,13 @@ pub fn mode_chip(
     } else {
         palette.faint
     };
-    let tip = if waiting {
+    let names = mode_chip_names(mode, quiet, compact);
+    let tip: SharedString = if waiting {
         format!("{}. {}", mode_tip(name), nexus_workbench::picker_values::APPLIES_LATER)
     } else {
         mode_tip(name)
-    };
+    }
+    .into();
     h_flex()
         .id(id)
         .h(px(26.))
@@ -231,11 +235,13 @@ pub fn mode_chip(
         .when(waiting, |chip| chip.opacity(0.6))
         .role(Role::Button)
         .aria_label(SharedString::from(mode_tip(name)))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        .child(Icon::new(if risky { Lucide::ShieldX } else { Lucide::Shield }).size(px(14.)))
-        .when(mode_chip_names(mode, quiet, compact), |chip| {
-            chip.child(div().max_w(px(160.)).truncate().child(name))
+        .when(!names, |chip| {
+            chip.tip_icon_with(mode_tip(name), move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
         })
+        .child(Icon::new(if risky { Lucide::ShieldX } else { Lucide::Shield }).size(px(14.)))
+        .when(names, |chip| chip.child(div().max_w(px(160.)).truncate().child(name)))
 }
 
 /// What the one model chip says about the permission mode: nothing at the agent's default; else the mode's shield and

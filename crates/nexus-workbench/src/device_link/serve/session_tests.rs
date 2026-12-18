@@ -66,6 +66,13 @@ impl Backend for Account {
     fn supports_control(&self) -> bool {
         true
     }
+    fn delete_served_session<'a>(&'a self, computer_id: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.1
+            .lock()
+            .expect("deleted")
+            .push(format!("served:{computer_id}/{session_id}"));
+        Box::pin(async { Ok(()) })
+    }
 }
 
 struct Signed(Arc<Account>);
@@ -183,12 +190,37 @@ struct Opened {
 }
 
 impl Opened {
-    /// Hello both ways, with Gateway holding nothing.
+    /// Hello both ways, with Gateway holding nothing, and some phone that reads only sealed sync.
     async fn hello(&mut self) {
+        self.hello_with(false).await;
+    }
+
+    /// Hello both ways, with Gateway holding nothing, and its word on whether every phone reads the session server.
+    async fn hello_with(&mut self, viewers_ready: bool) {
         assert!(matches!(self.gateway.next(|_| true).await, Up::Hello { .. }));
         self.gateway.send(Down::Hello {
             server_time: json!(0),
             sessions: Vec::new(),
+            viewers_ready,
+        });
+    }
+
+    /// The sealed copies the account deleted in Gateway.
+    fn deleted(&self) -> Vec<String> {
+        self.account.1.lock().expect("deleted").clone()
+    }
+
+    /// Gateway holds the whole session, and sealed sync put all of it in Gateway before.
+    async fn held_whole(&mut self) {
+        self.wb
+            .store()
+            .sync_test_write("update session_sync_threads set confirmed = 3, epoch = 0", []);
+        let sync_id = self.sync_id.clone();
+        assert_eq!(self.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
+        self.gateway.send(Down::Appended {
+            session_id: sync_id,
+            last_seq: 2,
+            placeholders: Vec::new(),
         });
     }
 
@@ -235,6 +267,8 @@ fn open() -> Opened {
         local: "local-a".into(),
         sync_id: sync_id.clone(),
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine: None,
+        void: Default::default(),
     });
     let state = state(account.clone());
     let (outbox, up) = mpsc::channel(64);
@@ -248,6 +282,7 @@ fn open() -> Opened {
         Arc::new(move || {
             told.fetch_add(1, Ordering::SeqCst);
         }),
+        Arc::new(nexus_link::local::Hub::default()),
     ));
     Opened {
         root,
@@ -339,28 +374,63 @@ async fn ended(gateway: &mut Gateway, id: &str) -> (String, Option<String>) {
 }
 
 #[tokio::test]
-async fn the_sealed_copy_stays_after_gateway_holds_the_whole_session() {
+async fn the_sealed_copy_stays_while_some_phone_reads_only_sealed_sync() {
     let mut opened = open();
-    // Sealed sync put all three events in Gateway before.
-    opened
-        .wb
-        .store()
-        .sync_test_write("update session_sync_threads set confirmed = 3, epoch = 0", []);
     opened.hello().await;
-    let sync_id = opened.sync_id.clone();
-    assert_eq!(opened.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
-    opened.gateway.send(Down::Appended {
-        session_id: sync_id.clone(),
-        last_seq: 2,
-        placeholders: Vec::new(),
-    });
+    opened.held_whole().await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let kept = opened.wb.store().kept(&identity()).expect("kept");
     assert!(kept[0].confirmed && !kept[0].sealed_deleted);
     assert!(
-        opened.account.1.lock().expect("deleted").is_empty(),
+        opened.deleted().is_empty(),
         "phones that read only sealed sync keep the session"
     );
+    opened.close();
+}
+
+#[tokio::test]
+async fn the_sealed_copy_goes_once_every_phone_reads_the_session_server() {
+    let mut opened = open();
+    opened.hello_with(true).await;
+    // A sealed upload holds the session's sync lock: the sealed copy waits for it.
+    let lock = opened.wb.session_sync_lock("local-a");
+    let sealing = lock.lock().await;
+    opened.held_whole().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(opened.deleted().is_empty(), "not beside a sealed upload");
+    drop(sealing);
+    let kept = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let kept = opened.wb.store().kept(&identity()).expect("kept");
+            if kept.iter().any(|kept| kept.sealed_deleted) {
+                return kept;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("in time");
+    assert_eq!(kept[0].sync_id, opened.sync_id);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(opened.deleted(), [opened.sync_id.clone()], "deleted once");
+    opened.close();
+}
+
+#[tokio::test]
+async fn the_sealed_copy_stays_when_gateway_takes_back_its_word_before_the_delete() {
+    let mut opened = open();
+    opened.hello_with(true).await;
+    let lock = opened.wb.session_sync_lock("local-a");
+    let sealing = lock.lock().await;
+    opened.held_whole().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    // A released phone signed in: Gateway turns `viewersReady` off while the delete waits for the lock.
+    opened.gateway.send(Down::Viewers { ready: false });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(sealing);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(opened.deleted().is_empty());
+    assert!(!opened.wb.viewers_ready(&identity()));
     opened.close();
 }
 
@@ -504,6 +574,403 @@ async fn uploads_follow_gateways_answers_and_a_redelivered_command_runs_once() {
     opened.close();
 }
 
+/// A run's computer: its own store with one synced session of three events, in `status`, Remote control on.
+#[cfg(unix)]
+fn a_run(
+    root: &std::path::Path,
+    status: crate::event::ThreadStatus,
+) -> (Workbench, Arc<ThreadRun>, Arc<Agent>, Arc<Account>) {
+    let account = Arc::new(Account(identity(), Default::default()));
+    let wb = Workbench::new(
+        Store::open(&root.join("run.sqlite3")).expect("store"),
+        Arc::new(Signed(account.clone())),
+        Config {
+            scope: "gw|org".into(),
+            ..Config::default()
+        },
+    )
+    .expect("workbench");
+    let mut record = crate::store::test_record("local-r", "gw|org");
+    record.summary.status = status;
+    wb.store().insert_thread(&record).expect("thread");
+    wb.store().sync_register("local-r", &identity()).expect("bound");
+    for text in ["one", "two", "three"] {
+        let event = WbEvent::User {
+            text: text.into(),
+            images: vec![],
+            from: None,
+            inbox_ids: vec![],
+        };
+        wb.store().append("local-r", 123, &event).expect("event");
+    }
+    wb.store()
+        .set_control_enabled(&identity(), true)
+        .expect("Remote control on");
+    let sync_id = wb
+        .store()
+        .sync_target("local-r")
+        .expect("target")
+        .expect("bound")
+        .sync_id;
+    let agent = Arc::new(Agent::default());
+    let run = Arc::new(ThreadRun {
+        wb: wb.clone(),
+        performer: agent.clone(),
+        local: "local-r".into(),
+        sync_id,
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine: None,
+        void: Default::default(),
+    });
+    (wb, run, agent, account)
+}
+
+/// A link host with no session of its own, its runs' socket in `dir`, and its `serve` socket open to a fake Gateway
+/// as `host`'s account.
+#[cfg(unix)]
+async fn a_host(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    host: Identity,
+) -> (Gateway, Vec<tokio::task::AbortHandle>) {
+    let account = Arc::new(Account(host, Default::default()));
+    let wb = Workbench::new(
+        Store::open(&root.join("host.sqlite3")).expect("store"),
+        Arc::new(Signed(account.clone())),
+        Config::default(),
+    )
+    .expect("workbench");
+    let computer = Arc::new(ThreadRun {
+        wb,
+        performer: Arc::new(Agent::default()),
+        local: "none".into(),
+        sync_id: "none".into(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine: None,
+        void: Default::default(),
+    });
+    let hub = Arc::new(nexus_link::local::Hub::default());
+    let (_stop, stop) = tokio::sync::watch::channel(false);
+    let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
+    let runs = tokio::spawn({
+        let (hub, dir) = (hub.clone(), dir.to_path_buf());
+        async move {
+            let _stop = _stop;
+            let _ = hub.serve(&dir, reply, stop).await;
+        }
+    });
+    let (outbox, up) = mpsc::channel(64);
+    let (down, inbox) = mpsc::unbounded_channel();
+    let socket = tokio::spawn(super::run(
+        computer,
+        state(account),
+        Link { outbox, inbox },
+        Arc::new(|| {}),
+        hub,
+    ));
+    let mut gateway = Gateway { up, down };
+    assert!(
+        matches!(gateway.next(|_| true).await, Up::Hello { .. }),
+        "the host says hello"
+    );
+    gateway.send(Down::Hello {
+        server_time: json!(0),
+        sessions: Vec::new(),
+        viewers_ready: false,
+    });
+    (gateway, vec![runs.abort_handle(), socket.abort_handle()])
+}
+
+/// Attaches `run` to the host in `dir`, as a CLI run does; it serves until `stop`.
+#[cfg(unix)]
+async fn attach(
+    dir: &std::path::Path,
+    wb: Workbench,
+    run: Arc<ThreadRun>,
+    account: Arc<Account>,
+) -> tokio::sync::watch::Sender<bool> {
+    let attachment = loop {
+        if let Ok(attachment) = nexus_link::local::attach(dir, vec![run.sync_id.clone()]).await {
+            break attachment;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let (stop, mut stopped) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        wb.serve_attachment(
+            attachment,
+            account,
+            run,
+            crate::device_link::run::Leave::Never,
+            &mut stopped,
+        )
+        .await;
+    });
+    stop
+}
+
+#[cfg(unix)]
+fn short_dir() -> PathBuf {
+    // Short: a Unix socket's path is limited to about 100 bytes.
+    PathBuf::from("/tmp").join(format!("nxc-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]))
+}
+
+/// The desktop's link host carries a CLI run's session on its own `serve` socket: the phone sees it under the one
+/// computer, its commands reach the run, and the run's going leaves it interrupted, not running.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_attached_runs_session_goes_up_as_the_hosts_and_its_commands_reach_the_run() {
+    let (root, dir) = (
+        std::env::temp_dir().join(format!("nexus-carry-{}", uuid::Uuid::new_v4())),
+        short_dir(),
+    );
+    let (mut gateway, host) = a_host(&root, &dir, identity()).await;
+    let (wb, run, agent, account) = a_run(&root, crate::event::ThreadStatus::Running);
+    let sync_id = run.sync_id.clone();
+    let stop = attach(&dir, wb, run, account).await;
+
+    match gateway.next(|up| matches!(up, Up::Session { .. })).await {
+        Up::Session { session_id, status, .. } => {
+            assert_eq!((session_id, status.as_str()), (sync_id.clone(), "running"))
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
+    gateway.send(Down::Appended {
+        session_id: sync_id.clone(),
+        last_seq: 2,
+        placeholders: Vec::new(),
+    });
+    let send = uuid::Uuid::new_v4().to_string();
+    let text = json!({"kind": "send", "text": "from the phone"});
+    gateway.send(command(&send, &sync_id, text, crate::now_ms()));
+    assert_eq!(ended(&mut gateway, &send).await, ("completed".into(), None));
+    assert_eq!(agent.performed.load(Ordering::SeqCst), 1, "the run ran it");
+
+    let _ = stop.send(true);
+    match gateway.next(|up| matches!(up, Up::Session { .. })).await {
+        Up::Session { session_id, status, .. } => {
+            assert_eq!(
+                (session_id, status.as_str()),
+                (sync_id, "interrupted"),
+                "no one runs it now"
+            )
+        }
+        _ => unreachable!(),
+    }
+    host.iter().for_each(tokio::task::AbortHandle::abort);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A host signed in as another account never carries a run's session: nothing of it goes up.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_of_another_account_is_not_carried() {
+    let (root, dir) = (
+        std::env::temp_dir().join(format!("nexus-carry-{}", uuid::Uuid::new_v4())),
+        short_dir(),
+    );
+    let other = Identity {
+        scope: "gw|org".into(),
+        user: "person-b".into(),
+    };
+    let (mut gateway, host) = a_host(&root, &dir, other).await;
+    let (wb, run, _agent, account) = a_run(&root, crate::event::ThreadStatus::Running);
+    let _stop = attach(&dir, wb, run, account).await;
+    gateway.quiet().await;
+    host.iter().for_each(tokio::task::AbortHandle::abort);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The desktop app's computer: its runner device signs, and Gateway takes each vouch it is sent.
+#[cfg(unix)]
+struct Runner {
+    identity: Identity,
+    run: Arc<ThreadRun>,
+    key: nexus_client::e2e::DeviceKey,
+    sent: std::sync::Mutex<Vec<(String, String, crate::session_sync::MachineProof)>>,
+}
+
+#[cfg(unix)]
+impl Backend for Runner {
+    fn identity(&self) -> &Identity {
+        &self.identity
+    }
+    fn allow_local_cache(&self) -> bool {
+        true
+    }
+    fn policy(&self) -> BoxFuture<'_, Result<Policy>> {
+        Box::pin(async {
+            Ok(Policy {
+                content: ContentPolicy::UserOnly,
+            })
+        })
+    }
+    fn head(&self, _: &str) -> BoxFuture<'_, Result<Option<u64>>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn key(&self, _: &str, _: Option<u64>, _: ContentPolicy) -> BoxFuture<'_, Result<Arc<dyn ContentKey>>> {
+        Box::pin(async { Ok(Arc::new(Key) as Arc<dyn ContentKey>) })
+    }
+    fn append(&self, _: Batch) -> BoxFuture<'_, Result<u64>> {
+        Box::pin(async { Ok(0) })
+    }
+    fn delete(&self, _: &str) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn link_sign(&self, message: &[u8]) -> Option<[u8; 64]> {
+        Some(self.key.sign(std::str::from_utf8(message).ok()?))
+    }
+    fn vouch_machine_device<'a>(
+        &'a self,
+        computer_id: &'a str,
+        device_id: &'a str,
+        proof: &'a crate::session_sync::MachineProof,
+    ) -> BoxFuture<'a, Result<()>> {
+        let sent = (computer_id.to_string(), device_id.to_string(), proof.clone());
+        self.sent.lock().expect("sent").push(sent);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(unix)]
+impl crate::device_link::host::Computer for Runner {
+    fn workbench(&self) -> &Workbench {
+        &self.run.wb
+    }
+    fn info(&self) -> BoxFuture<'_, Option<Info>> {
+        Box::pin(async { None })
+    }
+    fn request<'a>(&'a self, _: &'a str, _: serde_json::Value) -> BoxFuture<'a, serde_json::Value> {
+        Box::pin(async { serde_json::Value::Null })
+    }
+    fn performer(&self) -> Arc<dyn Performer> {
+        self.run.performer.clone()
+    }
+    fn owns(&self, _: &Identity, _: &str) -> Option<String> {
+        None
+    }
+    fn capabilities(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn drain(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+    fn vouches(&self) -> bool {
+        true
+    }
+}
+
+/// The runner device's host offers its computer to a carried run, and sends the run's vouch to Gateway with its own
+/// half: the run hears Gateway's answer.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_runners_host_offers_its_computer_and_sends_a_runs_vouch_to_gateway() {
+    use nexus_link::local::{Offer, Serving, Vouch};
+    let (root, dir) = (
+        std::env::temp_dir().join(format!("nexus-vouch-{}", uuid::Uuid::new_v4())),
+        short_dir(),
+    );
+    std::fs::create_dir_all(&root).expect("folder");
+    let (_wb, run, _agent, _account) = a_run(&root, crate::event::ThreadStatus::Running);
+    let runner = Arc::new(Runner {
+        identity: identity(),
+        run,
+        key: nexus_client::e2e::DeviceKey::generate(),
+        sent: Default::default(),
+    });
+    let mut state = state(Arc::new(Account(identity(), Default::default())));
+    state.backend = runner.clone();
+    let hub = Arc::new(nexus_link::local::Hub::default());
+    let (_stop, stop) = tokio::sync::watch::channel(false);
+    let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
+    let runs = tokio::spawn({
+        let (hub, dir) = (hub.clone(), dir.clone());
+        async move { hub.serve(&dir, reply, stop).await }
+    });
+    let mut attachment = loop {
+        if let Ok(attachment) = nexus_link::local::attach(&dir, vec!["t1".into()]).await {
+            break attachment;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let (outbox, up) = mpsc::channel(64);
+    let (down, inbox) = mpsc::unbounded_channel();
+    let socket = tokio::spawn(super::run(
+        runner.clone(),
+        state,
+        Link { outbox, inbox },
+        Arc::new(|| {}),
+        hub,
+    ));
+    let gateway = Gateway { up, down };
+    gateway.send(Down::Hello {
+        server_time: json!(0),
+        sessions: Vec::new(),
+        viewers_ready: false,
+    });
+    async fn next(serving: &mut mpsc::Receiver<Serving>) -> Serving {
+        tokio::time::timeout(Duration::from_secs(10), serving.recv())
+            .await
+            .expect("in time")
+            .expect("the host is up")
+    }
+    assert!(matches!(next(&mut attachment.serving).await, Serving::Open { .. }));
+    assert_eq!(
+        next(&mut attachment.serving).await,
+        Serving::Offer(Offer {
+            computer_id: "computer".into(),
+            runner_device_id: "dev_computer".into(),
+            name: "Test computer".into(),
+            generation: 1,
+        })
+    );
+    let proof = Vouch {
+        device_id: "dev_cli".into(),
+        issued_at: "2026-12-04T10:00:00.000Z".into(),
+        device_signature: nexus_link::auth::b64(&[7; 64]),
+    };
+    assert!(attachment.replier().vouch(proof.clone()).await);
+    loop {
+        match next(&mut attachment.serving).await {
+            Serving::Vouched { computer_id, refused } => {
+                assert_eq!((computer_id.as_str(), refused), ("computer", None));
+                break;
+            }
+            Serving::Down(_) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    let sent = runner.sent.lock().expect("sent").clone();
+    assert_eq!(sent.len(), 1);
+    let (computer, device, body) = &sent[0];
+    assert_eq!((computer.as_str(), device.as_str()), ("computer", "dev_cli"));
+    assert_eq!(
+        body.device_signature, proof.device_signature,
+        "the run's half, as it sent it"
+    );
+    let text = nexus_link::auth::same_machine_proof(
+        "https://gw.example",
+        "org",
+        "person-a",
+        "computer",
+        "dev_computer",
+        "dev_cli",
+        &proof.issued_at,
+    );
+    assert!(nexus_link::auth::verify(
+        &runner.key.signing_key(),
+        text.as_bytes(),
+        &body.runner_signature
+    ));
+    runs.abort();
+    socket.abort();
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn a_new_title_sends_the_list_row_again() {
     let mut opened = open();
@@ -518,5 +985,52 @@ async fn a_new_title_sends_the_list_row_again() {
         Up::Session { summary, .. } => assert_eq!(summary.title, "Fix the login page"),
         _ => unreachable!(),
     }
+    opened.close();
+}
+
+/// A CLI run that hosts the desktop app's computer never deletes old session copies under the desktop's id: the CLI
+/// store's list is the CLI computer's, and the desktop app serves its own copies. The CLI's own computer deletes them.
+#[tokio::test]
+async fn a_run_hosting_the_desktops_computer_leaves_the_desktops_copies() {
+    let opened = open();
+    opened.wb.store().sync_test_write(
+        "insert into session_server_old_copies(scope,owner,server_id) values('gw|org','person-a','s_old')",
+        [],
+    );
+    let run = |machine| ThreadRun {
+        wb: opened.wb.clone(),
+        performer: opened.agent.clone(),
+        local: "local-a".into(),
+        sync_id: opened.sync_id.clone(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine,
+        void: Default::default(),
+    };
+    let desktop = nexus_link::local::Offer {
+        computer_id: "c_desk".into(),
+        runner_device_id: "dev_desk".into(),
+        name: "Mac".into(),
+        generation: 1,
+    };
+    let mut on_desktop = state(opened.account.clone());
+    on_desktop.info.computer_id = "c_desk".into();
+    crate::device_link::serve::delete_old_copies_once(&run(Some(desktop)), &on_desktop).await;
+    assert!(opened.deleted().is_empty(), "nothing deleted under the desktop's id");
+    assert_eq!(
+        opened.wb.store().old_server_copies(&identity()).expect("old"),
+        ["s_old"],
+        "the copy waits for the CLI's own computer"
+    );
+
+    crate::device_link::serve::delete_old_copies_once(&run(None), &state(opened.account.clone())).await;
+    assert_eq!(opened.deleted(), ["served:computer/s_old"]);
+    assert!(
+        opened
+            .wb
+            .store()
+            .old_server_copies(&identity())
+            .expect("old")
+            .is_empty()
+    );
     opened.close();
 }

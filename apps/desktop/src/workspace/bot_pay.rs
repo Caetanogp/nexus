@@ -1,5 +1,5 @@
 //! What a bot page's gauge reads from the window (`pages::bots::pay_strip`): whether the organization lets work run on
-//! a person's plan, its name, the person's own budget as the sidebar's card says it, and this computer's Claude logins
+//! a person's plan, its name, the person's own budget as the usage popover says it, and this computer's Claude logins
 //! as New session's gauge lists them, each with its state on Cloud (`cloud_ready.rs`) and its usage. It also reads one
 //! login's limits as the usage popover shows them, reads plans and the cloud setup again, asks for a login's cloud
 //! approval (`cloud_start_account::hold`), and opens Settings.
@@ -18,7 +18,7 @@ use super::cloud_start_account::{Asked, hold};
 use super::mic::Field;
 use super::overlay::OverlaySlot as _;
 use super::usage_meter::{PlanRead, plan_body};
-use super::{SettingsSection, Workspace, cloud_ready, mic_actions, new_code, sidebar_budget, stash};
+use super::{SettingsSection, Workspace, cloud_ready, mic_actions, new_code, nexus_budget, stash};
 use crate::pages::bots::{
     BotLogin, BotMic, BudgetWords, Catalog, ComposerLinks, OnCloud, PayFacts, PayLinks, PlanWords, StashLinks,
 };
@@ -101,9 +101,9 @@ fn facts(workspace: &Workspace, cx: &App) -> PayFacts {
     let scope = workspace.org_scope.entity.read(cx);
     let budget = scope
         .spend()
-        .and_then(|spend| sidebar_budget::card(spend, scope.own_budget()))
+        .and_then(|spend| nexus_budget::card(spend, scope.own_budget()))
         .map(|card| {
-            let words = sidebar_budget::words(&card, chrono::Utc::now());
+            let words = nexus_budget::words(&card, chrono::Utc::now());
             BudgetWords {
                 figure: words.figure,
                 rest: words.rest,

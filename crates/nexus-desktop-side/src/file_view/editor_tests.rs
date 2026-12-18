@@ -394,7 +394,7 @@ fn git_blame_follows_the_caret_and_the_unsaved_buffer(cx: &mut TestAppContext) {
     let editor = editor(&view, cx);
     let footer = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| {
-            view.local_document().unwrap().git.as_ref().unwrap().footer().unwrap().0
+            view.local_document().unwrap().git.as_ref().unwrap().footer().unwrap()
         })
     };
     cx.run_until_parked();

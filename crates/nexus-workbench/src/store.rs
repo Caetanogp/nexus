@@ -67,6 +67,12 @@ pub use identity::UnknownThread;
 #[path = "store/pushed_branches.rs"]
 mod pushed_branches;
 
+#[path = "store/sent_messages.rs"]
+mod sent_messages;
+
+#[path = "store/queued_turns.rs"]
+mod queued_turns;
+
 #[path = "store/inbox.rs"]
 mod inbox;
 mod inbox_notes;
@@ -772,8 +778,9 @@ impl Reader {
         })
     }
 
-    /// Every session with events: its last event's number, and whether it is archived. A cloud machine's history
-    /// upload compares it with Gateway's.
+    /// Every session in the store, also one this build does not know: its last event's number, whether it is
+    /// archived, and whether it is known. A cloud machine's history upload compares it with Gateway's, and deletes
+    /// Gateway's history only for a session that is not in this list.
     pub fn logged_threads(&self) -> Result<Vec<LoggedThread>> {
         self.with(logged_threads)
     }
@@ -878,6 +885,8 @@ impl Store {
         db.execute_batch(local_children::SCHEMA).map_err(sql)?;
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
+        db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
+        db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -1763,6 +1772,10 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from pushed_branches where thread_id = ?1", [id])
             .map_err(sql)?;
+        tx.execute("delete from sent_messages where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from queued_turns where thread_id = ?1", [id])
+            .map_err(sql)?;
         tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
@@ -2080,6 +2093,13 @@ impl Store {
                 eprintln!("nexus-workbench: could not index a message for search: {error}");
             }
         }
+        // A message the log says is cancelled, given or dropped is no longer owed (queued_turns.rs).
+        if let WbEvent::QueueCancel { seq: owed }
+        | WbEvent::QueueDelivered { seq: owed }
+        | WbEvent::QueueDropped { seq: owed } = event
+        {
+            self.settle_turn(thread_id, *owed)?;
+        }
         Ok(StoredEvent {
             thread_id: thread_id.into(),
             seq,
@@ -2284,9 +2304,7 @@ pub(crate) fn read_events(
     for row in rows {
         let (seq, at, body) = row.map_err(sql)?;
         // An event this version cannot read (written by a newer one) becomes a notice, not a gap.
-        let event = serde_json::from_str(&body).unwrap_or_else(|_| WbEvent::Notice {
-            text: "An event this version of Nexus cannot show.".into(),
-        });
+        let event = serde_json::from_str(&body).unwrap_or_else(|_| WbEvent::notice(crate::event::UNREADABLE));
         events.push(StoredEvent {
             thread_id: thread_id.into(),
             seq,
@@ -2297,12 +2315,16 @@ pub(crate) fn read_events(
     Ok(events)
 }
 
-/// A session with events ([`Reader::logged_threads`]).
+/// A session in the store ([`Reader::logged_threads`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoggedThread {
     pub id: String,
+    /// Its last event's number; 0 when it has none.
     pub last_seq: i64,
     pub archived: bool,
+    /// Whether this build knows its agent and route. An unknown session is still in the store, but this build does
+    /// not read its events.
+    pub known: bool,
 }
 
 /// A stored event with its body's text ([`Reader::event_texts_after`]).
@@ -2315,25 +2337,22 @@ pub struct EventText {
 
 fn logged_threads(db: &Connection) -> Result<Vec<LoggedThread>> {
     let mut statement = db
-        .prepare("select id, archived, (select max(seq) from events where events.thread_id = threads.id) from known_threads threads")
+        .prepare(
+            "select id, archived, coalesce((select max(seq) from events where events.thread_id = threads.id), 0),
+             known_identity(agent, via) from main.threads threads",
+        )
         .map_err(sql)?;
     let rows = statement
         .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, bool>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-            ))
+            Ok(LoggedThread {
+                id: row.get(0)?,
+                archived: row.get(1)?,
+                last_seq: row.get(2)?,
+                known: row.get(3)?,
+            })
         })
         .map_err(sql)?;
-    let mut threads = Vec::new();
-    for row in rows {
-        let (id, archived, last_seq) = row.map_err(sql)?;
-        if let Some(last_seq) = last_seq {
-            threads.push(LoggedThread { id, last_seq, archived });
-        }
-    }
-    Ok(threads)
+    rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
 }
 
 fn event_texts_after(db: &Connection, thread_id: &str, after: i64, limit: usize) -> Result<Vec<EventText>> {
@@ -2757,14 +2776,29 @@ mod tests {
         let mut archived = record("b", "org1");
         archived.summary.archived = true;
         store.save_thread(&archived)?;
+        // A session of an agent this build does not know is still in the store: it is listed, as unknown.
+        store.insert_thread(&record("future", "org1"))?;
+        store.append("future", 7, &user("later"))?;
+        store
+            .db
+            .execute("update threads set agent = 'future' where id = 'future'", [])
+            .map_err(sql)?;
         let reader = store.reader();
         let mut threads = reader.logged_threads()?;
         threads.sort_by(|left, right| left.id.cmp(&right.id));
-        let found: Vec<(&str, i64, bool)> = threads
+        let found: Vec<(&str, i64, bool, bool)> = threads
             .iter()
-            .map(|thread| (thread.id.as_str(), thread.last_seq, thread.archived))
+            .map(|thread| (thread.id.as_str(), thread.last_seq, thread.archived, thread.known))
             .collect();
-        assert_eq!(found, [("a", 3, false), ("b", 1, true)]);
+        assert_eq!(
+            found,
+            [
+                ("a", 3, false, true),
+                ("b", 1, true, true),
+                ("empty", 0, false, true),
+                ("future", 1, false, false)
+            ]
+        );
         let texts = reader.event_texts_after("a", 1, 1)?;
         assert_eq!(texts.len(), 1);
         assert_eq!((texts[0].seq, texts[0].at), (2, 7));
@@ -3488,9 +3522,7 @@ mod tests {
                 }),
                 inbox_ids: vec![],
             },
-            WbEvent::Notice {
-                text: "migration notice".into(),
-            },
+            WbEvent::notice("migration notice"),
         ]
     }
 

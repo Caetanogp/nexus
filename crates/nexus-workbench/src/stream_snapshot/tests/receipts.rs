@@ -21,6 +21,7 @@ fn same_text_receipt_fixture(notice_first: bool) -> (Workbench, Arc<Live>) {
                     "same".into(),
                     crate::steered_notices::NoticeKind::Watch,
                     None,
+                    None,
                     Instant::now(),
                 );
                 state.steered_notices.sent("same");
@@ -99,6 +100,7 @@ async fn a_distinct_notice_in_a_joined_text_receipt_still_confirms() {
         state.steered_notices.push(
             "different".into(),
             crate::steered_notices::NoticeKind::Watch,
+            None,
             None,
             Instant::now(),
         );

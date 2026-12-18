@@ -28,6 +28,7 @@ use crate::attachments::Draft;
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// The window's chat queues, the queued message sent last until Gateway stores it, and a chip's rewrite.
 pub(super) struct ChatQueue {
@@ -493,9 +494,7 @@ impl Workspace {
                 return queued_edit::editing_row(("chat-queued", ix), true, palette)
                     .child(
                         icon_button(("chat-queued-cancel", ix), Lucide::X, palette)
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tr("Cancel the edit")).build(window, cx)
-                            })
+                            .aria_label(tr("Cancel the edit"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.cancel_chat_rewrite(window, cx);
                             })),
@@ -535,24 +534,21 @@ impl Workspace {
             }
             let chip = chip
                 .child(
-                    text_button(("chat-queued-send-now", ix), "Send now", false, palette)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Send now: stops this answer and sends it")
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                    text_button(("chat-queued-send-now", ix), "Send now", false, palette).on_click(cx.listener(
+                        move |this, _, window, cx| {
                             this.send_queued_now(seq, window, cx);
                             cx.notify();
-                        })),
+                        },
+                    )),
                 )
                 .child(
                     icon_button(("chat-queued-edit", ix), Lucide::Pencil, palette)
-                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Edit").build(window, cx))
+                        .tip_icon("Edit")
                         .on_click(cx.listener(move |this, _, window, cx| this.edit_queued_chat(seq, window, cx))),
                 )
                 .child(
                     icon_button(("chat-queued-take-back", ix), Lucide::X, palette)
-                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Take back").build(window, cx))
+                        .tip_icon("Take back")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if !this.navigation_allowed() {
                                 return;
@@ -596,9 +592,6 @@ impl Workspace {
             .when(held, |head| {
                 head.child(div().flex_1()).child(
                     text_button("chat-queue-resume", "Resume", true, palette)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Send the next queued message").build(window, cx)
-                        })
                         .on_click(cx.listener(|this, _, window, cx| this.resume_chat_queue(window, cx))),
                 )
             });

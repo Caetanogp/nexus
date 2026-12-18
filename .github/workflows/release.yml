@@ -768,8 +768,9 @@ jobs:
             fi
           done
       # Without the Developer ID (a rehearsal only), package.sh signs ad hoc and does not notarize. It runs once per
-      # arch: `nexus-desktop-<version>-macos-arm64.dmg` (Apple silicon) and `-macos-x86_64.dmg` (Intel). Each run
-      # empties target/package, so each disk image moves out before the next run.
+      # arch, both at once, each in its own PACKAGE_DIR: `nexus-desktop-<version>-macos-arm64.dmg` (Apple silicon) and
+      # `-macos-x86_64.dmg` (Intel). Most of each run waits on Apple's notary service (the app, then the disk image),
+      # so one after the other took twice as long: about 12 minutes on the critical path.
       - name: Sign, notarize and package the macOS apps
         env:
           NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
@@ -794,11 +795,32 @@ jobs:
           fi
           unset APPLE_API_KEY_P8
           # The arm64 build is the runner's own, in target/dist. The Intel one is in target/x86_64-apple-darwin/dist.
-          apps/desktop/packaging/package.sh
-          mv "apps/desktop/target/package/nexus-desktop-$VERSION-macos-arm64".{dmg,dSYM.tar.xz} "$OUT/"
-          CARGO_BUILD_TARGET=x86_64-apple-darwin apps/desktop/packaging/package.sh
-          mv "apps/desktop/target/package/nexus-desktop-$VERSION-macos-x86_64".{dmg,dSYM.tar.xz} "$OUT/"
+          # Each run logs to its own file, printed whole when it ends, so the two logs do not interleave.
+          # Plain variables, no associative array: macOS's own bash is 3.2.
+          PACKAGE_DIR="$RUNNER_TEMP/package-arm64" \
+            apps/desktop/packaging/package.sh > "$RUNNER_TEMP/package-arm64.log" 2>&1 &
+          pid_arm64=$!
+          PACKAGE_DIR="$RUNNER_TEMP/package-x86_64" CARGO_BUILD_TARGET=x86_64-apple-darwin \
+            apps/desktop/packaging/package.sh > "$RUNNER_TEMP/package-x86_64.log" 2>&1 &
+          pid_x86_64=$!
+          failed=0
+          for arch in arm64 x86_64; do
+            pid_var="pid_$arch"
+            status=0
+            wait "${!pid_var}" || status=$?
+            echo "::group::package.sh for $arch (exit $status)"
+            cat "$RUNNER_TEMP/package-$arch.log"
+            echo "::endgroup::"
+            if [[ "$status" != 0 ]]; then
+              echo "::error::Signing, notarizing or packaging the $arch app failed (exit $status). See its log above."
+              failed=1
+            fi
+          done
           rm -f "$RUNNER_TEMP/notary.p8"
+          [[ "$failed" == 0 ]] || exit 1
+          for arch in arm64 x86_64; do
+            mv "$RUNNER_TEMP/package-$arch/nexus-desktop-$VERSION-macos-$arch".{dmg,dSYM.tar.xz} "$OUT/"
+          done
       # minisign at a fixed release, checked by its SHA-256 before it runs next to the keys: not whatever a package
       # manager serves today. The hash is of minisign-0.12-macos.zip (an arm64 binary), whose own minisign signature
       # verifies with its author's key RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3. To move to a new

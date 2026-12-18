@@ -762,17 +762,6 @@ fn only_a_saved_script_checking_or_failed_shows_a_chip_and_folding_keeps_it(cx: 
         workspace.org_scope.project_ui.page().map(|page| page.read(cx).tab)
     });
     assert_eq!(tab, Some(Tab::Setup));
-    let tip = super::projects_mode::chip_tip(&Setup {
-        status: Some(SetupStatus::Failed),
-        current_version: Some(5),
-        verified_version: Some(4),
-        failed_step: Some("pnpm db:migrate".into()),
-        ..Default::default()
-    });
-    assert_eq!(
-        tip.as_ref(),
-        "Setup version 5 failed at pnpm db:migrate. New cloud sessions run it, so their setup fails too. Click to open Setup."
-    );
 }
 
 /// The project's answer after a repository change: `web` with `repos`.

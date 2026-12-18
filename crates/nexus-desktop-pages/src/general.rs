@@ -216,6 +216,8 @@ struct Settings {
     /// `None` for the default (each chat's own model), else `cheapest` or a model's id.
     search_model: Option<String>,
     search_held_back: bool,
+    /// "Require approvals for new devices"; `None` on a Gateway without the setting.
+    require_device_approvals: Option<bool>,
 }
 
 fn parse_settings(answer: &Value) -> Option<Settings> {
@@ -248,7 +250,21 @@ fn parse_settings(answer: &Value) -> Option<Settings> {
             .unwrap_or(false)
             || listed("allow")
             || listed("deny"),
+        require_device_approvals: answer.get("requireDeviceApprovals").and_then(Value::as_bool),
     })
+}
+
+const DEVICE_APPROVALS_DETAIL: &str = "A new device of a member stays pending until one of their trusted devices \
+                                       approves it.";
+
+/// The body that turns "Require approvals for new devices" on or off, and what the page says once it is saved.
+fn device_approvals_change(on: bool) -> (Value, &'static str) {
+    let said = if on {
+        "Saved. A new device waits for approval from a trusted device."
+    } else {
+        "Saved. New devices no longer need an approval from your organization."
+    };
+    (json!({ "requireDeviceApprovals": on }), said)
 }
 
 /// The review event level, from `GET /v1/policies/review-events`.
@@ -390,6 +406,7 @@ impl Outcome {
 enum Part {
     Sharing,
     Chats,
+    Devices,
     Review,
 }
 
@@ -432,6 +449,7 @@ struct GeneralPage {
     busy: Option<Part>,
     sharing_note: Option<Outcome>,
     chats_note: Option<Outcome>,
+    devices_note: Option<Outcome>,
     review_note: Option<Outcome>,
     _subscriptions: Vec<Subscription>,
 }
@@ -469,6 +487,7 @@ impl GeneralPage {
             busy: None,
             sharing_note: None,
             chats_note: None,
+            devices_note: None,
             review_note: None,
             _subscriptions: subscriptions,
         };
@@ -698,7 +717,8 @@ impl GeneralPage {
         self.busy = Some(part);
         match part {
             Part::Sharing => self.sharing_note = None,
-            _ => self.chats_note = None,
+            Part::Devices => self.devices_note = None,
+            Part::Chats | Part::Review => self.chats_note = None,
         }
         cx.notify();
         let plans_on = body.get("agentSubscriptions") == Some(&Value::Bool(true));
@@ -721,7 +741,8 @@ impl GeneralPage {
                 };
                 match part {
                     Part::Sharing => this.sharing_note = note,
-                    _ => this.chats_note = note,
+                    Part::Devices => this.devices_note = note,
+                    Part::Chats | Part::Review => this.chats_note = note,
                 }
                 match answer {
                     Ok(answer) if parse_settings(&answer).is_some_and(|read| read.retention_days.is_some()) => {
@@ -1116,6 +1137,33 @@ impl GeneralPage {
             .into_any_element()
     }
 
+    /// "Require approvals for new devices": a switch for owners and admins, read-only for members. None on a Gateway
+    /// without the setting.
+    fn render_devices(&self, settings: &Settings, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let on = settings.require_device_approvals?;
+        let manage = self.can_manage();
+        let locked = !manage || self.busy.is_some();
+        let switch = ui::switch("general-device-approvals", on, locked, palette).when(!locked, |switch| {
+            switch.on_click(cx.listener(move |this, _, _, cx| {
+                let (body, said) = device_approvals_change(!on);
+                this.put_settings(Part::Devices, body, said.into(), cx);
+            }))
+        });
+        Some(
+            v_flex()
+                .child(ui::section_head("Devices", palette))
+                .child(ui::setting(
+                    "Require approvals for new devices",
+                    DEVICE_APPROVALS_DETAIL,
+                    switch,
+                    palette,
+                ))
+                .children(outcome(&self.devices_note, palette))
+                .when(!manage, |column| column.child(ui::note(READ_ONLY, palette).pt(px(8.))))
+                .into_any_element(),
+        )
+    }
+
     /// A switch for a sharing setting in the draft.
     fn toggle(
         &self,
@@ -1400,7 +1448,8 @@ impl Render for GeneralPage {
                         None,
                         cx,
                     ))
-                    .child(self.render_chats(&settings, palette, cx));
+                    .child(self.render_chats(&settings, palette, cx))
+                    .children(self.render_devices(&settings, palette, cx));
             }
         }
         page.children(
@@ -1587,6 +1636,37 @@ mod tests {
             value(r#"{ "allow": ["acme.com", "example.org"], "deny": [] }"#)
         );
         assert_eq!(saved_text(&changes), "Saved. Pages no longer open, shared or not.");
+        assert_eq!(
+            settings.require_device_approvals, None,
+            "an older Gateway hides the switch"
+        );
+    }
+
+    #[test]
+    fn reads_and_changes_require_approvals_for_new_devices() {
+        let read = |answer: &str| parse_settings(&value(answer)).unwrap().require_device_approvals;
+        assert_eq!(read(r#"{ "requireDeviceApprovals": true }"#), Some(true));
+        assert_eq!(read(r#"{ "requireDeviceApprovals": false }"#), Some(false));
+        assert_eq!(read(r#"{ "requireDeviceApprovals": null }"#), None);
+        let (on, said_on) = device_approvals_change(true);
+        assert_eq!(on, value(r#"{ "requireDeviceApprovals": true }"#));
+        assert!(said_on.contains("waits for approval"));
+        let (off, said_off) = device_approvals_change(false);
+        assert_eq!(off, value(r#"{ "requireDeviceApprovals": false }"#));
+        assert_ne!(said_on, said_off);
+    }
+
+    #[test]
+    fn only_owners_and_admins_change_the_device_setting() {
+        let org = |permissions: &str| {
+            parse_org(&value(&format!(
+                r#"{{ "tenant": {{ "id": "ten_1", "name": "Acme", "slug": "acme", "kind": "company" }},
+                     "role": "member", "permissions": {permissions} }}"#
+            )))
+            .unwrap()
+        };
+        assert!(org(r#"["org.read", "org.settings"]"#).can("org.settings"));
+        assert!(!org(r#"["org.read"]"#).can("org.settings"), "a member reads it only");
     }
 
     #[test]

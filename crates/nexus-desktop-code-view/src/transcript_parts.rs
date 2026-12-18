@@ -2,7 +2,6 @@
 //! restore confirmations, which take their clicks as closures. The app's `workspace/code_view.rs` draws them.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -63,7 +62,8 @@ pub fn render_receipt(
             .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
             .unwrap_or_default()
     };
-    let (words, tip): (String, SharedString) = match receipt {
+    // The words fade in with the message's hover; its accessible name says them in full.
+    let (words, name): (String, SharedString) = match receipt {
         Receipt::Sent => ("Sent".into(), format!("Sent, not read by {agent} yet").into()),
         Receipt::Read(Some(at)) => (
             format!("Read {}", clock(at)),
@@ -81,7 +81,7 @@ pub fn render_receipt(
         .gap(px(4.))
         .text_size(px(12.))
         .text_color(palette.faint)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .aria_label(name)
         .child(nexus_desktop_composer::message_actions::fade(
             "user-read-words",
             div().whitespace_nowrap().child(words),
@@ -116,7 +116,7 @@ pub fn render_waiting_receipt(
         .gap(px(4.))
         .text_size(px(12.))
         .text_color(palette.faint)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .aria_description(tip)
         .child(div().whitespace_nowrap().child(words))
         .child(Icon::new(Lucide::Check).size(px(12.)).text_color(palette.faint))
         .into_any_element()

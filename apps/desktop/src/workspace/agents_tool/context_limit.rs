@@ -43,7 +43,7 @@ impl Reports {
                             reported: None,
                         });
                 }
-                WbEvent::Text { text, parent: None, .. } | WbEvent::Notice { text } => {
+                WbEvent::Text { text, parent: None, .. } | WbEvent::Notice { text, .. } => {
                     if let Some(pending) = &mut self.pending
                         && let Some(tokens) = confirmation(text)
                     {

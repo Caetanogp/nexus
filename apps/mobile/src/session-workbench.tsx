@@ -16,7 +16,7 @@ export function SessionChanges({ session, state, error }: {
   const computer = state?.computers.find((candidate) => candidate.computerId === session?.computerId);
   const reach = computer ? session?.reach(computer) : undefined;
   const supports = computer?.capabilities.includes("changes") ?? false;
-  const busy = !!state?.pending || !!state?.preparing;
+  const busy = !!state?.preparing;
   const changes = state?.changes;
   const files = useMemo(() => changes ? changedFiles(changes) : [], [changes]);
   const selectedIndex = file < files.length ? file : 0;
@@ -41,7 +41,6 @@ export function SessionChanges({ session, state, error }: {
     {changes && !files.length ? <SettingsNote>No recorded file changes yet.</SettingsNote> : null}
     {changes?.truncated ? <SettingsNote>Showing the first part of this patch. Open Nexus on the computer for the full diff.</SettingsNote> : null}
     {status ? <SettingsNote>{status}</SettingsNote> : null}
-    {state?.pending?.kind === "readSessionChanges" && state.pending.state === "uncertain" ? <SettingsAction label="Stop checking" onPress={() => session?.dismiss()} /> : null}
     {!busy && reach === "awake" && supports ? <SettingsAction label="Refresh changes" onPress={() => { haptic("tap"); void session?.readChanges(); }} /> : null}
   </View>;
 }

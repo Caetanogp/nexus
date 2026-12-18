@@ -274,6 +274,12 @@ fn each_key_sets_through_its_own_store(cx: &mut TestAppContext) {
         run(&set("pin-prompt", json!(false))).expect("undone");
         assert!(!crate::paths::pin_prompt());
 
+        let team = run(&set("show-team", json!(true))).expect("set");
+        assert_eq!(team["was"], false, "the Team section is hidden until turned on");
+        assert!(crate::paths::sidebar_team());
+        run(&set("show-team", json!(false))).expect("undone");
+        assert!(!crate::paths::sidebar_team());
+
         // The Nexus app owns the shared file: nothing changes, and the answer says why.
         let refused = run(&set("follow-edits", json!(false))).expect_err("refused");
         assert_eq!(refused.code, OrchCode::Failed);

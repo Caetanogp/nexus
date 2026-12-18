@@ -63,7 +63,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         ];
         adopt(&mut projects, &[tests::child("cs_1", "lead")], &machines);
         workspace.projects = projects;
-        workspace.cloud_machines = machines;
+        workspace.set_cloud_machines(machines);
         workspace.side.fixture_session("lead");
         workspace.side.agents = Some(AgentsTool::resting("lead".into(), cx));
         crate::project_commands::saved("project", Vec::new(), cx);

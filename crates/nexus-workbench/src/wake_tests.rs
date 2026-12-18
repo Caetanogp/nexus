@@ -94,14 +94,3 @@ fn a_lost_wake_up_says_when_it_was_due_and_why_it_will_not_come() {
     assert!(ended(Some(StopReason::Idle)).contains(": Nexus stopped the idle agent."));
     assert!(ended(Some(StopReason::Move)).contains(": the session moved to a new agent process."));
 }
-
-/// Readers find some notices by their text (`Workbench::steer_notice`): a wake-up's notice must not read as one.
-#[test]
-fn a_lost_wake_up_notice_reads_as_no_other_notice() {
-    for lost in [Lost::Missed, Lost::Ended(None), Lost::Ended(Some(StopReason::Move))] {
-        let text = lost_notice(0, lost, |_| "09:05".into());
-        assert!(!text.contains("compacted the conversation"), "{text}");
-        assert!(!text.starts_with(crate::moving::MOVED), "{text}");
-        assert!(!text.starts_with("What the agent left running"), "{text}");
-    }
-}

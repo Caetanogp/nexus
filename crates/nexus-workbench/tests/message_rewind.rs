@@ -140,13 +140,7 @@ async fn mid_turn_cut_keeps_the_prefix_and_rolls_back_if_logging_fails() {
         .expect("rewind fixture")
         .seq;
     store
-        .append(
-            &id,
-            2002,
-            &WbEvent::Notice {
-                text: "discarded notice".into(),
-            },
-        )
+        .append(&id, 2002, &WbEvent::notice("discarded notice"))
         .expect("rewind fixture");
     let original = store.thread(&id).expect("rewind fixture").expect("rewind fixture");
     let workbench = Workbench::new(

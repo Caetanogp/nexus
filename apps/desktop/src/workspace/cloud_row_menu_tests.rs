@@ -34,7 +34,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, thread: Option<&str>) -> (Entity<Work
         machine.read = false;
         machine.info.title = Some("Fix login redirect".into());
         machine.info.thread_id = thread;
-        workspace.cloud_machines = vec![machine];
+        workspace.set_cloud_machines(vec![machine]);
         workspace
     });
     cx.run_until_parked();

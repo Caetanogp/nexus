@@ -254,7 +254,8 @@ impl Drop for Server {
     }
 }
 
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+/// Makes the CLI's runtime folder `dir`, readable by the person only.
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))

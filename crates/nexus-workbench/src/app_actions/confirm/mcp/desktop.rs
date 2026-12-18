@@ -444,12 +444,12 @@ impl Workbench {
             None,
             false,
             current,
-            crate::steered_notices::TurnCause::Notice(crate::steered_notices::NoticeKind::Other),
+            crate::steered_notices::TurnCause::Notice(crate::steered_notices::NoticeKind::Other, None),
         );
         // If the turn cannot take a steer, record it there once for the person.
         // An error can follow admission and logging, so never replay that send.
         if matches!(sent, Ok(false)) && current(&live.state()) {
-            let _ = self.append_from(caller, &live, crate::event::WbEvent::Notice { text });
+            let _ = self.append_from(caller, &live, crate::event::WbEvent::notice(text));
         }
     }
 }

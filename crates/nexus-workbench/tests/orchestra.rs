@@ -1177,7 +1177,7 @@ async fn a_folder_whose_mcp_json_names_nexus_app_starts_claude_without_the_tools
     assert!(
         events
             .iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains(".mcp.json"))),
+            .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains(".mcp.json"))),
         "{events:#?}"
     );
     // Codex does not read that file: it gets them.

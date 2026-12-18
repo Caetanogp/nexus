@@ -217,11 +217,9 @@ function controlText(control: ControlState): string {
     case "loading": return "Checking the computer…";
     case "ready": return "";
     case "disabled": return controlOffText(control.reason);
-    case "offline": return control.online
-      ? `${control.online.computer} is online, but this session can't take commands. Open Settings › Devices on ${control.online.computer} to see why.`
-      : control.waits
-        ? `${control.waits.computer} is away. Your message can wait until it's back.`
-        : "Waiting for the computer. Reconnects automatically when Nexus is available.";
+    case "offline": return control.waits
+      ? `${control.waits.computer} is away. Your message can wait until it's back.`
+      : "Waiting for the computer. Reconnects automatically when Nexus is available.";
     case "reconnecting": return "Reconnecting to Nexus…";
     case "unsupported": return "Update Gateway and Nexus desktop to control Code sessions from this phone.";
     case "locked": return "This phone needs the session's current key before it can send commands.";

@@ -349,7 +349,7 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
     // Web App's one cloud session has no name yet and connects: one grey row; Payments API draws as it is.
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
-        workspace.cloud_machines = vec![unnamed(Status::Connecting { attempt: 1 })];
+        workspace.set_cloud_machines(vec![unnamed(Status::Connecting { attempt: 1 })]);
         cx.notify();
     });
     assert!(drawn(cx, "cloud-skeleton"));
@@ -358,7 +358,7 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
     // A second one with a name has its row, and no grey row stands beside it.
     workspace.update_in(cx, |workspace, _, cx| {
         let named = machine("m2", "acme/web", Status::Connecting { attempt: 1 });
-        workspace.cloud_machines.push(named);
+        workspace.edit_cloud_machines(|machines| machines.push(named));
         cx.notify();
     });
     assert!(drawn(cx, "code-s-m2-title"));
@@ -366,10 +366,10 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
     assert!(!drawn(cx, "cloud-skeleton"));
     // Its link tries again on its own: still loading, not lost.
     workspace.update_in(cx, |workspace, _, cx| {
-        workspace.cloud_machines = vec![unnamed(Status::Unreachable {
+        workspace.set_cloud_machines(vec![unnamed(Status::Unreachable {
             error: "refused".into(),
             retry_in_secs: 30,
-        })];
+        })]);
         cx.notify();
     });
     assert!(drawn(cx, "cloud-skeleton"));
@@ -380,7 +380,7 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
         retry_in_secs: 0,
     };
     workspace.update_in(cx, |workspace, _, cx| {
-        workspace.cloud_machines = vec![unnamed(lost()), machine("m2", "acme/web", lost())];
+        workspace.set_cloud_machines(vec![unnamed(lost()), machine("m2", "acme/web", lost())]);
         cx.notify();
     });
     assert!(!drawn(cx, "cloud-skeleton"));
@@ -409,7 +409,7 @@ fn a_synced_machine_s_session_files_by_gateway_s_repository(cx: &mut TestAppCont
     };
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.code_state.gateway_tree.answered(Some(vec![row]));
-        workspace.cloud_machines = vec![synced];
+        workspace.set_cloud_machines(vec![synced]);
         cx.notify();
     });
     assert!(drawn(cx, "code-s-m1-title"));

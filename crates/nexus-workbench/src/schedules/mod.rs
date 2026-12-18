@@ -606,7 +606,7 @@ impl Workbench {
                 "Nexus started this session from the schedule “{}”, {how}.",
                 schedule.title
             );
-            if let Err(error) = self.append(&thread.id, WbEvent::Notice { text }) {
+            if let Err(error) = self.append(&thread.id, WbEvent::notice(text)) {
                 eprintln!("nexus-workbench: {}: {error}", thread.id);
             }
         }

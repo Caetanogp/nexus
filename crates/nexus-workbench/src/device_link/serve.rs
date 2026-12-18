@@ -20,8 +20,11 @@ use nexus_link::serve::{Link, State};
 use super::host::Host;
 use crate::session_sync::Identity;
 
+mod carry;
 mod plan;
 mod session;
+
+pub(crate) use session::{account, carried};
 
 /// Where the `serve` socket stands, in `link_settings`: `up`, `connecting`, `store_full`, `refused:<code>` or
 /// `down:<reason>`, for the account it dialled as ([`tagged`]). Empty while the socket is not wanted.
@@ -34,7 +37,7 @@ pub(crate) fn tagged(identity: &Identity, word: &str) -> String {
 }
 
 /// The word kept for `identity`'s account in `value`, if `value` is that account's.
-fn untagged<'a>(identity: &Identity, value: &'a str) -> Option<&'a str> {
+pub(super) fn untagged<'a>(identity: &Identity, value: &'a str) -> Option<&'a str> {
     value
         .strip_prefix(identity.scope.as_str())?
         .strip_prefix('\n')?
@@ -73,8 +76,9 @@ impl crate::Workbench {
     /// ([`crate::store::Kept::confirmed`]). While Gateway's store is full, only a session whose sealed copy is gone
     /// counts: the rest go on sealed sync, so none is left on neither. While this computer may not serve them (the
     /// person's answer or Remote control is off, or Gateway refused the socket, as for an end-to-end org), every one
-    /// goes back to sealed sync first ([`crate::store::Store::release_served`]), and the set is empty. While sealed
-    /// copies stay ([`plan::SEALED_COPIES_GO`]), the set is empty too: sealed sync goes on beside the session server.
+    /// goes back to sealed sync first ([`crate::store::Store::release_served`]), and the set is empty. Until Gateway
+    /// says every phone reads the session server ([`Self::viewers_ready`]), the set is empty too: sealed sync goes on
+    /// beside the session server, and a session whose sealed copy went seals again, whole, under a new id.
     pub(crate) fn held_sessions(&self, backend: &dyn crate::session_sync::Backend) -> HashSet<String> {
         let identity = backend.identity();
         let state = self.session_server_state(identity);
@@ -88,8 +92,7 @@ impl crate::Workbench {
             }
             return HashSet::new();
         }
-        if !plan::SEALED_COPIES_GO {
-            // Both paths: a session whose sealed copy went before seals again, whole, under a new id.
+        if !self.viewers_ready(identity) {
             if let Ok(resealed) = self.store().reseal_served(identity)
                 && resealed > 0
             {
@@ -147,18 +150,30 @@ impl crate::Workbench {
 pub(super) async fn delete_old_copies(host: Arc<Host>) {
     loop {
         if let Some(state) = host.state() {
-            host.computer
-                .workbench()
-                .delete_old_server_copies(state.backend.as_ref(), &state.info.computer_id)
-                .await;
+            delete_old_copies_once(host.computer.as_ref(), &state).await;
         }
         tokio::time::sleep(ASK_AGAIN).await;
+    }
+}
+
+/// One pass of [`delete_old_copies`]. Only a computer whose store keeps its own copies deletes them: a CLI run that
+/// hosts the desktop app's computer does not, because its store lists the CLI computer's old copies, and a delete
+/// under the desktop's id could take a copy the desktop app serves.
+pub(super) async fn delete_old_copies_once(computer: &dyn super::host::Computer, state: &super::host::State) {
+    if computer.keeps_old_copies() {
+        computer
+            .workbench()
+            .delete_old_server_copies(state.backend.as_ref(), &state.info.computer_id)
+            .await;
     }
 }
 
 /// Gateway's word on whether an account's organization keeps end-to-end encrypted sessions, in `link_settings`: `1` or
 /// `0` from `GET /v1/computers/consent`, for the account Gateway answered ([`tagged`]). Absent until it answered.
 pub(crate) const END_TO_END_KEY: &str = "session_server_end_to_end";
+/// Gateway's last word on whether every phone on an account reads the session server (`viewersReady`), in
+/// `link_settings`: `1` or `0` from the `serve` socket or `GET /v1/computers/consent`, for that account ([`tagged`]).
+const VIEWERS_READY_KEY: &str = "session_server_viewers_ready";
 /// How long after a failed read Gateway's record is read again.
 const ASK_AGAIN: Duration = Duration::from_secs(60);
 /// How often an end-to-end organization's record is read again: an admin can turn the setting off.
@@ -183,6 +198,21 @@ impl crate::Workbench {
     pub(crate) fn set_end_to_end_org(&self, identity: &Identity, end_to_end: bool) {
         let word = if end_to_end { "1" } else { "0" };
         let _ = self.store().set_link_setting(END_TO_END_KEY, &tagged(identity, word));
+    }
+
+    /// Whether Gateway last said every phone on `identity`'s account reads the session server: only then may a served
+    /// session's sealed copy go. False until Gateway says so; a lost socket keeps the last word.
+    pub(crate) fn viewers_ready(&self, identity: &Identity) -> bool {
+        self.account_setting(VIEWERS_READY_KEY, identity).as_deref() == Some("1")
+    }
+
+    /// Keeps Gateway's last word on `viewersReady` for `identity`'s account.
+    pub(crate) fn set_viewers_ready(&self, identity: &Identity, ready: bool) {
+        let value = tagged(identity, if ready { "1" } else { "0" });
+        let store = self.store();
+        if store.link_setting(VIEWERS_READY_KEY).ok().flatten() != Some(value.clone()) {
+            let _ = store.set_link_setting(VIEWERS_READY_KEY, &value);
+        }
     }
 }
 
@@ -216,6 +246,7 @@ pub(super) async fn ask_gateway(host: Arc<Host>) {
                 asked = Some((identity.clone(), Instant::now()));
                 if let Ok(record) = state.backend.remote_control_record().await {
                     wb.set_end_to_end_org(identity, record.end_to_end);
+                    wb.set_viewers_ready(identity, record.viewers_ready);
                 }
             }
         }
@@ -314,7 +345,7 @@ impl nexus_link::serve::Computer for ServeLeg {
             let leg = ServeLeg::new(host.clone());
             Arc::new(move || leg.show("store_full"))
         };
-        Box::pin(session::run(host.computer.clone(), state, link, full))
+        Box::pin(session::run(host.computer.clone(), state, link, full, host.hub.clone()))
     }
 }
 

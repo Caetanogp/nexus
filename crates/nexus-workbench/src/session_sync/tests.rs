@@ -90,6 +90,8 @@ struct FakeBackend {
     approvals: Mutex<Vec<(String, Versions)>>,
     /// Each Remote control answer recorded with Gateway, in order.
     consents: Mutex<Vec<bool>>,
+    /// Gateway's word on an end-to-end organization (`GET /v1/computers/consent`). None: the read fails.
+    end_to_end: Mutex<Option<bool>>,
     /// Each session server deletion asked, as `computer/session`, and whether the next ones fail.
     served_deletes: Mutex<Vec<String>>,
     fail_served_deletes: AtomicBool,
@@ -145,6 +147,7 @@ impl FakeBackend {
             approval_orders: Mutex::new(Vec::new()),
             approvals: Mutex::new(Vec::new()),
             consents: Mutex::new(Vec::new()),
+            end_to_end: Mutex::new(None),
             served_deletes: Mutex::new(Vec::new()),
             fail_served_deletes: AtomicBool::new(false),
         })
@@ -337,6 +340,17 @@ impl Backend for FakeBackend {
     fn remote_control_consent(&self, accept: bool) -> BoxFuture<'_, Result<()>> {
         self.consents.lock().expect("consents").push(accept);
         Box::pin(async { Ok(()) })
+    }
+    fn remote_control_record(&self) -> BoxFuture<'_, Result<crate::session_sync::ConsentRecord>> {
+        let said = *self.end_to_end.lock().expect("end to end");
+        Box::pin(async move {
+            let end_to_end = said.ok_or_else(|| "503".to_string())?;
+            Ok(crate::session_sync::ConsentRecord {
+                accepted_at: None,
+                end_to_end,
+                viewers_ready: false,
+            })
+        })
     }
     fn delete_served_session<'a>(&'a self, computer_id: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>> {
         self.served_deletes

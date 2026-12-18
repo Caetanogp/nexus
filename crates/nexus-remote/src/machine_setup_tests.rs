@@ -170,6 +170,10 @@ struct MachineState {
     used: AtomicU32,
     /// How many updates fail before one works.
     failing: AtomicU32,
+    /// Work holds the machine that `host_status` does not show yet: `host_reserve` refuses.
+    held: AtomicBool,
+    /// The reservations the host granted.
+    reserved: AtomicU32,
 }
 
 impl MachineState {
@@ -181,6 +185,8 @@ impl MachineState {
             command: AtomicBool::new(false),
             used: AtomicU32::new(1),
             failing: AtomicU32::new(0),
+            held: AtomicBool::new(false),
+            reserved: AtomicU32::new(0),
         })
     }
 }
@@ -198,13 +204,22 @@ impl Link for NewMachine {
             };
             let _ = ws.next().await;
             let version = *machine.version.lock().unwrap_or_else(PoisonError::into_inner);
-            let hello =
-                json!({ "hello": { "version": version, "protocol": PROTOCOL, "machine": "cloud", "org": null } });
+            let hello = json!({ "hello": {
+                "version": version, "protocol": PROTOCOL, "machine": "cloud", "org": null,
+                "features": [nexus_workbench::lease::RESERVE_FEATURE],
+            } });
             let _ = ws.send(Message::text(hello.to_string())).await;
             while let Some(Ok(Message::Text(text))) = ws.next().await {
                 let request: Value = serde_json::from_str(&text).unwrap_or_default();
                 let id = request["id"].clone();
                 let answer = match request["call"].as_str() {
+                    Some(nexus_workbench::lease::RESERVE_CALL) if machine.held.load(Ordering::SeqCst) => {
+                        json!({ "id": id, "error": "busy: Work still holds this machine (approval)." })
+                    }
+                    Some(nexus_workbench::lease::RESERVE_CALL) => {
+                        machine.reserved.fetch_add(1, Ordering::SeqCst);
+                        json!({ "id": id, "ok": { "reservedMs": 120000 } })
+                    }
                     Some("host_status") => {
                         let sessions = machine.sessions.lock().unwrap_or_else(PoisonError::into_inner).clone();
                         let active = !sessions.is_empty() || machine.command.load(Ordering::SeqCst);
@@ -408,6 +423,27 @@ async fn a_failed_update_is_tried_again_and_not_for_ever() {
         assert_eq!(link.updates.load(Ordering::SeqCst), tries, "{failing} failing");
         remote.close();
     }
+}
+
+/// Work can start between the idle `host_status` and the stop: a turn, or one that waits for an approval. The host
+/// refuses the reservation then, and the app waits as for a busy host. Each update follows a granted reservation.
+#[tokio::test]
+async fn a_host_that_refuses_the_reservation_is_not_replaced() {
+    let state = MachineState::new("ready");
+    state.held.store(true, Ordering::SeqCst);
+    let (link, remote) = connected(state.clone(), false);
+    runs(&remote, IMAGE_HOST).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        link.updates.load(Ordering::SeqCst),
+        0,
+        "replaced while work held the machine"
+    );
+    state.held.store(false, Ordering::SeqCst);
+    runs(&remote, APP_HOST).await;
+    assert_eq!(link.updates.load(Ordering::SeqCst), 1);
+    assert_eq!(state.reserved.load(Ordering::SeqCst), 1);
+    remote.close();
 }
 
 /// Two apps bring different hosts to one machine: each installs its own once, then keeps the other's.

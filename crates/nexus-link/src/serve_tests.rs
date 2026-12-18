@@ -128,6 +128,37 @@ async fn an_end_to_end_org_keeps_todays_path() {
 }
 
 #[tokio::test]
+async fn a_device_waiting_for_approval_is_refused_not_revoked() {
+    let body = r#"{"error":{"code":"device_approval_required"}}"#;
+    let (fake, _) = fake(refusing("409 Conflict", body).await);
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    until(&fake, State::Refused(DEVICE_APPROVAL_REQUIRED.into())).await;
+    stop.send(true).expect("stop");
+    running.await.expect("run");
+    assert_eq!(dials(&fake), 1, "no second dial before the long wait");
+    assert!(
+        !fake
+            .states
+            .lock()
+            .expect("states")
+            .contains(&State::Down("revoked".into()))
+    );
+}
+
+#[test]
+fn a_bye_for_a_device_waiting_for_approval_reads_as_refused_whatever_the_code() {
+    for code in [Some(1008), Some(1000), None] {
+        assert_eq!(
+            closed(code, Some(DEVICE_APPROVAL_REQUIRED)),
+            Ended::Refused(DEVICE_APPROVAL_REQUIRED),
+            "{code:?}"
+        );
+    }
+    assert_eq!(closed(Some(1008), None), Ended::Revoked);
+}
+
+#[tokio::test]
 async fn a_gateway_without_the_route_never_gets_a_session() {
     let (fake, mut seen) = fake(refusing("404 Not Found", r#"{"error":{"code":"not_found"}}"#).await);
     let (stop, stopped) = watch::channel(false);
@@ -193,19 +224,25 @@ async fn the_socket_answers_pings_passes_gateways_messages_and_gives_way_when_re
         let (stream, _) = listener.accept().await.expect("accept");
         let mut headers = None;
         let mut socket = tokio_tungstenite::accept_hdr_async(stream, |request: &Request, response: Response| {
+            let header = |name: &str| {
+                request
+                    .headers()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string()
+            };
             headers = Some((
                 request.uri().path().to_string(),
-                request.headers()["x-nexus-link-proof"]
-                    .to_str()
-                    .unwrap_or_default()
-                    .to_string(),
+                header("x-nexus-link-proof"),
+                header("x-nexus-serve"),
             ));
             Ok(response)
         })
         .await
         .expect("upgrade");
-        let (path, proof) = headers.expect("headers");
-        let _ = heard.send(format!("{path} {proof}"));
+        let (path, proof, contract) = headers.expect("headers");
+        let _ = heard.send(format!("{path} {proof} {contract}"));
         socket
             .send(Frame::text(r#"{"type":"ping","t":5}"#))
             .await
@@ -235,7 +272,11 @@ async fn the_socket_answers_pings_passes_gateways_messages_and_gives_way_when_re
     let running = tokio::spawn(run(fake.clone(), stopped, waits()));
 
     let dial = from_computer.recv().await.expect("dial");
-    assert_eq!(dial, format!("/v1/computers/c1/serve {}", auth::b64(&[7; 64])));
+    assert_eq!(
+        dial,
+        format!("/v1/computers/c1/serve {} viewers-v1", auth::b64(&[7; 64])),
+        "Gateway answers a dial without the contract as an end-to-end organization's"
+    );
     let mut frames = vec![
         from_computer.recv().await.expect("first"),
         from_computer.recv().await.expect("second"),

@@ -9,7 +9,6 @@ use crate::workspace::glyph;
 use crate::workspace::share_ui::{blocked_row_end, card_shadow, checkbox, icon_button, ring, secondary};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 
 const WIDTH: f32 = 480.;
@@ -127,7 +126,6 @@ impl ChatShare {
                 .child(
                     icon_button("share-close", Lucide::X, palette)
                         .aria_label("Close")
-                        .tooltip(|window, cx| Tooltip::new("Close  Esc").build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                 ),
         );
@@ -582,7 +580,6 @@ impl ChatShare {
                 .child(
                     icon_button("share-back", Lucide::ArrowLeft, palette)
                         .aria_label("Back to sharing")
-                        .tooltip(|window, cx| Tooltip::new("Back to sharing").build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.history = false;
                             this.confirm_revoke = None;
@@ -600,7 +597,6 @@ impl ChatShare {
                 .child(
                     icon_button("share-history-close", Lucide::X, palette)
                         .aria_label("Close")
-                        .tooltip(|window, cx| Tooltip::new("Close  Esc").build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                 ),
         );

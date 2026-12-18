@@ -495,7 +495,7 @@ impl Workbench {
             last.insert(local.to_string(), now);
         }
         let text = notices::rejected_notice(rejection).to_string();
-        if let Err(error) = self.append(local, crate::event::WbEvent::Notice { text }) {
+        if let Err(error) = self.append(local, crate::event::WbEvent::notice(text)) {
             log(format_args!("the rejection's notice was not written: {error}"));
         }
     }

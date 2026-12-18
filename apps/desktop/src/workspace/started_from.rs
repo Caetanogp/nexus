@@ -12,7 +12,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -73,7 +72,6 @@ pub(super) fn started_from_tag(link: StartedFrom, palette: Palette, cx: &mut Con
         Some(id) => crumb
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-            .tooltip(|window, cx| Tooltip::new("Open the parent session").build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.open_code(&id, window, cx);

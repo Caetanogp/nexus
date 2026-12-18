@@ -3,7 +3,6 @@ use std::rc::Rc;
 
 use gpui_kit::base::ResizeHandleState;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -28,7 +27,6 @@ impl Files {
                 (handle.state() == ResizeHandleState::Idle).then(|| Empty.into_any_element())
             }))
             .debug_selector(|| "ide-explorer-resize".into())
-            .tooltip(|window, cx| Tooltip::new("Drag to resize Files. Double-click to reset.").build(window, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {

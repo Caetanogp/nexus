@@ -14,7 +14,7 @@ use nexus_workbench::{GitState, draft};
 use serde_json::{Map, Value, json};
 
 use crate::code_run::{CodeEvent, CodeRunner, NewSession};
-use crate::machines::Machines;
+use crate::machines::{CallError, Machines};
 
 mod result_snapshot;
 pub use result_snapshot::ResultReader;
@@ -226,6 +226,19 @@ impl Relay {
         self.machines.call(&self.machine, call, args)
     }
 
+    /// [`Relay::request`], failing with what the failure means for the call ([`CallError`]). A test fixture's error is
+    /// the host's refusal.
+    async fn request_typed(&self, call: &'static str, args: Value) -> Result<Value, CallError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(calls) = &self.calls {
+            return match calls(call, args).await {
+                Ok(answer) => answer.map_err(CallError::Refused),
+                Err(_) => Err(CallError::MaybeApplied("The server's answer was lost.".into())),
+            };
+        }
+        crate::machines::answer(self.machines.call_typed(&self.machine, call, args)).await
+    }
+
     fn on_thread(&self, call: &'static str, thread_id: String) {
         self.run(call, json!({ "threadId": thread_id }), |_| None);
     }
@@ -346,8 +359,19 @@ impl Runs {
         })
     }
 
-    /// Send a message (`CodeRunner::send`): `queued` waits for the running turn to end rather than joining it.
-    pub fn send(&self, thread_id: String, text: String, attachments: crate::attachments::Draft, queued: bool) {
+    /// Send a message (`CodeRunner::send`): `queued` waits for the running turn to end rather than joining it. It goes
+    /// only to a [`Route`](crate::session_key::Route): never by an id that no machine can route. `message_id`
+    /// ([`crate::send_once::new_id`]) names the message from the outbox (`outgoing.rs`) to the host: every send of it
+    /// carries it, and the answer names it.
+    pub fn send(
+        &self,
+        route: &crate::session_key::Route,
+        message_id: String,
+        text: String,
+        attachments: crate::attachments::Draft,
+        queued: bool,
+    ) {
+        let thread_id = route.thread().to_string();
         match self {
             Runs::Here(runner) => runner.send(thread_id, text, attachments, queued),
             Runs::There(relay) => {
@@ -356,28 +380,44 @@ impl Runs {
                 crate::code_run::runtime().spawn(async move {
                     place.wait().await;
                     let sent = async {
-                        let session = relay.session_there(&thread_id).await?;
-                        let files = relay.machines.upload(&relay.machine, &session, &attachments).await?;
+                        let session = relay
+                            .session_there(&thread_id)
+                            .await
+                            .map_err(crate::send_once::Failed::not_sent)?;
+                        let files = relay
+                            .machines
+                            .upload(&relay.machine, &session, &attachments)
+                            .await
+                            .map_err(crate::send_once::Failed::not_sent)?;
                         let images = crate::attachments::session_images(&attachments);
                         // An older host must refuse files rather than take the text and drop them (`relayedCall`).
                         let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
-                        let mut args = json!({ "threadId": session, "text": text, "images": images, "files": files });
+                        // Every send of this message carries its id: a lost answer goes again to a host that keeps
+                        // them, and the agent is told once (`send_once`). An older host ignores it.
+                        let mut args = json!({
+                            "threadId": session, "text": text, "images": images, "files": files,
+                            "messageId": message_id,
+                        });
                         // Only when set: an older host ignores it, and the message joins the turn.
                         if queued {
                             args["queued"] = Value::Bool(true);
                         }
-                        relay
-                            .request(call, args)
-                            .await
-                            .map_err(|_| "The server's answer was lost.".to_string())?
+                        let keeps_ids = relay
+                            .machines
+                            .offers(&relay.machine, nexus_workbench::send_once::FEATURE);
+                        crate::send_once::send(keeps_ids, &crate::send_once::RETRY_AFTER, || {
+                            relay.request_typed(call, args.clone())
+                        })
+                        .await
                     };
                     let event = match sent.await {
-                        Ok(_) => CodeEvent::Sent(thread_id),
-                        Err(error) => CodeEvent::Unsent {
+                        Ok(_) => CodeEvent::Sent { thread_id, message_id },
+                        Err(failed) => CodeEvent::Unsent {
                             thread_id,
+                            message_id: Some(message_id),
                             text,
                             attachments,
-                            error: relay.plain_error(&error),
+                            error: relay.plain_error(&failed.say()),
                         },
                     };
                     let _ = events.unbounded_send(event);

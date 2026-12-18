@@ -41,17 +41,19 @@ pub enum HistoryRead {
     Failed(String),
 }
 
-/// Gateway's events as the workbench's, in order: an event this build does not know is left out, as a pushed one
-/// would be, and one Gateway did not keep is an [`OMITTED`] notice at its number.
+/// Gateway's events as the workbench's, in order: one this build cannot read keeps its number as
+/// [`WbEvent::read_lenient`]'s notice, as a pushed one does, and one Gateway did not keep is an [`OMITTED`] notice.
 pub(super) fn events_of(page: &HistoryPage) -> Vec<(i64, i64, WbEvent)> {
     page.events
         .iter()
-        .filter_map(|event| {
+        .map(|event| {
             let read = match &event.body {
-                Some(body) => serde_json::from_str::<WbEvent>(body).ok()?,
-                None => WbEvent::Notice { text: OMITTED.into() },
+                Some(body) => {
+                    serde_json::from_str(body).unwrap_or_else(|_| WbEvent::notice(nexus_workbench::event::UNREADABLE))
+                }
+                None => nexus_workbench::event::NoticeKind::Omitted.notice(OMITTED),
             };
-            Some((event.seq, event.at, read))
+            (event.seq, event.at, read)
         })
         .collect()
 }
@@ -275,7 +277,7 @@ mod tests {
     use nexus_cloud::desktop::history::HistoryEvent;
 
     fn notice(text: &str) -> WbEvent {
-        WbEvent::Notice { text: text.into() }
+        WbEvent::notice(text)
     }
 
     fn body(text: &str) -> Option<String> {
@@ -311,8 +313,12 @@ mod tests {
         };
         assert_eq!(
             events_of(&page),
-            vec![(2, 20, notice("two")), (3, 30, notice(OMITTED))],
-            "the unknown kind is left out, as a pushed one would be"
+            vec![
+                (2, 20, notice("two")),
+                (3, 30, nexus_workbench::event::NoticeKind::Omitted.notice(OMITTED)),
+                (4, 40, notice(nexus_workbench::event::UNREADABLE)),
+            ],
+            "the unknown kind keeps its number, as a pushed one does"
         );
     }
 

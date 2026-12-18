@@ -68,6 +68,10 @@
       "description": "subscription, its only route: the route nexus agy takes in this shell (Antigravity runs on your Google AI plan)"
     },
     {
+      "name": "NEXUS_OPENCODE_AUTH",
+      "description": "subscription, its only route: run nexus opencode on the provider you configured in OpenCode"
+    },
+    {
       "name": "NEXUS_GROK_AUTH",
       "description": "subscription: run nexus grok on your Grok plan"
     },
@@ -3443,6 +3447,41 @@
       ]
     },
     {
+      "name": "opencode",
+      "usage": "nexus opencode [--json] [--subscription] [--team <slug>] [--] [opencode args…]",
+      "description": "OpenCode on the provider you configured in OpenCode: its calls go straight to that provider, and Nexus records the session",
+      "flags": [
+        {
+          "name": "--json",
+          "description": "A JSON summary on stdout when OpenCode exits"
+        },
+        {
+          "name": "--subscription",
+          "description": "Run on the provider you configured in OpenCode, the default (also NEXUS_OPENCODE_AUTH=subscription)"
+        },
+        {
+          "name": "--team",
+          "value": "<slug>",
+          "description": "The team this session is attributed to (also NEXUS_TEAM)"
+        }
+      ],
+      "examples": [
+        "nexus opencode run \"hello\"",
+        "nexus opencode --team web",
+        "nexus opencode -- --session <id>"
+      ],
+      "exitCodes": [
+        {
+          "code": 0,
+          "meaning": "The agent's own exit code is passed through"
+        },
+        {
+          "code": 2,
+          "meaning": "--api, --via gateway, --model auto or --recording: not available, and the agent does not start"
+        }
+      ]
+    },
+    {
       "name": "grok",
       "usage": "nexus grok [--json] [--subscription] [--team <slug>] [--] [grok args…]",
       "description": "Grok on your own Grok plan: its calls go straight to xAI, and Nexus records the session",
@@ -3560,7 +3599,7 @@
         },
         {
           "name": "agents use",
-          "usage": "nexus agents use <claude|codex|agy|grok> <gateway|subscription|default>",
+          "usage": "nexus agents use <claude|codex|agy|opencode|grok> <gateway|subscription|default>",
           "description": "The route an agent takes when you name none, in every Nexus app you sign in to",
           "flags": [],
           "examples": []
@@ -4092,7 +4131,7 @@
             {
               "name": "--agent",
               "value": "<A>",
-              "description": "claude or codex or nexus or antigravity or grok; default: the project's"
+              "description": "claude or codex or nexus or antigravity or opencode or grok; default: the project's"
             },
             {
               "name": "--model",
@@ -4353,6 +4392,40 @@
               "name": "--vault-public-key",
               "value": "<FILE>",
               "description": "Compute a fingerprint offline from your vault's X25519 public-key export, raw 32 bytes or base64url"
+            },
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "devices notices",
+          "usage": "nexus devices notices [--json]",
+          "description": "Devices that signed in to your account in the last 7 days, other than this computer. Not you? Revoke it",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "devices reset",
+          "usage": "nexus devices reset [status|claim --code C [--name N]|cancel] [--json]",
+          "description": "A reset of your devices that an owner or an admin started. On a trusted device, `cancel` stops it. On a new computer, `claim` makes it your trusted device with your admin's one-time code, after a one-hour wait",
+          "flags": [
+            {
+              "name": "--code",
+              "value": "<C>",
+              "description": "The one-time code your admin gave you, for `nexus devices reset claim`"
+            },
+            {
+              "name": "--name",
+              "value": "<N>",
+              "description": "This computer's name when it claims the reset (default: nexus CLI on <hostname>)"
             },
             {
               "name": "--json",

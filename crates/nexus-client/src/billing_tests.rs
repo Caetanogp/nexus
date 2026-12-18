@@ -2,6 +2,61 @@ use serde_json::{Value, json};
 
 use super::*;
 
+/// The plan catalogue's answer before Gateway sells the new price list, and after.
+fn earlier_list() -> Value {
+    json!({ "version": "v3", "plans": [], "legacy_names": {} })
+}
+fn new_list() -> Value {
+    json!({
+        "version": "v4",
+        "plans": [],
+        "legacy_names": { "plus": "Lite", "pro": "Plus", "teams_plus": "Teams Lite", "teams_pro": "Teams Plus" },
+    })
+}
+const EARLIER_KEYS: [&str; 4] = ["plus", "pro", "teams_plus", "teams_pro"];
+
+#[test]
+fn plan_names_stay_until_gateway_sells_the_new_list() {
+    let names = legacy_names(&earlier_list());
+    assert!(names.is_empty());
+    assert_eq!(
+        EARLIER_KEYS.map(|key| plan_name(key, &names)),
+        ["Plus", "Pro", "Teams Plus", "Teams Pro"]
+    );
+}
+
+#[test]
+fn earlier_plans_take_the_new_names_once_gateway_sells_the_new_list() {
+    let names = legacy_names(&new_list());
+    assert_eq!(
+        EARLIER_KEYS.map(|key| plan_name(key, &names)),
+        ["Lite", "Plus", "Teams Lite", "Teams Plus"]
+    );
+    assert_eq!(
+        ["v4_lite", "v4_plus", "v4_pro", "v4_max", "v4_teams_max"].map(|key| plan_name(key, &names)),
+        ["Lite", "Plus", "Pro", "Max", "Teams Max"]
+    );
+}
+
+#[test]
+fn an_unreadable_or_missing_catalogue_renames_nothing() {
+    for answer in [
+        Value::Null,
+        json!({ "error": "not_found" }),
+        json!({ "legacy_names": ["plus"] }),
+        json!({ "legacy_names": { "plus": 1, "pro": "" } }),
+    ] {
+        let names = legacy_names(&answer);
+        assert!(names.is_empty(), "{answer}");
+        assert_eq!(plan_name("plus", &names), "Plus");
+    }
+    let none = BTreeMap::new();
+    assert_eq!(plan_name("teams_free", &none), "Teams Free");
+    assert_eq!(plan_name("max_200", &none), "Max 200");
+    assert_eq!(plan_name("", &none), "");
+    assert_eq!(PLANS_CATALOG, "/v1/plans/catalog");
+}
+
 #[test]
 fn paths_name_each_route_once_and_encode_the_receipt() {
     assert_eq!(receipt("pi_3Abc-9.x~"), "/v1/billing/receipts/pi_3Abc-9.x~");

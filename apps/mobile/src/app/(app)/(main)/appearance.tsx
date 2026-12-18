@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { AccessibilityInfo, Platform, useWindowDimensions } from "react-native";
 import { Inset, Page, Row, Section, Segmented } from "@/list";
 import { keptAppearance, setAppearance, type AppearanceChoice } from "@/theme";
+import { COLOUR_THEMES } from "@/colour-theme-store";
+import { ColourThemeSection } from "@/colour-theme-section";
 import { agentLogosOn, setAgentLogos } from "@/agent-logos";
 import { hapticsEnabled, setHapticsEnabled } from "@/haptics";
 import { Switch } from "@/switch";
@@ -19,7 +21,8 @@ const textSize = (fontScale: number) => (fontScale > 1.05 ? "Larger" : fontScale
 /**
  * Preferences, in Global (brand v5's P68·F on the phone): the theme, kept on this phone, then what this phone's own
  * settings set and the app follows, text size and reduce motion. The design's "Everywhere you sign in" (focus when a
- * session starts, autocomplete, Return) waits on the Gateway, which keeps no preferences across devices.
+ * session starts, autocomplete, Return) waits on the Gateway, which keeps no preferences across devices. With the
+ * colour themes switch on in the build, the colour theme and whether this phone syncs it come after the appearance.
  */
 export default function Preferences() {
   const [look, setLook] = useState(keptAppearance);
@@ -63,6 +66,7 @@ export default function Preferences() {
           }
         />
       </Section>
+      {COLOUR_THEMES ? <ColourThemeSection /> : null}
       <Section title="Feedback" footer="Touch feedback for actions in Nexus, kept on this phone. System controls follow your device settings.">
         <Row
           label="Haptic feedback"

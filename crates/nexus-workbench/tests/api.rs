@@ -639,6 +639,50 @@ async fn a_start_asks_for_fast_mode_where_its_payer_allows_it() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// A send whose answer was lost comes again with the same `messageId`: the agent is told once, and both answers name
+/// the id, so the sender knows this host keeps them.
+#[tokio::test]
+async fn a_message_sent_again_with_its_id_reaches_the_agent_once() {
+    let s = setup("send-once");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let created = call(
+        &s.api,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null
+        }),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 1).await;
+
+    let send = json!({ "threadId": id, "text": "Go on", "images": [], "messageId": "m_1" });
+    let first = call(&s.api, "wb_send", send.clone()).await;
+    let again = call(&s.api, "wb_send", send).await;
+    assert_eq!(
+        (&first["messageId"], &again["messageId"]),
+        (&json!("m_1"), &json!("m_1"))
+    );
+    let events = wait_for(&s.api, &id, |events| turn_ends(events).len() == 2).await;
+    let users: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"]["kind"] == "user")
+        .filter_map(|e| e["event"]["text"].as_str())
+        .collect();
+    assert_eq!(users, ["Hello", "Go on"]);
+    // A send without an id answers as before.
+    let plain = call(
+        &s.api,
+        "wb_send",
+        json!({ "threadId": id, "text": "More", "images": [] }),
+    )
+    .await;
+    assert!(plain.is_null(), "{plain}");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// Create, approve, send, interrupt and the session's events, all through `Api::call`.
 #[tokio::test]
 async fn drives_a_session_through_the_shared_commands() {
@@ -828,7 +872,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
+            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -846,7 +890,7 @@ fn pushes_name_each_event_and_carry_its_payload() {
         thread_id: "t1".into(),
         seq: 3,
         at: 1700,
-        event: WbEvent::Notice { text: "Hi".into() },
+        event: WbEvent::notice("Hi"),
     });
     assert_eq!(
         serde_json::to_value(Push::new(&event)).unwrap_or_default(),
@@ -2100,5 +2144,21 @@ async fn a_voice_calls_card_is_kept_in_the_sessions_log() {
         .collect();
     assert_eq!(calls, [&card], "one card, as written");
     api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A read by an id this host does not have answered an empty session, so the app showed "Nothing in this session
+/// yet" for a session it had asked for by the wrong id. It says the session is not here.
+#[tokio::test]
+async fn a_read_of_a_session_this_host_does_not_have_says_so() {
+    let s = setup("unknown-read");
+    for (name, args) in [
+        ("wb_thread_page", json!({ "threadId": "cs_1", "limit": 10 })),
+        ("wb_thread_events", json!({ "threadId": "cs_1", "afterSeq": 0 })),
+    ] {
+        let error = s.api.call(name, args).await.expect_err(name).to_string();
+        assert!(error.contains("No such session: cs_1."), "{name}: {error}");
+    }
+    s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

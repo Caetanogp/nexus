@@ -1,7 +1,6 @@
 //! Diff comments waiting in a Code session's composer, as the Nexus app's comment chips.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -71,7 +70,6 @@ impl Workspace {
         let chips = comments.iter().map(|comment| {
             let id = comment.id.clone();
             let thread = thread.clone();
-            let hint = comment.text.clone();
             h_flex()
                 .gap(px(6.))
                 .px(px(8.))
@@ -88,7 +86,7 @@ impl Workspace {
                         .id(SharedString::from(format!("remove-diff-comment-{}", comment.id)))
                         .cursor_pointer()
                         .child(Icon::new(Lucide::X).size(px(12.)))
-                        .tooltip(|window, cx| Tooltip::new("Remove comment").build(window, cx))
+                        .aria_label("Remove comment")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(comments) = this.code_state.diff_comments.get_mut(&thread) {
                                 comments.retain(|comment| comment.id != id);
@@ -101,7 +99,6 @@ impl Workspace {
                         })),
                 )
                 .id(SharedString::from(format!("diff-comment-{}", comment.id)))
-                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         });
         Some(
             h_flex()

@@ -2,7 +2,6 @@
 //! edit's head and its Save pill). The edit itself is the app's `workspace/queued_edit.rs`.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -113,7 +112,7 @@ pub fn edit_head(
         .child(tr("to cancel"))
         .child(
             small_icon_button(SharedString::from(format!("{id}-close")), Lucide::X, palette)
-                .tooltip(|window, cx| Tooltip::new(tr("Cancel the edit")).build(window, cx))
+                .aria_label(tr("Cancel the edit"))
                 .on_click(close),
         )
         .into_any_element()
@@ -148,7 +147,6 @@ pub fn save_pill(
                 .hover(|style| style.opacity(0.88))
                 .active(|style| style.opacity(0.72))
         })
-        .tooltip(|window, cx| Tooltip::new(tr("Save the edit (Enter)")).build(window, cx))
         .child(
             Icon::new(Lucide::Check)
                 .size(px(14.))

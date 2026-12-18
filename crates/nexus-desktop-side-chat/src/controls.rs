@@ -187,7 +187,6 @@ impl SideChat {
                                     .ghost()
                                     .icon(Lucide::Ellipsis)
                                     .accessibility_label("Side chat options")
-                                    .tooltip("Side chat options")
                                     .on_click(cx.listener(|this, event, _, cx| {
                                         if !matches!(event, ClickEvent::Mouse(_)) {
                                             this.menu_open = !this.menu_open;

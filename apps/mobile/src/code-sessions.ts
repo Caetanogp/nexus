@@ -3,7 +3,7 @@
  * and what a session's row says. Ported from Nexus UI's synced viewer (`ui/…/synced/model.ts`, `reader.ts`), with the
  * phone's own states for pairing. No React Native, so vitest runs it.
  */
-import { amountOrNull, type E2eDevice, type SyncedStatus, type SyncedThread, usdText } from "@nexus/kit";
+import { AGENT_CATALOG, amountOrNull, type E2eDevice, type SyncedStatus, type SyncedThread, usdText } from "@nexus/kit";
 import type { ExecutionOrigin } from "@nexus/kit/computer-types";
 import type { DeviceTrustMode } from "@nexus/kit/device-trust";
 import type { DeviceKey } from "@nexus/kit/e2e";
@@ -87,10 +87,11 @@ export function latestTitle(events: readonly OpenedEvent[]): Title | undefined {
   return undefined;
 }
 
-const AGENTS: Record<string, string> = { claude: "Claude Code", codex: "Codex", nexus: "Nexus" };
-
+/** An agent's name for people, from the kit's agent catalog. Nexus's own agent is not in it. An id the kit does not know stays as it is. */
 export function agentName(agent: string | null): string | null {
-  return agent ? (AGENTS[agent] ?? agent) : null;
+  if (!agent) return null;
+  if (agent === "nexus") return "Nexus";
+  return AGENT_CATALOG.find((entry) => entry.agent === agent)?.name ?? agent;
 }
 
 /** A thread's state in words, as its row and VoiceOver say it. */

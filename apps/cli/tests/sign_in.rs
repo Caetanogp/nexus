@@ -234,6 +234,7 @@ fn login(home: &Home, url: &str) -> (i32, String, String) {
 fn control_json(enabled: bool, trust: &str) -> Value {
     json!({
         "enabled": enabled,
+        "remoteControlConsent": null,
         "trust": trust,
         "serve": { "installed": false, "running": false, "folders": 0 },
     })

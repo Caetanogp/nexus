@@ -367,6 +367,7 @@ mod tests {
                 ("ANTHROPIC_AUTH_TOKEN", "nx_key"),
                 ("ANTHROPIC_CUSTOM_HEADERS", "x-nexus-session: sess_1"),
                 ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", "1"),
+                ("ENABLE_PROMPT_CACHING_1H", "1"),
                 ("ANTHROPIC_MODEL", "claude-haiku-5-5"),
             ])
         );

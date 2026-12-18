@@ -296,6 +296,7 @@ account_events! {
     fn load_month_report();
     fn set_month_report(on: bool);
     fn load_colour_theme();
+    fn set_colour_theme(choice: serde_json::Value);
     fn list_tokens();
     fn create_token(label: String);
     fn revoke_tokens(ids: Vec<String>);

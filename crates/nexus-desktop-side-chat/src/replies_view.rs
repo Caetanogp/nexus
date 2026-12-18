@@ -8,9 +8,9 @@ use crate::palette::Palette;
 use crate::ui::bounds::bounds_probe;
 use crate::ui::card_buttons::text_button;
 use crate::ui::glass::FloatingGround;
+use crate::ui::tooltip::Tip as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use nexus_workbench::cite;
@@ -122,7 +122,7 @@ impl SideChat {
                             .cursor_pointer()
                             .hover(|style| style.bg(p.hover))
                             .child(Icon::new(Lucide::MessageCirclePlus).size(px(16.)).text_color(p.muted))
-                            .tooltip(|window, cx| Tooltip::new("Add to message (Enter)").build(window, cx))
+                            .tip_icon_keys("Add to message", "enter")
                             .on_click(cx.listener(|this, _, window, cx| this.add_reply(window, cx))),
                     ),
             )
@@ -185,7 +185,7 @@ impl SideChat {
                 )
         };
         let pencil = icon_button("side-reply-edit", Lucide::Pencil, editing)
-            .tooltip(move |window, cx| Tooltip::new(if editing { "Editing" } else { "Edit reply" }).build(window, cx))
+            .aria_label("Edit reply")
             .on_click(cx.listener(move |this, _, window, cx| this.edit_reply(id, window, cx)));
         let head = h_flex()
             .h(px(36.))
@@ -212,7 +212,7 @@ impl SideChat {
             })
             .child(
                 icon_button("side-reply-remove", Lucide::X, false)
-                    .tooltip(|window, cx| Tooltip::new("Remove reply").build(window, cx))
+                    .aria_label("Remove reply")
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_reply(id, cx))),
             );
         let body = open.then(|| {
