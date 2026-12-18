@@ -148,6 +148,7 @@ impl Workspace {
             from: self.listed_place(session),
             pinned: session.pinned,
             linked: super::session_tree::listed_parent(session).is_some(),
+            reorder_only: false,
             with: Vec::new(),
         };
         let target = match to {
