@@ -32,7 +32,7 @@ fn a_resumed_plan_mounts_once_for_each_account(cx: &mut TestAppContext) {
         cx.set_global(OfflinePlanPage);
         workspace.org_scope.put_account(None, cx);
         workspace.begin_onboarding(Step::Plan, false);
-        workspace.open_onboarding_plan(window, cx);
+        workspace.open_onboarding_pages(window, cx);
         assert!(workspace.onboarding.flow.as_ref().unwrap().plans.is_none());
 
         let data = crate::paths::test_root().join("resume-onboarding-plan");
@@ -64,5 +64,59 @@ fn a_resumed_plan_mounts_once_for_each_account(cx: &mut TestAppContext) {
             plan_id(workspace).expect("the next organization gets a fresh Plan page"),
             changed
         );
+    });
+}
+
+#[gpui_kit::test]
+fn the_connect_list_is_built_on_every_way_into_the_step(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    workspace.update_in(cx, |workspace, window, cx| {
+        cx.set_global(OfflinePlanPage);
+        workspace.org_scope.put_account(None, cx);
+        let list = |workspace: &Workspace| {
+            workspace
+                .onboarding
+                .flow
+                .as_ref()
+                .and_then(|flow| flow.connect.as_ref().map(|page| page.entity_id()))
+        };
+        let step = |workspace: &Workspace| workspace.onboarding.flow.as_ref().map(|flow| flow.step);
+
+        // A flow resumed at Connect while no account is there: the line waits, then the account builds the list.
+        workspace.begin_onboarding(Step::Connect, false);
+        workspace.open_onboarding_pages(window, cx);
+        assert!(list(workspace).is_none(), "no account, no list");
+        let data = crate::paths::test_root().join("resume-onboarding-connect");
+        std::fs::create_dir_all(&data).unwrap();
+        let (runner, _events) = crate::code_run::test_runner(data, "http://127.0.0.1:9|org-a");
+        workspace.runner = Some(std::rc::Rc::new(runner));
+        workspace.handle(crate::gateway::Event::Account(account("org-a", "person-a")), window, cx);
+        let built = list(workspace).expect("the account arriving builds the list of a step that is open");
+
+        // Plan, then Continue, with the account already there.
+        workspace.begin_onboarding(Step::Plan, false);
+        workspace.open_onboarding_pages(window, cx);
+        assert!(list(workspace).is_none(), "Plan builds no list");
+        workspace.onboarding_next(false, window, cx);
+        assert_eq!(step(workspace), Some(Step::Connect));
+        assert!(list(workspace).is_some(), "Continue from Plan builds the list");
+
+        // Back from Project: the list is there, and built again when it was dropped.
+        workspace.onboarding_next(false, window, cx);
+        assert_eq!(step(workspace), Some(Step::Project));
+        workspace.go_to(Step::Connect, window, cx);
+        assert!(list(workspace).is_some(), "Back from Project shows the list");
+        workspace.onboarding.forget_plans();
+        workspace.go_to(Step::Project, window, cx);
+        workspace.go_to(Step::Connect, window, cx);
+        assert!(list(workspace).is_some(), "Back builds a dropped list");
+        assert_ne!(list(workspace), Some(built), "a new flow has its own list");
+
+        // The open-page hook, and the person menu's Set up Nexus.
+        workspace.open_setup_at("setup/connect", window, cx);
+        assert_eq!(step(workspace), Some(Step::Connect));
+        assert!(list(workspace).is_some(), "setup/connect shows the list");
     });
 }

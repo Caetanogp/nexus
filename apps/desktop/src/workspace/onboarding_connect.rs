@@ -21,16 +21,18 @@ pub(super) fn more_line() -> String {
 /// Connect: one question, the list, and where the rest are. `page` is the list, once the account has arrived.
 pub(super) fn render(
     page: Option<AnyView>,
+    again: Option<Stateful<Div>>,
     rise: &dyn Fn(AnyElement, &'static str, u32) -> AnyElement,
     palette: Palette,
 ) -> AnyElement {
     let list = match page {
         Some(page) => div().id("onboarding-connect").w_full().child(page).into_any_element(),
-        None => div()
+        None => v_flex()
             .id("onboarding-connect-waiting")
-            .text_size(px(13.5))
-            .text_color(palette.muted)
-            .child(WAITING)
+            .items_start()
+            .gap(px(12.))
+            .child(div().text_size(px(13.5)).text_color(palette.muted).child(WAITING))
+            .children(again)
             .into_any_element(),
     };
     v_flex()

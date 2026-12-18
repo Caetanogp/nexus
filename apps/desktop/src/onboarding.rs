@@ -1,7 +1,7 @@
 //! First-run onboarding's saved state. The flow is sign-in, then four optional
 //! steps: Look, Plan, Connect and Project. This file keeps which step the flow is on, which steps the person
-//! skipped, and whether the flow is done. It lives in this build's settings file (`onboarding`), per computer, as the
-//! three steps are. The screens are `workspace/onboarding.rs`.
+//! skipped, and whether the flow is done. It lives in this build's settings file (`onboarding`), per computer. The
+//! screens are `workspace/onboarding.rs`.
 //!
 //! Who sees what:
 //! - A person who signs in on a computer with no saved state starts at Look.

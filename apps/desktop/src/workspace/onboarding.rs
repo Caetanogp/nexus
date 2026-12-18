@@ -206,7 +206,7 @@ impl Workspace {
         crate::onboarding::save(&state);
         self.onboarding.state = Some(state);
         self.begin_onboarding(Step::Look, false);
-        self.open_onboarding_plan(window, cx);
+        self.open_onboarding_pages(window, cx);
         cx.notify();
     }
 
@@ -237,7 +237,7 @@ impl Workspace {
                 crate::onboarding::save(state);
             }
         }
-        self.open_onboarding_plan(window, cx);
+        self.open_onboarding_pages(window, cx);
         cx.notify();
     }
 
@@ -264,8 +264,10 @@ impl Workspace {
         }
     }
 
-    /// Build the Plan page once the step is open and its account has arrived, including a resumed first run.
-    pub(super) fn open_onboarding_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Build the page of the step that is open: Plan's Agents and plans, or Connect's list. Every way into a step and
+    /// every account that arrives calls it, so each page is built whenever its step is open and its account is there,
+    /// a resumed first run included.
+    pub(super) fn open_onboarding_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_onboarding_connect(window, cx);
         let needs_plans = self
             .onboarding
@@ -353,7 +355,7 @@ impl Workspace {
             return;
         };
         self.begin_onboarding(step, true);
-        self.open_onboarding_plan(window, cx);
+        self.open_onboarding_pages(window, cx);
         cx.notify();
     }
 
@@ -428,11 +430,19 @@ impl Workspace {
         let body = match step {
             Step::Look => self.render_onboarding_look(&rise, palette, columns, cx),
             Step::Plan => self.render_onboarding_plan(&rise, palette, cx),
-            Step::Connect => connect::render(
-                self.onboarding.flow.as_ref().and_then(|flow| flow.connect.clone()),
-                &rise,
-                palette,
-            ),
+            Step::Connect => {
+                let page = self.onboarding.flow.as_ref().and_then(|flow| flow.connect.clone());
+                // While the account is not there: the line, and a button that asks again.
+                let again = page.is_none().then(|| {
+                    pill("onboarding-connect-load", "Show my tools", false, palette).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.open_onboarding_pages(window, cx);
+                            cx.notify();
+                        },
+                    ))
+                });
+                connect::render(page, again, &rise, palette)
+            }
             Step::Project => self.render_onboarding_project(&rise, palette, cx),
         };
         let top_right = if revisit {
@@ -750,7 +760,7 @@ impl Workspace {
                 .child(
                     pill("onboarding-plans-load", "Show my plans", false, palette).on_click(cx.listener(
                         |this, _, window, cx| {
-                            this.open_onboarding_plan(window, cx);
+                            this.open_onboarding_pages(window, cx);
                             cx.notify();
                         },
                     )),

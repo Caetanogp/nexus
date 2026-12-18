@@ -1747,7 +1747,7 @@ impl Workspace {
 
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
                 self.read_setup_access(cx);
-                self.open_onboarding_plan(window, cx);
+                self.open_onboarding_pages(window, cx);
                 // The Assistant is the account's own: its row reads this account's marks.
                 self.assistant_account(cx);
                 // The switcher's rows and the other accounts' Assistants (`account_states.rs`).
