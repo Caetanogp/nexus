@@ -348,6 +348,35 @@ fn exit_zero_reads_just_that_login_and_its_row_takes_it(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn a_failed_login_then_try_again_signs_in_and_reads_the_plan(cx: &mut TestAppContext) {
+    let fake = Fake::default();
+    let own = own_signed_out();
+    let plans = fake.plans(vec![own.clone()], cx);
+    press_sign_in(&plans, &own, cx);
+    fake.say(0, Event::Line("Error: OAuth token exchange failed (400)".into()), cx);
+    fake.say(0, Event::Exited(Exit::Status(Some(1))), cx);
+    assert!(matches!(step(&plans, cx), Some(Step::Failed(Some(_)))));
+    plans.update(cx, |plans, cx| plans.try_sign_in_again(cx));
+    cx.run_until_parked();
+    plans.read_with(cx, |plans, _| {
+        let login = plans.sign_in.as_ref().unwrap();
+        assert!(login.last_line.is_none(), "the first try's error is gone");
+        assert_eq!(login.step, Step::Starting);
+    });
+    fake.say(1, Event::Exited(Exit::Status(Some(0))), cx);
+    assert_eq!(step(&plans, cx), Some(Step::Reading));
+    fake.answer(
+        login(SessionAgent::Claude, None, "ana@acme.dev", Some("Claude Max"), true),
+        cx,
+    );
+    plans.read_with(cx, |plans, _| {
+        assert!(plans.sign_in.is_none(), "the card folds");
+        let Load::Ready(list) = &plans.plans else { panic!() };
+        assert!(list[0].signed_in && list[0].email.as_deref() == Some("ana@acme.dev"));
+    });
+}
+
+#[gpui_kit::test]
 fn an_exit_during_a_poll_read_still_reads_after_the_exit(cx: &mut TestAppContext) {
     let fake = Fake::default();
     let own = own_signed_out();
@@ -484,6 +513,32 @@ fn a_new_account_on_a_login_already_here_is_not_kept(cx: &mut TestAppContext) {
     plans.update(cx, |plans, cx| plans.close_sign_in(cx));
     cx.run_until_parked();
     assert_eq!(fake.forgot.borrow().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_check_that_fails_after_a_good_login_keeps_the_account_and_says_the_check_failed(cx: &mut TestAppContext) {
+    let fake = Fake::default();
+    fake.ids.borrow_mut().push("a_9".into());
+    let plans = fake.plans(vec![own_signed_out()], cx);
+    plans.update(cx, |plans, cx| plans.add(SessionAgent::Claude, cx));
+    cx.run_until_parked();
+    fake.say(0, Event::Exited(Exit::Status(Some(0))), cx);
+    // The check after the login timed out: PlanUsage::failed reads as signed out, with its error.
+    let unread = PlanUsage {
+        error: Some("Claude Code did not answer within 20 seconds.".into()),
+        ..login(SessionAgent::Claude, Some("a_9"), "dee@acme.dev", None, false)
+    };
+    fake.answer(unread, cx);
+    let Some(Step::Failed(Some(why))) = step(&plans, cx) else {
+        panic!("a failed check is not \"no plan\": {:?}", step(&plans, cx));
+    };
+    assert!(why.contains("could not read the plan"), "{why}");
+    // The account stays: closing the card does not delete a login that signed in.
+    plans.update(cx, |plans, cx| plans.close_sign_in(cx));
+    cx.run_until_parked();
+    assert!(fake.forgot.borrow().is_empty(), "the signed-in account is kept");
+    assert!(keys(&plans, cx).iter().any(|key| key.contains("a_9")));
+    plans.read_with(cx, |plans, _| assert!(!plans.busy));
 }
 
 #[gpui_kit::test]

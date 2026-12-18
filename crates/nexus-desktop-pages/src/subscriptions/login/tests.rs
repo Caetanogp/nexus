@@ -299,6 +299,23 @@ fn a_login_with_no_plan_is_kept_and_said() {
     assert_eq!(finish(&key, &[], true, false), Finish::NotYet);
 }
 
+#[test]
+fn a_check_that_failed_after_the_login_is_not_no_plan() {
+    use super::{Finish, finish};
+    // The login exited 0, then Claude Code did not answer the check: that says nothing about the plan.
+    let unread = nexus_workbench::plans::PlanUsage {
+        signed_in: false,
+        error: Some("Claude Code did not answer.".into()),
+        ..claude_login(Some("a_6"), "dee@acme.dev")
+    };
+    assert_eq!(
+        finish(&unread, &[], true, true),
+        Finish::Unread("Claude Code did not answer.".into())
+    );
+    // Before the login ends, a failed poll is only "not yet".
+    assert_eq!(finish(&unread, &[], true, false), Finish::NotYet);
+}
+
 // ---------------------------------------------------------------- the runner, on fake logins
 
 #[cfg(unix)]

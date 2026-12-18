@@ -360,6 +360,8 @@ pub enum Finish {
     Duplicate(String),
     /// Signed in with no plan to pay with (a Codex API key or a free account): this name.
     NoPlan(String),
+    /// The login ended, but the check that reads it failed (this error): nothing says the account has no plan.
+    Unread(String),
     /// Not signed in yet: keep waiting.
     NotYet,
 }
@@ -394,7 +396,12 @@ pub fn finish(read: &PlanUsage, others: &[PlanUsage], new: bool, ended: bool) ->
         }
         return Finish::Done;
     }
-    if ended { Finish::NoPlan(name()) } else { Finish::NotYet }
+    match (ended, &read.error) {
+        (false, _) => Finish::NotYet,
+        // A check that timed out or got no answer reads as signed out; it is not proof of no plan.
+        (true, Some(error)) => Finish::Unread(error.clone()),
+        (true, None) => Finish::NoPlan(name()),
+    }
 }
 
 // ---------------------------------------------------------------- running it

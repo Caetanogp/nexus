@@ -604,6 +604,17 @@ impl Plans {
                 self.fail(Step::NoPlan(name));
                 self.check(cx);
             }
+            Finish::Unread(error) => {
+                // The login ended well; only its check failed. The account stays, and its row can check again.
+                if let Some(sign_in) = self.sign_in.as_mut() {
+                    sign_in.new = false;
+                }
+                self.merge(plan);
+                self.fail(Step::Failed(Some(format!(
+                    "Signed in, but Nexus could not read the plan: {error}"
+                ))));
+                self.check(cx);
+            }
         }
         cx.notify();
     }
