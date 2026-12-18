@@ -31,7 +31,8 @@ pub fn pull_watch_tool_definitions() -> Vec<Value> {
             "description": format!("Watch this session's pull request, and get a message when a check fails, all checks pass, \
                 a review or comment arrives, a merge conflict appears, or it merges or closes (which ends the watch). The \
                 message comes as a new turn after the current one, never in the middle of it. Every change sends a \
-                message, for as long as the watch runs. Sessions on a remote machine, and computers \
+                message, for as long as the watch runs. It works only while the person has \"Watch pull requests\" \
+                on in Nexus's settings; with it off, the call is refused. Sessions on a remote machine, and computers \
                 without the GitHub CLI (gh), or the GitLab CLI (glab) for a GitLab repository, are not watched."),
             "inputSchema": target,
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}),
@@ -128,5 +129,17 @@ mod tests {
             "{description}"
         );
         assert!(!description.contains("At most"), "{description}");
+    }
+
+    /// The agent learns up front that the person's "Watch pull requests" switch gates the tool.
+    #[test]
+    fn the_pull_request_watch_names_the_switch_that_gates_it() {
+        let tools = pull_watch_tool_definitions();
+        let watch = tools
+            .iter()
+            .find(|tool| tool["name"] == PULL_WATCH_TOOL_NAMES[0])
+            .expect("watch_pull_request is listed");
+        let description = watch["description"].as_str().expect("description");
+        assert!(description.contains("\"Watch pull requests\""), "{description}");
     }
 }

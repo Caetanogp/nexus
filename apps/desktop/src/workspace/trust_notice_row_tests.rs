@@ -111,10 +111,8 @@ fn fixture<'a>(cx: &'a mut TestAppContext, rpc: &Rpc) -> (Entity<Workspace>, &'a
             from: None,
             inbox_ids: vec![],
         },
-        WbEvent::Notice { text: NOTICE.into() },
-        WbEvent::Notice {
-            text: "Compacted the conversation.".into(),
-        },
+        WbEvent::notice(NOTICE),
+        WbEvent::notice("Compacted the conversation."),
     ];
     let transcript = Transcript::of(
         events

@@ -15,6 +15,7 @@ const fixture = vi.hoisted(() => ({
   params: {} as Record<string, string>,
   push: undefined as unknown as ReturnType<typeof vi.fn>,
   clear: undefined as unknown as ReturnType<typeof vi.fn>,
+  check: undefined as unknown as ReturnType<typeof vi.fn>,
 }));
 vi.mock("expo-notifications", () => ({
   setNotificationHandler: () => undefined,
@@ -34,6 +35,7 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("react-native", () => ({ AppState: { addEventListener: () => ({ remove: () => undefined }) }, Platform: { OS: "ios" } }));
 vi.mock("./auth", () => ({ useAuth: () => ({ artifacts: fixture.artifacts }), useStored: () => ({ load: () => true, save: () => undefined }) }));
+vi.mock("./use-device-notices", () => ({ checkDeviceNotices: (...args: unknown[]) => fixture.check(...args) }));
 
 const { usePush } = await import("./use-push");
 
@@ -52,6 +54,7 @@ beforeEach(() => {
   root = createRoot(document.createElement("div"));
   fixture.push = vi.fn();
   fixture.clear = vi.fn(() => { fixture.last = null; });
+  fixture.check = vi.fn();
   fixture.last = null;
   fixture.pathname = "/inbox";
   fixture.params = {};
@@ -94,4 +97,12 @@ it("opens a tapped push once, and nothing for the session already in front", asy
   // Another thread on the same machine is another screen.
   await act(async () => fixture.tap?.(push("n_4", { machineId: "cm_1", threadId: "t_2" })));
   expect(fixture.push).toHaveBeenLastCalledWith(session("t_2"));
+});
+
+it("opens the device notice for a push about a new device or a reset, and no screen", async () => {
+  await render();
+  await act(async () => fixture.tap?.(push("n_5", { kind: "devices.new", deviceId: "dev_new" })));
+  await act(async () => fixture.tap?.(push("n_6", { kind: "devices.reset", resetId: "drs_1" })));
+  expect(fixture.check).toHaveBeenCalledTimes(2);
+  expect(fixture.push).not.toHaveBeenCalled();
 });

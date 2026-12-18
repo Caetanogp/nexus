@@ -1252,50 +1252,24 @@ impl Plans {
             return;
         }
         self.confirm_reset = None;
-        let dir = match login_dir(plan) {
-            Ok(dir) => dir,
+        let attempt = self
+            .reset_attempts
+            .entry(key.clone())
+            .or_insert_with(|| uuid::Uuid::new_v4().to_string())
+            .clone();
+        let projects = self.code.as_ref().and_then(|code| code(cx).projects);
+        let spending = match spend_reset(plan, attempt, projects) {
+            Ok(spending) => spending,
             Err(error) => {
                 self.problem = Some(error);
                 cx.notify();
                 return;
             }
         };
-        let attempt = self
-            .reset_attempts
-            .entry(key.clone())
-            .or_insert_with(|| uuid::Uuid::new_v4().to_string())
-            .clone();
         self.busy = true;
         self.problem = None;
-        let login = (plan.agent, plan.account.clone());
-        let projects = self.code.as_ref().and_then(|code| code(cx).projects);
-        let boundary = projects
-            .as_ref()
-            .and_then(|projects| projects.begin_plan_usage_reset(login.0, &login.1))
-            .unwrap_or_else(nexus_workbench::plan_book::ResetBoundary::capture);
-        crate::plan_book::begin_reset(login.0, &login.1, boundary);
         cx.spawn(async move |this, cx| {
-            let used = off_thread(move || {
-                let program = find(SessionAgent::Codex).ok_or("Codex is not on this computer.")?;
-                runtime()?.block_on(plans::use_codex_reset(
-                    program,
-                    plan_env(SessionAgent::Codex),
-                    dir,
-                    &attempt,
-                ))
-            })
-            .await;
-            if used.is_ok() {
-                crate::plan_book::forget_before(login.0, &login.1, boundary);
-                if let Some(projects) = projects {
-                    projects.forget_plan_usage(login.0, login.1, boundary);
-                }
-            } else {
-                crate::plan_book::cancel_reset(login.0, &login.1, boundary);
-                if let Some(projects) = projects {
-                    projects.cancel_plan_usage_reset(login.0, &login.1, boundary);
-                }
-            }
+            let used = spending.await;
             this.update(cx, |page, cx| {
                 page.busy = false;
                 match used {
@@ -1335,6 +1309,47 @@ impl Plans {
         self.copied = Some(text);
         cx.notify();
     }
+}
+
+/// Spends one of the resets Codex banks on `plan`'s login, which clears its limits now. `attempt` names the try: send
+/// the same one again after a failure, so a retry cannot spend a second reset. The plan readings before it are
+/// forgotten once it lands. Settings and the composer's gauge both ask before they call it. Answers what happened.
+pub fn spend_reset(
+    plan: &PlanUsage,
+    attempt: String,
+    projects: Option<crate::code_run::Projects>,
+) -> Result<impl std::future::Future<Output = Result<&'static str, String>> + use<>, String> {
+    let dir = login_dir(plan)?;
+    let login = (plan.agent, plan.account.clone());
+    let boundary = projects
+        .as_ref()
+        .and_then(|projects| projects.begin_plan_usage_reset(login.0, &login.1))
+        .unwrap_or_else(nexus_workbench::plan_book::ResetBoundary::capture);
+    crate::plan_book::begin_reset(login.0, &login.1, boundary);
+    Ok(async move {
+        let used = off_thread(move || {
+            let program = find(SessionAgent::Codex).ok_or("Codex is not on this computer.")?;
+            runtime()?.block_on(plans::use_codex_reset(
+                program,
+                plan_env(SessionAgent::Codex),
+                dir,
+                &attempt,
+            ))
+        })
+        .await;
+        if used.is_ok() {
+            crate::plan_book::forget_before(login.0, &login.1, boundary);
+            if let Some(projects) = projects {
+                projects.forget_plan_usage(login.0, login.1, boundary);
+            }
+        } else {
+            crate::plan_book::cancel_reset(login.0, &login.1, boundary);
+            if let Some(projects) = projects {
+                projects.cancel_plan_usage_reset(login.0, &login.1, boundary);
+            }
+        }
+        used
+    })
 }
 
 /// Whether a row has anything to fold: a signed-in login's meters, or why it couldn't be read.

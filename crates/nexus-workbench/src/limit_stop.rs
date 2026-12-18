@@ -6,9 +6,6 @@ use chrono::{DateTime, TimeZone};
 
 use crate::event::{LimitStop, ThreadStatus};
 
-/// The tooltip on "Continue at reset".
-pub const SCHEDULE_HINT: &str = "Nexus sends Continue when the limit resets, while this computer is on.";
-
 /// What a turn the plan refused at its usage limit leads to. `elsewhere`: another of the person's accounts has room.
 /// None: the turn continues there now, with no stop to show. Else the session waits, and continues by itself at the
 /// reset when the plan said when: the person can turn that off, or Continue now. Only a stop with no reset time waits

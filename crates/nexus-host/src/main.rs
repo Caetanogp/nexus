@@ -36,6 +36,11 @@ const USAGE: &str = "Usage: nexus-host <command>
                            the fingerprint computed from your vault on your
                            admin's own machine. Until then, this machine
                            locks nothing for that key.
+  remote-control [status | on [--yes] | off]
+                           \"Enable Remote control on this computer?\": whether Nexus
+                           servers hold this server's sessions for your other devices.
+                           on asks on a terminal; --yes is your answer where nobody
+                           can be asked. off takes a yes back. pair asks it too.
   status [--json]          Version, sign-in and running sessions.
   proxy                    Connect standard input and output to the running host's socket
                            (or port): how the desktop app reaches it over SSH.
@@ -84,6 +89,7 @@ fn main() {
         "serve" => runtime.block_on(serve(&args)),
         "login" => runtime.block_on(login(&args)),
         "pair" => runtime.block_on(pair(&args)),
+        "remote-control" => runtime.block_on(nexus_host::remote_control::command(&args)),
         "status" => runtime.block_on(status(&args)),
         "proxy" => runtime.block_on(proxy()),
         "stop" => runtime.block_on(stop()),
@@ -216,6 +222,10 @@ async fn login(args: &[String]) -> Result<(), String> {
     let grant = nexus_client::device::wait(&client, &code, || false)
         .await
         .map_err(|e| e.to_string())?;
+    // Signing in again signs the last account out of Remote control, while its token still works.
+    if let Some(old) = &saved {
+        nexus_host::remote_control::sign_out(&paths, old).await;
+    }
     let credentials = Credentials {
         gateway,
         token: grant.token.clone(),
@@ -223,6 +233,7 @@ async fn login(args: &[String]) -> Result<(), String> {
         label,
     };
     credentials.save(&paths.credentials())?;
+    nexus_host::remote_control::mark_signed_in(&paths, nexus_workbench::now_ms())?;
     println!(
         "Signed in to {}.",
         credentials.org.as_deref().unwrap_or("your organization")
@@ -295,6 +306,7 @@ async fn pair(args: &[String]) -> Result<(), String> {
         &mut |line: &str| println!("{line}"),
     )
     .await?;
+    nexus_host::remote_control::after_pair(&paths).await;
     if !session_sync::enabled() {
         println!("Session sync starts when the host runs with {SWITCH}=1.");
     } else if Lock::held(&paths.lock()) {

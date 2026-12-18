@@ -1,7 +1,6 @@
-//! How the where line (project, section, machine) fits beside the launch chips under a new session's composer. The
-//! line sheds names by the room it has, one [`Step`] at a time and always in the same order: first the machine's name
-//! (its icon tells it apart), then the section's. Only then does the project truncate. A name stays while there is room
-//! for it, whatever the box's width.
+//! How the where line (project, machine) fits beside the launch chips under a new session's composer. The line sheds
+//! names by the room it has, one [`Step`] at a time: first the machine's name (its icon tells it apart). Only then
+//! does the project truncate. A name stays while there is room for it, whatever the box's width.
 //!
 //! Each frame shapes the names that may go (a layer in the where line) and measures what the strip's spacer has past
 //! its minimum (a layer in the spacer). The spacer at its minimum means the left half is full: one more name goes. A
@@ -21,62 +20,46 @@ const CHIP_MAX: f32 = 240.;
 const ICON_CHIP: f32 = 28.;
 /// A named chip around its name: 8 padding each side, the 14 icon and the 6 gap after it.
 const NAMED_CHROME: f32 = 8. + 14. + 6. + 8.;
-/// A menu's chip adds its chevron, after a 6 gap.
-const CHEVRON: f32 = 6. + 14.;
 
-/// How many names the where line has shed: none, the machine's, then the section's too.
+/// How many names the where line has shed: none, or the machine's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Step(u8);
 
 impl Step {
     pub const FULL: Step = Step(0);
     pub const MACHINE: Step = Step(1);
-    pub const SECTION: Step = Step(2);
 
     /// The machine chip shows its icon alone.
     pub fn machine_icon(self) -> bool {
         self >= Self::MACHINE
     }
-
-    /// The section chip shows its icon alone.
-    pub fn section_icon(self) -> bool {
-        self >= Self::SECTION
-    }
 }
 
-/// What naming each chip adds, over its icon alone: the machine's, then the section's. Zero for a chip the line lacks.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Extras {
-    pub machine: f32,
-    pub section: f32,
-}
-
-/// What naming a chip adds to the line, over its icon alone: `text` is its name's shaped width, `menu` whether it has a
-/// chevron.
-pub fn name_width(text: f32, menu: bool) -> f32 {
-    let named = (NAMED_CHROME + text + if menu { CHEVRON } else { 0. }).min(CHIP_MAX);
+/// What naming a chip adds to the line, over its icon alone: `text` is its name's shaped width.
+pub fn name_width(text: f32) -> f32 {
+    let named = (NAMED_CHROME + text).min(CHIP_MAX);
     (named - ICON_CHIP).max(0.)
 }
 
-/// The step after `step`, from the last layout: `spare` is what the strip's spacer had past its minimum. A full line
-/// sheds one more name; a line with room for the last name shed, and [`SLACK`] more, takes it back.
-pub fn next(step: Step, spare: f32, extras: Extras) -> Step {
+/// The step after `step`, from the last layout: `spare` is what the strip's spacer had past its minimum, `machine` what
+/// naming the machine chips adds. A full line sheds the machine's name; a line with room for it, and [`SLACK`] more,
+/// takes it back.
+pub fn next(step: Step, spare: f32, machine: f32) -> Step {
     if spare <= 0.5 {
-        return Step((step.0 + 1).min(Step::SECTION.0));
+        return Step::MACHINE;
     }
-    let back = match step {
-        Step::FULL => return step,
-        Step::MACHINE => extras.machine,
-        _ => extras.section,
-    };
-    if spare >= back + SLACK { Step(step.0 - 1) } else { step }
+    if step == Step::MACHINE && spare >= machine + SLACK {
+        Step::FULL
+    } else {
+        step
+    }
 }
 
-/// The where line's step, and what naming its chips adds, as the frames measure them.
+/// The where line's step, and what naming its machine chips adds, as the frames measure them.
 #[derive(Clone, Default)]
 pub struct WhereFit {
     step: Rc<Cell<Step>>,
-    extras: Rc<Cell<Extras>>,
+    machine: Rc<Cell<f32>>,
 }
 
 impl WhereFit {
@@ -85,20 +68,12 @@ impl WhereFit {
     }
 
     /// A layer in the where line that shapes the names that may go and records what naming them adds: the `machine`
-    /// names (each with whether its chip has a chevron) and the `section`'s.
-    pub fn measure_names(&self, machine: Vec<(SharedString, bool)>, section: Option<SharedString>) -> impl IntoElement {
-        let extras = self.extras.clone();
+    /// names.
+    pub fn measure_names(&self, machine: Vec<SharedString>) -> impl IntoElement {
+        let width = self.machine.clone();
         canvas(
             move |_, window, _| {
-                extras.set(Extras {
-                    machine: machine
-                        .iter()
-                        .map(|(name, menu)| name_width(text_width(window, name), *menu))
-                        .sum(),
-                    section: section
-                        .as_ref()
-                        .map_or(0., |name| name_width(text_width(window, name), true)),
-                });
+                width.set(machine.iter().map(|name| name_width(text_width(window, name))).sum());
             },
             |_, _, _, _| {},
         )
@@ -116,7 +91,7 @@ impl WhereFit {
         canvas(
             move |bounds, _, cx| {
                 let spare = f32::from(bounds.size.width) - SPACER_MIN;
-                let step = next(fit.step.get(), spare, fit.extras.get());
+                let step = next(fit.step.get(), spare, fit.machine.get());
                 if step != fit.step.get() {
                     fit.step.set(step);
                     let view = view.clone();

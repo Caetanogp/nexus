@@ -2,7 +2,6 @@
 //! restore confirmations, which take their clicks as closures. The app's `workspace/code_view.rs` draws them.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -63,7 +62,8 @@ pub fn render_receipt(
             .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
             .unwrap_or_default()
     };
-    let (words, tip): (String, SharedString) = match receipt {
+    // The words fade in with the message's hover; its accessible name says them in full.
+    let (words, name): (String, SharedString) = match receipt {
         Receipt::Sent => ("Sent".into(), format!("Sent, not read by {agent} yet").into()),
         Receipt::Read(Some(at)) => (
             format!("Read {}", clock(at)),
@@ -81,7 +81,7 @@ pub fn render_receipt(
         .gap(px(4.))
         .text_size(px(12.))
         .text_color(palette.faint)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .aria_label(name)
         .child(nexus_desktop_composer::message_actions::fade(
             "user-read-words",
             div().whitespace_nowrap().child(words),
@@ -95,6 +95,30 @@ pub fn render_receipt(
                     checks.child(div().ml(px(-7.)).child(check()))
                 }),
         )
+        .into_any_element()
+}
+
+/// The receipt under a message Nexus holds that the agent does not have yet, such as one on its way to a cloud machine
+/// that is starting: one check, as a sent message's, with what it waits for beside it. The words always show: the
+/// message has no hover footer while it waits, and they say why it has not been read.
+pub fn render_waiting_receipt(
+    id: impl Into<ElementId>,
+    words: SharedString,
+    tip: SharedString,
+    palette: Palette,
+) -> AnyElement {
+    h_flex()
+        .id(id)
+        .debug_selector(|| "waiting-receipt".into())
+        .flex_none()
+        .h(px(24.))
+        .pl(px(4.))
+        .gap(px(4.))
+        .text_size(px(12.))
+        .text_color(palette.faint)
+        .aria_description(tip)
+        .child(div().whitespace_nowrap().child(words))
+        .child(Icon::new(Lucide::Check).size(px(12.)).text_color(palette.faint))
         .into_any_element()
 }
 

@@ -83,7 +83,7 @@ fn fixture<'a>(
         from: None,
         inbox_ids: vec![],
     })
-    .chain(notices.iter().map(|text| WbEvent::Notice { text: (*text).into() }));
+    .chain(notices.iter().map(|text| WbEvent::notice(*text)));
     let transcript = Transcript::of(
         events
             .enumerate()

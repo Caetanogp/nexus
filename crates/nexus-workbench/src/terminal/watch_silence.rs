@@ -123,12 +123,15 @@ impl Workbench {
                 continue;
             }
             let text = silence_notice(&silent, silent_for);
-            if let Err(error) = self.deliver_notice(&silent.thread, &text, NoticeKind::Watch) {
+            if let Err(error) = self.deliver_notice(&silent.thread, &text, NoticeKind::Watch, None) {
                 eprintln!(
                     "nexus-workbench: {}: the silence notice of watched command {} was not sent: {error}",
                     silent.thread, silent.id
                 );
-                self.note_watch(&silent.thread, format!("{text}{NOT_TOLD}{error}"));
+                self.note_watch(
+                    &silent.thread,
+                    crate::event::WbEvent::notice(format!("{text}{NOT_TOLD}{error}")),
+                );
             }
         }
     }

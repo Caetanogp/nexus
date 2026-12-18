@@ -18,7 +18,7 @@ use nexus_client::agents::{
     replace_model, route_supported, route_variable, search_allowed,
 };
 use nexus_client::commit_trailer::{self, Surface};
-use nexus_client::local_agents::agents::{CLAUDE_NO_CONVERSATION, FILE_CLOCK_SLACK, codex_conversation, local};
+use nexus_client::local_agents::agents::{CLAUDE_NO_CONVERSATION, antigravity_conversation, codex_conversation, local};
 use nexus_client::local_agents::{LocalAgent, Login, command as agent_command, login_with};
 
 use crate::Context;
@@ -1030,15 +1030,20 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         }
     };
     // The conversation's own id, so Nexus UI can show the command that resumes it.
-    let conversation = match agent {
+    let mut conversation = match agent {
         Agent::Claude => claude_conversation(&forwarded),
         Agent::Codex => codex_resumed(&forwarded),
         Agent::Antigravity => antigravity_resumed(&forwarded),
         Agent::Grok => claude_conversation(&forwarded),
-        Agent::Opencode => Conversation::Unknown,
+        Agent::Opencode => crate::opencode_remote::conversation(&forwarded),
     };
     if let Conversation::New(id) = &conversation {
-        forwarded.splice(0..0, ["--session-id".to_string(), id.clone()]);
+        let flag = if agent == Agent::Opencode {
+            "--session"
+        } else {
+            "--session-id"
+        };
+        forwarded.splice(0..0, [flag.to_string(), id.clone()]);
     }
     let session_team = s(&session, "team").filter(|t| !t.is_empty()).map(String::from);
     // Codex through Gateway searches when the organization lets it. A settings read that fails keeps search off.
@@ -1183,11 +1188,62 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Some(host) => (host.args(&launch_args), Some(launch_args)),
         None => (launch_args, None),
     };
+    // OpenCode's TUI runs as a client of a server the run owns, so the log can read it and the phone can direct it.
+    // Otherwise it runs on its own private server: the background service would not take this run's environment.
+    let opencode_server = if agent == Agent::Opencode && log_start.is_some() {
+        crate::opencode_remote::for_run(ctx, &bin, &launch_args, &launch_env, &cwd, |line| {
+            if !args.json {
+                ctx.io.err(&style.dim(line));
+            }
+        })
+    } else {
+        None
+    };
+    let (launch_args, launch_env) = match &opencode_server {
+        Some(server) => {
+            let mut tui = launch_args;
+            if crate::opencode_remote::continues(&tui)
+                && let Some(id) = opencode_latest(&server.api(), &cwd)
+            {
+                tui = crate::opencode_remote::continue_session(&tui, &id);
+                conversation = Conversation::Known(id);
+            }
+            (
+                crate::opencode_remote::tui_args(Some(server.url()), &tui),
+                server.client_env(&launch_env),
+            )
+        }
+        None if agent == Agent::Opencode && crate::opencode_remote::starts_tui(&launch_args) => {
+            (crate::opencode_remote::tui_args(None, &launch_args), launch_env)
+        }
+        None => (launch_args, launch_env),
+    };
+    // With Phone control on, Grok's TUI hosts its session in a leader on a socket the run owns, so the phone can direct
+    // the run through it (`grok_remote.rs`). Otherwise Grok runs without a leader, as before.
+    #[cfg(unix)]
+    let grok_leader = if agent == Agent::Grok && log_start.is_some() {
+        crate::grok_remote::for_run(ctx, &core, &config.url, &bin, &launch_args, &launch_env, &cwd)
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let launch_args = match &grok_leader {
+        Some(leader) => crate::grok_remote::tui_args(leader.socket(), &launch_args),
+        None => launch_args,
+    };
     if let Some(start) = log_start.as_mut() {
         start.codex = codex_socket;
         #[cfg(unix)]
         {
             start.claude = claude_host.as_ref().map(|host| host.control());
+            start.grok = grok_leader.as_ref().map(crate::grok_remote::Leader::client);
+        }
+        if let Some(server) = &opencode_server {
+            start.opencode = Some(server.api());
+            start.opencode_control = crate::phone_control::on(&core, ctx, &config.url);
+            if let Conversation::Known(id) = &conversation {
+                start.conversation = Some(id.clone());
+            }
         }
     }
     let log = log_start.map(session_log::Log::start);
@@ -1243,6 +1299,8 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     drop(codex_server);
     #[cfg(unix)]
     drop(claude_host);
+    #[cfg(unix)]
+    drop(grok_leader);
     activity.stop();
     beating.stop();
     let (result, launch_error) = match ran {
@@ -1328,6 +1386,8 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             })
         })
         .unzip();
+    // The log has read the rest of OpenCode's conversation from its server.
+    drop(opencode_server);
     let link_state = link_state.flatten();
     if let Some(error) = launch_error {
         return Err(error.into());
@@ -1583,12 +1643,31 @@ fn session_log_start(
         cwd: ctx.cwd.clone(),
         agent_home,
         dir: session_log::dir(ctx),
+        desktop_link: nexus_workbench::accounts::desktop_data_dir(
+            Some(&nexus_client::config::home_dir(&ctx.env_fn())),
+            &|name| ctx.var(name).map(PathBuf::from),
+        )
+        .map(|data| data.join(nexus_workbench::device_link::LINK_DIR)),
         device,
         version: crate::VERSION.to_string(),
         codex: None,
+        opencode: None,
+        opencode_control: false,
         #[cfg(unix)]
         claude: None,
+        #[cfg(unix)]
+        grok: None,
     })
+}
+
+/// The session `opencode --continue` continues in `cwd`, from the run's server. None when there is none, or the server
+/// does not say.
+fn opencode_latest(api: &crate::opencode_remote::Api, cwd: &Path) -> Option<String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?
+        .block_on(api.latest_session(cwd))
 }
 
 fn sync_json(outcome: &session_log::Outcome) -> Value {
@@ -1890,41 +1969,6 @@ pub fn continues_latest(args: &[String]) -> bool {
     args.iter()
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--continue")
-}
-
-/// The Antigravity conversation this run used: `agy` keeps each one as `<profile>/conversations/<id>.db` (with SQLite's
-/// `-wal` and `-journal` files beside it). A new run's is the one database created since `since`, so an `agy` open in
-/// another terminal is not taken for it. A run that `continued` an older one, or a file system without creation times,
-/// counts the conversations whose files changed since then. None when no conversation or more than one qualifies: a
-/// wrong id would resume someone else's conversation.
-pub fn antigravity_conversation(profile: &Path, since: std::time::SystemTime, continued: bool) -> Option<String> {
-    let since = since.checked_sub(FILE_CLOCK_SLACK).unwrap_or(since);
-    let ids: std::collections::BTreeSet<String> = std::fs::read_dir(profile.join("conversations"))
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let (id, database) = ["", "-wal", "-journal"].iter().find_map(|suffix| {
-                let id = name.strip_suffix(suffix)?.strip_suffix(".db")?;
-                Some((id.to_string(), suffix.is_empty()))
-            })?;
-            let meta = entry.metadata().ok()?;
-            let at = match (continued, meta.created()) {
-                // SQLite makes a `-wal` file anew each time a conversation opens, so for a new one only its database
-                // counts.
-                (false, Ok(created)) if database => created,
-                (false, Ok(_)) => return None,
-                _ => meta.modified().ok()?,
-            };
-            if !is_uuid(&id) {
-                return None;
-            }
-            (meta.is_file() && at >= since).then_some(id)
-        })
-        .collect();
-    let mut ids = ids.into_iter();
-    let id = ids.next()?;
-    ids.next().is_none().then_some(id)
 }
 
 /// The agent's configuration folder as this run sees it: its variable when set, else its folder under the home folder.
@@ -2291,19 +2335,37 @@ fn launcher_help(
     lines
 }
 
+/// Where an agent without a Gateway route runs (`your own Google AI plan`, then `your Google AI plan`), and where its
+/// calls go. An agent on the provider the person configured in it (OpenCode) names that provider instead.
+pub(crate) fn plan_route(agent: Agent) -> (String, String, &'static str) {
+    let entry = agent.entry();
+    match entry.billing.configured_provider {
+        Some(_) => {
+            let on = format!("the provider you configured in {}", entry.identity.name);
+            (on.clone(), on, "that provider")
+        }
+        None => (
+            format!("your own {} plan", entry.identity.plan),
+            format!("your {} plan", entry.identity.plan),
+            entry.identity.vendor,
+        ),
+    }
+}
+
 /// `nexus <agent> --help` for an agent without a Gateway route: what runs and what does not, with no Gateway flags, no
 /// policy and no `auto` model.
 fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<String> {
     let entry = agent.entry();
     let (label, executable) = (entry.identity.name, entry.identity.executable);
     let command = agent.command();
+    let (own, on, to) = plan_route(agent);
     let route = match access {
         Some(access) if s(access, "route") == Some("gateway") => format!(
             "  {}  {}",
             style.dim("Route"),
             style.dim("none: subscription mode is off for your organization")
         ),
-        Some(_) => format!("  {}  your {} plan", style.dim("Route"), entry.identity.plan),
+        Some(_) => format!("  {}  {on}", style.dim("Route")),
         None => format!(
             "  {}",
             style.dim("Sign in (nexus auth login) to see whether your organization allows your own plan.")
@@ -2313,21 +2375,36 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
         format!(
             "{} {}",
             style.bold(&format!("nexus {command}")),
-            style.dim(&format!("· {label} on your own {} plan", entry.identity.plan))
+            style.dim(&format!("· {label} on {own}"))
         ),
         String::new(),
         format!("{}  {}", style.bold("Usage"), usage(agent)),
         String::new(),
         format!(
-            "  Starts {} on your {} plan: its calls go straight to {}. Nexus records the session, not its usage.",
+            "  Starts {} on {on}: its calls go straight to {to}. Nexus records the session, not its usage.",
             style.cyan(executable),
-            entry.identity.plan,
-            entry.identity.vendor
         ),
         "  --api, --via gateway, --model auto and --recording are not available.".to_string(),
-        format!("  {} are not passed to it.", entry.billing.plan_overrides.join(", ")),
     ];
-    if agent == Agent::Grok {
+    if !entry.billing.plan_overrides.is_empty() {
+        lines.push(format!(
+            "  {} are not passed to it.",
+            entry.billing.plan_overrides.join(", ")
+        ));
+    }
+    if agent == Agent::Opencode {
+        lines.extend([
+            format!(
+                "  Set up a provider with `{}`. The TUI connects to a server this run starts.",
+                entry.sign_in.login
+            ),
+            format!(
+                "  Arguments after Nexus's own flags (or after --) go to {label} unchanged; {}",
+                style.cyan(&format!("nexus {command} -- --help"))
+            ),
+            format!("  shows {label}'s own help."),
+        ]);
+    } else if agent == Agent::Grok {
         lines.extend([
             "  Run `grok login` on this computer. Nexus checks for credential and model endpoint overrides.".into(),
             "  Use -p for a single prompt, --model <id>, --resume [id], or --continue.".into(),
@@ -2350,19 +2427,22 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
         String::new(),
         format!("  {}A JSON summary on stdout when {label} exits", pad_end("--json", 16)),
         format!(
-            "  {}Run on your {} plan (the default; sign in with `{}`)",
+            "  {}Run on {on} (the default; sign in with `{}`)",
             pad_end("--subscription", 16),
-            entry.identity.plan,
             entry.sign_in.login
         ),
         format!(
             "  {}The team this session is attributed to (also NEXUS_TEAM); default: your default team",
             pad_end("--team <slug>", 16)
         ),
-        format!(
+    ]);
+    if agent != Agent::Opencode {
+        lines.push(format!(
             "  {}{label}'s own flag: the model {executable} runs, by its id",
             pad_end("--model <id>", 16)
-        ),
+        ));
+    }
+    lines.extend([
         String::new(),
         route,
         String::new(),
@@ -2480,44 +2560,6 @@ mod tests {
         );
         assert!(continues_latest(&v(&["--continue", "-p", "hi"])));
         assert!(!continues_latest(&v(&["-p", "--", "--continue"])));
-    }
-
-    #[test]
-    fn antigravity_conversation_is_the_one_file_changed_since_the_run_began() -> std::io::Result<()> {
-        let profile = std::env::temp_dir().join(format!("nexus-agy-conversations-{}", uuid::Uuid::new_v4()));
-        let folder = profile.join("conversations");
-        assert_eq!(
-            antigravity_conversation(&profile, std::time::SystemTime::now(), false),
-            None
-        );
-        std::fs::create_dir_all(&folder)?;
-        let older = "11111111-1111-4111-8111-111111111111";
-        std::fs::write(folder.join(format!("{older}.db")), b"")?;
-        // Written before `since` by more than the clock slack, so it is never this run's.
-        std::thread::sleep(FILE_CLOCK_SLACK * 2);
-        let since = std::time::SystemTime::now();
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert_eq!(antigravity_conversation(&profile, since, false), None);
-        let id = "0b9c8a1e-6f4d-4b2a-9c3e-1d2f3a4b5c6d";
-        std::fs::write(folder.join(format!("{id}.db")), b"")?;
-        // Its SQLite files are the same conversation; a name that is not a conversation id is none.
-        std::fs::write(folder.join(format!("{id}.db-wal")), b"")?;
-        std::fs::write(folder.join("notes.db"), b"")?;
-        // An `agy` in another terminal writes to an older conversation meanwhile.
-        std::fs::write(folder.join(format!("{older}.db-wal")), b"")?;
-        let created = antigravity_conversation(&profile, since, false);
-        let changed = antigravity_conversation(&profile, since, true);
-        // A file system without creation times counts changes, and then the two cannot be told apart.
-        if std::fs::metadata(folder.join(format!("{id}.db")))?.created().is_ok() {
-            assert_eq!(created.as_deref(), Some(id));
-        } else {
-            assert_eq!(created, None);
-        }
-        assert_eq!(changed, None);
-        std::fs::write(folder.join("7f2c1d9e-3b4a-4c5d-8e6f-0a1b2c3d4e5f.db"), b"")?;
-        assert_eq!(antigravity_conversation(&profile, since, false), None);
-        let _ = std::fs::remove_dir_all(&profile);
-        Ok(())
     }
 
     #[test]

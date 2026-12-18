@@ -150,14 +150,6 @@ impl ServerPreview {
     pub fn on_server(&self, url: &str) -> String {
         on_server(url, &self.ports)
     }
-
-    /// What the address bar's label says when pointed at.
-    pub fn tooltip(&self) -> String {
-        format!(
-            "This session runs on {}. Its localhost addresses are that machine's, reached over SSH.",
-            self.name
-        )
-    }
 }
 
 #[cfg(test)]

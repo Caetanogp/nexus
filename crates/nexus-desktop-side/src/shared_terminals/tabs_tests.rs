@@ -22,6 +22,16 @@ fn command(id: &str, status: &str, waits: bool) -> Value {
         "private": false, "exitCode": null, "createdAt": 1_000, "waits": waits})
 }
 
+#[test]
+fn move_sends_a_command_to_the_other_tab_and_says_what_happens() {
+    let (waits, tip) = super::tabs::move_action(true);
+    assert!(!waits, "a command the agent waits on goes to Background");
+    assert!(tip.starts_with("Move to Background\n"), "{tip}");
+    let (waits, tip) = super::tabs::move_action(false);
+    assert!(waits, "a command in Background comes back to Active");
+    assert!(tip.starts_with("Move to Active\n"), "{tip}");
+}
+
 #[gpui_kit::test]
 fn a_command_the_agent_does_not_wait_on_shows_in_background_until_the_person_moves_it(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);

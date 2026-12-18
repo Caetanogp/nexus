@@ -16,6 +16,8 @@ use crate::{tokens, ui};
 pub(super) enum Select {
     WorksIn,
     Audience,
+    /// A GitHub trigger's repositories.
+    Repos,
 }
 
 impl Select {
@@ -23,6 +25,7 @@ impl Select {
         match self {
             Select::WorksIn => "works-in",
             Select::Audience => "audience",
+            Select::Repos => "repos",
         }
     }
 }

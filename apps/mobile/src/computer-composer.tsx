@@ -28,7 +28,6 @@ import { issueText, linkStateText, linkStateWords } from "./computer-status";
 import { useComputerLinkState } from "./use-computer-links";
 import { greeting } from "./greeting";
 import { haptic } from "./haptics";
-import { PressScale } from "./press-scale";
 import { Blank } from "./list";
 import { RunOn } from "./run-on";
 import { Sheet, SheetTitle } from "./sheet";
@@ -83,13 +82,13 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
     initialized.current = session;
     const transferred = takeTransferredDraft(core);
     if (transferred !== undefined) session.setDraft(transferred);
-    // Describing projects is a read operation. A restored pending request is checked, never submitted again here.
-    if (!state.pending && !state.created) void session.describe();
+    // Describing projects is a read operation. A restored start is checked, never submitted again here.
+    if (!state.created) void session.describe();
   }, [state.loaded, session, core]);
   useEffect(() => { if (state.created?.ready) { const created = state.created; session.opened(); router.replace({ pathname: "/session/[id]", params: { id: created.threadId, source: "synced" } }); } }, [state.created, session]);
   useEffect(() => {
     const snapshot = session.snapshot();
-    if (!prefilling || !snapshot.loaded || snapshot.preparing || snapshot.pending || snapshot.created || snapshot.unreadable) return;
+    if (!prefilling || !snapshot.loaded || snapshot.preparing || snapshot.created || snapshot.unreadable) return;
     const matches = snapshot.projects.filter((project) => project.name.trim() === startProject);
     const [target] = matches;
     if (!target || matches.length !== 1) return;
@@ -100,9 +99,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
     if (session.snapshot().projectId === target.id) setPrefilling(false);
   }, [prefilling, session, startProject, state]);
   const discard = () => Alert.alert("Discard the saved draft?", "This phone couldn't open it. A request it held may already have run. Check your session history before starting again.", [{ text: "Keep it", style: "cancel" }, { text: "Discard", style: "destructive", onPress: () => void session.discardSaved() }]);
-  const dismiss = () => Alert.alert("Stop checking this request?", "It may already have run. Check your session history before starting again. Your draft will stay here.", [{ text: "Keep checking", style: "cancel" }, { text: "Stop checking", onPress: () => session.dismiss() }]);
-  const pending = state.pending;
-  const busy = state.preparing || !!pending || !!state.created;
+  const busy = state.preparing || !!state.created;
   const settings = project?.settings;
   const agent = settings ? agentName(settings.agent) : null;
   // A newer computer's agent: the session starts with the project's own settings on the computer.
@@ -163,10 +160,6 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
         </> : null}
         <Pressable onPress={() => void session.retry()} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: state.created.stalled ? theme.muted : theme.foreground }]}>Check session</Text></Pressable>
       </View> : null}
-      {pending && (pending.state === "unknown" || pending.state === "uncertain" || session.now() >= pending.envelope.expiresAt) ? <View style={styles.actions}>
-        {pending.state !== "uncertain" ? <NoticeButton icon="refresh" label="Check request" onPress={() => { haptic("tap"); void session.retry(); }} /> : null}
-        {pending.state === "uncertain" || session.now() >= pending.envelope.expiresAt ? <NoticeButton icon="close" label="Stop checking" muted onPress={dismiss} /> : null}
-      </View> : null}
       <Composer theme={theme} focused={focused} box={lines > 1}>
         {/* Where it runs, read as a path: computer › project. */}
         <View style={styles.sourceRow}>
@@ -174,7 +167,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
           <Icon name="forward" size={10} color={theme.tertiary} />
           <View style={styles.projectChip}><SettingsChip label="Project" value={projectName ?? "Choose project"} asks={!projectName} leading={<Icon name="repositories" size={14} color={projectName ? theme.muted : theme.foreground} />} disabled={busy} onPress={() => chip("project")} /></View>
         </View>
-        <TextInput ref={input} editable={state.loaded && !state.preparing && pending?.kind !== "startSession" && !state.created} value={state.draft} onChangeText={(value) => session.setDraft(value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        <TextInput ref={input} editable={state.loaded && !state.preparing && !state.created} value={state.draft} onChangeText={(value) => session.setDraft(value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
           multiline scrollEnabled textAlignVertical="top" placeholder={agent ? `Ask ${agent}…` : "Build anything"} placeholderTextColor={theme.muted} accessibilityLabel="Message for computer" style={[composerControls.input, { color: theme.foreground }]} />
         <View style={styles.toolbar}>
@@ -214,8 +207,8 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
         {busy ? <ActivityIndicator color={theme.muted} style={styles.branchLoading} accessibilityLabel="Reading branches" /> : null}
         {!busy && state.error ? <SettingsNote>{state.error}</SettingsNote> : null}
         {!busy && shownBranches?.length === 0 ? <SettingsNote>{branches?.length ? "No branches match." : "This project has no branches yet."}</SettingsNote> : null}
-        <SettingsAction label={pending?.kind === "describeBranches" ? "Check request" : "Refresh branches"} disabled={!awake || state.preparing}
-          onPress={() => { haptic("tap"); void (pending?.kind === "describeBranches" ? session.retry() : session.describeBranches()); }} />
+        <SettingsAction label="Refresh branches" disabled={!awake || state.preparing}
+          onPress={() => { haptic("tap"); void session.describeBranches(); }} />
       </> : !supports ? <SettingsNote>Update Nexus on this computer to choose models and payment routes. New sessions currently use its saved project defaults.</SettingsNote>
         : unknownAgent ? <SettingsNote>This project’s agent uses the computer’s settings.</SettingsNote>
         : picker === "payer" ? <RemoteRoutes routes={routes} selected={selection} disabled={busy || !awake} onPick={(route) => { session.select({ via: route.via, payer: route.payer, model: route.defaultModel, effort: null }); chosen(); }} />
@@ -242,14 +235,6 @@ function ComposerNotice({ text: words, tone }: { text: string; tone: "error" | "
     <Text accessibilityLiveRegion="polite" numberOfLines={3} style={[styles.notice, { color }]}>{words}</Text>
   </View>;
 }
-/** A small pill under the notice: what to do about a request. It gives under the finger. */
-function NoticeButton({ icon, label, muted, onPress }: { icon: "refresh" | "close"; label: string; muted?: boolean; onPress: () => void }) {
-  const theme = useTheme();
-  const color = muted ? theme.muted : theme.foreground;
-  return <PressScale onPress={onPress} accessibilityRole="button" style={[styles.pill, { backgroundColor: theme.fill }]}>
-    <Icon name={icon} size={13} color={color} /><Text style={[styles.label, { color }]}>{label}</Text>
-  </PressScale>;
-}
 function PickerSearch({ label, value, onChangeText }: { label: string; value: string; onChangeText: (text: string) => void }) {
   const theme = useTheme();
   return (
@@ -271,5 +256,4 @@ const styles = StyleSheet.create({
   toolbar: composerControls.toolbar,
   label: { ...text.secondary, fontFamily: font.medium, flexShrink: 1 },
   sourceRow: { flexDirection: "row", alignItems: "center", gap: 4, paddingRight: 10 }, destination: { flexShrink: 1, minWidth: 0, maxWidth: "46%" }, projectChip: { flexShrink: 1, minWidth: 0 }, choices: composerControls.choices, status: { minHeight: 24, flexDirection: "row", alignItems: "flex-start", gap: 8, paddingHorizontal: 24, paddingVertical: 8 }, noticeIcon: { width: 16, height: 20, alignItems: "center", justifyContent: "center" }, notice: { ...text.secondary, fontFamily: font.regular, flex: 1 }, actions: { flexDirection: "row", gap: 8, paddingHorizontal: 24, paddingBottom: 8 }, action: { minHeight: 44, paddingHorizontal: 12, justifyContent: "center" },
-  pill: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, borderRadius: 18 },
 });

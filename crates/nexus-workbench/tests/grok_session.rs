@@ -151,7 +151,7 @@ async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_cei
     assert_eq!(turn_ends(&events).last(), Some(&TurnStatus::Completed));
     assert!(events.iter().any(|row| matches!(
         &row.event,
-        WbEvent::Notice { text }
+        WbEvent::Notice { text, .. }
             if text == "A session above this one lowered its permissions, so Grok stopped. \
                         It runs in Ask first when it resumes."
     )));
@@ -335,7 +335,7 @@ async fn grok_takes_a_picked_model_and_can_return_to_default_with_or_without_opt
         assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
         assert!(!events.iter().any(|row| matches!(
             &row.event,
-            WbEvent::Notice { text } if text.contains("did not take this session's model")
+            WbEvent::Notice { text, .. } if text.contains("did not take this session's model")
         )));
         let models = s.host.memory.join("models");
         assert_eq!(
@@ -373,7 +373,7 @@ async fn grok_shows_a_notice_when_it_rejects_the_picked_model() {
     let events = wait_for(&s.workbench, &thread.id, |events| !turn_ends(events).is_empty()).await;
     assert!(events.iter().any(|row| matches!(
         &row.event,
-        WbEvent::Notice { text }
+        WbEvent::Notice { text, .. }
             if text == "Grok did not take this session's model: Model refused by stand-in"
     )));
     assert_eq!(prompts(&s), ["hello"]);
@@ -712,10 +712,19 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
     let other = setup("grok-background-billing", Default::default());
     let mut probe = billing_fixture(&other);
     let program = other.host.memory.join(if cfg!(windows) { "grok.exe" } else { "grok" });
-    std::fs::copy(&probe.program, &program).expect("copy the fake Grok to a new executable path");
+    // The cache keys on the executable path. On Unix, link it so a concurrent fork cannot
+    // inherit a writable descriptor and keep the executable busy when the probe starts.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&probe.program, &program).expect("link the fake Grok at a new path");
+    #[cfg(not(unix))]
+    std::fs::copy(&probe.program, &program).expect("copy the fake Grok to a new path");
     probe.program = program;
     let live = read_billing(&probe).await;
-    assert_eq!(live.limits[0].used_percent, 9.);
+    assert_eq!(
+        live.limits.first().map(|limit| limit.used_percent),
+        Some(9.),
+        "expected live usage from the alternate executable: {live:?}"
+    );
     assert!(live.source.is_live());
     assert!(!other.host.memory.join("prompts").exists());
     let profile = std::path::Path::new(&probe.env["GROK_HOME"]);

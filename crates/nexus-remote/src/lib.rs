@@ -22,6 +22,7 @@
 //!   commands, on its own workbench or on that service.
 
 pub mod activity;
+pub mod call_error;
 pub mod cleanup;
 pub mod client;
 pub mod engine;
@@ -45,6 +46,8 @@ pub trait Duplex: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Duplex for T {}
 
 pub type Result<T> = std::result::Result<T, String>;
+
+pub use call_error::CallError;
 
 /// A development setting: read in debug builds only, so nothing outside a release build can move which `ssh` runs or
 /// where its host comes from.

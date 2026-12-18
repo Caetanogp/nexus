@@ -15,8 +15,6 @@ use crate::code::CodeSession;
 pub(super) const OPEN_BESIDE: &str = "Open in Workbench";
 /// The ↗ in the child's head in the Workbench.
 pub(super) const OPEN_FULL: &str = "Open full size";
-/// The Stop in the child's head in the Workbench.
-pub(super) const STOP_TIP: &str = "Stop this subsession, and the ones it started. Only you can start them again.";
 
 /// Where "Open in Workbench" goes: the parent to open, and the child's node in the parent's Overview tab.
 #[derive(Debug, Clone, PartialEq, Eq)]

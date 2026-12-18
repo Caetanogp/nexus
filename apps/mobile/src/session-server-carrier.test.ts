@@ -1,6 +1,7 @@
 import { SessionServerClient, type ServerSocket } from "@nexus/kit/session-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComputerLinks, type ComputerLinksDeps } from "./computer-links";
+import { linkStateText } from "./computer-status";
 import { serverCarrier } from "./session-server-carrier";
 
 class FakeSocket implements ServerSocket {
@@ -86,6 +87,17 @@ describe("the session server as the links' carrier", () => {
     last().receive({ type: "bye", reason: "revoked" });
     last().close(1008);
     expect(links.state("mac")).toEqual({ kind: "error", reason: "access_ended" });
+  });
+
+  it("says the phone waits for an approval, not that its access ended", async () => {
+    const { client, links, last } = setup();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    last().accept();
+    last().receive({ type: "bye", reason: "device_approval_required" });
+    last().close(1008);
+    expect(links.state("mac")).toEqual({ kind: "error", reason: "approval_required" });
+    expect(linkStateText({ kind: "error", reason: "approval_required" }, "Mac")).toBe("Approve this device from one of your trusted devices.");
   });
 
   it("leaves the links as they were for an end-to-end organization", async () => {

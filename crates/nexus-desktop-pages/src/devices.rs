@@ -39,13 +39,16 @@ use crate::palette::Palette;
 mod approver;
 mod gateway_trust;
 mod gateway_view;
+mod notices;
 mod org_key;
 mod remote_computers;
 mod remote_consent;
+mod reset;
 mod sign_in;
 mod trust_pin;
 mod view;
 use gateway_trust::{DeviceTrust, Parts, read_device_trust};
+pub use notices::{ACT_ELSEWHERE, DeviceNotices, NoticeAnswer, answer_notice, read_notices};
 pub use sign_in::register_this_computer;
 pub(super) use view::build_locked;
 
@@ -74,7 +77,17 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             state
         });
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("XXXX XXXX XXXX XXXX"));
+        let claim_code = cx.new(|cx| InputState::new(window, cx).placeholder("XXXXX-XXXXX"));
         let subscriptions = vec![
+            cx.subscribe_in(
+                &claim_code,
+                window,
+                |this: &mut DevicesPage, _, event: &InputEvent, _, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.claim_reset(cx);
+                    }
+                },
+            ),
             cx.subscribe_in(&name, window, |this: &mut DevicesPage, _, event: &InputEvent, _, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.register(None, cx);
@@ -95,6 +108,8 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             remote_preview: nexus_workbench::computer::remote_pairing_preview(),
             trust: DeviceTrust::default(),
             offered: DeviceTrust::default(),
+            org_requires_approvals: false,
+            reset: reset::ResetState::new(claim_code),
             settling: false,
             gateway_waits: None,
             auto_registered: false,
@@ -593,15 +608,8 @@ fn b64u_decode(text: &str) -> Option<Vec<u8>> {
 fn load_or_create(gateway: &str) -> Result<(DeviceKey, bool), String> {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match crate::keychain::device_key(gateway)? {
-        Some(text) => {
-            let bytes = b64u_decode(text.trim()).unwrap_or_default();
-            let secret: &[u8; DEVICE_SECRET_LEN] = bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| "The keychain holds a device key Nexus cannot read.".to_string())?;
-            Ok((DeviceKey::from_secret_bytes(secret), false))
-        }
+    match stored(gateway)? {
+        Some(key) => Ok((key, false)),
         None => {
             let key = DeviceKey::generate();
             crate::keychain::save_device_key(gateway, &e2e::b64u(&key.secret_bytes()[..]))
@@ -609,6 +617,19 @@ fn load_or_create(gateway: &str) -> Result<(DeviceKey, bool), String> {
             Ok((key, true))
         }
     }
+}
+
+/// The stored key, if any, without making one. An entry that is not a key reads as an error.
+fn stored(gateway: &str) -> Result<Option<DeviceKey>, String> {
+    let Some(text) = crate::keychain::device_key(gateway)? else {
+        return Ok(None);
+    };
+    let bytes = b64u_decode(text.trim()).unwrap_or_default();
+    let secret: &[u8; DEVICE_SECRET_LEN] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| "The keychain holds a device key Nexus cannot read.".to_string())?;
+    Ok(Some(DeviceKey::from_secret_bytes(secret)))
 }
 
 /// Delete the key, so the next load makes a new one.
@@ -699,6 +720,10 @@ struct DevicesPage {
     trust: DeviceTrust,
     /// The trust Gateway named at the last directory read.
     offered: DeviceTrust,
+    /// Whether the organization requires approvals for new devices, at the last directory read.
+    org_requires_approvals: bool,
+    /// The device reset an admin started for the person, and its Cancel or claim (`devices/reset.rs`).
+    reset: reset::ResetState,
     /// Whether the pin is being read for Gateway's trust.
     settling: bool,
     /// The key store owner, while Gateway offers its own trust and this computer waits for the person to opt in.
@@ -776,6 +801,7 @@ impl DevicesPage {
     /// applies once the pin allows it (`settle_trust`).
     fn take_directory(&mut self, value: &Value) -> Vec<Device> {
         self.offered = read_device_trust(value);
+        self.org_requires_approvals = gateway_trust::read_org_requires_approvals(value);
         if self.offered == DeviceTrust::Approvals {
             self.trust = DeviceTrust::Approvals;
             self.gateway_waits = None;
@@ -1120,6 +1146,7 @@ impl DevicesPage {
             this.register_if_gateway(cx);
         });
         self.load_last_seen(cx);
+        self.load_reset(cx);
     }
 
     /// When each device last said it is here. Not cached: a saved answer's times would read as recent. An older Gateway

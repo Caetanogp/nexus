@@ -32,6 +32,7 @@
 //! When the call ends, its card lands here, then the writes it asked for as approval cards. macOS only for now.
 
 use nexus_desktop_ui::glass::FloatingGround;
+use nexus_desktop_ui::tooltip::Tip as _;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -1077,9 +1078,6 @@ fn is_bubble(message: &Message) -> bool {
     }
 }
 
-/// The contact card's shortcut, as this platform writes it.
-pub const CARD_KEY: &str = if cfg!(target_os = "macos") { "⌘I" } else { "Ctrl+I" };
-
 /// About where the expanded header ends, at the top of the thread: the contact card opens under it.
 const HEADER_BOTTOM: f32 = 150.;
 
@@ -1369,9 +1367,7 @@ impl Render for AgentPage {
                             .border_color(palette.border)
                             .cursor_pointer()
                             .hover(|style| style.bg(palette.hover))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new("Stop (Esc)").build(window, cx)
-                            })
+                            .tip_icon_keys("Stop", "escape")
                             .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))
                             .child(
                                 div()
@@ -1387,9 +1383,7 @@ impl Render for AgentPage {
                             .when(send_enabled, |button| {
                                 button.cursor_pointer().hover(|style| style.opacity(0.88))
                             })
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new("Send (Enter)").build(window, cx)
-                            })
+                            .aria_label("Send")
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                             .child(
                                 Icon::new(Lucide::ArrowUp)
@@ -1540,7 +1534,7 @@ impl AgentPage {
             .when(!picking, |trigger| {
                 trigger.invisible().group_hover(group.clone(), |style| style.visible())
             })
-            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("React").build(window, cx))
+            .tip_icon("React")
             .on_mouse_down(MouseButton::Left, {
                 let key = key.clone();
                 cx.listener(move |this, _, _, cx| {
@@ -1601,9 +1595,7 @@ impl AgentPage {
                     .when(current == Some(tapback), |choice| choice.bg(palette.selected))
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.menu_hover))
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tapback.name()).build(window, cx)
-                    })
+                    .tip_icon(tapback.name())
                     .on_click(cx.listener(move |this, _, _, cx| this.react(&key, tapback, cx)))
                     .child(tapback.glyph())
             }));
@@ -1640,10 +1632,7 @@ impl AgentPage {
             .justify_center()
             .text_size(px(12.))
             .cursor_pointer()
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(format!("{} · click to remove", tapback.name()))
-                    .build(window, cx)
-            })
+            .tip_status(tapback.name())
             .on_click(cx.listener(move |this, _, _, cx| this.react(&key, tapback, cx)))
             .child(tapback.glyph());
         match side {
@@ -1848,7 +1837,6 @@ fn header(
     palette: Palette,
     cx: &mut Context<AgentPage>,
 ) -> impl IntoElement {
-    let tip: SharedString = format!("{name} ({CARD_KEY})").into();
     v_flex().w_full().items_center().child(
         v_flex()
             .id("agent-header")
@@ -1857,7 +1845,6 @@ fn header(
             .pt(px(18.))
             .pb(px(8.))
             .cursor_pointer()
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_card(cx)))
             .child(avatar("agent-header-mark", HEADER_AVATAR, thinking, palette))
             .child(
@@ -1964,8 +1951,8 @@ pub fn bubble(palette: Palette, tail: bool) -> Div {
         .text_color(palette.foreground)
 }
 
-/// The time under a reply (A1·A): mono 11 px, quiet, 4 px in. Its model, when the answer has one, shows on hover; a
-/// reply read back without a time shows it in its place. Never an amount (ASSISTANT.md §3).
+/// The time under a reply (A1·A): mono 11 px, quiet, 4 px in. A reply read back without a time shows its model, when
+/// the answer has one, in its place. Never an amount (ASSISTANT.md §3).
 pub fn reply_time(
     ix: usize,
     at: Option<chrono::DateTime<chrono::Local>>,
@@ -1982,12 +1969,7 @@ pub fn reply_time(
             .child(text)
     };
     match at {
-        Some(at) if footer.is_empty() => Some(line(at.format("%H:%M").to_string()).into_any_element()),
-        Some(at) => Some(
-            line(at.format("%H:%M").to_string())
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(footer.clone()).build(window, cx))
-                .into_any_element(),
-        ),
+        Some(at) => Some(line(at.format("%H:%M").to_string()).into_any_element()),
         None if !footer.is_empty() => Some(line(footer).into_any_element()),
         None => None,
     }

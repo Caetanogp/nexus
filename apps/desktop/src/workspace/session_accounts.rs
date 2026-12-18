@@ -1,20 +1,19 @@
-//! The open session's plan accounts in the usage popover (`usage_meter.rs`): the account it runs on, what each account
+//! The open session's plan accounts in the gauge's popover (`gauge.rs`): the account it runs on, what each account
 //! has left and when it resets, and a pick that moves the session when its next turn starts (`wb_thread_update`'s
 //! `account`). The turn in progress keeps its account: while a pick waits, the rows say "This turn" and "Next turn".
 //! A click on the "This turn" account takes the pick back. An agent that keeps one account per session (Codex) shows
 //! the rows with no pick. Design: Nexus page `pag_xvqg5JbdNLrU`. The workspace reads the session and sends the pick
-//! (`usage_meter.rs`); this file builds and draws the rows.
+//! (`usage_meter.rs`); this file builds the rows.
 
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_ui::gauge_popover::{PlanRow, RowEnd, click};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::{Limit, PlanUsage};
 
 use super::Workspace;
 use super::account_chip::account_choices;
-use crate::motion;
-use crate::pages::subscriptions::{self, LOW_LEFT};
+use crate::pages::subscriptions;
 use crate::palette::Palette;
 
 /// What a row says beside its name while a pick waits for the next turn.
@@ -121,22 +120,44 @@ impl Accounts<'_> {
     }
 }
 
-/// The popover's account section: "This session runs on", a row per account, then the switching setting (or, for an
-/// agent that keeps its account, why there is no pick). A click on a row calls `Workspace::pick_session_account`.
-pub(super) fn render(accounts: &Accounts<'_>, now: i64, palette: Palette, cx: &mut Context<Workspace>) -> AnyElement {
-    let rows: Vec<AnyElement> = accounts
+/// The gauge's rows for the open session: one per account, with its limits, when each resets and what stands at its
+/// end. A click on a row calls `Workspace::pick_session_account`. Then the switching setting, or, for an agent that keeps
+/// its account, why there is no pick.
+pub(super) fn plan_rows(
+    accounts: &Accounts<'_>,
+    now: i64,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> (Vec<PlanRow>, AnyElement) {
+    let rows = accounts
         .rows
         .iter()
         .enumerate()
         .map(|(ix, row)| {
-            let element = account_row(ix, row, accounts.moves, now, palette);
-            match pick_for(row).filter(|_| accounts.moves) {
-                Some(account) => element
-                    .cursor_pointer()
-                    .hover(|style| super::menu_item_hover(style, palette))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_session_account(account.clone(), cx)))
-                    .into_any_element(),
-                None => element.into_any_element(),
+            let plan = row.plan;
+            let resets: Vec<String> = row_limits(plan)
+                .map(|limit| reset_line(limit, now, &chrono::Local))
+                .collect();
+            let end = match row.chip {
+                Some(Chip::ThisTurn) => RowEnd::ThisTurn,
+                Some(Chip::NextTurn) => RowEnd::NextTurn,
+                None => RowEnd::Check(row.checked),
+            };
+            PlanRow {
+                id: format!("usage-account-{ix}").into(),
+                name: subscriptions::login_name(plan).into(),
+                plan: Some(subscriptions::plan_name(plan).into()),
+                hint: None,
+                end,
+                state: None,
+                off: false,
+                dim: !accounts.moves && !row.checked,
+                meters: super::account_chip::meters(plan),
+                resets: (!resets.is_empty()).then(|| resets.join(" · ").into()),
+                extra: None,
+                click: pick_for(row).filter(|_| accounts.moves).map(|account| {
+                    click(cx.listener(move |this, _, _, cx| this.pick_session_account(account.clone(), cx)))
+                }),
             }
         })
         .collect();
@@ -150,151 +171,18 @@ pub(super) fn render(accounts: &Accounts<'_>, now: i64, palette: Palette, cx: &m
             cx,
         )
     } else {
-        quiet(
-            "This agent keeps one account for the whole session. Pick another for new sessions in the New \
-                 session composer.",
-            palette,
-        )
-        .px(px(4.))
-        .into_any_element()
-    };
-    v_flex()
-        .gap(px(12.))
-        .child(
-            div()
-                .px(px(4.))
-                .text_size(px(11.5))
-                .text_color(palette.muted)
-                .child("This session runs on"),
-        )
-        .child(v_flex().mx(px(-4.)).gap(px(2.)).children(rows))
-        .child(after)
-        .into_any_element()
-}
-
-/// Row `ix`'s chip. It fades in over `UI` when a pick starts to wait (`motion::fade_in`); the row redraws without it
-/// once the pick applies.
-pub(super) fn side_chip(ix: usize, chip: Chip, palette: Palette) -> AnyElement {
-    let (text, color) = match chip {
-        Chip::ThisTurn => ("This turn", palette.muted),
-        Chip::NextTurn => ("Next turn", palette.foreground),
-    };
-    let chip = div()
-        .flex_none()
-        .px(px(6.))
-        .rounded_full()
-        .border_1()
-        .border_color(palette.border)
-        .text_size(px(11.))
-        .text_color(color)
-        .child(text);
-    motion::fade_in(chip, SharedString::from(format!("usage-account-chip-{ix}-{text}"))).into_any_element()
-}
-
-/// One account: its name, its plan or chip, the check; then its 5-hour and weekly bars and when each resets.
-fn account_row(ix: usize, row: &Row<'_>, moves: bool, now: i64, palette: Palette) -> Stateful<Div> {
-    let plan = row.plan;
-    let limits: Vec<&Limit> = row_limits(plan).collect();
-    let chip = row.chip.map(|chip| side_chip(ix, chip, palette));
-    let side = chip.unwrap_or_else(|| {
         div()
-            .flex_none()
+            .px(px(10.))
             .text_size(px(12.))
+            .line_height(px(17.))
             .text_color(palette.muted)
-            .child(subscriptions::plan_name(plan))
-            .into_any_element()
-    });
-    let check = div().flex_none().size(px(14.)).when(row.checked, |slot| {
-        slot.child(
-            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Check)
-                .size(px(14.))
-                .text_color(palette.foreground),
-        )
-    });
-    v_flex()
-        .id(SharedString::from(format!("usage-account-{ix}")))
-        .w_full()
-        .px(px(8.))
-        .py(px(6.))
-        .gap(px(6.))
-        .rounded(px(8.))
-        .when(!moves && !row.checked, |row| row.opacity(0.5))
-        .child(
-            h_flex()
-                .gap(px(8.))
-                .text_size(px(13.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(subscriptions::login_name(plan)),
-                )
-                .child(side)
-                .child(check),
-        )
-        .when(!limits.is_empty(), |row| {
-            row.child(
-                h_flex()
-                    .gap(px(12.))
-                    .children(limits.iter().map(|limit| meter(limit, palette))),
-            )
             .child(
-                h_flex()
-                    .gap(px(12.))
-                    .text_size(px(11.5))
-                    .text_color(palette.muted)
-                    .children(limits.iter().map(|limit| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(reset_line(limit, now, &chrono::Local))
-                    })),
+                "This agent keeps one account for the whole session. Pick another for new sessions in the New \
+                 session composer.",
             )
-        })
-}
-
-/// A limit's name and share used over a thin bar of what is used; amber when little is left.
-fn meter(limit: &Limit, palette: Palette) -> Div {
-    let used = subscriptions::used_pct(limit);
-    let left = 100 - used;
-    let color = if left <= LOW_LEFT {
-        palette.warning
-    } else {
-        palette.muted
+            .into_any_element()
     };
-    let name = if limit.label == "Session" { "5-hour" } else { "Weekly" };
-    v_flex()
-        .flex_1()
-        .min_w_0()
-        .gap(px(4.))
-        .child(
-            h_flex()
-                .justify_between()
-                .gap(px(6.))
-                .text_size(px(11.5))
-                .text_color(palette.muted)
-                .child(name)
-                .child(div().text_color(color).child(format!("{used}% used"))),
-        )
-        .child(
-            div().h(px(3.)).w_full().rounded(px(1.5)).bg(palette.selected).child(
-                div()
-                    .h_full()
-                    .rounded(px(1.5))
-                    .w(relative((used as f32 / 100.).clamp(0.02, 1.)))
-                    .bg(color),
-            ),
-        )
-}
-
-fn quiet(text: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
-        .text_size(px(12.))
-        .line_height(px(17.))
-        .text_color(palette.muted)
-        .child(text.into())
+    (rows, after)
 }
 
 #[cfg(test)]

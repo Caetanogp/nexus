@@ -182,7 +182,7 @@ fn notices_where(events: &[StoredEvent], matches: impl Fn(&str) -> bool) -> Vec<
     events
         .iter()
         .filter_map(|event| match &event.event {
-            WbEvent::Notice { text } if matches(text) => Some(text.clone()),
+            WbEvent::Notice { text, .. } if matches(text) => Some(text.clone()),
             _ => None,
         })
         .collect()

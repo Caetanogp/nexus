@@ -359,6 +359,29 @@ async fn a_cloud_child_keeps_the_parents_checks() {
     assert!(s.gateway.starts.lock().expect("starts").is_empty());
 }
 
+/// Gateway takes a prompt of 100,000 characters, so a long one reaches it whole; only a longer one is refused here.
+#[tokio::test]
+async fn a_cloud_childs_prompt_is_as_long_as_gateway_takes() {
+    let s = setup("long", true, &["ns_1"], "acceptEdits");
+    gateway_start(&s, child(&"x".repeat(100_000), None))
+        .await
+        .expect("started");
+    let sent = s
+        .gateway
+        .starts
+        .lock()
+        .expect("starts")
+        .last()
+        .expect("a start")
+        .prompt
+        .len();
+    assert_eq!(sent, 100_000);
+    let refused = gateway_start(&s, child(&"x".repeat(100_001), None))
+        .await
+        .expect_err("too long");
+    assert_eq!(refused.code, OrchCode::BadInput);
+}
+
 /// A Gateway session id: `cs_` and 40 hex digits.
 const ID: &str = "cs_abcabcabcabcabcabcabcabcabcabcabcabcabca";
 

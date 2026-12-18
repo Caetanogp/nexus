@@ -52,7 +52,7 @@ fn notices(events: &[StoredEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Notice { text } => Some(text.clone()),
+            WbEvent::Notice { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect()

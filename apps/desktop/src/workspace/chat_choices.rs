@@ -3,7 +3,6 @@
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -15,6 +14,7 @@ use super::{Workspace, glyph};
 use crate::gateway::{ChatChoices, OpenedChat};
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// The composer's team and web search, and what a new chat in the app window starts with.
 #[derive(Debug, Default)]
@@ -139,6 +139,7 @@ impl Workspace {
             self.choices.org_settings = None;
         }
         account_gateway.load_org_settings();
+        self.load_colour_theme();
     }
 
     fn set_team(&mut self, slug: String, cx: &mut Context<Self>) {
@@ -182,9 +183,8 @@ impl Workspace {
             .text_color(if open { palette.foreground } else { palette.muted })
             .cursor_pointer()
             .hover(|style| style.text_color(palette.foreground))
-            .when(!open, |chip| {
-                chip.tooltip(move |window, cx| Tooltip::new(full_label.clone()).build(window, cx))
-            })
+            // Compact, the chip is the icon alone and needs its name. With words, the name shows when it is cut.
+            .when(!open && compact, |chip| chip.tip_icon(full_label.clone()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_overlay(Overlay::TeamMenu);
                 cx.notify();
@@ -192,6 +192,7 @@ impl Workspace {
             .child(Icon::new(Lucide::Users).size(px(14.)).text_color(palette.icon))
             .when(compact, |chip| chip.w(px(28.)).justify_center().px_0())
             .when(!compact, |chip| {
+                let label = crate::ui::tooltip::truncated("team-chip-label", label);
                 chip.child(div().max_w(px(140.)).truncate().child(label))
             })
             .when(!compact, |chip| {

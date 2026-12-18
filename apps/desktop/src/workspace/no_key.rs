@@ -90,7 +90,7 @@ pub(super) fn add_key(provider: &str) -> Fix {
 }
 
 impl Workspace {
-    fn org_label(&self, cx: &App) -> String {
+    pub(super) fn org_label(&self, cx: &App) -> String {
         self.org_scope
             .account(cx)
             .map(|account| account.org_name.clone())

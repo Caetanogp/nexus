@@ -26,7 +26,6 @@ fn size(cols: u16, rows: u16) -> PtySize {
 
 /// Counts the cursor position queries (DSR, `ESC[6n`) in `bytes`, with a query split across reads. `tail` keeps the
 /// previous read's last bytes.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn cursor_queries(tail: &mut Vec<u8>, bytes: &[u8]) -> usize {
     const QUERY: &[u8] = b"\x1b[6n";
     tail.extend_from_slice(bytes);
@@ -256,7 +255,6 @@ pub(super) fn start(
         }
     };
     let (input, typed) = mpsc::sync_channel::<Vec<u8>>(32);
-    #[cfg(windows)]
     let replies = input.clone();
     let (control, commands) = mpsc::channel();
     state.input = Some(input);
@@ -280,7 +278,6 @@ pub(super) fn start(
     let (drained, output_done) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = [0; 16 * 1024];
-        #[cfg(windows)]
         let mut tail = Vec::new();
         loop {
             match reader.read(&mut bytes) {
@@ -289,10 +286,11 @@ pub(super) fn start(
                     let mut state = output.state();
                     state.output.push(&bytes[..n]);
                     state.last_output = Some(std::time::Instant::now());
-                    // ConPTY holds a command's output until its cursor query is answered. A screen answers only for
-                    // a person's command (GPUI's `accepts_input`), so answer the agent's. Two answers re-run a
-                    // command: conhost reads the second one as F3.
-                    #[cfg(windows)]
+                    // A screen answers a cursor query only for a person's command (GPUI's `accepts_input`), so
+                    // answer the agent's. Unanswered, ConPTY holds the command's output, and a tool that probes the
+                    // terminal (`gh` asks for its colours, then the cursor) waits seconds for each query. The
+                    // cursor answer tells the probe that no colour answer comes. Two answers re-run a command on
+                    // Windows: conhost reads the second one as F3.
                     for _ in 0..cursor_queries(&mut tail, &bytes[..n]) {
                         if state.info.owner == "agent" {
                             let _ = replies.try_send(b"\x1b[1;1R".to_vec());

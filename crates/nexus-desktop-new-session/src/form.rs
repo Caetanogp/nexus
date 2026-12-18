@@ -71,7 +71,9 @@ pub struct LaunchList {
     pub sources: Vec<nexus_desktop_models::code_picker::Source>,
     pub missing: Vec<crate::missing_agents::MissingRow>,
     pub missing_view: crate::missing_agents::MissingView,
-    pub blocked: Vec<nexus_desktop_services::model::ModelChoice>,
+    /// The rows that can't be picked, each with its reason, under the models.
+    pub blocked: Vec<crate::unavailable::Unavailable>,
+    /// The agent whose mark Gateway's models that can't be picked take; None: each model's maker.
     pub blocked_harness: Option<SessionAgent>,
     /// The organization the blocked models' locks name.
     pub org: String,
@@ -177,6 +179,12 @@ pub struct CodeForm {
     /// `None` is the model's default.
     pub effort: Option<Effort>,
     pub mode: PermissionMode,
+    /// Speed Fast for the next session, when its model has fast mode (`effort::has_fast`). Never remembered: fast
+    /// mode costs more, so each session asks for it again.
+    pub fast: bool,
+    /// The draft view whose session starts in fast mode: once it is made, the session takes fast mode
+    /// (`CodeEvent::Created`).
+    pub fast_start: Option<String>,
     /// Who pays, as picked or remembered for this agent; `None` follows Gateway's route ([`AgentAccess::default_via`]).
     pub via: Option<Via>,
     pub local_subscription: bool,
@@ -268,6 +276,8 @@ impl Default for CodeForm {
             model: None,
             effort: None,
             mode: nexus_workbench::harness::harness(SessionAgent::Claude).default_mode(),
+            fast: false,
+            fast_start: None,
             via: None,
             local_subscription: false,
             api_once: false,

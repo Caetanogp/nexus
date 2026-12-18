@@ -224,6 +224,29 @@ async fn an_unused_shell_with_a_job_running_is_kept_until_the_job_ends() {
     }
 }
 
+/// A cloud machine stays up while a job runs in any of the person's shells, and not for a shell at its prompt.
+#[tokio::test]
+async fn the_shells_are_busy_only_while_a_job_runs() {
+    let shells = shells(Limits::default());
+    assert!(!shells.any_busy());
+    let _idle = open(&shells, None);
+    let id = open(&shells, None);
+    assert!(!shells.any_busy(), "two shells at their prompt");
+    shells.input(&id, b"sleep 300\n").unwrap_or_else(|e| panic!("{e}"));
+    wait_busy(&shells, &id);
+    assert!(shells.any_busy(), "a build in one shell");
+    shells.input(&id, b"\x03").unwrap_or_else(|e| panic!("{e}"));
+    let started = Instant::now();
+    while shells.any_busy() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the shells stayed busy after the job ended"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    shells.close_all();
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_unused_shell_with_a_background_job_is_kept() {

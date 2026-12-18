@@ -41,6 +41,19 @@ impl Tab {
     }
 }
 
+/// A running command's Move: the `waits` it asks for and its tooltip. A command the agent waits on goes to
+/// Background, and the agent stops waiting; one in Background comes back to Active, and the agent waits again.
+pub(super) fn move_action(waits: bool) -> (bool, &'static str) {
+    if waits {
+        (
+            false,
+            "Move to Background\nThe agent stops waiting. The command keeps running",
+        )
+    } else {
+        (true, "Move to Active\nThe agent waits for it again")
+    }
+}
+
 impl SharedTerminals {
     /// The tab the pane shows. With no History the pane has one list: Active.
     pub(super) fn tab(&self) -> Tab {

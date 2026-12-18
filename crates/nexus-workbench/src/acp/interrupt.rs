@@ -27,7 +27,7 @@ impl Driver {
     pub(super) fn cancel_for_tool_failure(&mut self, text: String, out: &mut Vec<Out>) {
         self.own_output();
         self.tool_failure = Some(text.clone());
-        out.push(Out::Event(WbEvent::Notice { text }));
+        out.push(Out::Event(WbEvent::notice(text)));
         out.extend(self.cancel());
     }
 }

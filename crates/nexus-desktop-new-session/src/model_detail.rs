@@ -4,13 +4,13 @@
 //! a row that is not picked picks it first, and the panel stays open.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::card_buttons::{focusable_control, mode_icon};
 use nexus_desktop_ui::menu::menu_item_hover;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::{self, Tip as _};
 use nexus_workbench::event::{Effort, PermissionMode};
 use nexus_workbench::provider::InstanceId;
 
@@ -28,7 +28,7 @@ pub enum DetailPick {
     Plan,
     /// This reasoning level; `None` is Default. `in_session` says the pane edits an open session.
     Effort { effort: Option<Effort>, in_session: bool },
-    /// An open session's fast mode on or off.
+    /// Fast mode on or off: for the open session, or for the new session when it starts.
     Fast(bool),
     /// This permission mode.
     Mode(PermissionMode),
@@ -72,7 +72,7 @@ pub struct DetailLook {
     pub efforts: Vec<(Effort, &'static str)>,
     /// The level picked now; `None` is Default.
     pub effort: Option<Effort>,
-    /// An open session's fast mode and its hint, on a model that has one.
+    /// Fast mode and its hint, on a model that has one: the open session's, or the new session's pick.
     pub speed: Option<(bool, String)>,
     /// The agent's permission modes.
     pub modes: Vec<ModeLook>,
@@ -133,7 +133,6 @@ pub fn render_model_detail<H: ModelPanelHost>(
 
     // The head shows the agent's mark, the model's name and its pin.
     let name = SharedString::from(look.name);
-    let tip = name.clone();
     let head = h_flex()
         .gap(px(10.))
         .child(
@@ -155,8 +154,7 @@ pub fn render_model_detail<H: ModelPanelHost>(
                 .truncate()
                 .text_size(px(14.))
                 .font_weight(FontWeight::MEDIUM)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(name),
+                .child(tooltip::truncated("launch-detail-name-text", name)),
         )
         .children(look.pin);
     let mut pane = v_flex().p(px(14.)).gap(px(12.)).child(head);
@@ -234,7 +232,7 @@ pub fn render_model_detail<H: ModelPanelHost>(
         );
     }
 
-    // Speed: an open session's fast mode, on a model that has one.
+    // Speed: fast mode, on a model that has one.
     if let Some((fast, hint)) = look.speed {
         let buttons = [(false, "Standard"), (true, "Fast")].map(|(on, name)| {
             segment(
@@ -281,7 +279,7 @@ pub fn render_model_detail<H: ModelPanelHost>(
                 each.on,
                 palette,
             )
-            .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+            .tip_icon(hint)
             .on_click(pick(&row, DetailPick::Mode(each.mode), cx))
         })
         .collect::<Vec<_>>();

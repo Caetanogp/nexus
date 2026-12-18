@@ -3,7 +3,6 @@
 //! and its model. Reasoning and Speed are the new bot's. Nothing is sent until Create bot.
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::BotEffort;
@@ -126,10 +125,7 @@ impl NewBotForm {
         let effort_words = model_words::effort_words(&levels, self.picked.effort, Some(self.picked.fast && has_fast));
         let name: SharedString = model_words::model_name(agent, &catalog, model).into();
         let open = self.models.open;
-        let tip: SharedString = match &effort_words {
-            Some(words) => format!("{name} · Effort {words}").into(),
-            None => name.clone(),
-        };
+        // The model and effort are words on the chip, so it has no tooltip, as the session's.
         let chip = model_chip(
             "new-bot-model-chip",
             ModelChipLook {
@@ -143,9 +139,6 @@ impl NewBotForm {
             palette,
         )
         .debug_selector(|| "new-bot-model-chip".into())
-        .when(!open, |chip| {
-            chip.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        })
         .menu_trigger(
             open,
             cx,

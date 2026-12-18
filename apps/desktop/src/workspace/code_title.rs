@@ -34,7 +34,6 @@ use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -346,12 +345,6 @@ impl Workspace {
             let id = session.id.clone();
             remove_worktree = Some(
                 item("title-remove-worktree", tr("Remove worktree"), at_rest)
-                    .tooltip(|window, cx| {
-                        Tooltip::new(tr(
-                            "Only when nothing would be lost: no uncommitted changes, no unpushed commits",
-                        ))
-                        .build(window, cx)
-                    })
                     .when(at_rest, |row| {
                         row.on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -445,7 +438,13 @@ impl Workspace {
     fn runs_on(&self, session: &CodeSession) -> move_menu::RunsOn {
         move_menu::runs_on(
             session.machine.as_deref(),
-            |machine| self.cloud_machines.iter().any(|candidate| candidate.id == machine),
+            |machine| {
+                self.cloud_ui
+                    .sessions
+                    .machines()
+                    .iter()
+                    .any(|candidate| candidate.id == machine)
+            },
             |machine| self.servers.iter().any(|server| server.id == machine),
         )
     }

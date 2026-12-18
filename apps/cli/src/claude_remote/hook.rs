@@ -76,6 +76,13 @@ pub fn deny(message: &str) -> Value {
         "decision": {"behavior": "deny", "message": message}}})
 }
 
+/// A PermissionRequest hook's answer for the phone's Stop: deny, and end the turn (`interrupt`), as Esc in the dialog
+/// does at the computer.
+pub fn interrupt(message: &str) -> Value {
+    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+        "decision": {"behavior": "deny", "message": message, "interrupt": true}}})
+}
+
 /// The hooks the run adds with `--settings`: its approvals, the session's start, and the start and end of each turn.
 /// Claude Code adds them to the person's own hooks.
 pub fn settings(exe: &Path, socket: &Path) -> Value {

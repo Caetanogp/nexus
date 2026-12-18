@@ -43,7 +43,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::client::{self, Connection, HelloError, Pushed};
 use crate::install::Installer;
-use crate::{Duplex, Result};
+use crate::{CallError, Duplex, Result};
 
 /// A stream to a running host, and what keeps it open.
 pub struct Opened {
@@ -496,21 +496,30 @@ impl Remote {
             .filter(|connection| connection.is_open())
     }
 
-    /// A `wb_*` call (or `host_status`) on the host. Fails at once while not connected.
-    pub async fn call(&self, call: &str, args: Value) -> Result<Value> {
+    /// A `wb_*` call (or `host_status`) on the host. Fails at once while not connected ([`CallError::NotSent`]).
+    pub async fn call(&self, call: &str, args: Value) -> std::result::Result<Value, CallError> {
         self.call_if_current(call, args, || true).await
     }
 
     /// Verify the caller's authority after capturing the connection the request would use.
-    pub async fn call_if_current(&self, call: &str, args: Value, current: impl FnOnce() -> bool) -> Result<Value> {
-        let connection = self.connection().ok_or_else(|| match self.status() {
-            Status::NeedsUpdate { .. } => "This machine runs an older Nexus host: update it first.".to_string(),
-            Status::Updating => "The Nexus host on this machine is updating.".to_string(),
-            Status::Unreachable { error, .. } => format!("Can't reach this machine: {error}"),
-            _ => "Not connected to this machine yet.".to_string(),
+    pub async fn call_if_current(
+        &self,
+        call: &str,
+        args: Value,
+        current: impl FnOnce() -> bool,
+    ) -> std::result::Result<Value, CallError> {
+        let connection = self.connection().ok_or_else(|| {
+            CallError::NotSent(match self.status() {
+                Status::NeedsUpdate { .. } => "This machine runs an older Nexus host: update it first.".to_string(),
+                Status::Updating => "The Nexus host on this machine is updating.".to_string(),
+                Status::Unreachable { error, .. } => format!("Can't reach this machine: {error}"),
+                _ => "Not connected to this machine yet.".to_string(),
+            })
         })?;
         if !current() {
-            return Err("This command's original source authority expired.".into());
+            return Err(CallError::NotSent(
+                "This command's original source authority expired.".into(),
+            ));
         }
         if call == "host_sign_in" {
             connection.active.clear();
@@ -693,7 +702,8 @@ impl Inner {
             let idle = setup::idle(&connection).await;
             // The machine's own setup runs with no session open: stopping the host would cut it off.
             let setup_held = idle && setup::setup_running(&connection).await;
-            if idle && !setup_held && wait == Some(Duration::ZERO) {
+            if idle && !setup_held && wait == Some(Duration::ZERO) && setup::reserve(&connection, &host.features).await
+            {
                 drop(connection);
                 self.set_status(Status::Updating);
                 let updated = self.link.update().await;
@@ -1351,7 +1361,10 @@ mod tests {
             remote.status()
         );
         let refused = remote.call("wb_overview", json!({})).await;
-        assert_eq!(refused, Err("Can't reach this machine: no route to host".into()));
+        assert_eq!(
+            refused,
+            Err(CallError::NotSent("Can't reach this machine: no route to host".into()))
+        );
         remote.close();
         assert_eq!(remote.status(), Status::Closed);
         let status = serde_json::to_value(Status::Unreachable {

@@ -102,7 +102,6 @@ pub(super) fn connect_card(id: usize, connect: Connect, assistant: &str, palette
     };
     let line = cards::connect_line(&connect, assistant);
     let url = connect.url.clone();
-    let label: SharedString = format!("Connect your {} account", connect.label).into();
     h_flex()
         .w_full()
         .max_w(px(440.))
@@ -129,9 +128,7 @@ pub(super) fn connect_card(id: usize, connect: Connect, assistant: &str, palette
                 .child(div().text_size(px(12.5)).text_color(palette.muted).child(line)),
         )
         .child(
-            ui::primary_button(("agent-connect", id), "Connect", palette)
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
-                .on_click(move |_, _, cx| open_link(&url, cx)),
+            ui::primary_button(("agent-connect", id), "Connect", palette).on_click(move |_, _, cx| open_link(&url, cx)),
         )
 }
 

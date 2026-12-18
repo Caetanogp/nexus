@@ -38,16 +38,16 @@ pub(crate) fn accepts(choices: &[AgentChoices], agent: SessionAgent, selection: 
         })
 }
 
-/// Whether the phone may start `agent` on this computer.
+/// Whether the phone may start `agent` on this computer. Every named agent runs through the workbench's own driver, so
+/// the phone starts, steers and stops each the same way. A custom ACP agent has no name or install the phone can offer.
 pub(super) fn phone_offers(agent: SessionAgent) -> bool {
     match agent {
         SessionAgent::Acp => false,
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => true,
-        SessionAgent::Antigravity => false,
+        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Antigravity => true,
         #[cfg(feature = "grok")]
-        SessionAgent::Grok => false,
+        SessionAgent::Grok => true,
         #[cfg(feature = "opencode")]
-        SessionAgent::Opencode => false,
+        SessionAgent::Opencode => true,
     }
 }
 

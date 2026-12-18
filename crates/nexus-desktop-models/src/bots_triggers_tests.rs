@@ -2,7 +2,14 @@ use super::*;
 use serde_json::{Value, json};
 
 fn wire(draft: &TriggerDraft) -> Value {
-    serde_json::to_value(draft.request().expect("checks out")).expect("serializes")
+    let [request] = &draft.requests(&[]).expect("checks out")[..] else {
+        panic!("one request");
+    };
+    serde_json::to_value(request).expect("serializes")
+}
+
+fn request(draft: &TriggerDraft) -> Result<(), TriggerError> {
+    draft.requests(&[]).map(|_| ())
 }
 
 #[test]
@@ -26,7 +33,7 @@ fn a_schedule_saves_one_cron_line_in_its_own_time_zone() {
         schedule: schedule.clone(),
         prompt: "Look".into(),
     };
-    assert_eq!(bad.request(), Err(TriggerError::BadSchedule));
+    assert_eq!(request(&bad), Err(TriggerError::BadSchedule));
 
     schedule.switch(crate::bot_schedule::Mode::Cron);
     schedule.cron = "* * * * *".into();
@@ -35,37 +42,73 @@ fn a_schedule_saves_one_cron_line_in_its_own_time_zone() {
         prompt: "Look".into(),
     };
     assert_eq!(
-        too_often.request(),
+        request(&too_often),
         Err(TriggerError::BadSchedule),
         "60 an hour is over 20"
     );
 }
 
 #[test]
-fn a_github_event_saves_its_filter_and_says_where() {
+fn a_github_event_saves_one_trigger_per_repository_and_says_where() {
+    let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
     let draft = TriggerDraft::Github {
         event: GithubEvent::CheckFails,
         branch: " main ".into(),
-        repos: "gateway, , desktop".into(),
+        repos: names(&["acme/gateway", "acme/desktop"]),
         prompt: "Find the cause".into(),
     };
+    let saved: Vec<Value> = draft
+        .requests(&names(&["acme/other"]))
+        .expect("checks out")
+        .iter()
+        .map(|request| serde_json::to_value(request).expect("serializes"))
+        .collect();
     assert_eq!(
-        wire(&draft),
-        json!({ "kind": "github", "prompt": "Find the cause",
-                "filter": { "event": "check_run", "action": "failure", "branch": "main",
-                            "repositories": ["gateway", "desktop"] } })
+        saved,
+        vec![
+            json!({ "kind": "github", "prompt": "Find the cause",
+                    "filter": { "kind": "ci_failed", "branch": "main", "repo": "acme/gateway" } }),
+            json!({ "kind": "github", "prompt": "Find the cause",
+                    "filter": { "kind": "ci_failed", "branch": "main", "repo": "acme/desktop" } }),
+        ],
+        "the picked repositories, not every one"
     );
     assert_eq!(draft.title(), "A check fails on main");
-    assert_eq!(draft.detail(), "GitHub · gateway, desktop · Find the cause");
+    assert_eq!(draft.detail(), "GitHub · acme/gateway, acme/desktop · Find the cause");
 
-    let push = TriggerDraft::Github {
+    let every = TriggerDraft::Github {
         event: GithubEvent::Push,
         branch: String::new(),
-        repos: String::new(),
+        repos: Vec::new(),
         prompt: "Check".into(),
     };
-    assert_eq!(wire(&push)["filter"], json!({ "event": "push" }));
-    assert_eq!(push.title(), "A push");
+    let repos: Vec<Value> = every
+        .requests(&names(&["acme/web", "acme/api"]))
+        .expect("checks out")
+        .into_iter()
+        .map(|request| request.filter.expect("filter")["repo"].clone())
+        .collect();
+    assert_eq!(
+        repos,
+        vec![json!("acme/web"), json!("acme/api")],
+        "every repository it works in"
+    );
+    assert_eq!(
+        wire(&every)["filter"],
+        json!({ "kind": "push" }),
+        "no project: any repository"
+    );
+    assert_eq!(every.title(), "A push");
+    assert_eq!(every.detail(), "GitHub · Check");
+
+    let review = TriggerDraft::Github {
+        event: GithubEvent::Review,
+        branch: "main".into(),
+        repos: names(&["a/a", "a/b", "a/c"]),
+        prompt: "Answer".into(),
+    };
+    assert_eq!(review.title(), "A review", "a review has no branch");
+    assert_eq!(review.detail(), "GitHub · 3 repositories · Answer");
 }
 
 #[test]
@@ -80,7 +123,7 @@ fn slack_needs_a_channel_webhook_needs_nothing_and_every_kind_needs_a_prompt() {
         channel: " # ".into(),
         prompt: "Answer".into(),
     };
-    assert_eq!(no_channel.request(), Err(TriggerError::NoChannel));
+    assert_eq!(request(&no_channel), Err(TriggerError::NoChannel));
 
     let hook = TriggerDraft::Webhook {
         prompt: "Deploy".into(),
@@ -88,7 +131,7 @@ fn slack_needs_a_channel_webhook_needs_nothing_and_every_kind_needs_a_prompt() {
     assert_eq!(wire(&hook), json!({ "kind": "webhook", "prompt": "Deploy" }));
 
     for kind in AddKind::ALL {
-        assert_eq!(TriggerDraft::empty(kind).request(), Err(TriggerError::NoPrompt));
+        assert_eq!(request(&TriggerDraft::empty(kind)), Err(TriggerError::NoPrompt));
         assert_eq!(TriggerDraft::empty(kind).kind(), kind);
     }
 }
