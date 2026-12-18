@@ -3471,6 +3471,12 @@ impl Sink for CloudSink {
         }
     }
 
+    fn retire_draft(&self, thread: &str, target: nexus_workbench::draft_boundary::DraftTarget<'_>) {
+        if self.owned().is_some() {
+            self.app.retire_draft(thread, target);
+        }
+    }
+
     fn status(&self, status: &Status) {
         let Some(inner) = self.owned() else { return };
         self.app.status(status);
@@ -3497,6 +3503,18 @@ impl Sink for CloudSink {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn caught_up(&self, remote: &Remote) {
+        if let Some(inner) = self.owned()
+            && inner
+                .live_get(&self.id)
+                .and_then(|live| live.remote())
+                .is_some_and(|current| current.same_relay(remote))
+            && inner.owns(self.owner)
+        {
+            self.app.caught_up(remote);
         }
     }
 }

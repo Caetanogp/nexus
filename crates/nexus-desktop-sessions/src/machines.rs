@@ -339,7 +339,10 @@ struct MachineSink {
     machine: String,
     /// Sub-agents' names, so a notification says which one asks.
     agents: AgentNames,
+    replies: Arc<reply_recovery::ReplyRecovery>,
 }
+
+mod reply_recovery;
 
 impl Sink for MachineSink {
     fn push(&self, push: &Pushed) {
@@ -349,23 +352,46 @@ impl Sink for MachineSink {
         if let Some(machines) = self.machines.upgrade()
             && !machines.app_tool(&self.machine, push)
         {
-            machines.heard(&self.machine, push, &self.agents);
+            machines.heard(&self.machine, push, &self.agents, &self.replies);
+        }
+    }
+
+    fn retire_draft(&self, thread: &str, target: nexus_workbench::draft_boundary::DraftTarget<'_>) {
+        if let Some(machines) = self.machines.upgrade()
+            && self.replies.retire_draft(thread, target)
+        {
+            machines.tell(&self.machine, true);
         }
     }
 
     fn status(&self, status: &Status) {
         if let Some(machines) = self.machines.upgrade() {
             // No lock of the state here: the relay may hold its own while it says its status.
-            if let Status::Connected { host, .. } = status {
-                machines.known_features.keep(&self.machine, &host.features);
-                machines.connected(&self.machine);
-            } else {
-                machines.result_revisions.disconnected(&self.machine);
+            match status {
+                Status::Connected { host, .. } => {
+                    let replies = self.replies.connected();
+                    machines.known_features.keep(&self.machine, &host.features);
+                    machines.connected(&self.machine, replies);
+                }
+                Status::Connecting { .. }
+                | Status::NeedsUpdate { .. }
+                | Status::Updating
+                | Status::Unreachable { .. }
+                | Status::Closed => {
+                    machines.result_revisions.disconnected(&self.machine);
+                    self.replies.disconnected();
+                }
             }
             if matches!(status, Status::Unreachable { .. } | Status::Closed) {
                 machines.close_previews(Some(&self.machine));
             }
             machines.changed(&self.machine);
+        }
+    }
+
+    fn caught_up(&self, remote: &Remote) {
+        if let Some(machines) = self.machines.upgrade() {
+            self.replies.refresh(remote.clone(), &machines.runtime);
         }
     }
 }
@@ -413,6 +439,7 @@ impl Machines {
             machines: self.me.clone(),
             machine: machine.to_string(),
             agents: AgentNames::default(),
+            replies: Arc::new(reply_recovery::ReplyRecovery::new(machine)),
         })
     }
 
@@ -898,7 +925,7 @@ impl Machines {
     }
 
     /// Server `machine` connected: read its projects and sessions, and read again the sessions that failed to read.
-    fn connected(&self, machine: &str) {
+    fn connected(&self, machine: &str, replies: Option<reply_recovery::ConnectedReplies>) {
         let (Ok(remote), Some(machines)) = (self.caller(machine), self.me.upgrade()) else {
             return;
         };
@@ -946,6 +973,13 @@ impl Machines {
             // project and session off the list.
             let projects: Vec<Project> = each_readable(&machine, &overview["projects"]);
             let threads: Vec<ThreadSummary> = each_readable(&machine, &overview["threads"]);
+            if let Some(replies) = &replies
+                && overview["threads"]
+                    .as_array()
+                    .is_some_and(|entries| entries.len() == threads.len())
+            {
+                replies.settle(&threads);
+            }
             let told = machines.with_server(&machine, |server| server.read_overview(projects, threads));
             machines.run_hooks(told.into_iter().flatten());
             machines.changed(&machine);
@@ -956,7 +990,7 @@ impl Machines {
     }
 
     /// What server `machine` pushed: its projects, a session's summary, or a followed session's event.
-    fn heard(&self, machine: &str, push: &Pushed, agents: &AgentNames) {
+    fn heard(&self, machine: &str, push: &Pushed, agents: &AgentNames, replies: &reply_recovery::ReplyRecovery) {
         let mut notify = None;
         let mut told = Vec::new();
         let mut streamed = false;
@@ -991,11 +1025,7 @@ impl Machines {
                     notify = Some((moment, stored.thread_id.clone(), title, body, buttons));
                 }
                 told.extend(server.told_event(&stored));
-                streamed = crate::stream::event_from(
-                    &crate::stream::DraftSource::Machine(machine.into()),
-                    &stored.thread_id,
-                    &stored.event,
-                );
+                streamed = replies.event(&stored.thread_id, &stored.event);
                 match server.followed.get_mut(&stored.thread_id) {
                     Some(followed) => {
                         followed.events.insert(stored.seq, (stored.at, stored.event));
@@ -1006,7 +1036,7 @@ impl Machines {
             }
             "wb:delta" => {
                 if let Ok(delta) = serde_json::from_value::<Delta>(push.payload.clone())
-                    && crate::stream::delta_from(&crate::stream::DraftSource::Machine(machine.into()), &delta)
+                    && replies.delta(&delta)
                 {
                     streamed = true;
                 }

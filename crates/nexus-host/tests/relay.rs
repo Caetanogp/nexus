@@ -194,6 +194,8 @@ async fn splice(app: Ws, host: Ws) {
 struct Statuses(Mutex<Vec<Status>>);
 
 impl Sink for Statuses {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, _: &Pushed) {}
     fn status(&self, status: &Status) {
         if let Ok(mut statuses) = self.0.lock() {

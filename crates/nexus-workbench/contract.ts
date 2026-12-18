@@ -1317,7 +1317,10 @@ export interface Delta {
   /**
    * Absent: `text` is the whole text so far. A number: `text` follows that many UTF-16 units (a string's length) of
    * the text before. An empty whole replacement withdraws the draft. An empty suffix leaves it unchanged.
-   * The core sends whole text first and after a log read (`wb_thread_events`). A later durable text event still appears.
+   * The core sends whole text first and after a log read (`wb_thread_events` or the latest `wb_thread_page`).
+   * A later durable text event still appears.
+   * After a log read, queued draft boundaries and retirements apply in producer order.
+   * On machine reconnect, Desktop and remote keep drafts and restore them after durable catch-up.
    */
   offset?: number;
 }

@@ -22,6 +22,8 @@ struct Trace {
 }
 
 impl Sink for Trace {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, _: &Pushed) {}
     fn status(&self, status: &Status) {
         let at = self.start.elapsed().as_secs();

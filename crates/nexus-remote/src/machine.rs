@@ -11,6 +11,7 @@
 //! number before it passes on anything pushed live (the host subscribed the connection before its hello, so nothing
 //! falls between the two), and it passes on a session's event only past the last number it holds. The webview sees
 //! one gapless stream, as if nothing happened (nexus-host's tests/host.rs `Log` is the same rule).
+//! When a read overtakes queued pushes, the queued row still retires its draft between the surrounding deltas.
 //!
 //! **Versions.** The hello carries the host's version and protocol. Another protocol: [`Status::NeedsUpdate`], and
 //! nothing else works until [`Remote::update`] ("Update now"). The same protocol but another version ([`replaces`]): an idle host
@@ -27,9 +28,8 @@
 //! [`crate::relay::RelayLink`]). The hello is the same; both ends ping, and the setup calls run before the status says
 //! connected.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 // Tokio's clock: the real one, and in a test the paused one, so a wait can be stepped through.
@@ -37,6 +37,8 @@ use tokio::time::Instant;
 
 use futures::future::BoxFuture;
 use nexus_workbench::api::{HostInfo, PROTOCOL};
+use nexus_workbench::draft_boundary::{DraftBoundary, DraftTarget};
+use nexus_workbench::event::StoredEvent;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -217,6 +219,11 @@ pub enum Status {
 pub trait Sink: Send + Sync + 'static {
     fn push(&self, push: &Pushed);
     fn status(&self, status: &Status);
+    /// The relay finished replaying durable events for this connection.
+    fn caught_up(&self, _remote: &Remote) {}
+
+    /// Apply the draft boundary of a live row already read from the transcript.
+    fn retire_draft(&self, thread: &str, target: DraftTarget<'_>);
 }
 
 /// `wb_*` commands about this computer's own window and settings. A window sends them to this computer even for a
@@ -280,8 +287,11 @@ impl Default for Backoff {
 
 use nexus_workbench::secret_files;
 mod active_secrets;
+mod transcript;
+
 pub(crate) use active_secrets::ActiveSecrets;
 use active_secrets::refresh_secrets;
+use transcript::{Delivery, Source, Transcript};
 
 struct Inner {
     link: Arc<dyn Link>,
@@ -293,8 +303,7 @@ struct Inner {
     /// The status, when it last changed (a wait counts down from it), and whether it is a manual remote's failure that
     /// waiting can fix: the open view tries it again ([`Remote::retry_if_due`]).
     status: Mutex<(Status, Instant, bool)>,
-    /// The last `seq` delivered or read, per session.
-    seqs: Mutex<HashMap<String, i64>>,
+    transcript: Mutex<Transcript>,
     wake: Notify,
     /// Held while connecting and while updating, so the two never overlap.
     busy: tokio::sync::Mutex<()>,
@@ -418,7 +427,7 @@ impl Remote {
             manual_retry,
             current: Mutex::new(None),
             status: Mutex::new((Status::Connecting { attempt: 1 }, Instant::now(), false)),
-            seqs: Mutex::new(HashMap::new()),
+            transcript: Mutex::default(),
             wake: Notify::new(),
             busy: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
@@ -481,7 +490,10 @@ impl Remote {
     /// Whether session `thread` is one this relay carries: the webview read its events through it, or they arrived
     /// live. No call to the host: what the relay already knows.
     pub fn holds(&self, thread: &str) -> bool {
-        self.inner.seqs.lock().is_ok_and(|seqs| seqs.contains_key(thread))
+        self.inner
+            .transcript
+            .lock()
+            .is_ok_and(|transcript| transcript.holds(thread))
     }
 
     fn connection(&self) -> Option<Arc<Connection>> {
@@ -554,9 +566,10 @@ impl Remote {
                 .flatten()
                 .filter_map(|e| e.get("seq").and_then(Value::as_i64))
                 .fold(after, i64::max);
-            if let Ok(mut seqs) = self.inner.seqs.lock() {
-                let held = seqs.entry(thread.to_string()).or_insert(last);
-                *held = (*held).max(last);
+            if let Some(_current) = self.inner.hold_current(&connection)
+                && let Ok(mut transcript) = self.inner.transcript.lock()
+            {
+                transcript.read_through(thread, last);
             }
         }
         answer
@@ -633,6 +646,11 @@ impl Remote {
         self.inner.closed.load(Ordering::SeqCst)
     }
 
+    /// Whether both handles refer to the same relay, across connection attempts.
+    pub fn same_relay(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Stops for good: the connection is dropped (the host and its sessions keep running).
     pub fn close(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
@@ -666,29 +684,45 @@ impl Inner {
         self.sink.status(&status);
     }
 
-    fn current_connection(&self, connection: &Connection) -> bool {
-        !self.held.load(Ordering::SeqCst)
-            && self.current.lock().is_ok_and(|current| {
-                current
-                    .as_ref()
-                    .is_some_and(|current| std::ptr::eq(current.as_ref(), connection))
-            })
+    fn hold_current(&self, connection: &Connection) -> Option<MutexGuard<'_, Option<Arc<Connection>>>> {
+        let current = self.current.lock().ok()?;
+        if self.held.load(Ordering::SeqCst)
+            || !current
+                .as_deref()
+                .is_some_and(|current| std::ptr::eq(current, connection))
+        {
+            return None;
+        }
+        Some(current)
     }
 
-    /// Passes `push` on, unless it is a session's event the webview already has.
-    fn deliver(&self, push: Pushed) {
-        if push.event == "wb:event" {
-            let thread = push.payload.get("threadId").and_then(Value::as_str);
-            let seq = push.payload.get("seq").and_then(Value::as_i64);
-            if let (Some(thread), Some(seq)) = (thread, seq) {
-                let Ok(mut seqs) = self.seqs.lock() else {
-                    return;
-                };
-                let held = seqs.entry(thread.to_string()).or_insert(0);
-                if seq <= *held {
+    fn current_connection(&self, connection: &Connection) -> bool {
+        self.hold_current(connection).is_some()
+    }
+
+    fn deliver(&self, push: Pushed, source: Source) {
+        if push.event == "wb:event"
+            && let (Some(thread), Some(seq)) = (
+                push.payload.get("threadId").and_then(Value::as_str),
+                push.payload.get("seq").and_then(Value::as_i64),
+            )
+        {
+            let Ok(mut transcript) = self.transcript.lock() else {
+                return;
+            };
+            let delivery = transcript.observe(thread, seq, source);
+            drop(transcript);
+            match delivery {
+                Delivery::Push => {}
+                Delivery::Retire => {
+                    if let Ok(row) = serde_json::from_value::<StoredEvent>(push.payload.clone())
+                        && let Some(boundary) = DraftBoundary::of(&row.event)
+                    {
+                        self.sink.retire_draft(thread, boundary.target);
+                    }
                     return;
                 }
-                *held = seq;
+                Delivery::Skip => return,
             }
         }
         self.sink.push(&push);
@@ -769,9 +803,9 @@ impl Inner {
     /// Every session the webview holds, read past its last event, before anything live.
     async fn catch_up(&self, connection: &Connection) {
         let held: Vec<(String, i64)> = self
-            .seqs
+            .transcript
             .lock()
-            .map(|seqs| seqs.iter().map(|(k, v)| (k.clone(), *v)).collect())
+            .map(|transcript| transcript.cursors())
             .unwrap_or_default();
         for (thread, after) in held {
             let answer = connection
@@ -783,18 +817,21 @@ impl Inner {
             match answer {
                 Ok(Value::Array(events)) => {
                     for event in events {
-                        self.deliver(Pushed {
-                            event: "wb:event".into(),
-                            payload: event,
-                        });
+                        self.deliver(
+                            Pushed {
+                                event: "wb:event".into(),
+                                payload: event,
+                            },
+                            Source::CatchUp,
+                        );
                     }
                 }
                 Ok(_) => {}
                 Err(_) if !connection.is_open() => return,
                 // Deleted while away, say: nothing to catch up.
                 Err(_) => {
-                    if let Ok(mut seqs) = self.seqs.lock() {
-                        seqs.remove(&thread);
+                    if let Ok(mut transcript) = self.transcript.lock() {
+                        transcript.forget(&thread);
                     }
                 }
             }
@@ -833,6 +870,10 @@ async fn run(inner: Arc<Inner>) {
             Ok(mut session) => {
                 let started = Instant::now();
                 if let Ok(mut current) = inner.current.lock() {
+                    // Reset the queue cursor before a page can use this connection.
+                    if let Ok(mut transcript) = inner.transcript.lock() {
+                        transcript.begin_connection();
+                    }
                     *current = Some(session.connection.clone());
                 }
                 if inner.closed.load(Ordering::SeqCst) {
@@ -867,6 +908,9 @@ async fn run(inner: Arc<Inner>) {
                     refresh_secrets(&inner, &session.connection);
                 }
                 inner.catch_up(&session.connection).await;
+                if inner.current_connection(&session.connection) && session.connection.is_open() {
+                    inner.sink.caught_up(&Remote { inner: inner.clone() });
+                }
                 while let Some(push) = session.pushed.recv().await {
                     if !inner.current_connection(&session.connection) {
                         break;
@@ -877,7 +921,7 @@ async fn run(inner: Arc<Inner>) {
                         }
                         continue;
                     }
-                    inner.deliver(push);
+                    inner.deliver(push, Source::Wire);
                 }
                 if let Ok(mut current) = inner.current.lock()
                     && current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &session.connection))
@@ -956,9 +1000,13 @@ mod setup_tests;
 mod tests {
     use super::*;
 
+    mod transcript_tests;
+
     struct Collect(Mutex<Vec<Pushed>>);
 
     impl Sink for Collect {
+        fn retire_draft(&self, _thread: &str, _target: DraftTarget<'_>) {}
+
         fn push(&self, push: &Pushed) {
             if let Ok(mut pushed) = self.0.lock() {
                 pushed.push(push.clone());
@@ -1027,7 +1075,7 @@ mod tests {
                 payload: json!([]),
             },
         ] {
-            remote.inner.deliver(push);
+            remote.inner.deliver(push, Source::Wire);
         }
         let got: Vec<(String, Value, Value)> = sink
             .0
