@@ -209,7 +209,7 @@ impl PlatformTextSystem for AppleTextSystem {
         TextRenderingMode::Grayscale
     }
 
-    // No `glyph_dilation_for_color`: glyphs keep the default level 0, plain grayscale coverage with no
+    // Nexus: no `glyph_dilation_for_color`. Glyphs keep the default level 0, plain grayscale coverage with no
     // CoreGraphics font smoothing. Smoothing thickens strokes by the text colour's luminance, up to 4 levels for
     // light text on dark, which drew SF bolder than Chromium apps (T3 Code, Claude) that set
     // `-webkit-font-smoothing: antialiased`.
@@ -462,7 +462,7 @@ impl AppleTextSystemState {
             cx.set_allows_font_subpixel_quantization(false);
             cx.set_should_subpixel_quantize_fonts(false);
 
-            // Never smooth: smoothing dilates stems (see the note after `recommended_rendering_mode`).
+            // Nexus: never smooth. Smoothing dilates stems (see the note after `recommended_rendering_mode`).
             cx.set_should_smooth_fonts(false);
             cx.set_gray_fill_color(0.0, 1.0);
             self.fonts[params.font_id.0]
