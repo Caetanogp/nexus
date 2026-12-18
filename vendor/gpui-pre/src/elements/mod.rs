@@ -9,6 +9,8 @@ mod img;
 mod list;
 mod surface;
 mod svg;
+// Nexus: paint properties that follow a style change smoothly (`style_transition.rs`).
+mod style_transition;
 mod text;
 mod uniform_list;
 
@@ -22,6 +24,7 @@ pub use image_cache::*;
 pub use img::*;
 pub use list::*;
 pub use surface::*;
+pub use style_transition::{StyleTransition, StyleTransitionState};
 pub use svg::*;
 pub use text::*;
 pub use uniform_list::*;

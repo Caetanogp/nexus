@@ -1,20 +1,24 @@
-//! A hover fill that fades in and out over [`super::HOVER`] instead of switching, as Zeron's rows do (`HOVER_FADE`,
-//! `ui/src/motion.rs`). GPUI's `.hover()` style changes in the frame the pointer crosses the edge, so a pointer that
-//! runs down a list flashes each row in turn. Put [`hover_fill`] first in a `.relative()` row, in place of the row's
-//! `.hover(|style| style.bg(..))`: it paints under the row's content, and only the fill fades; the text still
-//! changes at once.
+//! Hover and press feedback that fades instead of switching. GPUI's `.hover()` style changes in the frame the pointer
+//! crosses the edge, so a pointer that runs down a list flashes each row in turn.
+//!
+//! - [`HoverFade::hover_fade`] on an element with an id: its `.hover()`, `.active()` and focus styles fade
+//!   (background, border colour, text colour, opacity), quickly in and a little slower out. It is GPUI's
+//!   `style_transition` (a Nexus patch, `vendor/README.md`) with the app's springs.
+//! - [`hover_fill`]: a fill painted under a row's content, for a row that draws its own hover.
+//!
+//! ```ignore
+//! div().id("row").hover(|s| s.bg(palette.hover)).active(|s| s.bg(palette.selected)).hover_fade()
+//! ```
 // Moved from the app, whose lints did not include this one; kept as written.
 #![allow(clippy::field_reassign_with_default)]
-
-use std::time::Instant;
 
 use gpui_kit::{
     App, Bounds, Corners, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, IntoElement, LayoutId, MouseMoveEvent, Pixels, Position, Style, Window, fill, px,
 };
 
-use super::tween::{Course, Tween};
-use super::{HOVER, standard};
+use super::spring;
+use super::value::MotionState;
 
 /// The fill of a row under the pointer, `color` with corners of `radius`, fading in and out.
 pub fn hover_fill(id: impl Into<ElementId>, color: Hsla, radius: f32) -> HoverFill {
@@ -31,7 +35,20 @@ pub struct HoverFill {
     radius: Pixels,
 }
 
-const TWEEN: Tween = Tween::new(HOVER, standard);
+/// Adds [`hover_fade`](HoverFade::hover_fade) to every interactive element with an id.
+pub trait HoverFade: gpui_kit::StatefulInteractiveElement + Sized {
+    /// Fade this element's `.hover()`, `.active()` and focus styles in on [`spring::HOVER_IN`] and out on
+    /// [`spring::HOVER_OUT`], instead of switching them. The element needs an id.
+    fn hover_fade(self) -> Self {
+        let slow = super::slow_motion();
+        self.style_transition(gpui_kit::StyleTransition::new(
+            spring::HOVER_IN.response * slow,
+            spring::HOVER_OUT.response * slow,
+        ))
+    }
+}
+
+impl<E: gpui_kit::StatefulInteractiveElement> HoverFade for E {}
 
 impl IntoElement for HoverFill {
     type Element = Self;
@@ -92,18 +109,20 @@ impl Element for HoverFill {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let hovered = hitbox.is_hovered(window);
         let reduced = cx.reduce_motion();
-        let (value, moving) = window.with_element_state(id.unwrap(), |course: Option<Course>, _| {
-            let target = if hovered { 1. } else { 0. };
-            let mut course = course.unwrap_or_else(|| Course::new(target, now));
-            if reduced {
-                course = Course::new(target, now);
-            }
-            course.retarget(target, now, &TWEEN);
-            (course.at(now, &TWEEN), course)
+        let (value, moving) = window.with_element_state(id.unwrap(), |state: Option<MotionState<f32>>, _| {
+            let (target, spring) = if hovered {
+                (1., spring::HOVER_IN)
+            } else {
+                (0., spring::HOVER_OUT)
+            };
+            let mut state = state.unwrap_or_else(|| MotionState::new(target, now));
+            state.set(target, spring, now);
+            (state.sample_or_jump(now, reduced), state)
         });
+        let value = value.clamp(0., 1.);
         if value > 0. {
             let color = Hsla {
                 a: self.color.a * value,
@@ -123,3 +142,7 @@ impl Element for HoverFill {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "hover_tests.rs"]
+mod tests;

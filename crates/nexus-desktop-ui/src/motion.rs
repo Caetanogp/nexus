@@ -1,8 +1,35 @@
-//! Nexus UI's motion (`ui/src/app/app/nexus-ui.css`, `chat/conversation.css`): the same durations and curves, so a
-//! message lands here as it does on the web. Only what arrives now moves; what loads with a session does not.
+//! The app's motion: one engine for everything that moves in response to the person or to new data, and the tokens it
+//! moves by. Only what arrives now moves; what loads with a view does not.
+//!
+//! # The engine
+//!
+//! Every moving value is a [`MotionState`]: where it is, how fast it moves and where it goes. It moves on a
+//! [`Spring`] (the default) or an eased curve ([`Motion::ease`]). A spring keeps its speed when its target changes, so
+//! a change of mind half way turns around smoothly instead of starting over. Frames are asked for only while a value
+//! moves, and reduced motion puts every value at its target at once.
+//!
+//! The primitives, each keyed by a stable id and kept across frames:
+//!
+//! - [`AnimateExt::animate`]: any property (opacity, offset, size, colour) of any element.
+//!   `el.animate("id", target, spring::UI, |el, v| el.opacity(v))`, with `.from(..)` for an entrance and
+//!   `.delay(stagger(i))` for a list.
+//! - [`HoverFade::hover_fade`]: an interactive element's `.hover()`, `.active()` and focus styles fade instead of
+//!   switching. One call on the element that declares them.
+//! - [`hover_fill`]: a fill under a row that fades with the pointer.
+//! - [`presence`] / [`presence_of`]: a thing that enters and leaves (a menu, a popover, a cue).
+//! - [`glide`]: layout animation. A box whose place changed since the last frame glides there from where it was.
+//! - [`fit`]: a box whose content changed height springs to the new height.
+//! - [`reveal`] / [`reveal_width`]: an area that opens and closes in the layout.
+//!
+//! # Tokens
+//!
+//! The springs are in [`spring`]; the fixed durations (for the few things on a clock: tooltips, a hold-off, loops)
+//! are the constants below. A design names one of them for each movement.
 
+mod animate;
 mod dot_strip;
 mod field;
+mod glide;
 mod hover;
 #[cfg(test)]
 mod loops_capped;
@@ -16,13 +43,16 @@ mod spin;
 mod tween;
 mod typing;
 mod unfurl;
+mod value;
 mod width;
 
 use std::time::Duration;
 
+pub use animate::{AnimateExt, Animated};
 pub use dot_strip::dot_strip;
 pub use field::field;
-pub use hover::hover_fill;
+pub use glide::{Fit, Glide, fit, glide};
+pub use hover::{HoverFade, hover_fill};
 pub use mark::{avatar, breathing_mark};
 pub use presence::{Phase, presence, presence_for, presence_of, presence_of_for};
 pub use reveal::reveal;
@@ -32,6 +62,7 @@ pub use solid::{Solid, solid};
 pub use spin::{Arrival, SpinningMark};
 pub use tween::{Tween, TweenExt};
 pub use typing::TypingDots;
+pub use value::{Animatable, Motion, MotionState, Spring};
 pub use width::{collapse_width, reveal_width};
 
 use gpui_kit::base::input::CursorBlink;
@@ -39,6 +70,40 @@ use gpui_kit::component::Theme;
 use gpui_kit::{
     Animation, AnimationExt as _, App, ElementId, IntoElement, ParentElement as _, SharedString, Styled, Window, px,
 };
+
+/// The springs things move on. Critically damped unless named otherwise: they arrive as fast as they can and never
+/// pass their target. Each says when it is about 90% of the way.
+pub mod spring {
+    use super::Spring;
+
+    /// Hover and press feedback arriving (~75 ms): the control answers at once.
+    pub const HOVER_IN: Spring = Spring::new(0.12);
+    /// Hover feedback leaving (~175 ms): a sweep down a list leaves a short trail, not a row of flashes.
+    pub const HOVER_OUT: Spring = Spring::new(0.28);
+    /// Menus, popovers, rows, a colour following a state (~160 ms, as `UI`).
+    pub const UI: Spring = Spring::new(0.26);
+    /// Something that closes or leaves (~70 ms, gone in ~115 ms as `MENU_OUT`): out of the way sooner than it came.
+    pub const EXIT: Spring = Spring::new(0.11);
+    /// Panels, the sidebar, a box gliding to a new place or size (~260 ms, as `PANEL`).
+    pub const PANEL: Spring = Spring::new(0.42);
+    /// Something arriving with a little life: a message, a toast. Overshoots by about 4%, then settles.
+    pub const POP: Spring = Spring::new(0.38).damping(0.72);
+}
+
+impl Spring {
+    /// A critically damped spring that has all but arrived (99%) after `duration`, and is 90% of the way at about
+    /// 0.6 × `duration`: a fixed ease-out timing turned into a spring, so it can be interrupted, and so what waits for
+    /// the old timing (a closed menu that still takes clicks, a test clock) waits no longer.
+    pub fn lasting(duration: Duration) -> Self {
+        Spring::new((duration.as_secs_f32() / 1.1).max(0.016))
+    }
+}
+
+/// The delay before the `index`-th item of a list arrives, so a list that comes in at once ripples down: 30 ms a
+/// row, and never more than 150 ms, so a long list does not keep the person waiting.
+pub fn stagger(index: usize) -> Duration {
+    Duration::from_millis((index as u64 * 30).min(150))
+}
 
 /// Popover and menu open (`--nx-dur-ui`).
 pub const UI: Duration = Duration::from_millis(160);
@@ -156,6 +221,26 @@ pub fn arrive<E: IntoElement + Styled + 'static>(
         Animation::new(UI_LONG).with_easing(ease_out),
         move |element, delta| element.opacity(delta).relative().top(px(distance * (1.0 - delta))),
     )
+}
+
+/// Debug builds only: `NEXUS_MOTION_SLOW=10` plays every spring, eased value and hover fade ten times slower, so a
+/// screen recording shows each step of a movement, as a browser's animation slowdown does. Release builds play at 1.
+pub(crate) fn slow_motion() -> f32 {
+    #[cfg(debug_assertions)]
+    {
+        static SLOW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        *SLOW.get_or_init(|| {
+            std::env::var("NEXUS_MOTION_SLOW")
+                .ok()
+                .and_then(|slow| slow.parse::<f32>().ok())
+                .filter(|slow| *slow >= 1.)
+                .unwrap_or(1.)
+        })
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        1.
+    }
 }
 
 /// A section reveal (`motion.slow` in brand v5's `tokens.json`).
@@ -285,6 +370,17 @@ pub fn slide_in<E: IntoElement + Styled + 'static>(element: E, id: impl Into<Ele
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spring_lasting_a_duration_has_arrived_by_then_and_not_long_before() {
+        let start = std::time::Instant::now();
+        let mut value = MotionState::new(0f32, start);
+        value.set(1., Spring::lasting(UI), start);
+        let half = value.sample(start + UI / 2).0;
+        assert!(half > 0.5 && half < 0.9, "{half}");
+        let end = value.sample(start + UI).0;
+        assert!(end > 0.99, "{end}");
+    }
 
     #[gpui_kit::test]
     fn an_active_window_sets_a_finite_caret_blink_timeout(cx: &mut gpui_kit::TestAppContext) {

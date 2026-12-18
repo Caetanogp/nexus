@@ -16,6 +16,7 @@
 //! constructed by combining these two systems into an all-in-one element.
 
 use crate::{
+    StyleTransition,
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, BackGestureEvent, Bounds, ClickEvent,
     DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
     ExternalDragPayloadSource, FileDropEvent, FocusHandle, Global, GlobalElementId, Hitbox,
@@ -1638,6 +1639,17 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Nexus: fade the background, border colour, text colour and opacity between this element's styles
+    /// (`.hover()`, `.active()`, focus styles, or any change of its own style) instead of switching them in one frame.
+    /// The element needs an id. See `style_transition.rs`.
+    fn style_transition(mut self, transition: StyleTransition) -> Self
+    where
+        Self: Sized,
+    {
+        self.interactivity().style_transition = Some(transition);
+        self
+    }
+
     /// Set the given styles to be applied when this element is active.
     fn active(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
     where
@@ -2272,6 +2284,8 @@ pub struct Interactivity {
         Box<dyn Fn(&dyn Any, &mut Window, &mut App) -> StyleRefinement>,
     )>,
     pub(crate) group_drag_over_styles: Vec<(TypeId, GroupStyle)>,
+    /// Nexus: how the paint properties follow a change of style (`style_transition.rs`).
+    pub(crate) style_transition: Option<super::style_transition::StyleTransition>,
     pub(crate) mouse_down_listeners: Vec<MouseDownListener>,
     pub(crate) mouse_up_listeners: Vec<MouseUpListener>,
     pub(crate) mouse_pressure_listeners: Vec<MousePressureListener>,
@@ -3595,6 +3609,8 @@ impl Interactivity {
     ) -> Style {
         let mut style = Style::default();
         style.refine(&self.base_style);
+        // Nexus: whether a focus, hover or press style applies, for `style_transition`.
+        let mut engaged = false;
 
         if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
             if let Some(in_focus_style) = self.in_focus_style.as_ref()
@@ -3607,6 +3623,7 @@ impl Interactivity {
                 && focus_handle.is_focused(window)
             {
                 style.refine(focus_style);
+                engaged = true;
             }
 
             if let Some(focus_visible_style) = self.focus_visible_style.as_ref()
@@ -3635,6 +3652,7 @@ impl Interactivity {
 
                 if is_group_hovered {
                     style.refine(&group_hover.style);
+                    engaged = true;
                 }
             }
 
@@ -3654,6 +3672,7 @@ impl Interactivity {
 
                 if is_hovered {
                     style.refine(hover_style);
+                    engaged = true;
                 }
             }
         }
@@ -3697,13 +3716,27 @@ impl Interactivity {
             if clicked_state.group
                 && let Some(group) = self.group_active_style.as_ref()
             {
-                style.refine(&group.style)
+                style.refine(&group.style);
+                engaged = true;
             }
 
             if let Some(active_style) = self.active_style.as_ref()
                 && clicked_state.element
             {
-                style.refine(active_style)
+                style.refine(active_style);
+                engaged = true;
+            }
+            drop(clicked_state);
+
+            if let Some(transition) = self.style_transition.as_ref() {
+                super::style_transition::apply(
+                    transition,
+                    engaged,
+                    &mut style,
+                    &mut element_state.painted,
+                    window,
+                    cx,
+                );
             }
         }
 
@@ -3807,6 +3840,8 @@ pub struct InteractiveElementState {
     ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
+    /// Nexus: what a transitioning element drew last (`style_transition.rs`).
+    painted: super::style_transition::StyleTransitionState,
 }
 
 /// Whether or not the element or a group that contains it is clicked by the mouse.

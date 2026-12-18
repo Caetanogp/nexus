@@ -40,6 +40,10 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   handoff. `gpui-pre/src/window.rs`: `Window::tooltip_hidden_for()`, how long ago the window last showed a tooltip.
   The app installs it in `crates/nexus-desktop-ui/src/tooltip.rs`: about 1 s for the first tooltip, then the next at
   once while the pointer moves between controls.
+- `gpui-pre/src/elements/style_transition.rs` (new) and `elements/div.rs`: `InteractiveElement::style_transition`
+  fades an element's hover, active, focus and group styles in and out on a spring instead of switching them in one
+  frame. It moves the background, border colour, text colour and opacity. Upstream keeps these styles private to the
+  crate, so only a patch can fade them. The app turns it on with `motion::HoverFade::hover_fade`.
 - `gpui-pre/src/window.rs` and `window/a11y.rs`: `Window::force_a11y_active()` builds the accessibility tree with no
   screen reader running. The debug driver (`crates/nexus-desktop-services/src/debug_driver.rs`) reads it in debug builds.
 - `gpui-pre/src/scene.rs`: on macOS and iOS, `PaintSurface` has an `owner` field, a value the renderer keeps until
