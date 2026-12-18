@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{ReadResult, is_result_batch, own_results, session_results};
+use super::{ReadResult, ResultAvailability, ResultTurnEnd, is_result_batch, own_results, session_results};
 use crate::branch_changes::{BranchChanges, ChangedFile, DiffStat};
 use crate::event::SessionAgent;
 use crate::linked::results::{RESULTS_HEADER, ResultStatus, SessionResult};
@@ -28,6 +28,8 @@ fn reads_the_cores_escaped_batched_frames_as_separate_reports() {
             status: ResultStatus::Completed,
             text: "Use <script> as text & keep &lt; escaped.".into(),
             report: false,
+            turn_end: ResultTurnEnd::try_from(7).ok(),
+            availability: ResultAvailability::Unknown,
             branch: None,
             base: None,
             stat: None,
@@ -51,8 +53,33 @@ fn refuses_a_partial_or_malformed_batch() {
     assert_eq!(session_results("Plain message"), None);
     let zero = text.replace("seq=\"7\"", "seq=\"07\"");
     assert_eq!(session_results(&zero), None);
+    let overflow = text.replace("seq=\"7\"", "seq=\"9223372036854775808\"");
+    assert_eq!(session_results(&overflow), None);
     let unknown = text.replace("agent=\"codex\"", "agent=\"gemini\"");
     assert_eq!(session_results(&unknown), None);
+}
+
+#[test]
+fn legacy_cut_markers_are_hints_and_explicit_complete_frames_ignore_them() {
+    let saved = crate::linked::results::cut_message(&"a".repeat(12_000));
+    let cut = saved.find('\n').expect("cut marker after the prefix");
+    let read = |seq: &str, attribute: &str, body: &str| {
+        let frame = format!(
+            "{RESULTS_HEADER}\n<nexus-session-result session=\"child\" title=\"Child\" agent=\"codex\" status=\"completed\" seq=\"{seq}\"{attribute}>{body}</nexus-session-result>"
+        );
+        session_results(&frame).expect("valid frame").remove(0)
+    };
+    let legacy = read("47", "", &saved);
+    let (turn, prefix) = legacy.page_request().expect("legacy preview candidate");
+    assert_eq!(i64::from(turn), 47);
+    assert_eq!(prefix, &saved[..cut]);
+    assert!(legacy.is_preview());
+    let complete = read("47", " availability=\"complete\"", &saved);
+    assert!(!complete.is_preview() && complete.page_request().is_none());
+    let report = read("-47", "", &saved);
+    assert!(report.report && report.turn_end.is_none() && report.page_request().is_none());
+    let forged = read("47", "", &saved[cut..]);
+    assert!(forged.page_request().is_none());
 }
 
 /// A batch with a Nexus child reads as its cards: the orchestra starts Nexus children, and the core writes
@@ -65,6 +92,7 @@ fn reads_a_nexus_childs_frame() {
         agent: SessionAgent::Nexus,
         status: ResultStatus::Completed,
         last_message: "Done".into(),
+        availability: ResultAvailability::Unknown,
         cost_usd: 0.0,
         branch: None,
         base: None,
@@ -86,6 +114,7 @@ fn reads_what_the_core_writes() {
         agent: SessionAgent::Claude,
         status: ResultStatus::Stopped,
         last_message: "Stopped at <b> & \"done\"".into(),
+        availability: ResultAvailability::Unknown,
         cost_usd: 0.0,
         branch: None,
         base: None,
@@ -116,6 +145,7 @@ fn reads_a_frames_branch_changes_and_tests_line() {
         agent: SessionAgent::Nexus,
         status: ResultStatus::Completed,
         last_message: "Totals round once.\nTests: cargo test -p checkout, 41 passed".into(),
+        availability: ResultAvailability::Unknown,
         cost_usd: 0.0,
         branch: Some("nexus/rounding-fix-c3d4".into()),
         base: Some("origin/main".into()),

@@ -31,8 +31,9 @@ pub const NO_WAKE: [&str; 13] = [
 /// a sleeping machine either: people often open a session only to read it, so "anything else" above means a call in
 /// neither list ([`wakes`]). Unlike [`NO_WAKE`], they still count as the person using an awake machine (all but the
 /// log's catch-up, `wb_thread_events`).
-pub const READS: [&str; 16] = [
+pub const READS: [&str; 17] = [
     "wb_thread_page",
+    nexus_workbench::session_results::snapshot::CALL,
     "wb_thread_events",
     "wb_thread_stream",
     "wb_git_state",

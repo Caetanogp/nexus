@@ -1646,6 +1646,8 @@ export interface Commands {
    * starting where no turn ran, so the turn in progress, its approvals and queued messages are all in it.
    */
   wb_thread_page: { args: { threadId: string; beforeSeq: number | null; limit: number | null }; result: EventsPage };
+  /** A result body's text is base64 UTF-8. Pass its 32-byte digest as expected to confirm a copy. */
+  wb_session_result_snapshot: { args: { threadId: string; childId: string; turnEndSeq: number; expected?: number[] }; result: { Ok: { body: { text: string; digest: number[] } } | "confirmed" } | { Err: "unavailable" | "denied" | "retryable" | "update_required" | "asleep" | "too_large" } };
   /**
    * The files of a session's folder, or a project's (a new session's), relative with "/", for the composer's @-mentions:
    * the tracked and untracked files less the ignored ones (outside a repository, a walk that skips hidden and build
