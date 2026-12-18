@@ -161,7 +161,14 @@ install_macos() {
     say "Quitting the running Nexus"
     # By path, not by bundle id: Nexus Internal and Nexus Prod share the id, and must not be quit.
     osascript -e "tell application \"$dest/Nexus.app\" to quit" > /dev/null 2>&1 || true
-    sleep 2
+    waited=0
+    while [ "$waited" -lt 10 ] && pgrep -f "$dest/Nexus.app/Contents/MacOS/" > /dev/null 2>&1; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    if pgrep -f "$dest/Nexus.app/Contents/MacOS/" > /dev/null 2>&1; then
+      die "Nexus is still running and did not quit. Quit it from its menu, then run this installer again. Nothing was installed."
+    fi
   fi
   old="$dest/.Nexus.app.old.$$"
   # Record the backup before moving the app, so EXIT can put it back after an interrupt (as the Linux path does).
@@ -190,7 +197,7 @@ check_linux_platform() {
     aarch64 | arm64)
       die "Nexus Desktop has only x86_64 Linux builds. On $arch, install the Nexus CLI with: curl -fsSL https://nexus.inc/install.sh | bash"
       ;;
-    *) die "Nexus Desktop has only x86_64 Linux builds. Use an x86_64 Linux machine to install it (this machine is $arch)." ;;
+    *) die "Nexus Desktop has only x86_64 Linux builds, and this machine is $arch. Use an x86_64 Linux machine, or see $DOWNLOAD_PAGE for what else is offered." ;;
   esac
   libc="$(getconf GNU_LIBC_VERSION 2> /dev/null || true)"
   case "$libc" in
@@ -291,10 +298,20 @@ install_linux() {
     say "Start Nexus from your app menu, or run nexus-desktop-gpui"
   elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     say "Opening Nexus"
-    if command -v setsid > /dev/null 2>&1; then
-      setsid "$app/nexus-desktop-gpui" > /dev/null 2>&1 < /dev/null &
-    else
-      nohup "$app/nexus-desktop-gpui" > /dev/null 2>&1 < /dev/null &
+    # The app's own output goes to a file for two seconds, so a loader error shows. The status file marks an early exit.
+    launch_log="$TMP/launch.log"
+    launch_status="$TMP/launch.status"
+    if command -v setsid > /dev/null 2>&1; then launcher=setsid; else launcher="nohup"; fi
+    (
+      launch_rc=0
+      "$launcher" "$app/nexus-desktop-gpui" > "$launch_log" 2>&1 < /dev/null || launch_rc=$?
+      echo "$launch_rc" > "$launch_status"
+    ) > /dev/null 2>&1 &
+    sleep 2
+    if [ -f "$launch_status" ]; then
+      warn "Nexus closed right after it started (exit status $(cat "$launch_status")). Its first message:"
+      head -n 5 "$launch_log" >&2
+      warn "Run \"$app/nexus-desktop-gpui\" in a terminal to see more."
     fi
   else
     say "No display found. Start Nexus from your app menu, or run nexus-desktop-gpui"

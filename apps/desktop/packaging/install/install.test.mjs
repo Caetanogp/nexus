@@ -73,8 +73,20 @@ case "$tool" in
   ditto) cp -R "$1" "$2" ;;
   codesign) [ "$FAKE_SIGNATURE" = pass ] ;;
   spctl) printf '%s\\n' "$FAKE_ASSESSMENT" >&2; [ "$FAKE_GATEKEEPER" = pass ] ;;
-  pgrep) exit 1 ;;
-  osascript | sleep | open) exit 0 ;;
+  pgrep)
+    # FAKE_PGREP=always: Nexus never quits. FAKE_PGREP=quits: it runs for the first two checks, then is gone.
+    case "\${FAKE_PGREP:-}" in
+      always) exit 0 ;;
+      quits)
+        n="$(grep -c '^pgrep ' "$FIXTURE/calls")"
+        [ "$n" -le 2 ] && exit 0
+        exit 1
+        ;;
+    esac
+    exit 1
+    ;;
+  sleep) [ -z "\${FAKE_REAL_SLEEP:-}" ] || /bin/sleep "$1" ;;
+  osascript | open) exit 0 ;;
   mv)
     real_mv=/usr/bin/mv; [ -x "$real_mv" ] || real_mv=/bin/mv
     if [ "$1" = -T ]; then
@@ -115,7 +127,7 @@ function fixture(t) {
 function tarball(dir, name = "nexus-desktop-9.9.9-linux-x86_64") {
   const root = join(dir, "pack", name);
   mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, "nexus-desktop-gpui"), `#!/bin/sh\nprintf launched > "$HOME/launched"\n`, { mode: 0o755 });
+  writeFileSync(join(root, "nexus-desktop-gpui"), `#!/bin/sh\n[ -z "\${FAKE_APP_FAIL:-}" ] || { echo "$FAKE_APP_FAIL" >&2; exit 127; }\nprintf launched > "$HOME/launched"\n`, { mode: 0o755 });
   writeFileSync(join(root, "install.sh"), readFileSync(registrationScript), { mode: 0o755 });
   writeFileSync(join(root, "nexus-desktop-gpui.desktop"), "[Desktop Entry]\nExec=nexus-desktop-gpui\n");
   const file = join(dir, "files", `${name}.tar.xz`);
@@ -485,6 +497,40 @@ test("Linux: arm64 is refused", (t) => {
   assert.match(r.stderr, /only x86_64.*install the Nexus CLI/);
   assert.match(r.stderr, /nexus\.inc\/install\.sh \| bash/);
   assert.doesNotMatch(r.calls, /^curl /m);
+});
+
+test("macOS: Nexus that does not quit stops the install and leaves the old app", (t) => {
+  const { dir, apps } = macFixture(t);
+  const r = run(dir, { env: { FAKE_PGREP: "always" } });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /still running.*Quit it.*Nothing was installed/);
+  assert.equal(marker(apps), "old app");
+  assert.deepEqual(readdirSync(apps), ["Nexus.app"]);
+  assert.deepEqual(r.leftovers, []);
+});
+
+test("macOS: Nexus that quits is replaced", (t) => {
+  const { dir, apps } = macFixture(t);
+  const r = run(dir, { env: { FAKE_PGREP: "quits" } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Quitting the running Nexus/);
+  assert.equal(marker(apps), "new app");
+});
+
+test("Linux: another architecture is told what is supported and where to look", (t) => {
+  const dir = linuxFixture(t);
+  const r = run(dir, { env: { FAKE_OS: "Linux", FAKE_ARCH: "riscv64" } });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /only x86_64.*riscv64.*nexus\.inc\/download/);
+  assert.doesNotMatch(r.calls, /^curl /m);
+});
+
+test("Linux: a loader error at launch is shown, not discarded", (t) => {
+  const dir = linuxFixture(t);
+  const r = run(dir, { env: { FAKE_OS: "Linux", FAKE_ARCH: "x86_64", DISPLAY: ":99", FAKE_REAL_SLEEP: "1", FAKE_APP_FAIL: "error while loading shared libraries: libfoo.so.1" } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /closed right after it started \(exit status 127\)/);
+  assert.match(r.stderr, /error while loading shared libraries: libfoo\.so\.1/);
 });
 
 test("macOS: an unexpected Gatekeeper source points to a fresh disk image", (t) => {
