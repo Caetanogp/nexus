@@ -196,22 +196,23 @@ impl Store {
         }
     }
 
-    /// Whether `device_id` may control this computer under `trust`: Remote control is on, the device was not revoked
-    /// here, and it was granted if control is scoped. The backend opens a command only from one of the person's trusted
-    /// devices, so unscoped, any of them may.
+    /// Whether `device_id` may control this computer under `trust`: Remote control is on, the person granted this device
+    /// here, the device was not revoked here, and a browser's grant has not lapsed (`control_asks.rs`). In every trust:
+    /// being one of the person's trusted devices is never enough, and nothing Gateway says makes a grant.
     pub(crate) fn control_allows_in(&self, identity: &Identity, trust: DeviceTrust, device_id: &str) -> Result<bool> {
         if !self.control_enabled_in(identity, trust)? {
             return Ok(false);
         }
-        self.db
+        let granted: bool = self
+            .db
             .query_row(
-                "select (not exists (select 1 from code_control_pairing_mode where scope=?1 and owner=?2 and scoped=1)
-                  or exists (select 1 from code_control_device_grants where scope=?1 and owner=?2 and device_id=?3))
+                "select exists (select 1 from code_control_device_grants where scope=?1 and owner=?2 and device_id=?3)
                 and not exists (select 1 from code_control_revoked_devices where scope=?1 and owner=?2 and device_id=?3)",
                 params![identity.scope, identity.user, device_id],
                 |r| r.get(0),
             )
-            .map_err(sql)
+            .map_err(sql)?;
+        Ok(granted && !self.control_grant_lapsed(identity, device_id, crate::now_ms())?)
     }
 
     /// The person's own choice on this computer, if they made one.
@@ -226,9 +227,8 @@ impl Store {
             .map_err(sql)
     }
 
-    /// Remote control for `nexus devices serve`: under approvals, scoped to the granted devices, so only a device in
-    /// `code_control_device_grants` may control this computer. Under Gateway's trust, unscoped: any of the person's
-    /// trusted devices may, except one revoked here.
+    /// Remote control for `nexus devices serve`, on or off. In either trust only a device in
+    /// `code_control_device_grants` may control this computer ([`Store::control_allows_in`]).
     pub(crate) fn set_granted_control(&self, identity: &Identity, trust: DeviceTrust, enabled: bool) -> Result<()> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         tx.execute(
@@ -668,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn turning_remote_control_on_from_off_lets_in_only_the_devices_the_action_names() {
+    fn turning_remote_control_on_from_off_lets_in_only_the_devices_the_person_allowed_here() {
         type Setup = fn(&Store, &Identity);
         type Action = fn(&Store, &Identity, DeviceTrust);
         let setups: [(&str, DeviceTrust, Setup); 3] = [
@@ -710,9 +710,9 @@ mod tests {
                 &[],
             ),
             (
-                "the person's switch on",
+                "the person's switch on: no device is allowed by it alone",
                 |store, who, _| store.set_control_enabled(who, true).expect("on"),
-                &["dev_named", "dev_other"],
+                &[],
             ),
         ];
         for (setup, trust, prepare) in setups {
@@ -740,9 +740,10 @@ mod tests {
             let store = Store::in_memory().expect("store");
             let who = identity("gw|org");
             let allows = |device| store.control_allows_in(&who, trust, device).expect("allows");
-            // On for every trusted device, and the phone approved on top.
+            // On, with two phones the person allowed here.
             store.set_control_enabled(&who, true).expect("on");
             approve_phone(&store, &who, trust, true, "dev_phone");
+            store.control_allow(&who, "dev_other", 1).expect("allowed");
             assert!(allows("dev_phone") && allows("dev_other"), "{trust:?}");
             assert!(
                 store.control_revoke(&who, "dev_phone").expect("revoked"),
@@ -750,12 +751,16 @@ mod tests {
             );
             assert!(!allows("dev_phone"), "{trust:?}");
             assert!(allows("dev_other"), "{trust:?}: only the revoked device loses control");
-            // A device with no grant is revoked here too.
             assert!(
-                !store.control_revoke(&who, "dev_other").expect("revoked"),
-                "{trust:?}: no grant"
+                store.control_revoke(&who, "dev_other").expect("revoked"),
+                "{trust:?}: had a grant"
             );
             assert!(!allows("dev_other"), "{trust:?}");
+            // A device with no grant is revoked here too.
+            assert!(
+                !store.control_revoke(&who, "dev_stranger").expect("revoked"),
+                "{trust:?}: no grant"
+            );
             // Neither the switch nor `nexus devices serve` lets a revoked device back in.
             store.set_control_enabled(&who, false).expect("off");
             store.set_control_enabled(&who, true).expect("on");
@@ -796,15 +801,15 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_with_remote_control_on_scopes_nothing_and_keeps_a_chosen_scope() {
+    fn an_approval_with_remote_control_on_lets_in_only_the_approved_phone() {
         for trust in [DeviceTrust::Approvals, DeviceTrust::Gateway] {
             let store = Store::in_memory().expect("store");
             let who = identity("gw|org");
             let allows = |device| store.control_allows_in(&who, trust, device).expect("allows");
-            // Remote control on, for every trusted device, before a new phone pairs.
+            // Remote control on before a new phone pairs: another trusted phone still needs a yes here.
             store.set_control_enabled(&who, true).expect("on");
             approve_phone(&store, &who, trust, true, "dev_new_phone");
-            assert!(allows("dev_new_phone") && allows("dev_trusted_phone"), "{trust:?}");
+            assert!(allows("dev_new_phone") && !allows("dev_trusted_phone"), "{trust:?}");
             assert_eq!(store.control_grants(&who).expect("grants"), ["dev_new_phone"]);
             // The person's off sticks; a pass reading the switch never turns it back on.
             store.set_control_enabled(&who, false).expect("off");

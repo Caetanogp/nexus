@@ -347,6 +347,11 @@ pub fn link_line(state: &nexus_workbench::device_link::LinkState) -> String {
     format!("Remote control link: {}.", state.describe())
 }
 
+/// The question for a device that asks to control this computer, and the command that answers yes.
+pub fn ask_line(ask: &nexus_workbench::session_sync::control::ControlAsk) -> String {
+    format!("{} Allow it: nexus devices phone grant {}", ask.title(), ask.device_id)
+}
+
 /// Runs the service until `stop` turns true, then stops its agents the way quitting the desktop app does.
 pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<bool>, say: &dyn Fn(&str)) {
     let (wb, host) = (&serving.workbench, &serving.host);
@@ -410,6 +415,19 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
             }
         }
     };
+    // "Allow … to control this computer?": each new request, once.
+    let asked = async {
+        let mut shown: HashSet<String> = HashSet::new();
+        loop {
+            tokio::time::sleep(LINK_CHECK).await;
+            let asks = wb.code_control().map(|settings| settings.asks).unwrap_or_default();
+            for ask in &asks {
+                if shown.insert(format!("{}\n{}", ask.device_id, ask.asked_at)) {
+                    say(&ask_line(ask));
+                }
+            }
+        }
+    };
     let loops = async {
         tokio::join!(
             wb.run_session_sync_until_shutdown(),
@@ -418,7 +436,8 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
             desktop,
             started,
             upkeep,
-            linked
+            linked,
+            asked
         )
     };
     tokio::select! {

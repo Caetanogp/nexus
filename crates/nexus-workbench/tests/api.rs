@@ -1332,6 +1332,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_code_control_set", json!({ "enabled": false })),
         ("wb_same_network_set", json!({ "on": false })),
         ("wb_remote_control_answer", json!({ "accept": false })),
+        (
+            "wb_controller_answer",
+            json!({ "deviceId": "device", "answer": "decline" }),
+        ),
         ("wb_remote_control_sign_out", json!({})),
         ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),

@@ -298,10 +298,10 @@ fn list(cmd: &Cmd) -> Result<i32> {
     }
     match trust {
         DeviceTrust::Gateway => cmd.out(style.dim(&format!(
-            "{GATEWAY_TRUST} `nexus devices phone grant <device-id>` lets a device revoked here back in."
+            "{GATEWAY_TRUST} Each device needs your yes here: `nexus devices phone grant <device-id>`."
         ))),
         DeviceTrust::Approvals => cmd.out(style.dim(
-            "Your organization approves new devices: `nexus devices serve` answers only the ones connected here.",
+            "Each device needs your yes here: approve a phone's code, or `nexus devices phone grant <device-id>`.",
         )),
     }
     Ok(0)
@@ -321,8 +321,7 @@ fn revoke(target: Option<&str>, cmd: &Cmd) -> Result<i32> {
             .map_err(CliError::new)?
             .iter()
             .any(|id| id == target);
-    // Under Gateway's trust, or with Phone control on for every device, a device needs no grant here: any device `list`
-    // shows is revoked on this computer too.
+    // Any device `list` shows can be revoked here, granted or not, so it cannot ask its way back in by itself.
     let revoked = granted || phones(cmd)?.0.iter().any(|row| s(row, "id") == Some(target));
     if revoked {
         std::fs::create_dir_all(&places.dir)
@@ -347,31 +346,23 @@ fn revoke(target: Option<&str>, cmd: &Cmd) -> Result<i32> {
     Ok(0)
 }
 
-/// Lets a device back in after `revoke`. Under approvals a phone is granted by approving its code, so this points at
-/// `nexus devices phone`. Under Gateway's trust it grants any trusted device `list` shows, and leaves Remote control as
-/// it is.
+/// The person's yes on this computer: lets one of their trusted devices control it, a device that asks
+/// (`nexus devices serve` prints each request) or one revoked here. It leaves Remote control as it is.
 fn grant(target: Option<&str>, cmd: &Cmd) -> Result<i32> {
     let Some(target) = target.filter(|id| !id.is_empty()) else {
         return usage(
-            "Name the device to let back in: nexus devices phone grant <device-id>.",
-            Some("`nexus devices phone list` shows the devices that can control this computer."),
+            "Name the device to allow: nexus devices phone grant <device-id>.",
+            Some("`nexus devices phone list` shows your devices that can ask to control this computer."),
         );
     };
     let identity = crate::phone_control::identity(&cmd.core, &cmd.config.url)?;
-    if trust(cmd, &identity.user) == DeviceTrust::Approvals {
-        return Err(CliError::hint(
-            "Your organization approves new devices: a phone is let back in by approving its code here.",
-            "Run `nexus devices phone` and scan the code with the phone.",
-        )
-        .into());
-    }
     let trusted = phones(cmd)?
         .0
         .iter()
-        .any(|row| s(row, "id") == Some(target) && s(row, "state") == Some("trusted"));
+        .any(|row| s(row, "id") == Some(target) && s(row, "state") != Some("revoked"));
     if !trusted {
         return Err(CliError::hint(
-            format!("{target} is not one of your other trusted devices."),
+            format!("{target} is not one of your other devices."),
             "`nexus devices phone list` shows the devices that can control this computer.",
         )
         .into());
@@ -384,7 +375,7 @@ fn grant(target: Option<&str>, cmd: &Cmd) -> Result<i32> {
         return Ok(cmd.print(&json!({ "device": target, "granted": true })));
     }
     cmd.out(format!(
-        "{} {target} can control this computer again while Phone control is on.",
+        "{} {target} can control this computer while Remote control is on.",
         cmd.style.ok
     ));
     Ok(0)

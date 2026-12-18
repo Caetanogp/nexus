@@ -429,6 +429,7 @@ mod text_paste;
 mod theme_layout;
 mod title_bar;
 use crate::ui::title_fade;
+mod control_ask_prompt;
 mod remote_control_prompt;
 mod tool_body;
 mod transcript;
@@ -1359,6 +1360,7 @@ impl Workspace {
                 outside_prompt,
                 restart_prompt,
                 remote_control_prompt,
+                cx.new(|_| control_ask_prompt::ControlAskPrompt::default()),
             ),
             groups: Default::default(),
             session_anchor: None,
@@ -1642,7 +1644,9 @@ impl Workspace {
                     let projects = self.runner.as_ref().map(|runner| runner.projects());
                     let signed_in_at = crate::paths::signed_in_at(self.gateway.url());
                     let prompt = &self.prompts.remote_control_prompt;
-                    prompt.update(cx, |prompt, cx| prompt.ask(projects, signed_in_at, cx));
+                    prompt.update(cx, |prompt, cx| prompt.ask(projects.clone(), signed_in_at, cx));
+                    let asks = &self.prompts.control_ask_prompt;
+                    asks.update(cx, |prompt, cx| prompt.watch(projects, cx));
                 }
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
@@ -3520,6 +3524,7 @@ impl Render for Workspace {
             .child(self.prompts.crash_prompt.clone())
             .child(self.prompts.usage_prompt.clone())
             .child(self.prompts.remote_control_prompt.clone())
+            .child(self.prompts.control_ask_prompt.clone())
             .children(self.render_link_menu())
             .children(self.render_feedback())
             .children(self.render_new_bot())

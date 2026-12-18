@@ -64,7 +64,14 @@ pub struct Auth {
     /// The phone's session to resume, and the highest number it processed from the computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
+    /// What kind of controller this is, as it says itself: [`BROWSER`], or none for a phone or a computer. It only
+    /// narrows what the controller may do: a browser also needs the organization's "Open sessions in a browser".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
+
+/// `auth.client` of a controller in a web browser.
+pub const BROWSER: &str = "browser";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Resume {
@@ -129,6 +136,8 @@ pub enum Bye {
     ComputerSleeping,
     ShuttingDown,
     SignedOut,
+    /// The person has not allowed this device on this computer yet: the computer asks them now.
+    NotAllowed,
 }
 
 impl Bye {
@@ -142,11 +151,13 @@ impl Bye {
             Bye::ComputerSleeping => "computer_sleeping",
             Bye::ShuttingDown => "shutting_down",
             Bye::SignedOut => "signed_out",
+            Bye::NotAllowed => "not_allowed",
         }
     }
 
     /// The close code: 4000 protocol, 4001 replaced, 4002 revoked, 4003 remote_control_off, 4004 policy,
-    /// 4005 computer_sleeping, 4006 shutting_down. Signed out closes as revoked: the link's access ended.
+    /// 4005 computer_sleeping, 4006 shutting_down, 4007 not_allowed. Signed out closes as revoked: the link's access
+    /// ended.
     pub fn code(self) -> u16 {
         match self {
             Bye::Protocol => 4000,
@@ -156,6 +167,7 @@ impl Bye {
             Bye::Policy => 4004,
             Bye::ComputerSleeping => 4005,
             Bye::ShuttingDown => 4006,
+            Bye::NotAllowed => 4007,
         }
     }
 

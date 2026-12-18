@@ -138,19 +138,20 @@ fn the_devices_page_lists_the_devices_that_can_control_this_computer() {
         allowed,
         last_used: None,
         last_linked: None,
+        browser: false,
     };
     // Remote control off: listed, and neither can control this computer.
     assert_eq!(
         controllers(),
         [row("dev_phone", true, false), row("dev_laptop", false, false)]
     );
-    // On, for every trusted device.
+    // On: only the device the person allowed here. A trusted device alone is not enough.
     f.wb.set_code_control(true).expect("on");
     assert_eq!(
         controllers(),
-        [row("dev_phone", true, true), row("dev_laptop", false, true)]
+        [row("dev_phone", true, true), row("dev_laptop", false, false)]
     );
-    // Scoped to the phones connected here (`nexus devices serve`).
+    // Scoped to the phones connected here (`nexus devices serve`): the same.
     f.wb.store()
         .set_granted_control(&me, DeviceTrust::Approvals, true)
         .expect("scoped");

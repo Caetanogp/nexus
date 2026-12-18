@@ -8,6 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::device_link::consent;
 use nexus_workbench::session_sync::control::Settings;
+use nexus_workbench::session_sync::control_ask::ControllerAnswer;
 
 use super::{DevicesPage, Load, palette, ui};
 
@@ -121,6 +122,28 @@ impl DevicesPage {
         .detach();
     }
 
+    /// The person's answer about one of their devices that controls, or asks to control, this computer.
+    pub(super) fn answer_controller(&mut self, device_id: String, answer: ControllerAnswer, cx: &mut Context<Self>) {
+        let Some(commands) = (self.ctx.code)(cx).projects else {
+            return;
+        };
+        let request = commands.answer_controller(device_id, answer);
+        cx.spawn(async move |this, cx| {
+            let answer = request
+                .await
+                .unwrap_or_else(|_| Err("Code sessions did not answer.".into()));
+            this.update(cx, |page, cx| {
+                match answer {
+                    Ok(settings) => page.phone_control = Load::Ready(settings),
+                    Err(error) => page.remote_consent.error = Some(error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The question's card, when it shows, or the session server's line after a yes.
     pub(super) fn render_remote_consent(&self, cx: &mut Context<Self>) -> Option<Div> {
         let Load::Ready(settings) = &self.phone_control else {
@@ -185,6 +208,7 @@ mod tests {
             presence: None,
             pairing: None,
             controllers: Vec::new(),
+            asks: Vec::new(),
             link: None,
             consent,
             server: None,

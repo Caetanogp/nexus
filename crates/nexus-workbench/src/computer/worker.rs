@@ -266,9 +266,10 @@ impl Api {
             .control_allows_in(&identity, backend.device_trust(), &target.sender)
             .unwrap_or(false)
         {
+            wb.control_asked(backend.as_ref(), &target.sender, None);
             Outcome::Refused {
-                code: "device_not_connected".into(),
-                message: "Connect this device in the other computer's Nexus settings first.".into(),
+                code: "not_allowed".into(),
+                message: "Allow this device on the computer first: it asks you there now.".into(),
             }
         } else {
             // The request's sender verified: its signature, or the link's identity step.

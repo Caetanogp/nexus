@@ -208,6 +208,7 @@ pub async fn accept<S: Socket>(
             // The computer offers its features in `hello`.
             features: Vec::new(),
             resume: None,
+            client: None,
         });
         if !send_message(&mut socket, &mut transport, &mine).await {
             return Err(Failure::Closed);
@@ -261,6 +262,7 @@ pub async fn connect<S: Socket>(
             sig: auth::b64(&sign(&auth::auth_message(Side::Phone, &hash))),
             features,
             resume,
+            client: None,
         });
         if !send_message(&mut socket, &mut transport, &mine).await {
             return Err(Failure::Closed);
