@@ -136,13 +136,10 @@ pub trait Backend: Send + Sync {
     fn supports_control(&self) -> bool {
         false
     }
+    /// This computer's lease for `thread`: Gateway lists a command queued for it, and lets this computer claim it, only
+    /// while the lease is on. The device link's drain publishes it before it reads the inbox.
     fn control_lease(&self, _thread: &str, _enabled: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
-    }
-    /// An ended run's last lease: disabled, and it lapses about a second later by Gateway's clock, so the phone reads
-    /// the session offline. A backend without its own publishes a disabled lease.
-    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
-        self.control_lease(thread, false)
     }
     /// Decrypt only commands signed by the same person's freshly verified trusted devices.
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
@@ -199,10 +196,9 @@ pub trait Backend: Send + Sync {
     fn control_finish(&self, _thread: &str, _id: &str, _completed: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
-    /// Phone control's wake-up: follow the person's live events, notify `wakes.commands` when a command may wait in
-    /// this computer's inbox, and `wakes.sessions` when a local session has an input for this computer. Both once when
-    /// the stream opens. Returns when the stream ends, and an error when it cannot open. A backend without one never
-    /// wakes the loops: their polls go on.
+    /// The live stream: follow the person's live events, and notify `wakes.sessions` when a local session has an input
+    /// for this computer, and once when the stream opens. Returns when the stream ends, and an error when it cannot
+    /// open. A backend without one never wakes the local-children pass: its poll goes on.
     fn control_watch(&self, _wakes: Wakes) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_CONTROL_WATCH.to_string()) })
     }
@@ -335,10 +331,9 @@ pub struct MachineProof {
     pub device_signature: String,
 }
 
-/// What the live stream wakes ([`Backend::control_watch`]): the command pass and the local-children pass.
+/// What the live stream wakes ([`Backend::control_watch`]): the local-children pass.
 #[derive(Clone, Default)]
 pub struct Wakes {
-    pub commands: Arc<tokio::sync::Notify>,
     pub sessions: Arc<tokio::sync::Notify>,
 }
 

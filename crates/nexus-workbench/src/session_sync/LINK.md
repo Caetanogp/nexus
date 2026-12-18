@@ -171,18 +171,23 @@ seen" on the Devices page). The phone no longer sends its own presence heartbeat
 ## 7. Removed in the end state
 
 - Computer: 2 s command poll, 2 s request-inbox poll, 15 s presence PUT, 15 s per-thread lease PUT,
-  `/v1/computers/stream` SSE, per-pass `GET /v1/devices` and `GET /v1/orgs/settings` (cache them; refresh on change
-  or every 10 min).
+  per-pass `GET /v1/devices` and `GET /v1/orgs/settings` (cache them; refresh on change or every 10 min).
+  The computer still follows `/v1/computers/stream`, for its local sessions' inputs only.
 - Phone: 25 s presence PUT, 15 s `/v1/computers` + `/v1/devices` re-reads, 2 s control poll, command and request
   receipt polls, the thread SSE while a link is live (history after a gap is read once from Gateway).
+- Desktop as a sender: the request mailbox (`POST /v1/computers/{id}/requests` and its receipt reads), the mailbox
+  command send, and `GET /v1/threads/{t}/control` before a send.
 
 ## 8. Compatibility
 
-Computers keep the mailbox loops behind one switch (`legacy_mailbox`). It is off by default:
-`NEXUS_LEGACY_MAILBOX=1` turns it back on. With it off, a computer keeps one drain of the commands queued for it while
-it slept (section 6). The phone uses the link whenever `GET /v1/computers/connected` lists the computer or a
-remembered direct URL answers. It falls back to the mailbox only for computers that don't speak the link. A phone
-that speaks only the mailbox cannot reach a computer with the switch off.
+Computers have no request mailbox and no timer loops. A computer keeps one drain of the commands queued for it while
+it slept (section 6). The drain publishes the thread leases that are due before it reads the inbox: Gateway lists a
+command, and lets the computer claim it, only while the computer's lease is on.
+The phone uses the link whenever `GET /v1/computers/connected` lists the computer or a remembered direct URL answers.
+It falls back to the mailbox only for computers that don't speak the link. Such a computer is older than this
+version, so a computer of this version never needs that fallback.
+A desktop reaches another computer only over the link. When the link cannot open, the request fails with
+"This computer isn't reachable now".
 
 ## 9. Not in v1
 
@@ -388,7 +393,7 @@ When the desktop app quits, the run hosts the computer again, 5 s later at the e
 When Gateway refuses this device the desktop's host route (a 403, 404 or 409 on the dial, or a close with 1008), the
 run forgets that computer and hosts the CLI's own computer at once.
 
-A `request` runs through the mailbox's request code (`computer/link_request.rs`), a `command` through
+A `request` runs through the computer's request code (`computer/link_request.rs`), a `command` through
 `Workbench::control_direct`, and a `watch` reads the local store (`device_link/watch.rs`).
 
 Each event in `events` is the plaintext the upload seals (`version`, `at`, `thread`, `event_json`), with `seq`, the
@@ -404,24 +409,17 @@ The device link and its host read a cached directory (`session_sync/gateway/cach
 It stands 10 minutes, and a device it does not know reads it again.
 While a phone is linked, the directory is read again at least once a minute, and each linked phone is checked again
 against it, so a phone revoked elsewhere is dropped within a minute.
-The mailbox does not keep that cache 10 minutes: each read of commands or requests, each key preparation and each
+The drain does not keep that cache 10 minutes: each read of commands, each key preparation and each
 presence verifies a directory read from Gateway at most 5 seconds before. A revocation takes effect within 5 seconds.
 Callers that ask at once share one read, so an active session does not read the device list on every upload.
 Pairing reads it now.
 The organization's settings, which carry the content policy, stand one minute.
 
-`legacy_mailbox` is `Config::legacy_mailbox`. The mailbox loops are off by default; `NEXUS_LEGACY_MAILBOX=1` turns
-them on.
-
 `computer/controller.rs` is a desktop's side when it controls another computer. It dials
 `GET /v1/computers/{id}/link/connect` (`nexus_link::gateway::connect`), runs `channel::connect`, and sends one
-`request` or `command`. It does so only while `GET /v1/computers/connected` lists the computer. Otherwise the request
-goes through the mailbox, for an older computer.
-
-`computer/controller.rs` is a desktop's side when it controls another computer. It dials
-`GET /v1/computers/{id}/link/connect` (`nexus_link::gateway::connect`), runs `channel::connect`, and sends one
-`request` or `command`. It does so only while `GET /v1/computers/connected` lists the computer. Otherwise the request
-goes through the mailbox, for an older computer.
+`request` or `command`. It does so only while `GET /v1/computers/connected` lists the computer. Otherwise the call
+fails: the computer isn't reachable. `computer/client.rs` keeps each answer in the computer outbox, so a repeated call
+with the same id returns that answer and sends nothing.
 
 ### Reliability here
 

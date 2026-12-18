@@ -1,6 +1,6 @@
 //! `nexus devices serve` against a stand-in Gateway that keeps the computer routes as Gateway does: devices under
-//! Gateway's trust, presence, the request inbox, claims and replies. The service's own engine, `GatewayBackend` and
-//! `nexus_client::e2e` do the rest. The phone's side is sealed here, as `sealComputerRequest` seals it.
+//! Gateway's trust, presence and phone pairing. The service's own engine, `GatewayBackend` and `nexus_client::e2e` do
+//! the rest. The phone's side is sealed here, as the kit seals it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -9,9 +9,7 @@ use base64::Engine as _;
 use nexus_client::e2e::{self, DeviceKey};
 use nexus_workbench::computer::Invitation;
 use nexus_workbench::session_sync::Identity;
-use nexus_workbench::session_sync::control_loop::{
-    device_grants, regrant_device, revoke_device_grant, set_cli_control,
-};
+use nexus_workbench::session_sync::control_loop::{device_grants, set_cli_control};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
@@ -25,9 +23,6 @@ const NAME: &str = "nexus CLI on test";
 struct Fake {
     devices: Mutex<Vec<Value>>,
     presences: Mutex<HashMap<String, Value>>,
-    /// Each request: its computer, id, state, envelope, hash and reply.
-    requests: Mutex<Vec<Value>>,
-    inbox_reads: Mutex<usize>,
     /// `gateway` or `approvals`, as `GET /v1/devices` names it.
     trust: Mutex<&'static str>,
     /// The phones' sealed connection requests, and the decisions this computer published.
@@ -95,47 +90,8 @@ impl Fake {
                     .insert(computer.to_string(), body);
                 (200, json!({}))
             }
-            ("GET", ["v1", "computers", computer, "requests", "inbox"]) => {
-                *self.inbox_reads.lock().expect("reads") += 1;
-                let rows: Vec<Value> = self
-                    .requests
-                    .lock()
-                    .expect("requests")
-                    .iter()
-                    .filter(|row| row["computer"] == *computer && row["state"] == "queued")
-                    .cloned()
-                    .collect();
-                (200, json!({ "requests": rows }))
-            }
-            ("POST", ["v1", "computers", _, "requests", id, step @ ("claim" | "reply")]) => {
-                let mut requests = self.requests.lock().expect("requests");
-                let Some(row) = requests.iter_mut().find(|row| row["id"] == *id) else {
-                    return (
-                        404,
-                        json!({ "error": { "code": "computer_request_not_found", "message": "gone" } }),
-                    );
-                };
-                if *step == "claim" {
-                    row["state"] = json!("claimed");
-                    (200, json!({ "claimed": true }))
-                } else {
-                    row["state"] = json!("replied");
-                    row["reply"] = body;
-                    (200, json!({}))
-                }
-            }
             _ => (404, json!({ "error": { "code": "not_found", "message": "not found" } })),
         }
-    }
-
-    fn row(&self, id: &str) -> Value {
-        self.requests
-            .lock()
-            .expect("requests")
-            .iter()
-            .find(|row| row["id"] == id)
-            .cloned()
-            .unwrap_or(Value::Null)
     }
 }
 
@@ -190,29 +146,6 @@ fn b64u(text: &str) -> Vec<u8> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(text)
         .expect("base64url")
-}
-
-/// A presence as a runner signs it.
-fn signed_presence(scope: &Value, computer: &str, runner: (&str, &DeviceKey), enabled: bool) -> Value {
-    let now = nexus_workbench::now_ms();
-    let (expires, caps) = (now + 45_000, ["changes", "projects", "settings", "start"]);
-    let message = frame(
-        "nexus-computer-presence-v1",
-        scope,
-        &[
-            computer.into(),
-            runner.0.into(),
-            "Desktop".into(),
-            "1".into(),
-            now.to_string(),
-            expires.to_string(),
-            enabled.to_string(),
-            caps.join(","),
-        ],
-    );
-    json!({"version":1,"scope":scope,"computerId":computer,"runnerDeviceId":runner.0,"name":"Desktop","generation":1,
-        "issuedAt":now,"expiresAt":expires,"enabled":enabled,"capabilities":caps,
-        "signature":e2e::b64u(&runner.1.sign(&message))})
 }
 
 /// Whether `presence` carries a valid signature of `runner`, over the fields the phone checks.
@@ -272,8 +205,6 @@ impl World {
                 device("dev_phone", &phone, "trusted"),
             ]),
             presences: Mutex::default(),
-            requests: Mutex::default(),
-            inbox_reads: Mutex::default(),
             trust: Mutex::new("gateway"),
             pairings: Mutex::default(),
             decisions: Mutex::default(),
@@ -309,8 +240,6 @@ impl World {
                 keys,
                 home: root.clone(),
                 desktop: None,
-                // These tests drive the service through the fake Gateway's mailbox.
-                legacy_mailbox: true,
             },
             marker: root.join("agent-starts.txt"),
             fake,
@@ -403,74 +332,6 @@ impl World {
         })
         .await
     }
-
-    /// Queues a request sealed by `sender` for the computer `presence` names, as the phone does. Answers its id.
-    fn ask(&self, presence: &Value, sender: (&str, &DeviceKey), operation: Value) -> String {
-        let id = uuid::Uuid::new_v4().to_string();
-        let scope = &presence["scope"];
-        let computer = presence["computerId"].as_str().expect("computer").to_string();
-        let generation = presence["generation"].as_i64().expect("generation");
-        let now = nexus_workbench::now_ms();
-        let expires = now
-            + if operation["kind"] == "startSession" {
-                15_000
-            } else {
-                30_000
-            };
-        let payload = json!({"version":1,"kind":"computerRequest","scope":scope,"computerId":computer,"id":id,
-            "senderDeviceId":sender.0,"runnerDeviceId":"dev_cli","generation":generation,"issuedAt":now,
-            "expiresAt":expires,"operation":operation});
-        let key = e2e::ContentKey::generate(0);
-        let locked = e2e::b64u(&key.lock_for(&id, "dev_cli", &self.cli.encryption_key()).expect("lock"));
-        let sealed = e2e::b64u(
-            &key.seal_event(&id, 0, &serde_json::to_vec(&payload).expect("payload"))
-                .expect("seal"),
-        );
-        let message = frame(
-            "nexus-computer-request-v1",
-            scope,
-            &[
-                computer.clone(),
-                id.clone(),
-                sender.0.into(),
-                "dev_cli".into(),
-                generation.to_string(),
-                now.to_string(),
-                expires.to_string(),
-                locked.clone(),
-                sealed.clone(),
-            ],
-        );
-        let signature = e2e::b64u(&sender.1.sign(&message));
-        let hash = e2e::b64u(&sha2::Sha256::digest(
-            format!("{message}{}:{signature}", signature.len()).as_bytes(),
-        ));
-        let envelope = json!({"version":1,"scope":scope,"computerId":computer,"id":id,"senderDeviceId":sender.0,
-            "runnerDeviceId":"dev_cli","generation":generation,"issuedAt":now,"expiresAt":expires,
-            "lockedKey":locked,"sealed":sealed,"signature":signature});
-        self.fake.requests.lock().expect("requests").push(json!({
-            "computer": computer, "id": id, "state": "queued", "envelope": envelope, "requestHash": hash,
-        }));
-        id
-    }
-
-    /// The reply to `id`, opened with the phone's key.
-    async fn reply(&self, id: &str) -> Value {
-        let row = until("the service's reply", || {
-            let row = self.fake.row(id);
-            (row["state"] == "replied").then_some(row)
-        })
-        .await;
-        let reply = &row["reply"];
-        let key = self
-            .phone
-            .unlock_content_key(id, 0, "dev_phone", &b64u(reply["lockedKey"].as_str().expect("locked")))
-            .expect("the reply is locked for the phone");
-        let opened = key
-            .open_event(id, 0, &b64u(reply["sealed"].as_str().expect("sealed")))
-            .expect("open");
-        serde_json::from_slice::<Value>(&opened).expect("payload")["result"].clone()
-    }
 }
 
 impl Drop for World {
@@ -506,202 +367,24 @@ async fn beside(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_trusted_phone_starts_a_headless_session_in_a_folder_the_person_added() {
+async fn the_service_publishes_a_presence_the_phone_verifies_and_follows_the_switch() {
     let world = World::new();
-    let folder = world.add_folder();
+    world.add_folder();
     let serving = world.serving().await;
     let said = Mutex::new(Vec::new());
     beside(&world, &serving, &said, async {
         // The presence is this computer's, signed with its device key, so the phone lists it.
-        let presence = world.presence(true).await;
-        assert!(presence_signed_by(&presence, &world.cli));
-        assert_eq!(presence["name"], NAME);
-        assert_eq!(presence["scope"]["tenantId"], TENANT);
-        let phone = ("dev_phone", &world.phone);
-
-        let described = world.ask(&presence, phone, json!({ "kind": "describeProjects" }));
-        let projects = world.reply(&described).await;
-        assert_eq!(projects["kind"], "projects");
-        let choice = &projects["projects"][0];
-        assert_eq!(choice["id"], folder);
-        assert_eq!(choice["name"], "repo");
-        assert_eq!(choice["settings"]["agent"], "claude");
-        assert!(projects["projects"][1].is_null(), "only the folders the person added");
-
-        let started = world.ask(
-            &presence,
-            phone,
-            json!({"kind":"startSession","projectId":folder,"revision":choice["revision"],"text":"Fix the flaky test"}),
-        );
-        let created = world.reply(&started).await;
-        assert_eq!(created["kind"], "created");
-        assert_eq!(created["origin"]["kind"], "computer");
-        assert_eq!(created["origin"]["name"], NAME);
-        // The engine started the agent headless, in stream-json, on its own conversation id.
-        let starts = until("the agent's start", || {
-            std::fs::read_to_string(&world.marker)
-                .ok()
-                .filter(|starts| starts.contains("--session-id"))
-        })
-        .await;
-        assert!(starts.contains("stream-json"));
-        let line = until("the service's line", || {
-            said.lock()
-                .expect("said")
-                .iter()
-                .find(|line| line.starts_with("Your phone started a Claude Code session"))
-                .cloned()
-        })
-        .await;
-        assert!(line.contains("nexus claude --resume "));
-    })
-    .await;
-    let threads = serving.workbench.threads().expect("threads");
-    assert_eq!(threads.len(), 1);
-    assert_eq!(threads[0].project_id, folder);
-    // Under Gateway's trust the phone needed no connection code.
-    let store = Store::open(&world.places.store()).expect("store");
-    assert!(device_grants(&store, &world.identity()).expect("grants").is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_revoked_or_unapproved_phone_is_refused() {
-    let world = World::new();
-    world.add_folder();
-    let (gone, waiting) = (DeviceKey::generate(), DeviceKey::generate());
-    world.fake.devices.lock().expect("devices").extend([
-        device("dev_gone", &gone, "revoked"),
-        device("dev_waiting", &waiting, "pending"),
-    ]);
-    let serving = world.serving().await;
-    let said = Mutex::new(Vec::new());
-    beside(&world, &serving, &said, async {
-        let presence = world.presence(true).await;
-        let describe = || json!({ "kind": "describeProjects" });
-        let revoked = world.ask(&presence, ("dev_gone", &gone), describe());
-        let unapproved = world.ask(&presence, ("dev_waiting", &waiting), describe());
-        let trusted = world.ask(&presence, ("dev_phone", &world.phone), describe());
-        // The trusted phone's reply proves a pass read the inbox after the others were queued.
-        assert_eq!(world.reply(&trusted).await["kind"], "projects");
-        assert_eq!(
-            world.fake.row(&revoked)["state"],
-            "queued",
-            "never claimed nor answered"
-        );
-        assert_eq!(world.fake.row(&unapproved)["state"], "queued");
-    })
-    .await;
-    assert!(serving.workbench.threads().expect("threads").is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn under_gateway_trust_a_device_revoked_here_is_refused_until_granted_again() {
-    let world = World::new();
-    let folder = world.add_folder();
-    let serving = world.serving().await;
-    let said = Mutex::new(Vec::new());
-    let phone = ("dev_phone", &world.phone);
-    let describe = || json!({ "kind": "describeProjects" });
-    beside(&world, &serving, &said, async {
-        let presence = world.presence(true).await;
-        // `nexus devices phone revoke`: the phone had no grant here, and is refused all the same.
-        let store = Store::open(&world.places.store()).expect("store");
-        assert!(!revoke_device_grant(&store, &world.identity(), "dev_phone").expect("revoke"));
-        let refused = world.ask(&presence, phone, describe());
-        assert_eq!(world.reply(&refused).await["code"], "device_not_connected");
-
-        // `nexus devices phone grant`: it is let back in.
-        regrant_device(&store, &world.identity(), "dev_phone").expect("grant");
-        let again = world.ask(&presence, phone, describe());
-        assert_eq!(world.reply(&again).await["projects"][0]["id"], folder);
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn with_phone_control_off_the_service_takes_no_request_until_it_is_on() {
-    let world = World::new();
-    let folder = world.add_folder();
-    let log = Store::open(&world.places.log).expect("log");
-    set_cli_control(&log, &world.identity(), false).expect("off");
-    let serving = world.serving().await;
-    let said = Mutex::new(Vec::new());
-    beside(&world, &serving, &said, async {
-        let off = world.presence(false).await;
-        let refused = world.ask(&off, ("dev_phone", &world.phone), json!({ "kind": "describeProjects" }));
-        tokio::time::sleep(Duration::from_millis(4500)).await;
-        assert_eq!(
-            *world.fake.inbox_reads.lock().expect("reads"),
-            0,
-            "the inbox is not read"
-        );
-        assert_eq!(world.fake.row(&refused)["state"], "queued");
-
-        // `nexus devices control on`: the service follows, under a new generation.
-        set_cli_control(&log, &world.identity(), true).expect("on");
         let on = world.presence(true).await;
-        assert!(on["generation"].as_i64() > off["generation"].as_i64());
-        let taken = world.ask(&on, ("dev_phone", &world.phone), json!({ "kind": "describeProjects" }));
-        assert_eq!(world.reply(&taken).await["projects"][0]["id"], folder);
-        assert_eq!(
-            world.fake.row(&refused)["state"],
-            "queued",
-            "a request of the old generation never runs"
-        );
-    })
-    .await;
-}
+        assert!(presence_signed_by(&on, &world.cli));
+        assert_eq!(on["name"], NAME);
+        assert_eq!(on["scope"]["tenantId"], TENANT);
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn while_the_desktop_app_answers_here_the_service_stays_out_of_the_list() {
-    let mut world = World::new();
-    world.add_folder();
-    // The desktop app's store on this computer names its computer, and its presence says it answers the phone.
-    let desktop = uuid::Uuid::new_v4().to_string();
-    let store = world.root.join("desktop").join("workbench.sqlite3");
-    std::fs::create_dir_all(store.parent().expect("dir")).expect("dir");
-    let db = rusqlite::Connection::open(&store).expect("desktop store");
-    db.execute_batch(
-        "create table computer_identity(id integer primary key, computer_id text not null, name text not null);",
-    )
-    .expect("table");
-    db.execute("insert into computer_identity values(1,?1,'Desktop')", [&desktop])
-        .expect("identity");
-    drop(db);
-    assert_eq!(desktop_computer(&store).as_deref(), Some(desktop.as_str()));
-    world.places.desktop = Some(store);
-    let desktop_key = DeviceKey::generate();
-    world
-        .fake
-        .devices
-        .lock()
-        .expect("devices")
-        .push(device("dev_desktop", &desktop_key, "trusted"));
-    let scope = json!({ "gateway": world.url, "tenantId": TENANT, "personId": PERSON });
-    world.fake.presences.lock().expect("presences").insert(
-        desktop.clone(),
-        signed_presence(&scope, &desktop, ("dev_desktop", &desktop_key), true),
-    );
-
-    let serving = world.serving().await;
-    let said = Mutex::new(Vec::new());
-    beside(&world, &serving, &said, async {
-        until("the service's line", || {
-            said.lock()
-                .expect("said")
-                .iter()
-                .any(|line| line == YIELDS)
-                .then_some(())
-        })
-        .await;
-        assert!(!serving.host.serving());
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let listed = world.fake.presences.lock().expect("presences").clone();
-        assert!(
-            listed.values().all(|presence| presence["runnerDeviceId"] != "dev_cli"),
-            "the service published no presence"
-        );
-        assert_eq!(*world.fake.inbox_reads.lock().expect("reads"), 0);
+        // `nexus devices control off`: the service follows, under a new generation.
+        let log = Store::open(&world.places.log).expect("log");
+        set_cli_control(&log, &world.identity(), false).expect("off");
+        let off = world.presence(false).await;
+        assert!(presence_signed_by(&off, &world.cli));
+        assert!(off["generation"].as_i64() > on["generation"].as_i64());
     })
     .await;
 }
@@ -800,27 +483,16 @@ fn phone_pairing(invitation: &Invitation, phone: (&str, &DeviceKey)) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn under_approvals_only_a_phone_this_computer_connected_starts_sessions() {
+async fn under_approvals_a_phone_connects_with_the_code_and_gets_a_grant_here() {
     let world = World::approvals();
-    let folder = world.add_folder();
+    world.add_folder();
     let serving = world.serving().await;
     // `nexus devices phone` beside the running service.
     let connecting = attach(world.host().await, &world.places).expect("attach");
     let said = Mutex::new(Vec::new());
     let phone = ("dev_phone", &world.phone);
-    let describe = || json!({ "kind": "describeProjects" });
     beside(&world, &serving, &said, async {
         let presence = world.presence(true).await;
-        // A trusted phone this computer never connected is refused, and starts nothing.
-        let refused = world.ask(&presence, phone, describe());
-        assert_eq!(world.reply(&refused).await["code"], "device_not_connected");
-        let start = world.ask(
-            &presence,
-            phone,
-            json!({"kind":"startSession","projectId":folder,"revision":"any","text":"Not yet"}),
-        );
-        assert_eq!(world.reply(&start).await["code"], "device_not_connected");
-
         // The desktop's invitation, as the phone scans it from the QR code.
         let invitation = connecting.phone_invitation_begin().await.expect("invitation");
         assert_eq!(invitation.version, 2, "the phone hears a signed decision");
@@ -870,39 +542,8 @@ async fn under_approvals_only_a_phone_this_computer_connected_starts_sessions() 
             device_grants(&store, &world.identity()).expect("grants"),
             vec!["dev_phone".to_string()]
         );
-
-        // Connected, the phone starts a session.
-        let described = world.ask(&presence, phone, describe());
-        let projects = world.reply(&described).await;
-        assert_eq!(projects["kind"], "projects");
-        let started = world.ask(
-            &presence,
-            phone,
-            json!({"kind":"startSession","projectId":folder,"revision":projects["projects"][0]["revision"],"text":"Now"}),
-        );
-        assert_eq!(world.reply(&started).await["kind"], "created");
-
-        // Disconnected, it is refused again.
-        assert!(revoke_device_grant(&store, &world.identity(), "dev_phone").expect("revoke"));
-        let again = world.ask(&presence, phone, describe());
-        assert_eq!(world.reply(&again).await["code"], "device_not_connected");
     })
     .await;
-}
-
-#[test]
-fn the_desktop_answers_only_while_its_presence_is_awake_with_phone_control_on() {
-    let now = 1_000_000;
-    let list = |enabled: bool, expires: i64| json!({ "computers": [{ "computerId": "desk", "enabled": enabled, "expiresAt": expires }] });
-    assert!(desktop_serves(&list(true, now + 1), "desk", now));
-    assert!(
-        !desktop_serves(&list(false, now + 1), "desk", now),
-        "Remote control off"
-    );
-    assert!(!desktop_serves(&list(true, now), "desk", now), "asleep");
-    assert!(!desktop_serves(&list(true, now + 1), "other", now), "another computer");
-    assert!(!desktop_serves(&json!({}), "desk", now));
-    assert_eq!(desktop_computer(Path::new("/nonexistent/workbench.sqlite3")), None);
 }
 
 #[test]

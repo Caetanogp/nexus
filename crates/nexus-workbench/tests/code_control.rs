@@ -12,7 +12,7 @@ use nexus_workbench::event::{Decision, TurnStatus, WbEvent};
 use nexus_workbench::session_sync::control::{Action, Command, Inbox, Refusal, Refused};
 use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy, THREAD_GONE};
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, NewThread, NewWorktree, Result, Workbench};
+use nexus_workbench::{Config, Result, Workbench};
 use support::*;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
@@ -194,128 +194,11 @@ impl Backend for Mailbox {
     }
 }
 
-#[tokio::test]
-async fn slow_phone_transport_cannot_starve_session_uploads() {
-    let s = mailbox_setup("phone-control-slow");
-    let mut backend = Mailbox::new();
-    Arc::get_mut(&mut backend).expect("only owner").delay = Duration::from_secs(3);
-    *s.host.sync.lock().expect("sync") = Some(backend.clone());
-    let thread = root(&s, new_root(&s.project, "Hello")).await;
-    s.workbench.set_code_control(true).expect("enable");
-    let (stop, watch) = tokio::sync::watch::channel(false);
-    let workbench = s.workbench.clone();
-    let worker = tokio::spawn(async move { workbench.run_session_sync(watch).await });
-    backend.entered.notified().await;
-    let before = backend
-        .heads
-        .lock()
-        .expect("heads")
-        .values()
-        .copied()
-        .max()
-        .unwrap_or(0);
-    s.workbench
-        .send(&thread.id, "A new prompt during a delayed phone read")
-        .await
-        .expect("send");
-    wait_for(&s.workbench, &thread.id, |events| turn_ends(events).len() == 2).await;
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if backend.heads.lock().expect("heads").values().any(|seq| *seq > before) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("uploads progress during the 3 second control read");
-    stop.send(true).expect("stop worker");
-    worker.await.expect("worker ends");
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(s.root);
-}
-
-/// A phone Send waits for the worktree's setup script, which can take minutes. Meanwhile the lease is renewed, so
-/// the phone still sees this computer online.
-#[tokio::test]
-async fn the_lease_is_renewed_while_a_phone_command_runs() {
-    let s = mailbox_setup("phone-control-lease");
-    let backend = Mailbox::new();
-    *s.host.sync.lock().expect("sync") = Some(backend.clone());
-    let release = s.root.join("release-setup");
-    let script = format!("while [ ! -e '{}' ]; do sleep 0.05; done", release.display());
-    s.workbench
-        .set_project_setup(&s.project, Some(&script))
-        .expect("setup script");
-    let thread = s
-        .workbench
-        .create_thread(NewThread {
-            worktree: Some(NewWorktree::default()),
-            ..new_root(&s.project, "Hello")
-        })
-        .await
-        .expect("create");
-    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
-    let sync = backend
-        .heads
-        .lock()
-        .expect("heads")
-        .keys()
-        .next()
-        .expect("synced")
-        .clone();
-    s.workbench.set_code_control(true).expect("enable");
-    let send = backend.push(
-        &sync,
-        Action::Send {
-            text: "from the phone".into(),
-        },
-    );
-    let (stop, watch) = tokio::sync::watch::channel(false);
-    let workbench = s.workbench.clone();
-    let worker = tokio::spawn(async move { workbench.run_session_sync(watch).await });
-    // The command runs: its message is logged, and it waits for the setup script.
-    wait_for(&s.workbench, &thread.id, |events| {
-        users(events).iter().any(|(text, _)| text == "from the phone")
-    })
-    .await;
-    let leases = || backend.leases.lock().expect("leases").clone();
-    assert!(leases().contains(&(sync.clone(), true)), "{:?}", leases());
-    let before = leases().len();
-    // Stands for the 15 seconds after which a lease is due again.
-    rusqlite::Connection::open(s.root.join("workbench.sqlite3"))
-        .expect("fixture connection")
-        .execute("update code_control_settings set heartbeat=0", [])
-        .expect("rewind the heartbeat");
-    tokio::time::timeout(Duration::from_secs(6), async {
-        while leases().len() == before {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("the lease is renewed while the command runs");
-    assert_eq!(leases().last(), Some(&(sync.clone(), true)));
-    assert_eq!(result(&backend, &send), None, "the command still runs");
-    std::fs::write(&release, "").expect("end the setup");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while result(&backend, &send).is_none() {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("the command ends after the setup");
-    assert_eq!(result(&backend, &send), Some(true));
-    stop.send(true).expect("stop worker");
-    worker.await.expect("worker ends");
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(s.root);
-}
-
 /// A thread deleted on another device answers each lease with 410. The pass sends that thread one lease and no more,
 /// whatever Remote control does after, and keeps leasing the person's other threads.
 #[tokio::test]
 async fn a_thread_deleted_elsewhere_gets_one_lease_and_no_more() {
-    let s = mailbox_setup("phone-control-gone");
+    let s = setup("phone-control-gone", bounded());
     let backend = Mailbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     root(&s, new_root(&s.project, "Deleted on the phone")).await;
@@ -359,7 +242,7 @@ async fn a_thread_deleted_elsewhere_gets_one_lease_and_no_more() {
 /// asking again every two seconds, and reads at once after a read that answered.
 #[tokio::test]
 async fn a_refused_inbox_read_waits_before_the_next() {
-    let s = mailbox_setup("phone-control-refused-read");
+    let s = setup("phone-control-refused-read", bounded());
     let backend = Mailbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     root(&s, new_root(&s.project, "Hello")).await;
@@ -376,7 +259,7 @@ async fn a_refused_inbox_read_waits_before_the_next() {
 
 #[tokio::test]
 async fn paired_device_actions_reach_an_idle_agent_approvals_and_stop_once_even_after_reopen() {
-    let s = mailbox_setup("phone-control");
+    let s = setup("phone-control", bounded());
     let backend = Mailbox::new();
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let thread = root(&s, new_root(&s.project, "Hello")).await;
@@ -460,7 +343,6 @@ async fn paired_device_actions_reach_an_idle_agent_approvals_and_stop_once_even_
         Config {
             scope: "gw|org".into(),
             shell: nexus_workbench::process::Shell::sh(),
-            legacy_mailbox: true,
             ..Config::default()
         },
     )
@@ -521,7 +403,7 @@ fn result(backend: &Mailbox, id: &str) -> Option<bool> {
 
 #[tokio::test]
 async fn allow_for_this_session_from_the_phone_keeps_the_agent_s_session_rule() {
-    let s = mailbox_setup("phone-control-session");
+    let s = setup("phone-control-session", bounded());
     let backend = Mailbox::new();
     let (thread, sync) = controlled(&s, &backend).await;
     backend.push(&sync, Action::Send { text: "tool".into() });
@@ -560,7 +442,7 @@ async fn allow_for_this_session_from_the_phone_keeps_the_agent_s_session_rule() 
 
 #[tokio::test]
 async fn every_claimed_command_gets_a_result_and_stop_on_an_idle_session_succeeds() {
-    let s = mailbox_setup("phone-control-results");
+    let s = setup("phone-control-results", bounded());
     let backend = Mailbox::new();
     let (thread, sync) = controlled(&s, &backend).await;
     let before = s.workbench.events(&thread, 0).expect("events").len();
@@ -617,7 +499,7 @@ async fn every_claimed_command_gets_a_result_and_stop_on_an_idle_session_succeed
 /// that device was last used here. A rejected command changes neither.
 #[tokio::test]
 async fn a_command_that_ran_names_the_device_that_sent_it() {
-    let s = mailbox_setup("phone-control-who");
+    let s = setup("phone-control-who", bounded());
     let backend = Mailbox::new();
     let (thread, sync) = controlled(&s, &backend).await;
     assert_eq!(s.workbench.controlled_from(&thread), None, "nothing sent yet");
@@ -663,7 +545,7 @@ async fn a_command_that_ran_names_the_device_that_sent_it() {
 /// that ran the phone's command later is read from its own file, for this account only, and that file is not written.
 #[tokio::test]
 async fn last_used_is_the_latest_across_the_other_runners_records() {
-    let s = mailbox_setup("phone-control-records");
+    let s = setup("phone-control-records", bounded());
     let backend = Mailbox::new();
     let (_thread, sync) = controlled(&s, &backend).await;
     let stop = backend.push(&sync, Action::Stop);
@@ -699,7 +581,6 @@ async fn last_used_is_the_latest_across_the_other_runners_records() {
             Config {
                 scope: "gw|org".into(),
                 shell: nexus_workbench::process::Shell::sh(),
-                legacy_mailbox: true,
                 control_records: records,
                 ..Config::default()
             },
@@ -736,7 +617,7 @@ async fn last_used_is_the_latest_across_the_other_runners_records() {
 /// approval answer that waited past the normal minute is rejected: a late one is wrong.
 #[tokio::test]
 async fn waited_messages_run_once_in_order_and_a_late_stop_or_answer_is_rejected() {
-    let s = mailbox_setup("phone-control-waited");
+    let s = setup("phone-control-waited", bounded());
     let backend = Mailbox::new();
     let (thread, sync) = controlled(&s, &backend).await;
     let asleep = nexus_workbench::now_ms() - 2 * 60 * 60 * 1000;
@@ -799,7 +680,7 @@ async fn waited_messages_run_once_in_order_and_a_late_stop_or_answer_is_rejected
 /// never sees it: it is claimed again at once, runs once, and its result is delivered.
 #[tokio::test]
 async fn a_command_whose_claim_answer_was_lost_still_runs_once() {
-    let s = mailbox_setup("phone-control-lost-claim");
+    let s = setup("phone-control-lost-claim", bounded());
     let backend = Mailbox::new();
     let (thread, sync) = controlled(&s, &backend).await;
     backend.lose_claim.store(true, Ordering::SeqCst);
@@ -841,7 +722,7 @@ async fn a_command_whose_claim_answer_was_lost_still_runs_once() {
 
 #[tokio::test]
 async fn a_command_read_before_phone_control_is_turned_off_is_rejected_not_run() {
-    let s = mailbox_setup("phone-control-off");
+    let s = setup("phone-control-off", bounded());
     let mut backend = Mailbox::new();
     Arc::get_mut(&mut backend).expect("only owner").delay = Duration::from_millis(300);
     let (thread, sync) = controlled(&s, &backend).await;
@@ -874,7 +755,7 @@ async fn a_command_read_before_phone_control_is_turned_off_is_rejected_not_run()
 /// to expire. Nothing runs, Gateway learns only `rejected`, and the session says why.
 #[tokio::test]
 async fn a_refused_command_is_claimed_rejected_and_the_session_says_why() {
-    let s = mailbox_setup("phone-control-refused");
+    let s = setup("phone-control-refused", bounded());
     let backend = Mailbox::new();
     let (thread, sync) = controlled(&s, &backend).await;
     let before = s.workbench.events(&thread, 0).expect("events").len();
@@ -921,7 +802,7 @@ async fn a_refused_command_is_claimed_rejected_and_the_session_says_why() {
 /// per thread in ten minutes. A command the person's device signed always says why.
 #[tokio::test]
 async fn notices_for_an_unverified_sender_come_at_most_once_per_thread_in_ten_minutes() {
-    let s = mailbox_setup("phone-control-refused-limit");
+    let s = setup("phone-control-refused-limit", bounded());
     let backend = Mailbox::new();
     let (thread, sync) = controlled(&s, &backend).await;
     let before = s.workbench.events(&thread, 0).expect("events").len();
@@ -948,7 +829,7 @@ async fn notices_for_an_unverified_sender_come_at_most_once_per_thread_in_ten_mi
 /// command Gateway still holds.
 #[tokio::test]
 async fn a_command_is_judged_by_gateways_clock() {
-    let s = mailbox_setup("phone-control-clock");
+    let s = setup("phone-control-clock", bounded());
     let backend = Mailbox::new();
     let (thread, sync) = controlled(&s, &backend).await;
     let offset = -5 * 60_000;
