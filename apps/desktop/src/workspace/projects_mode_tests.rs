@@ -302,7 +302,7 @@ fn a_missing_github_connection_names_nexuss_connection_and_opens_settings() {
 /// Only a saved script shows a chip, and only while it is checked or after it failed.
 #[test]
 fn the_chip_shows_only_a_saved_script_being_checked_or_failed() {
-    use super::{Chip, chip_of, chip_tip};
+    use super::{Chip, chip_of};
     use crate::models::project_parts_parse::Setup;
     use crate::models::project_store::SetupStatus;
     let setup = |status: Option<SetupStatus>, version: Option<u64>| Setup {
@@ -329,14 +329,6 @@ fn the_chip_shows_only_a_saved_script_being_checked_or_failed() {
         Some(Chip::Verifying)
     );
     assert_eq!(chip_of(&setup(Some(SetupStatus::Failed), Some(5))), Some(Chip::Failed));
-    assert_eq!(
-        chip_tip(&setup(Some(SetupStatus::Failed), Some(5))).as_ref(),
-        "Setup version 5 failed at make db-up. New cloud sessions run it, so their setup fails too. Click to open Setup."
-    );
-    assert_eq!(
-        chip_tip(&setup(Some(SetupStatus::Verifying), Some(5))).as_ref(),
-        "Setup version 5 is being checked on a clean cloud machine. Click to open Setup."
-    );
 }
 
 #[gpui_kit::test]

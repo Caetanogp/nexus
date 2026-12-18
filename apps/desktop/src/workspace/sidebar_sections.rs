@@ -35,6 +35,7 @@ use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
 use crate::project_groups::{DEFAULT_SECTION, Section, section_key};
+use crate::ui::tooltip::Tip as _;
 
 /// A section's name being edited in its head. `new`: the section was just made, so Esc takes it away again while it
 /// is empty.
@@ -174,7 +175,8 @@ impl Workspace {
 
     /// The "+" on a section's head: New session, as a project's "+" opens it. A section spans projects, so it opens on the
     /// project of the section's top session when that one answers, else on the one New session opens on; the person
-    /// can pick another there. The session they start goes in the section, on top (`hold_section_start`).
+    /// can pick another there. The session they start goes in the section, on top (`hold_section_start`). New session
+    /// has no section picker: a session started anywhere else goes in no section, and the person moves it later.
     pub(super) fn new_session_in_section(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_section_menu();
         self.finish_section_rename(false, cx);
@@ -184,30 +186,6 @@ impl Workspace {
         }
         self.groups.section_pending = Some(id.to_string());
         cx.notify();
-    }
-
-    /// A pick on the new session's section chip (`section_pick.rs`): the session goes in section `to` once it is made,
-    /// or, with None, stays in its project.
-    pub(super) fn pick_new_session_section(&mut self, to: Option<String>, cx: &mut Context<Self>) {
-        self.overlay.close_launch_menu();
-        self.groups.section_pending = to;
-        cx.notify();
-    }
-
-    /// New section on the new session's section chip: a section over the projects, picked for the session, with its
-    /// name to type in its head, as the session menu's New section does (board M2).
-    pub(super) fn new_section_for_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay.close_launch_menu();
-        self.finish_section_rename(false, cx);
-        let id = self
-            .groups
-            .groups
-            .add_section(&tr("New section"), crate::code::now_ms());
-        self.save_groups();
-        self.groups.section_pending = Some(id.clone());
-        self.sidebar
-            .edit(cx, |sidebar, cx| sidebar.reveal(&section_key(&id), cx));
-        self.begin_section_rename(&id, true, window, cx);
     }
 
     /// The project of section `id`'s top session, as the section lists it, when the project is on this computer or on
@@ -241,7 +219,9 @@ impl Workspace {
                 .iter()
                 .any(|server| server.id == machine && connected(&server.status))
                 || self
-                    .cloud_machines
+                    .cloud_ui
+                    .sessions
+                    .machines()
                     .iter()
                     .any(|cloud| cloud.id == machine && connected(&cloud.status))
         });
@@ -655,11 +635,11 @@ impl Workspace {
         let chats_failed = (section.id == DEFAULT_SECTION && self.account_gateway().is_some())
             .then(|| {
                 let sessions = self.chat_sessions.state(cx);
-                sessions.error().cloned().filter(|_| sessions.list().is_empty())
+                (sessions.error().is_some() && sessions.list().is_empty()).then_some(())
             })
             .flatten()
-            .map(|error| {
-                // The Gateway's own words stay on hover; the line says what failed and offers the retry.
+            .map(|()| {
+                // The line says what failed and offers the retry.
                 div()
                     .id("sessions-retry")
                     .px(px(8.))
@@ -667,9 +647,6 @@ impl Workspace {
                     .text_size(px(12.5))
                     .text_color(palette.destructive)
                     .cursor_pointer()
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx)
-                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(account) = this.account_gateway() {
                             account.list_sessions();
@@ -845,7 +822,7 @@ impl Workspace {
                 let id = id.clone();
                 move || format!("section-new-{id}")
             })
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .tip_icon(tip)
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, window, cx| {

@@ -1,5 +1,7 @@
 //! What the composer's plan has left, for the gauge's popover (`gauge.rs`): who pays for the session or draft and its
 //! plan as read (`PlanRead`), and each limit of a plan with one login (the 5-hour, the weekly and each model's week).
+//! Under the plan, a person signed in to Nexus sees their own Nexus budget (`nexus_budget.rs`); a Nexus-paid session
+//! shows only that budget ([`parts`]).
 
 use gpui_kit::SharedString;
 use nexus_desktop_ui::gauge_popover::{GaugeBody, LimitLine, OnePlan};
@@ -35,6 +37,33 @@ pub(super) fn composer_plan_source(
 ) -> Option<(Source, Option<PlanRead<'static>>)> {
     let source = allowance::source(agent, via, connection)?;
     Some((source, PlanRead::not_reported(source)))
+}
+
+/// The parts the popover shows, from the top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Parts {
+    /// The provider plan's limits only: nobody is signed in to Nexus.
+    Plan,
+    /// The provider plan's limits, then the person's Nexus budget.
+    PlanThenNexus,
+    /// The person's Nexus budget only: Nexus pays for the session.
+    Nexus,
+}
+
+/// What the popover shows for a session `source` pays for. A Nexus-paid session shows its budget once, not twice.
+pub(super) fn parts(source: Source, signed_in: bool) -> Parts {
+    match source {
+        Source::Nexus => Parts::Nexus,
+        Source::Plan(_) if signed_in => Parts::PlanThenNexus,
+        Source::Plan(_) => Parts::Plan,
+    }
+}
+
+impl Parts {
+    /// "Provider plan allowances are separate." shows only when the plan is not in view to say so itself.
+    pub(super) fn separate_note(self) -> bool {
+        self == Parts::Nexus
+    }
 }
 
 /// Says Nexus cannot read the agent's plan usage, and where to check it.
@@ -132,6 +161,29 @@ fn limit_line(limit: &Limit, name: &str, now: i64) -> Option<LimitLine> {
         low: left <= LOW_ALLOWANCE,
         reset: reset.into(),
     })
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use core::prelude::v1::test;
+    use nexus_workbench::allowance::Source;
+    use nexus_workbench::event::SessionAgent;
+
+    use super::{Parts, parts};
+
+    #[test]
+    fn a_plan_session_adds_the_nexus_budget_only_for_a_signed_in_person() {
+        let plan = Source::Plan(SessionAgent::Claude);
+        assert_eq!(parts(plan, true), Parts::PlanThenNexus);
+        assert_eq!(parts(plan, false), Parts::Plan);
+    }
+
+    #[test]
+    fn a_nexus_paid_session_shows_its_budget_once_with_the_separate_plans_note() {
+        assert_eq!(parts(Source::Nexus, true), Parts::Nexus);
+        assert!(Parts::Nexus.separate_note());
+        assert!(!Parts::PlanThenNexus.separate_note());
+    }
 }
 
 #[cfg(all(test, feature = "grok"))]

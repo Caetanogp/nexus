@@ -130,6 +130,7 @@ async fn a_notice_deadline_releases_the_persons_parked_prompt_without_a_sweep() 
         state.steered_notices.push(
             "unanswered notice".into(),
             crate::steered_notices::NoticeKind::Watch,
+            None,
             Some("previous turn".into()),
             tokio::time::Instant::now().into_std(),
         );

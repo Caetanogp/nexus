@@ -14,6 +14,12 @@ pub struct Proposal {
     digest: [u8; 32],
 }
 
+impl Proposal {
+    pub(crate) fn requires_environment(&self) -> bool {
+        !self.profile.environment_names().is_empty()
+    }
+}
+
 pub fn validate(json: &str) -> Result<Proposal, String> {
     let profile = Profile::parse(json).map_err(|error| {
         // The portable import diagnostic can name an unknown key supplied by the caller.

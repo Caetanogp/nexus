@@ -13,9 +13,9 @@ use crate::ui::composer_parts::{
 };
 use crate::ui::menu::menu_box;
 use crate::ui::menu::{MenuTrigger, menu_layer};
+use crate::ui::tooltip::Tip as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Enter, IndentInline, MoveDown, MoveUp, Textarea};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use nexus_desktop_composer::marks::chip;
@@ -94,9 +94,8 @@ impl SideChat {
     fn render_attach(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.attach_open;
         let button = attach_ring("attach-side-file", open, p)
-            .when(!open, |button| {
-                button.tooltip(|window, cx| Tooltip::new("Add files and more").build(window, cx))
-            })
+            .aria_label("Add files and more")
+            .when(!open, |button| button.tip_icon("Add files and more"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -179,8 +178,6 @@ impl SideChat {
                 .into()
         };
         let open = self.settings;
-        let tip = format!("Effort: {effort}; permissions: {mode}");
-        let model_tip = model.clone();
         h_flex()
             .min_w_0()
             .flex_shrink(1.)
@@ -200,7 +197,6 @@ impl SideChat {
                         .debug_selector(|| "side-model".into())
                         .min_w_0()
                         .flex_shrink(1.)
-                        .tooltip(move |window, cx| Tooltip::new(model_tip.clone()).build(window, cx))
                         .when(self.sending, |chip| chip.opacity(0.4))
                         .menu_trigger(
                             open == Some(Section::Model),
@@ -234,7 +230,6 @@ impl SideChat {
                             p,
                         )
                         .debug_selector(|| "side-effort".into())
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         .when(self.sending, |chip| chip.opacity(0.4))
                         .menu_trigger(
                             open == Some(Section::Effort),
@@ -288,38 +283,19 @@ impl SideChat {
             && self.secret_id.is_none()
             && has_text
             && self.budget.is_none();
-        let send_tip: SharedString = self
-            .budget
-            .clone()
-            .unwrap_or_else(|| {
-                if busy {
-                    "Send now: the agent reads it at its next step (Enter)".into()
-                } else {
-                    "Send".into()
-                }
-            })
-            .into();
         let minimal = crate::paths::minimal_composer();
         let send = send_circle("send-side-chat", enabled, p)
             .debug_selector(|| "side-send".into())
-            .tooltip(move |window, cx| Tooltip::new(send_tip.clone()).build(window, cx))
+            .aria_label("Send")
+            .when_some(self.budget.clone(), |send, why| send.tip_disabled(why))
             .on_click(cx.listener(|this, _, window, cx| this.send(false, window, cx)));
-        let queue_tip: SharedString = format!(
-            "Queue: sent when this turn ends ({})",
-            crate::ui::composer_parts::queue_keys()
-        )
-        .into();
         let queue = queue_pill("queue-side-chat", Lucide::ListOrdered, tr("Queue"), p)
             .debug_selector(|| "side-queue".into())
-            .tooltip(move |window, cx| Tooltip::new(queue_tip.clone()).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.send(true, window, cx)));
         let stop = stop_ring("stop-side-chat", p.working(), cx.reduce_motion(), None, p)
             .debug_selector(|| "side-stop".into())
             // The session's Stop title: what stopping does to this agent (`interrupt_title`).
-            .tooltip({
-                let title = crate::agents::ui(self.summary.agent).interrupt_title();
-                move |window, cx| Tooltip::new(title).build(window, cx)
-            })
+            .tip_icon(crate::agents::ui(self.summary.agent).interrupt_title())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.command(
                     "wb_interrupt",

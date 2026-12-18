@@ -58,10 +58,7 @@ impl Workspace {
             .child(
                 bar_button("assistant-more", Lucide::Ellipsis, palette)
                     .when(open, |button| button.bg(palette.hover))
-                    .when(!open, |button| {
-                        button
-                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("More").build(window, cx))
-                    })
+                    .aria_label("More")
                     .menu_trigger(
                         open,
                         cx,

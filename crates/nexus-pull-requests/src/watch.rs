@@ -31,6 +31,14 @@
 //! request merged settles its session ([`settle`], `settling`), unless it still has work; its turn's end reads it
 //! again. An agent the watch told of the merge reacts first: the session settles after its next turn ends. News wakes
 //! a snoozed session early.
+//!
+//! Two settings, both off by default, turn this on (Settings › Desktop app). "Watch pull requests"
+//! (`watchPullRequests`, [`watched`]) is the background watch of every session. While it is off, a session is watched
+//! only when the person picked "Watch this one" (`AutoWake::watch`), and agents' `watch_pull_request` is refused: a
+//! watch an agent armed before waits, saved, until the switch is on again ([`in_force`]). Only the switch or the
+//! person's own watch notifies them ([`tells_person`]). A card that shows reads its pull request once ([`pull_watch`]).
+//! "Settle merged sessions" (`settleMerged`) gates [`settle`]. With the watch off, a turn's end reads the session once
+//! to see whether it merged ([`look`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -50,6 +58,9 @@ use tokio::sync::Notify;
 
 use crate::pull_request::{self, Check, PullRequestStatus, Review};
 
+#[cfg(test)]
+#[path = "watch/gates_tests.rs"]
+mod gates_tests;
 mod pushed;
 mod session_tools;
 mod settling;
@@ -242,6 +253,12 @@ pub struct PullWatch {
     pub auto_wake: bool,
     /// The agent asked to be told of every change (`watch_pull_request`).
     pub agent_watch: bool,
+    /// The person asked to watch this session's pull request ("Watch this one").
+    pub person_watch: bool,
+    /// A task may watch it ([`watched`]): "Watch pull requests" is on, or the person asked.
+    pub watch_on: bool,
+    /// "Settle merged sessions" is on: a merge settles the session, so the card offers no Settle.
+    pub auto_settle: bool,
     /// When it was last read (ms since the epoch).
     pub read_at: Option<i64>,
     /// Every pull request of the session the watch read, newest first; `status` is the one that most needs the
@@ -743,7 +760,15 @@ fn registry(shell: &impl Shell) -> Option<std::sync::MutexGuard<'_, Registry>> {
     shell.watches()?.0.lock().ok()
 }
 
+/// The session's entry in Settings' `pullRequestWakes`, as it is in force ([`in_force`]).
 fn auto_wake(shell: &impl Shell, thread_id: &str) -> AutoWake {
+    let settings = shell.settings();
+    let saved = settings.pull_request_wakes.get(thread_id).cloned().unwrap_or_default();
+    in_force(&settings, saved)
+}
+
+/// The session's entry in Settings' `pullRequestWakes` as saved, with an agent's watch kept while the switch is off.
+fn saved_wake(shell: &impl Shell, thread_id: &str) -> AutoWake {
     shell
         .settings()
         .pull_request_wakes
@@ -751,6 +776,20 @@ fn auto_wake(shell: &impl Shell, thread_id: &str) -> AutoWake {
         .cloned()
         .unwrap_or_default()
 }
+
+/// A session's entry as the watch acts on it: with "Watch pull requests" off, the agent's own watch
+/// (`watch_pull_request`) does nothing. It stays saved, and works again once the switch is on.
+pub fn in_force(settings: &Settings, mut wake: AutoWake) -> AutoWake {
+    if !settings.watches_pull_requests() {
+        wake.agent = false;
+    }
+    wake
+}
+
+/// Said to an agent that calls `watch_pull_request` while "Watch pull requests" is off.
+const WATCH_OFF: &str = "The person turned off \"Watch pull requests\" in Nexus's settings (Settings › Desktop app), so \
+                         Nexus does not watch pull requests for agents. Check the pull request yourself when you need \
+                         to, for example with `gh pr checks`.";
 
 /// Changes the session's entry in Settings' `pullRequestWakes`, and drops one left with nothing in it.
 fn edit_wake(shell: &impl Shell, thread_id: &str, edit: impl FnOnce(&mut AutoWake)) -> Result<(), String> {
@@ -766,10 +805,36 @@ fn edit_wake(shell: &impl Shell, thread_id: &str, edit: impl FnOnce(&mut AutoWak
 }
 
 fn with_switch(shell: &impl Shell, mut state: PullWatch) -> PullWatch {
-    let auto = auto_wake(shell, &state.thread_id);
+    let settings = shell.settings();
+    let saved = settings
+        .pull_request_wakes
+        .get(&state.thread_id)
+        .cloned()
+        .unwrap_or_default();
+    let auto = in_force(&settings, saved);
     state.auto_wake = auto.on;
     state.agent_watch = auto.agent;
+    state.person_watch = auto.watch;
+    state.watch_on = watched(&settings, &auto);
+    state.auto_settle = settings.settles_merged();
     state
+}
+
+/// Whether a task watches a session's pull request: "Watch pull requests" is on, or the person ("Watch this one")
+/// asked for this one. The agent's own watch (`watch_pull_request`) counts only while the switch is on, which
+/// watches it anyway.
+pub fn watched(settings: &Settings, wake: &AutoWake) -> bool {
+    settings.watches_pull_requests() || wake.watch
+}
+
+/// Whether the watch tells the person of what needs fixing (a notification, "Needs you"): not for a watch only the
+/// agent armed, as that one is the agent's.
+pub fn tells_person(settings: &Settings, wake: &AutoWake) -> bool {
+    settings.watches_pull_requests() || wake.watch
+}
+
+fn watches(shell: &impl Shell, thread_id: &str) -> bool {
+    watched(&shell.settings(), &auto_wake(shell, thread_id))
 }
 
 /// Changes a session's state, and sends it to the windows.
@@ -891,7 +956,7 @@ pub fn session_pulls(shell: &impl Shell, thread_id: &str) -> Vec<String> {
 fn resume_watch(worktree: Option<&Worktree>, folder: &[String], updated_at: i64, wake: &AutoWake, now: i64) -> bool {
     let opened = !saved(worktree, folder).is_empty();
     let recent = worktree.is_some() && now - updated_at < RECENT_MS;
-    opened || recent || wake.agent || wake.on
+    opened || recent || wake.agent || wake.on || wake.watch
 }
 
 /// The session's folder on this computer.
@@ -919,6 +984,10 @@ fn release(shell: &impl Shell, thread_id: &str) {
 
 /// One read of a watched session, and what follows from it; None: stop watching.
 async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<Duration> {
+    // "Watch pull requests" turned off, and the person did not ask for this one: the watch ends, the agent's too.
+    if !watches(shell, thread_id) {
+        return None;
+    }
     let session = thread(shell, thread_id).filter(watchable)?;
     pushed::sweep(shell, &session).await;
     let detached = auto_wake(shell, thread_id).detached;
@@ -987,11 +1056,13 @@ async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<
         registry.acks.told(thread_id);
     }
     settle(shell, thread_id).await;
-    // A merge or a close ends the agent's watch too, once it was told.
+    // A merge or a close ends the agent's watch and the person's "Watch this one" too, once it was told.
+    let wake = saved_wake(shell, thread_id);
     if closed
-        && auto_wake(shell, thread_id).agent
+        && (wake.agent || wake.watch)
         && edit_wake(shell, thread_id, |entry| {
             entry.agent = false;
+            entry.watch = false;
             entry.target = None;
         })
         .is_ok()
@@ -1047,8 +1118,11 @@ fn links(worktree: Option<&Worktree>, explicit: Option<&str>, url: &str) -> bool
 /// The session's and its subsessions' pull requests all ended and one of its own merged (`settling`): the session
 /// settles, unless its agent has yet to react to a merge it was told of. The workbench refuses a session with work
 /// left: busy, waiting on subsessions, a wake-up, background work. With "Archive merged sessions" on, it archives
-/// instead, under the same gate.
+/// instead, under the same gate. Only with "Settle merged sessions" on: else the person settles it.
 async fn settle(shell: &impl Shell, thread_id: &str) {
+    if !shell.settings().settles_merged() {
+        return;
+    }
     // Most reads find one open, or none merged: no need to read the sessions.
     let ended = registry(shell)
         .and_then(|registry| {
@@ -1145,6 +1219,10 @@ async fn tell(
         // A green run, a remark or a merge: the agent's to know, nothing to notify.
         return woke;
     }
+    if !tells_person(&shell.settings(), &auto) {
+        // Only the agent asked: it has it, and the person turned the watch off.
+        return woke;
+    }
     if woke {
         body.push_str(" Sent to the agent.");
     }
@@ -1186,6 +1264,92 @@ fn ensure(shell: &impl Shell, thread_id: &str) {
     }
 }
 
+/// A look at a session no task watches: its watch starts ([`watched`]). With the watch off and "Settle merged sessions"
+/// on, it is read once instead, to see whether it merged.
+fn look(shell: &impl Shell, thread_id: &str) {
+    if watches(shell, thread_id) {
+        ensure(shell, thread_id);
+    } else if shell.settings().settles_merged() {
+        let (later, id) = (shell.clone(), thread_id.to_string());
+        shell.spawn(Box::pin(async move {
+            read_once(&later, &id).await;
+            settle(&later, &id).await;
+        }));
+    }
+}
+
+/// Reads the session's pull requests once, as a tick does, without watching them or telling anyone: what its card
+/// shows, and what a merge settles by.
+async fn read_once(shell: &impl Shell, thread_id: &str) {
+    let Some(session) = thread(shell, thread_id) else {
+        return;
+    };
+    let detached = auto_wake(shell, thread_id).detached;
+    let read = without_detached(read(shell, thread_id).await, &detached);
+    let primary = read.as_ref().ok().map(|status| status.url.clone());
+    let known = registry(shell)
+        .and_then(|registry| registry.states.get(thread_id).map(|state| state.pulls.clone()))
+        .unwrap_or_default();
+    let mut others = Vec::new();
+    if !read.as_ref().is_err_and(|error| pull_request::is_unavailable(error)) {
+        for url in other_pulls(
+            session.worktree.as_ref(),
+            &session.pull_requests,
+            &known,
+            primary.as_deref(),
+        ) {
+            if !detached.contains(&url) {
+                others.push(read_target(shell, thread_id, Some(&url)).await);
+            }
+        }
+    }
+    change(shell, thread_id, |state| {
+        let mut watch = Watch::default();
+        watch.apply(state, read, nexus_workbench::now_ms());
+        for read in others {
+            watch.apply_other(state, read);
+        }
+        forget(state, &detached);
+        focus(state);
+        state.watching = false;
+    });
+}
+
+/// Wakes the session's watch now, when a task watches it: it reads at once, or ends when it is no longer wanted.
+fn nudge(shell: &impl Shell, thread_id: &str) {
+    if let Some(nudge) = registry(shell).and_then(|registry| registry.running.get(thread_id).cloned()) {
+        nudge.notify_one();
+    }
+}
+
+/// The person's "Watch this one", on or off: the session's pull request is watched, and tells them, while "Watch pull
+/// requests" is off.
+pub fn set_person_watch(shell: &impl Shell, thread_id: &str, on: bool) -> Result<PullWatch, String> {
+    edit_wake(shell, thread_id, |entry| entry.watch = on)?;
+    if on {
+        ensure(shell, thread_id);
+    } else {
+        nudge(shell, thread_id);
+    }
+    Ok(change(shell, thread_id, |_| {}))
+}
+
+/// "Watch pull requests" changed. Turned off, every watch reads its setting now, and the ones nobody asked for end.
+/// Turned on, the sessions the launch would watch are watched now.
+pub fn settings_changed(shell: &impl Shell) {
+    if shell.settings().watches_pull_requests() {
+        let later = shell.clone();
+        shell.spawn(Box::pin(watch_at_launch(later)));
+        return;
+    }
+    let running: Vec<Arc<Notify>> = registry(shell)
+        .map(|registry| registry.running.values().cloned().collect())
+        .unwrap_or_default();
+    for nudge in running {
+        nudge.notify_one();
+    }
+}
+
 /// A turn of a session on this computer ended: the agent may have pushed, or opened a pull request. The branches it
 /// pushed are looked up now ([`pushed`]), whatever the watch does.
 pub fn turn_ended(shell: &impl Shell, thread_id: &str) {
@@ -1201,6 +1365,8 @@ pub fn turn_ended(shell: &impl Shell, thread_id: &str) {
             settle(&later, &id).await;
         }
     }));
+    // Neither watched nor settling on its own: nothing reads the session at its turn's end.
+    let wanted = watches(shell, thread_id) || shell.settings().settles_merged();
     {
         let Some(mut registry) = registry(shell) else {
             return;
@@ -1210,6 +1376,9 @@ pub fn turn_ended(shell: &impl Shell, thread_id: &str) {
             if read_at.is_none_or(|at| nexus_workbench::now_ms() - at >= NUDGE_AFTER_MS) {
                 nudge.notify_one();
             }
+            return;
+        }
+        if !wanted {
             return;
         }
         let now = Instant::now();
@@ -1229,22 +1398,26 @@ pub fn turn_ended(shell: &impl Shell, thread_id: &str) {
                         registry.deferred.remove(&id);
                         registry.probed.insert(id.clone(), Instant::now());
                     }
-                    ensure(&later, &id);
+                    look(&later, &id);
                 }));
                 return;
             }
         }
     }
-    ensure(shell, thread_id);
+    look(shell, thread_id);
 }
 
 /// The session saved a pull request its agent just opened (`Workbench::link_created_pull_request`): read it now,
-/// not at the turn's end, past the turn's probe interval.
+/// not at the turn's end, past the turn's probe interval. With the watch off, it is read once, so its card shows it.
 pub fn linked(shell: &impl Shell, thread_id: &str) {
     let nudge = registry(shell).and_then(|registry| registry.running.get(thread_id).cloned());
     match nudge {
         Some(nudge) => nudge.notify_one(),
-        None => ensure(shell, thread_id),
+        None if watches(shell, thread_id) => ensure(shell, thread_id),
+        None => {
+            let (later, id) = (shell.clone(), thread_id.to_string());
+            shell.spawn(Box::pin(async move { read_once(&later, &id).await }));
+        }
     }
 }
 
@@ -1283,15 +1456,19 @@ pub fn seen(shell: &impl Shell, thread_id: &str) {
 pub async fn watch_at_launch(shell: impl Shell) {
     let now = nexus_workbench::now_ms();
     let threads = shell.threads().unwrap_or_default();
+    let settings = shell.settings();
     for thread in threads.iter().filter(|thread| watchable(thread)) {
-        let wake = auto_wake(&shell, &thread.id);
-        if resume_watch(
-            thread.worktree.as_ref(),
-            &thread.pull_requests,
-            thread.updated_at,
-            &wake,
-            now,
-        ) {
+        let saved = settings.pull_request_wakes.get(&thread.id).cloned().unwrap_or_default();
+        let wake = in_force(&settings, saved);
+        if watched(&settings, &wake)
+            && resume_watch(
+                thread.worktree.as_ref(),
+                &thread.pull_requests,
+                thread.updated_at,
+                &wake,
+                now,
+            )
+        {
             ensure(&shell, &thread.id);
             // One `gh` at a time, not a burst at launch.
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1313,6 +1490,7 @@ pub async fn pull_watch(shell: &impl Shell, thread_id: &str) -> Result<PullWatch
     }
     let session = thread(shell, thread_id).ok_or_else(|| format!("No session {thread_id}."))?;
     if watchable(&session)
+        && watches(shell, thread_id)
         && let Some(nudge) = claim(shell, thread_id)
     {
         let mut watch = Watch::default();
@@ -1320,6 +1498,10 @@ pub async fn pull_watch(shell: &impl Shell, thread_id: &str) -> Result<PullWatch
             Some(next) => spawn(shell, thread_id, nudge, watch, Some(next)),
             None => release(shell, thread_id),
         }
+    } else if watchable(&session) && !watches(shell, thread_id) {
+        // The watch is off: read once for the card, and settle a merge when the person wants that.
+        read_once(shell, thread_id).await;
+        settle(shell, thread_id).await;
     } else {
         // A review, an archived session, or no `gh`: read once, without watching.
         let read = read(shell, thread_id).await;
@@ -1458,6 +1640,9 @@ const NOT_LOCAL: &str = "This session is not one of this computer's sessions, or
 
 /// `watch_pull_request`: reads the pull request now, and arms the session's watch for its agent.
 async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Result<String, String> {
+    if !shell.settings().watches_pull_requests() {
+        return Err(WATCH_OFF.into());
+    }
     let session = thread(shell, thread_id).ok_or(NOT_LOCAL)?;
     if !watchable(&session) {
         return Err(
@@ -1509,7 +1694,8 @@ async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Res
 
 /// `unwatch_pull_request`, and the person's switch off: the watch goes on for the person, without waking the agent.
 fn disarm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Result<String, String> {
-    if !auto_wake(shell, thread_id).agent {
+    // As saved: an agent's watch kept while the switch is off can still be stopped.
+    if !saved_wake(shell, thread_id).agent {
         return Ok("This session was not watching a pull request for you. Nothing changed.".into());
     }
     let known =

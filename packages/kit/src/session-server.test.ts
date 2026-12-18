@@ -323,6 +323,20 @@ describe("the session server client", () => {
     expect(client.state).toEqual({ kind: "stopped", reason: "revoked" });
   });
 
+  it("stops, not revoked, while the device waits for an approval, and tries again in the next foreground", async () => {
+    const { client, sockets, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    last().receive({ type: "bye", reason: "device_approval_required" });
+    last().drop(1008);
+    expect(client.state).toEqual({ kind: "stopped", reason: "approval_required" });
+    client.setForeground(false);
+    client.setForeground(true);
+    await flush();
+    expect(sockets).toHaveLength(2);
+  });
+
   it("records the device's consent once when Gateway has none, then tries again", async () => {
     const recordConsent = vi.fn(async () => undefined);
     const { client, sockets, last } = setup({ recordConsent });
@@ -413,5 +427,9 @@ describe("the session server's reconnect rules", () => {
     expect(classifyServerEnd({ code: 1008 })).toEqual({ stopped: "signed_out" });
     // Gateway closes an end-to-end organization's socket with 1008 too: its `bye` says which.
     expect(classifyServerEnd({ code: 1008, bye: "end_to_end_org" })).toEqual({ unavailable: "end_to_end_org" });
+    // A 409 that names the approval code is not an end-to-end organization.
+    expect(classifyServerEnd({ status: 409, error: "device_approval_required" })).toEqual({ stopped: "approval_required" });
+    expect(classifyServerEnd({ code: 1008, bye: "device_approval_required" })).toEqual({ stopped: "approval_required" });
+    expect(classifyServerEnd({ status: 409 })).toEqual({ unavailable: "end_to_end_org" });
   });
 });

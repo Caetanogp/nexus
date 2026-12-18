@@ -226,6 +226,8 @@ impl NewBotForm {
         GaugeLook {
             who_pays,
             body,
+            // Who pays picks the new bot's payer: its budget shows only as its own body, never under a plan's.
+            nexus: None,
             facts: Vec::new(),
             links,
         }

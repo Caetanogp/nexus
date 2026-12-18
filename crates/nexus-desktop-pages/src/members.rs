@@ -26,6 +26,8 @@ use crate::palette::Palette;
 mod seats;
 use nexus_client::invite_seats::{self as seat_words, BILLING_PERMISSION};
 use seats::{Next, SeatAsk};
+#[path = "members_reset.rs"]
+mod device_reset;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
@@ -323,6 +325,7 @@ enum Confirm {
     Remove(String),
     Owner(String),
     Domain(String),
+    Reset(String),
 }
 
 /// A row's open menu, by member id.
@@ -389,6 +392,7 @@ struct MembersPage {
     /// The presence the page last drew.
     team: Team,
     filter: Filter,
+    device_reset: device_reset::MemberReset,
     _subscriptions: Vec<Subscription>,
     _live: Task<()>,
 }
@@ -437,6 +441,7 @@ impl MembersPage {
             domain_outcome: None,
             team: Team::default(),
             filter: Filter::All,
+            device_reset: Default::default(),
             _subscriptions: subscriptions,
             _live: live,
         };
@@ -677,6 +682,10 @@ impl MembersPage {
     fn toggle_menu(&mut self, menu: RowMenu, cx: &mut Context<Self>) {
         self.menu = (self.menu.as_ref() != Some(&menu)).then_some(menu);
         self.confirm = None;
+        let manage = matches!(&self.me, Load::Ready(me) if me.can("members.manage"));
+        if let (Some(RowMenu::More(id)), true) = (&self.menu, manage) {
+            self.load_member_reset(id.clone(), cx);
+        }
         cx.notify();
     }
 
@@ -934,6 +943,9 @@ impl MembersPage {
                 }))
                 .into_any_element(),
             );
+        }
+        if manage && !own {
+            items.push(self.reset_item(ix, member, palette, cx));
         }
         let live = self.team.live(&member.user_id, own);
         let activity = self
@@ -1283,6 +1295,7 @@ impl Render for MembersPage {
             false => format!("{count} {}", if count == 1 { "member" } else { "members" }),
         };
         let domains = self.render_domains(palette, cx);
+        let reset_code = self.render_reset_code(palette, cx);
         let org = self.ctx.clone();
         page.child(
             h_flex()
@@ -1300,6 +1313,7 @@ impl Render for MembersPage {
                 .clone()
                 .map(|outcome| outcome_line(outcome, palette).mt(px(10.))),
         )
+        .children(reset_code)
         .when(manage, |page| {
             page.child(
                 h_flex().mt(px(12.)).child(

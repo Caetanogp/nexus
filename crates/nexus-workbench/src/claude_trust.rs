@@ -681,7 +681,7 @@ fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Opti
     let said = |start: &str| {
         events
             .iter()
-            .any(|stored| matches!(&stored.event, WbEvent::Notice { text } if text.starts_with(start)))
+            .any(|stored| matches!(&stored.event, WbEvent::Notice { text, .. } if text.starts_with(start)))
     };
     let once = |start: &'static str, text: String| (!said(start)).then(|| format!("{start} {text}"));
     let notice = if place.review {
@@ -1018,7 +1018,7 @@ mod tests {
                 thread_id: "t".into(),
                 seq: 1,
                 at: 0,
-                event: WbEvent::Notice { text },
+                event: WbEvent::notice(text),
             }];
             let again = launch(at(trusted, &root, &review, true), &said);
             assert_eq!(again.args, setting_sources(None));
@@ -1090,7 +1090,7 @@ mod tests {
                 thread_id: "t".into(),
                 seq: 1,
                 at: 0,
-                event: WbEvent::Notice { text },
+                event: WbEvent::notice(text),
             }];
             assert_eq!(launch(at(Some(true), &root, dir, false), &said).notice, None);
         }
@@ -1241,7 +1241,7 @@ mod tests {
             thread_id: "t".into(),
             seq: 1,
             at: 0,
-            event: WbEvent::Notice { text },
+            event: WbEvent::notice(text),
         }];
         assert_eq!(launch(at(None, &dir, &dir, false), &said).notice, None);
         // An answer, either way, is the person's: no notice.
@@ -1368,7 +1368,7 @@ mod tests {
             thread_id: "t".into(),
             seq: 1,
             at: 0,
-            event: WbEvent::Notice { text },
+            event: WbEvent::notice(text),
         }];
         assert_eq!(opencode_launch(at(None, &dir, &dir, false), &said).notice, None);
         // Don't trust keeps the limit quietly; Trust loads everything.

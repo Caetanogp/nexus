@@ -1,25 +1,28 @@
 //! Full-size images, as the Nexus app shows them (`Viewer` in `ui/src/components/nexus-ui/chat/images.tsx`): click an
 //! image chip in the composer, or an image sent in the chat, and it opens over the window as large as fits. A bar under
-//! it gives its name, "2 of 3", its size in pixels and bytes, and Previous, Next, Download and Close. ← → step through
-//! the images it opened among; Esc, Close or a click outside the image closes it.
+//! it gives its name, "2 of 3", its size in pixels and bytes, and Previous, Next, Download, Copy and Close. ← → step
+//! through the images it opened among; Esc, Close or a click outside the image closes it.
 //!
 //! Download opens the system's save dialog in the Downloads folder with the image's name, as the app's other downloads
 //! do, and writes the image where the person picks. A failed write is logged.
+//!
+//! Copy puts the image itself on the clipboard. Its icon turns to a check and its tooltip says "Copied" for
+//! `COPIED_FOR`, as a message's Copy does.
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::Workspace;
 use super::glass::FloatingGround;
+use super::{COPIED_FOR, Workspace};
 use crate::attachments::{self, Attachment};
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// The share of the window the image may take, across and down; the bar sits under it.
 const ACROSS: f32 = 0.9;
@@ -43,16 +46,31 @@ struct Shown {
 pub(super) struct ImageViewer {
     images: Vec<Shown>,
     index: usize,
+    /// The image Copy put on the clipboard last: its Copy shows a check until `copied_reset` clears it.
+    copied: Option<usize>,
+    copied_reset: Option<Task<()>>,
 }
 
-#[cfg(test)]
 impl ImageViewer {
-    /// A viewer with no images, for the overlay tests.
-    pub(super) fn sample() -> Self {
+    fn new(images: Vec<Shown>, index: usize) -> Self {
         ImageViewer {
-            images: Vec::new(),
-            index: 0,
+            images,
+            index,
+            copied: None,
+            copied_reset: None,
         }
+    }
+
+    /// A viewer with no images, for the overlay tests.
+    #[cfg(test)]
+    pub(super) fn sample() -> Self {
+        ImageViewer::new(Vec::new(), 0)
+    }
+
+    /// Whether the image shown has its check on Copy.
+    #[cfg(test)]
+    pub(super) fn shows_copied(&self) -> bool {
+        self.copied == Some(self.index)
     }
 }
 
@@ -113,10 +131,7 @@ impl Workspace {
         if shown.is_empty() {
             return;
         }
-        self.open_overlay(Overlay::ImageViewer(ImageViewer {
-            images: shown,
-            index: at,
-        }));
+        self.open_overlay(Overlay::ImageViewer(ImageViewer::new(shown, at)));
         cx.notify();
     }
 
@@ -166,6 +181,34 @@ impl Workspace {
         .detach();
     }
 
+    /// Put the image shown on the clipboard, and show a check on Copy for `COPIED_FOR`.
+    fn copy_image(&mut self, cx: &mut Context<Self>) {
+        let Some(viewer) = self.overlay.image_viewer_mut() else {
+            return;
+        };
+        let index = viewer.index;
+        let Some(shown) = viewer.images.get(index) else {
+            return;
+        };
+        crate::ui::clipboard::write_image(&shown.image, cx);
+        viewer.copied = Some(index);
+        viewer.copied_reset = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let cleared = this.update(cx, |this, cx| {
+                if let Some(viewer) = this.overlay.image_viewer_mut()
+                    && viewer.copied == Some(index)
+                {
+                    viewer.copied = None;
+                    cx.notify();
+                }
+            });
+            if let Err(error) = cleared {
+                log::debug!("image viewer copy reset: {error}");
+            }
+        }));
+        cx.notify();
+    }
+
     /// Esc closes the viewer and ← → step; it takes every other key too, as a dialog does. False when it is closed.
     pub(super) fn image_viewer_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         if self.overlay.image_viewer().is_none() {
@@ -209,7 +252,7 @@ impl Workspace {
                 .text_color(palette.muted)
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                .aria_label(label)
                 .child(Icon::new(icon).size(px(16.)))
         };
         let detail = if many {
@@ -231,21 +274,32 @@ impl Workspace {
             )
             .when(many, |bar| {
                 bar.child(
-                    button("image-previous", Lucide::ChevronLeft, "Previous (←)")
+                    button("image-previous", Lucide::ChevronLeft, "Previous")
                         .on_click(cx.listener(|this, _, _, cx| this.step_image(-1, cx))),
                 )
                 .child(
-                    button("image-next", Lucide::ChevronRight, "Next (→)")
+                    button("image-next", Lucide::ChevronRight, "Next")
                         .on_click(cx.listener(|this, _, _, cx| this.step_image(1, cx))),
                 )
             })
             .child(
                 button("image-download", Lucide::Download, "Download")
+                    .tip_icon("Download")
                     .on_click(cx.listener(|this, _, _, cx| this.download_image(cx))),
             )
+            .child({
+                let (icon, tip) = if viewer.copied == Some(viewer.index) {
+                    (Lucide::Check, "Copied")
+                } else {
+                    (Lucide::Copy, "Copy")
+                };
+                button("image-copy", icon, "Copy")
+                    .tip_icon(tip)
+                    .debug_selector(|| "image-copy".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_image(cx)))
+            })
             .child(
-                button("image-close", Lucide::X, "Close (Esc)")
-                    .on_click(cx.listener(|this, _, _, cx| this.close_image(cx))),
+                button("image-close", Lucide::X, "Close").on_click(cx.listener(|this, _, _, cx| this.close_image(cx))),
             );
         let image = div()
             .id("image-viewer-stage")

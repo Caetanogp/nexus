@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::{RESENDS, unread_notice};
 use crate::driver::{Out, Protocol, Say};
-use crate::event::{ThreadSummary, Usage, WbEvent};
+use crate::event::{NoticeKind as RowKind, ThreadSummary, Usage, WatchEnd, WatchNotice, WbEvent};
 use crate::linked::results::OWED_GRACE;
 use crate::steered_notices::NoticeKind;
 use crate::store::{Store, ThreadRecord};
@@ -18,6 +18,16 @@ use crate::{Config, Emit, Host, Launch, LaunchRequest, Live, ProcessEnd, Workben
 
 const NOTICE: &str =
     "The watched command \"cargo test\" (cmd-1) exited with code 0. Read its output with terminal_read.";
+
+/// What [`NOTICE`]'s row says of the command.
+fn watch() -> WatchNotice {
+    WatchNotice {
+        id: "cmd-1".into(),
+        name: "cargo test".into(),
+        end: WatchEnd::Exited(0),
+        delivered: true,
+    }
+}
 
 struct Quiet;
 
@@ -87,22 +97,24 @@ fn fixture() -> (Workbench, Arc<Live>) {
         state.initialized = true;
         state.spawned = true;
         let now = tokio::time::Instant::now().into_std();
-        state
-            .steered_notices
-            .push(NOTICE.into(), NoticeKind::Watch, Some("ended turn".into()), now);
+        state.steered_notices.push(
+            NOTICE.into(),
+            NoticeKind::Watch,
+            Some(RowKind::Watch(watch())),
+            Some("ended turn".into()),
+            now,
+        );
         state.steered_notices.sent(NOTICE);
     }
     (wb, live)
 }
 
-fn notices(wb: &Workbench) -> Vec<String> {
+fn notices(wb: &Workbench) -> Vec<WbEvent> {
     wb.events("t", 0)
         .expect("events")
         .into_iter()
-        .filter_map(|stored| match stored.event {
-            WbEvent::Notice { text } => Some(text),
-            _ => None,
-        })
+        .filter(|stored| matches!(stored.event, WbEvent::Notice { .. }))
+        .map(|stored| stored.event)
         .collect()
 }
 
@@ -124,7 +136,11 @@ async fn an_unread_watch_notice_goes_again_as_a_turn_of_its_own() {
         "it answers the watched command, as the first notice would have"
     );
     drop(state);
-    assert_eq!(notices(&wb), [NOTICE], "the notice is logged when it goes again");
+    assert_eq!(
+        notices(&wb),
+        [RowKind::Watch(watch()).notice(NOTICE)],
+        "the notice is logged with its kind when it goes again"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -136,11 +152,12 @@ async fn a_notice_sent_again_too_often_is_given_up_and_said() {
     wb.arm_notice_expiry("t", &live);
     tokio::time::sleep(OWED_GRACE + Duration::from_secs(1)).await;
     assert!(live.state().turns.is_empty(), "no fourth try");
-    let unread = unread_notice(NOTICE).expect("a watch notice");
+    let unread = unread_notice(&watch());
     assert_eq!(notices(&wb), std::slice::from_ref(&unread));
-    let parsed = crate::terminal::watch_notice(&unread).expect("the app reads the row");
-    assert!(!parsed.delivered);
-    assert_eq!(parsed.id, "cmd-1");
+    let Some(RowKind::Watch(row)) = unread.notice_kind() else {
+        panic!("not a watch row: {unread:?}");
+    };
+    assert_eq!((row.id.as_str(), row.delivered), ("cmd-1", false));
 }
 
 #[tokio::test(start_paused = true)]

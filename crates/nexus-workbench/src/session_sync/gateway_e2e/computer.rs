@@ -9,7 +9,7 @@ use sha2::Digest as _;
 #[path = "computer/settings.rs"]
 mod settings;
 
-struct AgentMachine(std::path::PathBuf, std::path::PathBuf);
+pub(super) struct AgentMachine(pub(super) std::path::PathBuf, pub(super) std::path::PathBuf);
 impl Machine for AgentMachine {
     fn tool_path(&self) -> String {
         std::env::var("PATH").unwrap_or_default()
@@ -1051,6 +1051,7 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             crate::session_sync::control::Action::Send {
                 text: "Continue through the native remote renderer".into(),
             },
+            None,
         )
         .await
         .expect("native encrypted command");

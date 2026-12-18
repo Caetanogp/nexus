@@ -4,6 +4,9 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// The line a card shows after a click that went down before the card was on screen.
+pub const MISSED: &str = "That click came before the card was on screen. Click again.";
+
 /// The session and request shown together on a confirmation card.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ActionTarget {
@@ -27,6 +30,10 @@ pub struct ActionCard {
     state: Rc<Cell<AnswerState>>,
     rendered: Cell<bool>,
     pending: Option<Rc<ActionTarget>>,
+    /// A single click went down before the card was armed and is held until its release.
+    early: Rc<Cell<bool>>,
+    /// That click was dropped: the card says to click again.
+    missed: Rc<Cell<bool>>,
 }
 
 impl ActionCard {
@@ -37,6 +44,8 @@ impl ActionCard {
             state: Rc::new(Cell::new(AnswerState::Hidden)),
             rendered: Cell::new(false),
             pending: None,
+            early: Rc::default(),
+            missed: Rc::default(),
         }
     }
 
@@ -45,6 +54,7 @@ impl ActionCard {
             self.target = target.map(Rc::new);
             self.pending = None;
             self.state = Rc::new(Cell::new(AnswerState::Hidden));
+            self.missed.set(false);
         }
     }
 
@@ -81,7 +91,8 @@ impl ActionCard {
         true
     }
 
-    /// GPUI matches down and up on the same button. Keep the readiness at mouse-down as well.
+    /// GPUI matches down and up on the same button. Keep the readiness at mouse-down as well. A single click that went
+    /// down before the card was armed answers nothing, and the card says to click again (`missed`).
     pub fn bind(
         &self,
         button: Stateful<Div>,
@@ -89,9 +100,13 @@ impl ActionCard {
     ) -> Stateful<Div> {
         let pressed = self.state.clone();
         let released = pressed.clone();
+        let (early, missed) = (self.early.clone(), self.missed.clone());
+        let early_down = early.clone();
         button
             .on_mouse_down(MouseButton::Left, move |event, _, _| {
-                if matches!(pressed.get(), AnswerState::Ready | AnswerState::Pressed) {
+                let armed = matches!(pressed.get(), AnswerState::Ready | AnswerState::Pressed);
+                early_down.set(!armed && event.click_count == 1);
+                if armed {
                     pressed.set(if event.click_count == 1 {
                         AnswerState::Pressed
                     } else {
@@ -102,6 +117,10 @@ impl ActionCard {
             .on_click(move |event, window, cx| {
                 if let ClickEvent::Mouse(click) = event {
                     if released.get() != AnswerState::Pressed {
+                        if early.take() && click.up.click_count == 1 {
+                            missed.set(true);
+                            window.refresh();
+                        }
                         return;
                     }
                     released.set(AnswerState::Ready);
@@ -121,6 +140,11 @@ impl ActionCard {
         self.pending.is_some()
     }
 
+    /// A click went down before the card was on screen and answered nothing.
+    pub fn missed(&self) -> bool {
+        self.missed.get()
+    }
+
     pub fn send(&mut self, target: &Rc<ActionTarget>) -> bool {
         if self.sending()
             || !self.shows(target)
@@ -130,6 +154,7 @@ impl ActionCard {
         }
         self.pending = Some(target.clone());
         self.state.set(AnswerState::Ready);
+        self.missed.set(false);
         true
     }
 

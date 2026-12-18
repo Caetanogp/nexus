@@ -10,6 +10,7 @@ use super::{SavedStarts, held, read_all};
 use crate::cloud::project_start::STOPPED;
 use crate::code_run::CodeEvent;
 use crate::workspace::cloud_view::start_failure_tests::pending;
+use crate::workspace::queued_edit::WaitingPlace;
 use crate::workspace::{View, Workspace};
 
 thread_local! {
@@ -202,32 +203,80 @@ fn the_queue_row_sends_now_edits_and_removes(cx: &mut TestAppContext) {
     // Only a message sent with Enter during a turn waits for it, and has Send now.
     assert!(drawn(cx, format!("waiting-send-now-{docs}")));
     assert!(!drawn(cx, format!("waiting-send-now-{first}")));
-    workspace.update(cx, |workspace, cx| workspace.send_waiting_now(docs, cx));
+    workspace.update(cx, |workspace, cx| {
+        workspace.send_waiting_now(WaitingPlace::Start, docs, cx)
+    });
     draw(cx);
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(texts(workspace), ["And the docs", "Check the tests"]);
     });
     assert!(!drawn(cx, format!("waiting-send-now-{docs}")), "pressed once");
-    // The edit keeps what is typed already.
+    // The edit happens in the composer, the message in its place; what is typed waits for it.
     assert!(drawn(cx, format!("waiting-edit-{docs}")));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
             .text
             .update(cx, |state, cx| state.set_value("And the tests", window, cx));
-        workspace.edit_waiting(docs, window, cx);
+        workspace.edit_waiting(WaitingPlace::Start, docs, window, cx);
     });
     draw(cx);
     workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "And the docs");
         assert_eq!(
-            workspace.composer.text.read(cx).value().as_ref(),
-            "And the docs\n\nAnd the tests"
+            texts(workspace),
+            ["And the docs", "Check the tests"],
+            "it keeps its place"
         );
-        assert_eq!(texts(workspace), ["Check the tests"]);
+    });
+    assert!(drawn(cx, "queued-editing-row".into()));
+    assert!(!drawn(cx, format!("waiting-remove-{first}")), "the others rest");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .composer
+            .text
+            .update(cx, |state, cx| state.set_value("And the docs, in full", window, cx));
+        assert!(workspace.save_queued_edit(window, cx));
+    });
+    draw(cx);
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(texts(workspace), ["And the docs, in full", "Check the tests"]);
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "And the tests");
     });
     assert!(drawn(cx, format!("waiting-remove-{first}")));
-    workspace.update_in(cx, |workspace, window, cx| workspace.drop_waiting(first, window, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.drop_waiting(WaitingPlace::Start, first, window, cx)
+    });
     draw(cx);
-    workspace.read_with(cx, |workspace, _| assert!(texts(workspace).is_empty()));
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(texts(workspace), ["And the docs, in full"])
+    });
     assert!(!drawn(cx, format!("on-queue-waiting-{first}")));
+}
+
+/// A message being rewritten holds the start's queue: the start does not send it, nor anything after it, until the
+/// edit ends; Cancel lets the old words go.
+#[gpui_kit::test]
+fn a_start_does_not_send_a_message_being_rewritten(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, _) = pending(cx);
+    let first = workspace.read_with(cx, |workspace, _| {
+        workspace.starting_cloud().expect("its start is open").waiting.texts()[0].0
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.edit_waiting(WaitingPlace::Start, first, window, cx)
+    });
+    workspace.read_with(cx, |workspace, _| {
+        let waiting = &workspace.starting_cloud().expect("its start is open").waiting;
+        assert!(waiting.holds(), "the start waits for the rewrite");
+        assert!(waiting.next().is_none());
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert!(workspace.cancel_queued_edit(window, cx));
+    });
+    workspace.read_with(cx, |workspace, _| {
+        let waiting = &workspace.starting_cloud().expect("its start is open").waiting;
+        assert!(!waiting.holds());
+        assert_eq!(texts(workspace), ["Check the tests"]);
+    });
 }

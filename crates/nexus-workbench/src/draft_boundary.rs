@@ -51,6 +51,14 @@ pub(crate) enum Publication {
 pub(crate) enum Snapshot {
     Resume,
     Retire,
+    EndLead,
+    Stop(ReplyStop),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReplyStop {
+    Lead,
+    Run,
 }
 
 enum Transcript {
@@ -119,6 +127,8 @@ impl<'a> DraftBoundary<'a> {
             | WbEvent::Setup { .. }
             | WbEvent::QueueCancel { .. }
             | WbEvent::QueueEdit { .. }
+            | WbEvent::QueueDelivered { .. }
+            | WbEvent::QueueDropped { .. }
             | WbEvent::QueueMove { .. }
             | WbEvent::QueueSteer { .. }
             | WbEvent::QueueNoticeHold { .. }
@@ -141,7 +151,19 @@ impl<'a> DraftBoundary<'a> {
         Self {
             target: DraftTarget::Lead,
             publication: Publication::Discard,
-            snapshot: Snapshot::Retire,
+            snapshot: Snapshot::EndLead,
+            transcript: Transcript::Live,
+        }
+    }
+
+    pub(crate) fn stop(stop: ReplyStop) -> Self {
+        Self {
+            target: match stop {
+                ReplyStop::Lead => DraftTarget::Lead,
+                ReplyStop::Run => DraftTarget::All,
+            },
+            publication: Publication::Flush,
+            snapshot: Snapshot::Stop(stop),
             transcript: Transcript::Live,
         }
     }

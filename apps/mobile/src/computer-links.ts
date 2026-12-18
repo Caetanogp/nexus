@@ -77,7 +77,7 @@ export type LinkStatus = "idle" | "connecting" | "live" | "offline";
 /** Why a computer can't be reached, in terms the screens put in words (`computer-status.ts` `linkStateText`). */
 export type LinkProblem =
   | "revoked" | "remote_control_off" | "policy" | "computer_signed_out" | "taken_over" | "access_ended" | "phone_signed_out"
-  | "forbidden" | "not_found" | "auth";
+  | "forbidden" | "not_found" | "auth" | "approval_required";
 
 /** A computer's link as the person sees it (section 10.4). */
 export type LinkState =
@@ -259,6 +259,17 @@ export class ComputerLinks {
 
   private newSession(slot: Slot) {
     return new LinkSession({ onEnd: (error) => this.lost(slot, error) });
+  }
+
+  /**
+   * Whether `deviceId` is the computer's runner device, or a device its runner vouches for as on the same machine
+   * (checked as the link checks it at `auth`). Not one of this phone's destinations, or Gateway did not answer: no.
+   */
+  async runsOn(computerId: string, deviceId: string): Promise<boolean> {
+    const peer = await this.deps.peer(computerId).catch(() => undefined);
+    if (!peer) return false;
+    if (peer.computer.runnerDeviceId === deviceId) return true;
+    return !!(await peer.computer.sameMachine?.(deviceId).catch(() => undefined));
   }
 
   /** Keeps a link to `computerId` open (or opening) until the returned release. */

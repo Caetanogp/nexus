@@ -219,10 +219,11 @@ The phone then reads "Remote control off" and not "offline". An enabled lease al
 
 ## The CLI's sessions
 
-`nexus claude` and `nexus codex` sync with this engine and adapter too.
+`nexus claude`, `nexus codex` and `nexus agy` sync with this engine and adapter too.
 The `nexus` CLI links this crate and opens its own store in its config folder.
 `cli_log.rs` makes each conversation's thread, bound at creation, and records how far the transcript was read.
 The CLI reads the agent's transcript into it (`nexus-cli/src/session_log.rs`).
+For `nexus agy` the transcript is the conversation's SQLite database (`antigravity_steps.rs`).
 It is on by default, as in the desktop, and `NEXUS_SESSION_SYNC=0` turns it off.
 The managed `AllowLocalCache`, the content policy and the trust checks still apply.
 Under Gateway's device trust, `nexus auth login` registers the computer, as the desktop does after a sign-in.

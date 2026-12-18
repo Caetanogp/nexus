@@ -1652,6 +1652,7 @@ impl Workbench {
                             && let Err(error) = self.append(
                                 id,
                                 WbEvent::Notice {
+                                    kind: None,
                                     text: format!(
                                         "A session above this one lowered its permissions, so {} stopped. \
                                          It runs in {} when it resumes.",

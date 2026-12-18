@@ -163,7 +163,9 @@ impl Machines {
 
     async fn send_copy(&self, machine: &str, copy: CloudNotes) -> Result<Value, String> {
         let caller = self.caller(machine)?;
-        caller.call(nexus_workbench::provision::MEMORY_CALL, json!(copy)).await
+        Ok(caller
+            .call(nexus_workbench::provision::MEMORY_CALL, json!(copy))
+            .await?)
     }
 
     /// Cloud machine `machine` connected and its sessions were read: it gets a fresh copy of the notes, so a note

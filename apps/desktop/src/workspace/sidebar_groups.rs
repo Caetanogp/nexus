@@ -6,7 +6,6 @@
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -30,10 +29,11 @@ use crate::models::project_import::Inputs;
 use crate::models::projects_mode::ProjectsEvent;
 use crate::palette::Palette;
 use crate::project_groups::{self, Groups, Home};
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::MenuTrigger as _;
 use crate::workspace::menu_item_hover;
 
-/// A plain project's menu row that removes it. Its chats go to Recent, as its tooltip says. `locales/app.yml` holds
+/// A plain project's menu row that removes it. Its chats go to Recent. `locales/app.yml` holds
 /// its translations: the scan for untranslated `tr` texts reads literals, not this constant.
 pub(super) const REMOVE_PLAIN: &str = "Remove project";
 
@@ -50,8 +50,8 @@ pub(super) struct GroupsState {
     /// Code sessions started from a section's "+", by their draft's id, with their section: each goes in it once it is
     /// made, however long that takes (`sidebar_sections.rs`).
     pub section_starts: std::collections::HashMap<String, SectionStart>,
-    /// The sections' list in the section chip's menu and the session menu's Move to section page, which scrolls once
-    /// it is long (`section_pick.rs`). One menu shows at a time, so they share it.
+    /// The sections' list in the session menu's Move to section page, which scrolls once it is long
+    /// (`section_pick.rs`).
     pub section_scroll: ScrollHandle,
     /// The name field for a new plain project, while it is open.
     pub adding: Option<(Entity<InputState>, Subscription)>,
@@ -439,8 +439,12 @@ impl Workspace {
             .size(px(28.))
             .when(open, |button| button.bg(palette.selected))
             // No tooltip over its own open menu.
-            .when(!open, |button| {
-                button.tooltip(|window, cx| Tooltip::new(tr("Add a project")).build(window, cx))
+            .map(|button| {
+                if open {
+                    button.aria_label(tr("Add a project"))
+                } else {
+                    button.tip_icon(tr("Add a project"))
+                }
             })
             .menu_trigger(
                 open,
@@ -947,7 +951,7 @@ impl Workspace {
                     Lucide::Plus,
                     palette,
                 )
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tip_icon(tip)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.new_chat_in(id.clone(), window, cx);
@@ -1089,9 +1093,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = project.id.clone();
-        // Named as a Code project's rows are ("Archive project"); what happens to the chats is its tooltip.
+        // Named as a Code project's rows are ("Archive project").
         let remove = super::sidebar::menu_row("plain-project-remove", Lucide::Trash, tr(REMOVE_PLAIN), palette)
-            .tooltip(|window, cx| Tooltip::new(tr("Its chats go to Recent.")).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.overlay.close_project_menu();

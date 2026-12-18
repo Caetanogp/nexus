@@ -3,13 +3,13 @@
 //! start (rule M2); an open session shows it while its plan or budget can be read, and its Who pays is a fact.
 //!
 //! The popover is the shared part `nexus_desktop_ui::gauge_popover`: this file works out its [`GaugeLook`]. It opens
-//! and closes with the menu motion (`motion::presence` and `Phase::menu`), and the chevron turns on `COLLAPSE`. It
-//! also reads and picks the open session's plan accounts, here or on Cloud.
+//! and closes with the menu motion (`motion::presence` and `Phase::menu`). It also reads and picks the open session's
+//! plan accounts, here or on Cloud. While a plan pays, a person signed in to Nexus sees their Nexus budget under it
+//! (`usage_meter::Parts`).
 
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -26,10 +26,10 @@ use super::code_dock::menu_box;
 use super::code_title::code_meter::share;
 use super::new_code::plan_payer_label;
 use super::overlay::{Overlay, OverlaySlot as _};
-use super::usage_meter::{PlanRead, plan_body};
-use super::{MenuTrigger, SettingsSection, View, Workspace};
-use super::{account_chip, cloud_accounts, gauge_look, session_accounts, sidebar_budget};
-use crate::motion::{self, TweenExt as _};
+use super::usage_meter::{Parts, PlanRead, parts, plan_body};
+use super::{MenuTrigger, SettingsSection, View, Workspace, menu_item_hover};
+use super::{account_chip, cloud_accounts, gauge_look, nexus_budget, session_accounts};
+use crate::motion;
 use crate::pages::PageId;
 use crate::palette::Palette;
 use crate::ui::format::{compact_caps, usd_rounded_cents};
@@ -45,6 +45,8 @@ const RISE: f32 = 4.;
 pub(super) struct GaugeState {
     /// The Who pays select is open.
     pub select_open: bool,
+    /// Usage details is open: the account rows give way to every limit of the login new sessions start on.
+    details: bool,
     /// The login whose banked reset waits for its second press (rule M11).
     confirm_reset: Option<String>,
     /// A banked reset is being spent.
@@ -66,6 +68,28 @@ fn quiet(text: impl Into<SharedString>, palette: Palette) -> AnyElement {
         .line_height(px(17.))
         .text_color(palette.muted)
         .child(text.into())
+        .into_any_element()
+}
+
+/// "Usage details" under the account rows: the popover shows every limit of the login new sessions start on, as the
+/// account menu's row opened the usage popover before the gauge.
+fn usage_details_row(palette: Palette, cx: &mut Context<Workspace>) -> AnyElement {
+    h_flex()
+        .id("launch-account-usage")
+        .debug_selector(|| "launch-account-usage".into())
+        .w_full()
+        .min_h(px(28.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(8.))
+        .text_size(px(13.5))
+        .cursor_pointer()
+        .hover(|style| menu_item_hover(style, palette))
+        .child("Usage details")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.plan_probe.gauge.details = true;
+            cx.notify();
+        }))
         .into_any_element()
 }
 
@@ -169,12 +193,13 @@ impl Workspace {
         .detach();
     }
 
-    /// The person's own budget, never the organization's, as the sidebar's card shows it.
-    pub(super) fn budget_card(&self, cx: &App) -> BudgetCard {
+    /// The person's own Nexus budget, never the organization's. "Provider plan allowances are separate." shows only
+    /// when Nexus pays, with no plan in view to say so itself ([`Parts::separate_note`]).
+    pub(super) fn budget_card(&self, parts: Parts, cx: &App) -> BudgetCard {
         let scope = self.org_scope.entity.read(cx);
         let card = scope
             .spend()
-            .and_then(|spend| sidebar_budget::card(spend, scope.own_budget()));
+            .and_then(|spend| nexus_budget::card(spend, scope.own_budget()));
         let Some(card) = card else {
             return BudgetCard {
                 figure: None,
@@ -183,13 +208,29 @@ impl Workspace {
                 lines: Vec::new(),
             };
         };
-        let words = sidebar_budget::words(&card, chrono::Utc::now());
+        let words = nexus_budget::words(&card, chrono::Utc::now());
+        let mut lines: Vec<SharedString> = vec![words.caption.into()];
+        if parts.separate_note() {
+            lines.push("Provider plan allowances are separate.".into());
+        }
         BudgetCard {
             figure: Some(words.figure.into()),
             rest: words.rest.into(),
             used: words.used_share,
-            lines: vec![words.caption.into(), "Provider plan allowances are separate.".into()],
+            lines,
         }
+    }
+
+    /// The person's Nexus budget under a plan's body ([`Parts::PlanThenNexus`]): only while a plan pays and they are
+    /// signed in to Nexus, and once its figures are read, so the plan shows on its own until they come.
+    fn nexus_under_plan(&self, payer: GaugePayer, cx: &App) -> Option<BudgetCard> {
+        let GaugePayer::Plan { .. } = payer else {
+            return None;
+        };
+        let signed_in = self.account_gateway().is_some();
+        let parts = parts(Source::Plan(self.code_form.agent), signed_in);
+        let read = self.org_scope.entity.read(cx).spend().is_some();
+        (parts == Parts::PlanThenNexus && read).then(|| self.budget_card(parts, cx))
     }
 
     /// The open session's cost and how full its context is.
@@ -250,8 +291,8 @@ impl Workspace {
     }
 
     /// The gauge in the composer's strip: the payer's mark (rule M1), its number while the strip has room (rule Q5),
-    /// and on Home a chevron. Hover names who pays and what is left; a click opens the popover in place.
-    pub(super) fn render_gauge(&self, home: bool, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// and no chevron. Hover names who pays and what is left; a click opens the popover in place.
+    pub(super) fn render_gauge(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session = self.code_session().is_some();
         let payer = if session {
             self.session_payer()?
@@ -266,7 +307,7 @@ impl Workspace {
                 None => (None, false, None, "Who pays, and what your plan has left".into()),
             },
             GaugePayer::Budget => {
-                let card = self.budget_card(cx);
+                let card = self.budget_card(Parts::Nexus, cx);
                 let text = card.used.map(|used| format!("{:.0}%", used * 100.));
                 let hint = parts.map_or_else(
                     || "Your budget. Provider plan allowances are separate.".into(),
@@ -293,25 +334,10 @@ impl Workspace {
             None => hint,
         });
         let open = self.overlay.gauge();
-        let chip = h_flex()
-            .id("gauge")
+        // The shared chip (`usage_donut::usage_gauge`): the popover says what the tooltip does, so the tooltip rests
+        // while it is open.
+        let chip = nexus_desktop_ui::usage_donut::usage_gauge("gauge", hint, open, palette)
             .debug_selector(|| "gauge".into())
-            .role(Role::Button)
-            .aria_label(hint.clone())
-            .flex_none()
-            .h(px(26.))
-            .px(px(4.))
-            .gap(px(5.))
-            .rounded(px(6.))
-            .text_size(px(13.))
-            .text_color(palette.faint)
-            .cursor_pointer()
-            .hover(|style| style.text_color(palette.foreground))
-            .when(open, |chip| chip.bg(palette.menu_hover).text_color(palette.foreground))
-            // The popover says what the tooltip does, so the tooltip rests while it is open.
-            .when(!open, |chip| {
-                chip.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-            })
             .menu_trigger(
                 open,
                 cx,
@@ -325,20 +351,7 @@ impl Workspace {
                 )
             }))
             .child(gauge_mark(mark_for(payer), used, low, palette))
-            .when(tier.gauge_number, |chip| chip.children(text))
-            .when(home && tier.plan_chevron, |chip| {
-                chip.child(
-                    Icon::new(Lucide::ChevronDown)
-                        .size(px(14.))
-                        .text_color(palette.faint)
-                        .with_tween(
-                            "gauge-chevron",
-                            if open { 1. } else { 0. },
-                            motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                            |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                        ),
-                )
-            });
+            .when(tier.gauge_number, |chip| chip.children(text));
         Some(
             div()
                 .relative()
@@ -395,19 +408,27 @@ impl Workspace {
         let who_pays = self.gauge_who_pays(palette, cx);
         let kind = body_for(payer);
         let body = match kind {
-            BodyKind::Rows => GaugeBody::Rows {
-                heading: "New sessions start on".into(),
-                rows: self.new_session_rows(cx),
-                after: vec![account_chip::switching_row(
+            BodyKind::Rows if self.plan_probe.gauge.details => self.limits_body(now, cx),
+            BodyKind::Rows => {
+                let mut after = vec![account_chip::switching_row(
                     "launch-account-switching",
                     self.code_form.agent,
                     "Near a limit, a session moves to the account with the most left".into(),
                     palette,
                     cx,
-                )],
-            },
+                )];
+                // The rows show two limits each; Usage details shows every limit of the login sessions start on.
+                if self.composer_plan().is_some() {
+                    after.push(usage_details_row(palette, cx));
+                }
+                GaugeBody::Rows {
+                    heading: "New sessions start on".into(),
+                    rows: self.new_session_rows(cx),
+                    after,
+                }
+            }
             BodyKind::Limits => self.limits_body(now, cx),
-            BodyKind::Budget => GaugeBody::Budget(self.budget_card(cx)),
+            BodyKind::Budget => GaugeBody::Budget(self.budget_card(Parts::Nexus, cx)),
             BodyKind::Key => match self.code_form.selected_provider() {
                 Some(provider) => GaugeBody::Key {
                     provider: provider.name.clone().into(),
@@ -434,6 +455,7 @@ impl Workspace {
         Some(GaugeLook {
             who_pays,
             body,
+            nexus: self.nexus_under_plan(payer, cx),
             facts: Vec::new(),
             links,
         })
@@ -474,7 +496,7 @@ impl Workspace {
                     self.limits_body(now, cx)
                 }
             }
-            BodyKind::Budget => GaugeBody::Budget(self.budget_card(cx)),
+            BodyKind::Budget => GaugeBody::Budget(self.budget_card(Parts::Nexus, cx)),
             _ => self.limits_body(now, cx),
         };
         let page = if source == Source::Nexus {
@@ -490,6 +512,7 @@ impl Workspace {
         Some(GaugeLook {
             who_pays,
             body,
+            nexus: self.nexus_under_plan(payer, cx),
             facts: self.session_facts(Some(source)),
             links,
         })
@@ -541,6 +564,7 @@ impl Workspace {
     pub(super) fn toggle_gauge(&mut self, cx: &mut Context<Self>) {
         self.toggle_overlay(Overlay::Gauge);
         self.plan_probe.gauge.select_open = false;
+        self.plan_probe.gauge.details = false;
         self.plan_probe.gauge.confirm_reset = None;
         if self.overlay.gauge() {
             self.probe_plans(cx);
@@ -554,6 +578,7 @@ impl Workspace {
     pub(super) fn close_gauge(&mut self, cx: &mut Context<Self>) {
         self.overlay.close_gauge();
         self.plan_probe.gauge.select_open = false;
+        self.plan_probe.gauge.details = false;
         self.plan_probe.gauge.confirm_reset = None;
         cx.notify();
     }

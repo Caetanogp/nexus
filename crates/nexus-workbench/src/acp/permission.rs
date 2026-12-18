@@ -88,9 +88,9 @@ impl Driver {
             false
         });
         if !out.is_empty() {
-            out.push(Out::Event(WbEvent::Notice {
-                text: "The agent changed or replaced the tool request. Nexus cancelled the pending approval.".into(),
-            }));
+            out.push(Out::Event(WbEvent::notice(
+                "The agent changed or replaced the tool request. Nexus cancelled the pending approval.",
+            )));
         }
         out
     }

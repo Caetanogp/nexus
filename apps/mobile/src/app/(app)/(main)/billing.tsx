@@ -29,6 +29,7 @@ import {
 import { ReceiptRow, useReceiptOpener } from "@/billing-receipts";
 import { Blank, Footnote, LargeTitle, Loading, Page, Row, Section, Share } from "@/list";
 import { phoneChargeNotice } from "@/phone-billing-words";
+import { readPlanNames } from "@/plan-names";
 import { shownError } from "@/shown-error";
 import { font, text, useTheme } from "@/theme";
 
@@ -69,9 +70,9 @@ export default function Billing() {
   }, [load]);
   useEffect(() => {
     if (!owner) return;
-    core
-      .billing()
-      .catch((e: unknown) => (noBilling(e) ? null : Promise.reject(e)))
+    // The catalogue's plan names first, so the plan reads as Gateway names it now.
+    Promise.all([core.billing().catch((e: unknown) => (noBilling(e) ? null : Promise.reject(e))), readPlanNames(core)])
+      .then(([b]) => b)
       .then(
         (b) => {
           setBilling(b);

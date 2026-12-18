@@ -8,6 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::menu::{menu_box, menu_label};
 use nexus_desktop_ui::stash_parts::{StashRowLook, stash_button, stash_row};
+use nexus_desktop_ui::tooltip::Tip as _;
 
 use super::BotPage;
 use crate::palette::Palette;
@@ -65,9 +66,15 @@ impl BotPage {
             return None;
         }
         let open = self.stash_open;
-        let tooltip = (!open).then(|| SharedString::from("Stashed drafts"));
-        let button =
-            stash_button("bot-stash", list.len(), false, tooltip, palette).on_click(cx.listener(|this, _, _, cx| {
+        let button = stash_button("bot-stash", list.len(), false, palette)
+            .map(|button| {
+                if open {
+                    button.aria_label("Stashed drafts")
+                } else {
+                    button.tip_icon("Stashed drafts")
+                }
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.stash_open = !this.stash_open;
                 cx.notify();
             }));

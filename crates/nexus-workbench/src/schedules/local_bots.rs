@@ -330,7 +330,7 @@ impl Workbench {
         };
         let name = run.claim["bot"]["name"].as_str().unwrap_or("a bot");
         let text = format!("Nexus started this session for the bot “{name}”, from a run on this computer.");
-        if let Err(error) = self.append(&thread.id, WbEvent::Notice { text }) {
+        if let Err(error) = self.append(&thread.id, WbEvent::notice(text)) {
             eprintln!("nexus-workbench: {}: {error}", thread.id);
         }
         run.thread_id = Some(thread.id);

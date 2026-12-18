@@ -292,12 +292,23 @@ pub(super) fn entries(group: &str) -> Vec<Entry> {
             .find(|(name, _)| *name == group)
             .map_or(&[][..], |(_, own)| *own),
     };
+    // The worn theme's web page, while it has one: the person opens it here first (`theme_layout.rs`).
+    let theme_page = (group == "Workbench" && super::theme_layout::page().is_some()).then_some(THEME_PAGE);
     app_actions::bare()
         .filter(|(_, ui)| ui.group == group)
         .map(|(action, ui)| entry(ui.title, None, ui.keywords, app_icon(action.id), Go::App(action.id)))
         .chain(own.iter().copied())
+        .chain(theme_page)
         .collect()
 }
+
+const THEME_PAGE: Entry = entry(
+    "Open the theme's page",
+    Some("Browser"),
+    "theme page web browser research",
+    Lucide::Globe,
+    Go::Workbench(Command::ThemePage),
+);
 
 /// A catalog action's icon in the palette.
 fn app_icon(id: &str) -> Lucide {
@@ -309,6 +320,7 @@ fn app_icon(id: &str) -> Lucide {
         "session.rename" => Lucide::Pencil,
         "session.snooze" => Lucide::AlarmClock,
         "session.delete" => Lucide::Trash,
+        "layout.theme" => Lucide::RotateCcw,
         _ => Lucide::SquareTerminal,
     }
 }

@@ -57,7 +57,9 @@ pub fn agents_help(style: &Style) -> Vec<String> {
             .iter()
             .map(|(usage, description)| format!("  {}{description}", pad_end(&format!("nexus agents {usage}"), 58))),
     );
+    // An agent on a provider the person configured (OpenCode) has no vendor plan to name.
     let plans: Vec<String> = launchers()
+        .filter(|agent| agent.entry().billing.configured_provider.is_none())
         .map(|agent| agent.entry().identity.plan.to_string())
         .collect();
     lines.extend([String::new(), style.bold("Sharing a session")]);
@@ -672,12 +674,12 @@ mod tests {
         // Grok is listed only with nexus-agents' `grok` feature.
         let (launchers, plans) = if Agent::ALL.contains(&Agent::Grok) {
             (
-                "nexus claude, nexus codex, nexus agy and nexus grok",
+                "nexus claude, nexus codex, nexus agy, nexus opencode and nexus grok",
                 "Claude, ChatGPT, Google AI or Grok",
             )
         } else {
             (
-                "nexus claude, nexus codex and nexus agy",
+                "nexus claude, nexus codex, nexus agy and nexus opencode",
                 "Claude, ChatGPT or Google AI",
             )
         };

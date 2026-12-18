@@ -187,12 +187,6 @@ impl Workspace {
                 None,
             ),
         };
-        let tip: SharedString = match &chip {
-            Chip::Page { .. } => "Open the page beside the conversation".into(),
-            Chip::File(file) => format!("{}: open in Changes", file.path).into(),
-            Chip::Media(path) => path.clone().into(),
-            Chip::More(_) => "Open this turn in Changes".into(),
-        };
         let more = matches!(chip, Chip::More(_));
         div()
             .id(SharedString::from(format!("answer-chip-{ix}-{n}")))
@@ -210,7 +204,6 @@ impl Workspace {
             .text_color(if more { palette.muted } else { palette.foreground })
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .when_some(icon, |chip, icon| {
                 chip.child(match icon {
                     Glyph::Icon(icon) => Icon::new(icon)
@@ -225,7 +218,10 @@ impl Workspace {
                     Glyph::None | Glyph::Status(_) => div().into_any_element(),
                 })
             })
-            .child(div().min_w(px(0.)).truncate().child(label))
+            .child(div().min_w(px(0.)).truncate().child(crate::ui::tooltip::truncated(
+                SharedString::from(format!("answer-chip-label-{ix}-{n}")),
+                label,
+            )))
             .when_some(counts, |chip, (added, removed)| {
                 chip.when(added > 0, |chip| {
                     chip.child(div().text_color(gpui_kit::rgb(0x3a8f3e)).child(format!("+{added}")))

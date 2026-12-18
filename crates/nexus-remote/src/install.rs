@@ -311,7 +311,7 @@ start() {
   if [ -n "$how" ]; then
     :
   elif command -v systemd-run >/dev/null 2>&1 && lingers \
-    && systemd-run --user --collect --quiet --unit="nexus-host-$(date +%s)-$$" \
+    && systemd-run --user --collect --quiet --unit="nexus-host-$(date +%s)-$$" -p OOMPolicy=continue \
       --setenv=HOME="$HOME" --setenv=NEXUS_HOST_DIR="$root" "$1" serve >/dev/null 2>&1; then
     how=systemd
   elif command -v setsid >/dev/null 2>&1; then

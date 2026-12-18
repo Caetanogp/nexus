@@ -11,7 +11,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -20,6 +19,7 @@ use crate::motion::{PANEL, SETTLE, ease_height, fade_to};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::ui::buttons::glyph;
+use crate::ui::tooltip::Tip as _;
 
 /// A new well's height, in lines, and the shortest a drag leaves it.
 pub(crate) const DEFAULT_LINES: u16 = 12;
@@ -353,7 +353,6 @@ fn grip<V: 'static>(
         .cursor_row_resize()
         // The shell under the strip does not take the press as a selection.
         .occlude()
-        .tooltip(|window, cx| Tooltip::new("Drag to resize; double-click to fit the pane").build(window, cx))
         .child(fade_to(mark, SharedString::from(format!("well-pill-{key}")), pill))
         .on_mouse_down(
             MouseButton::Left,
@@ -410,7 +409,7 @@ pub(crate) fn icon_button(id: SharedString, icon: Lucide, tip: &'static str, pal
         .cursor_pointer()
         .hover(|style| style.bg(palette.selected))
         .active(|style| style.opacity(0.8))
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .tip_icon(tip)
         .child(glyph(icon, palette.icon).size(px(14.)))
 }
 

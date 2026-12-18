@@ -5,7 +5,6 @@
 //!
 //! TODO: move the open Gateway chat's transcript into `code_view.rs`, then delete this file.
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -96,7 +95,6 @@ impl Workspace {
             .model
             .as_ref()
             .map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
-        let tip: SharedString = format!("{label} · the Nexus agent on Gateway").into();
         let choice = self.model.as_ref();
         let maker = provider_model_maker(
             choice.map(|choice| choice.id.as_str()),
@@ -105,7 +103,6 @@ impl Workspace {
         let chip = super::code_dock::chip("chat-model-chip", maker.as_deref(), label, open, palette)
             .min_w_0()
             .flex_shrink(1.)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_launch_menu(LaunchMenu::Model, window, cx)));
         div()
             .relative()

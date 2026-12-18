@@ -1,6 +1,7 @@
 //! The run's side of phone control: the approvals Claude Code's permission hooks hand over, the turn's state, and the
-//! terminal's input. It is the run's [`Performer`]: a phone's message is typed into the terminal, Stop presses Esc, and
-//! an approval answers the waiting hook.
+//! terminal's input. It is the run's [`Performer`]: a phone's message is typed into the terminal, Stop ends the turn
+//! (through a waiting approval's hook, else with Esc) and waits until Claude Code has, and an approval answers the
+//! waiting hook.
 //!
 //! The person at the computer and the phone see each approval at once: Claude Code shows its own dialog while the hook
 //! waits, and takes the first answer. The phone's answer goes only while the person has not started answering at the
@@ -32,6 +33,13 @@ const ANSWERING: &str = "Someone is answering this request at the computer.";
 const ENDED: &str = "The terminal session has ended.";
 const DENIED: &str = "The person denied this from their phone.";
 const DECLINED: &str = "The person declined to answer from their phone.";
+const STOPPED_HERE: &str = "The person stopped this turn from their phone.";
+const NOT_STOPPED: &str = "Claude Code did not stop the turn. Stop it at the computer.";
+
+/// How long Stop waits for Claude Code to end the turn after Esc.
+const STOPPING: Duration = Duration::from_secs(5);
+/// How often Stop reads the transcript meanwhile.
+const STOP_POLL: Duration = Duration::from_millis(100);
 
 /// How the run answers one hook call.
 pub enum Answer {
@@ -76,6 +84,11 @@ impl State {
     fn dialog(&self) -> bool {
         self.asked.iter().any(|asked| asked.local != Local::Decided)
     }
+
+    /// A turn runs, or a dialog waits in it.
+    fn busy(&self) -> bool {
+        self.running || self.dialog()
+    }
 }
 
 /// The terminal's input: its writer, and the person's keys on their way to it.
@@ -96,6 +109,8 @@ struct Shared {
     hooked: AtomicBool,
     /// Claude Code's terminal ended: the session ended, and takes no more commands.
     ended: AtomicBool,
+    /// How long Stop waits for the turn to end ([`STOPPING`]; shorter in tests).
+    stopping: Duration,
 }
 
 /// The run's phone control. Clones share it.
@@ -104,6 +119,13 @@ pub struct Control(Arc<Shared>);
 
 impl Default for Control {
     fn default() -> Self {
+        Control::stopping_within(STOPPING)
+    }
+}
+
+impl Control {
+    /// A control whose Stop waits `stopping` for the turn to end.
+    fn stopping_within(stopping: Duration) -> Self {
         Control(Arc::new(Shared {
             state: Mutex::default(),
             input: Mutex::new(None),
@@ -112,6 +134,7 @@ impl Default for Control {
             serving: AtomicBool::new(false),
             hooked: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            stopping,
         }))
     }
 }
@@ -384,9 +407,11 @@ impl Control {
             self.close(asked, Decision::Expired);
             return Err(WITHDRAWN.into());
         }
-        self.emit(WbEvent::Notice {
-            text: notices::approval_notice(&asked.tool, decision, remembered),
-        });
+        self.emit(WbEvent::notice(notices::approval_notice(
+            &asked.tool,
+            decision,
+            remembered,
+        )));
         self.emit(WbEvent::ApprovalResolved {
             request_id: asked.id,
             decision,
@@ -398,6 +423,25 @@ impl Control {
     /// Types the phone's message into Claude's prompt box and sends it, unless the person has a draft there or a
     /// dialog is open. Claude Code takes a message during a turn too, after the turn's current step.
     fn send(&self, text: &str) -> Result<(), String> {
+        self.type_line(text, notices::SENT.to_string())
+    }
+
+    /// Types `/model <id>` as the person would at the computer. A turn that runs would take it as a message, so the
+    /// change waits for the turn to end.
+    fn model(&self, model: &str) -> Result<(), String> {
+        if lock(&self.0.state).running {
+            return Err("Claude Code is working. Change the model once its turn ends.".into());
+        }
+        // Claude Code's `/model` also saves the model as the default for new sessions: the notice says so.
+        let notice = format!(
+            "{} Also your default for new Claude Code sessions.",
+            notices::model_notice(model)
+        );
+        self.type_line(&format!("/model {model}"), notice)
+    }
+
+    /// Types one line into Claude's prompt box and presses Enter. `notice` goes to the session first.
+    fn type_line(&self, text: &str, notice: String) -> Result<(), String> {
         let text = clean(text);
         if text.trim().is_empty() {
             return Err("The message is empty.".into());
@@ -418,9 +462,7 @@ impl Control {
         if !paste && text.contains('\n') {
             return Err("This terminal session takes one line at a time now.".into());
         }
-        self.emit(WbEvent::Notice {
-            text: notices::SENT.into(),
-        });
+        self.emit(WbEvent::notice(notice));
         let typed = if paste {
             format!("\x1b[200~{text}\x1b[201~")
         } else {
@@ -435,31 +477,89 @@ impl Control {
         input.writer.flush().map_err(ended)
     }
 
-    /// Stops the turn as Esc does at the computer. Nothing to stop is no error.
+    /// Stops the turn, and says so only once Claude Code has. Nothing to stop is no error.
+    ///
+    /// An approval on the screen that the person has not touched stops the turn through its hook: denied, with
+    /// `interrupt`. No key is typed. Otherwise a running turn gets Esc, as at the computer, and Stop waits for the
+    /// transcript's interrupt or Claude Code's Stop hook. A turn that runs on is an error, so the phone never shows a
+    /// stopped turn that still runs.
     fn stop(&self) -> Result<(), String> {
-        self.emit(WbEvent::Notice {
-            text: notices::STOPPED.into(),
-        });
-        {
-            let mut input = lock(&self.0.input);
-            let Some(input) = input.as_mut() else {
-                return Ok(());
-            };
-            let running = {
-                let mut state = lock(&self.0.state);
-                let running = state.running || state.dialog();
-                state.running = false;
-                running
-            };
-            // At an idle prompt, Esc would clear the person's draft: only a running turn gets it.
-            if running {
-                input.writer.write_all(b"\x1b").map_err(|_| ENDED.to_string())?;
-                input.writer.flush().map_err(|_| ENDED.to_string())?;
-                std::thread::sleep(SETTLE);
+        if lock(&self.0.input).is_none() {
+            return Ok(());
+        }
+        if self.interrupt_approval() {
+            return self.stopped();
+        }
+        if !self.typing_esc()? {
+            return self.stopped();
+        }
+        let deadline = std::time::Instant::now() + self.0.stopping;
+        let mut again = true;
+        loop {
+            std::thread::sleep(STOP_POLL);
+            self.pass();
+            if !lock(&self.0.state).busy() || self.0.ended.load(Ordering::SeqCst) {
+                return self.stopped();
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(NOT_STOPPED.into());
+            }
+            // One more Esc halfway: a menu in Claude Code's prompt box can take the first.
+            if again && left < self.0.stopping / 2 {
+                again = false;
+                self.typing_esc()?;
             }
         }
+    }
+
+    /// The turn stopped: its approvals close, and the session says so.
+    fn stopped(&self) -> Result<(), String> {
+        lock(&self.0.state).running = false;
         self.expire_all();
+        self.emit(WbEvent::notice(notices::STOPPED));
         Ok(())
+    }
+
+    /// Answers the approval on the screen with deny and interrupt, when the person has not touched it. True when the
+    /// hook took the answer: Claude Code then ends the turn.
+    fn interrupt_approval(&self) -> bool {
+        let asked = {
+            let mut state = lock(&self.0.state);
+            let Some(at) = state.asked.iter().position(|asked| asked.local != Local::Decided) else {
+                return false;
+            };
+            if state.asked[at].local != Local::No {
+                return false;
+            }
+            state.asked.remove(at)
+        };
+        if asked.reply.send(Some(hook::interrupt(STOPPED_HERE))).is_err() {
+            self.close(asked, Decision::Expired);
+            return false;
+        }
+        self.emit(WbEvent::ApprovalResolved {
+            request_id: asked.id,
+            decision: Decision::Deny,
+            message: Some(STOPPED_HERE.into()),
+        });
+        true
+    }
+
+    /// Presses Esc while a turn runs or a dialog is open. False when nothing runs: at an idle prompt, Esc would clear
+    /// the person's draft.
+    fn typing_esc(&self) -> Result<bool, String> {
+        let mut input = lock(&self.0.input);
+        let Some(input) = input.as_mut() else {
+            return Ok(false);
+        };
+        let running = lock(&self.0.state).busy();
+        if running {
+            input.writer.write_all(b"\x1b").map_err(|_| ENDED.to_string())?;
+            input.writer.flush().map_err(|_| ENDED.to_string())?;
+            std::thread::sleep(SETTLE);
+        }
+        Ok(running)
     }
 
     /// Applies one phone command. It may wait a moment for the terminal, so the performer runs it off the runtime.
@@ -467,6 +567,7 @@ impl Control {
         match action {
             Action::Send { text } => self.send(&text),
             Action::Stop => self.stop(),
+            Action::Model { model } => self.model(&model),
             Action::Approve {
                 request_id,
                 decision,

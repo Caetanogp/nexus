@@ -151,6 +151,8 @@ pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
 mod composer_indent;
+#[cfg(test)]
+mod queue_actions_tests;
 pub(crate) use crate::ui::composer_marks;
 pub(crate) use nexus_desktop_composer::strip as composer_strip;
 #[cfg(test)]
@@ -228,6 +230,7 @@ mod models_view;
 mod move_worktree;
 mod navigation;
 mod new_code;
+mod nexus_budget;
 pub(crate) mod nexus_sign_in;
 mod no_key;
 #[cfg(test)]
@@ -338,6 +341,7 @@ use nexus_desktop_sessions::queue_hold;
 mod action_card;
 mod card_input;
 mod chat_voice;
+mod device_notice;
 mod queued_edit;
 mod restart_prompt;
 mod revoked_notice;
@@ -384,7 +388,6 @@ mod sidebar;
 mod sidebar_awake;
 mod sidebar_bot_menu;
 mod sidebar_bots;
-mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
 mod sidebar_folds;
@@ -393,7 +396,6 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
-mod sidebar_plans;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod sidebar_resize;
@@ -417,6 +419,7 @@ mod team_following;
 mod team_presence;
 mod team_sessions;
 mod text_paste;
+mod theme_layout;
 mod title_bar;
 use crate::ui::title_fade;
 mod remote_control_prompt;
@@ -441,6 +444,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::ui::tooltip::Tip as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::assets::IconName as Lucide;
@@ -495,8 +499,6 @@ const INBOX_LIST_POLL: Duration = Duration::from_secs(8);
 const FONT: &str = crate::tokens::UI_FONT;
 use nexus_desktop_composer::PLACEHOLDER;
 const FIND_HINT: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
-const BACK_HINT: &str = if cfg!(target_os = "macos") { "⌘[" } else { "Alt ←" };
-const FORWARD_HINT: &str = if cfg!(target_os = "macos") { "⌘]" } else { "Alt →" };
 /// How long the copy button shows its check.
 const COPIED_FOR: Duration = Duration::from_millis(1400);
 
@@ -692,8 +694,8 @@ pub struct Workspace {
     /// The servers and the cloud machines (`machines.rs`), as the sidebar groups them.
     machine_source: Arc<crate::machines::Machines>,
     servers: Vec<crate::machines::ServerView>,
-    cloud_machines: Vec<crate::machines::CloudView>,
     /// Cloud on the Code screen: the new session's choice, its setup and repository, a machine's end (`cloud_view.rs`).
+    /// The cloud machines and what is on its way to their sessions are its model (`cloud_ui.sessions`).
     cloud_ui: cloud_view::CloudUi,
     /// A server's commands report here, as the runner's do (`runs.rs`).
     relay: futures::channel::mpsc::UnboundedSender<CodeEvent>,
@@ -889,6 +891,12 @@ impl Workspace {
         let machines = source.machines;
         // The system's light or dark, kept for the next launch's first frame (`appearance.rs`).
         crate::appearance::seen(window.appearance());
+        // A theme's layout opens its tool once the window is up (`theme_layout.rs`). Not in the panel.
+        if !panel {
+            cx.defer_in(window, |this: &mut Self, window, cx| {
+                theme_layout::start(this, window, cx)
+            });
+        }
         // The saved choice, not the system's appearance, from the first frame: a text view lays out with the kit's colours.
         apply_kit_theme(
             Palette::is_dark(settings_view::saved_theme(), window.appearance()),
@@ -1062,6 +1070,7 @@ impl Workspace {
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
         let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
         let remote_control_prompt = remote_control_prompt::RemoteControlPrompt::mount(&mut subscriptions, window, cx);
+        let device_notice = cx.new(|_| device_notice::DeviceNotice::default());
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1156,7 +1165,6 @@ impl Workspace {
                     if machine_waits
                         || matches!(&this.view, View::Code(view) if view.working_since.is_some())
                         || plans_stale
-                        || this.crew_clock_shown()
                         || this.cache_clock_ticking()
                         || awake_changed
                     {
@@ -1316,8 +1324,7 @@ impl Workspace {
             runner: None,
             machine_source: machines.clone(),
             servers: machines.servers(),
-            cloud_machines: machines.cloud(),
-            cloud_ui: cloud_view::CloudUi::new(window, cx),
+            cloud_ui: cloud_view::CloudUi::new(machines.cloud(), window, cx),
             relay,
             _relay: relay_task,
             _machines: machines_task,
@@ -1336,6 +1343,7 @@ impl Workspace {
             prompts: notice_host::Prompts::new(
                 update_toast,
                 revoked_notice,
+                device_notice,
                 offline_strip,
                 crash_prompt,
                 usage_prompt,
@@ -1533,7 +1541,8 @@ impl Workspace {
                             Event::Inbox(_) => account_gateway.load_inbox(),
                             Event::NotificationSettings(_) => account_gateway.load_notification_settings(),
                             Event::MonthReport(_) => account_gateway.load_month_report(),
-                            Event::ColourTheme(_) => account_gateway.load_colour_theme(),
+                            // Through the window: theme sync off asks the account nothing.
+                            Event::ColourTheme(_) => self.load_colour_theme(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => account_gateway
@@ -1638,6 +1647,14 @@ impl Workspace {
                 {
                     let key_changed = self.runner.as_ref().map(|runner| runner.device_key_changed());
                     crate::pages::register_this_computer(account, key_changed, cx);
+                }
+                // A device that signed in to this account lately shows a card until an older device answers it.
+                #[cfg(not(test))]
+                if !self.panel {
+                    let account = self.account_gateway();
+                    self.prompts
+                        .device_notice
+                        .update(cx, |notice, cx| notice.watch(account, cx));
                 }
                 // A recent chat goes now; the other rows wait for the account.
                 self.tray_ready(window, cx);
@@ -1867,6 +1884,7 @@ impl Workspace {
             Event::Docs(page) => self.docs_page_loaded(page, cx),
             Event::SignedOut => {
                 crate::updates::session(self.gateway.url(), None);
+                self.prompts.device_notice.update(cx, |notice, cx| notice.forget(cx));
                 if self.is_local() {
                     return;
                 }
@@ -2143,7 +2161,11 @@ impl Workspace {
             Event::NotificationSettings(channels) => self.channels_loaded(channels, cx),
             Event::MonthReport(report) => self.settings.month_report.read(report),
             Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
-            Event::ColourTheme(answer) => self.colour_theme_read(answer, cx),
+            Event::ColourTheme(answer) => {
+                theme_layout::read(self, &answer, window, cx);
+                self.colour_theme_read(answer, cx);
+            }
+            Event::ColourThemeSaved(saved) => self.colour_theme_saved(saved, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }
@@ -2350,11 +2372,7 @@ impl Workspace {
         let machines = self.machine_source.clone();
         self.servers = machines.servers();
         self.sidebar.edit(cx, |_, cx| cx.notify());
-        self.cloud_machines = machines.cloud();
-        self.settle_wakes();
-        cloud_asleep::follow(self, cx);
-        // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
-        cloud_ending::Ending::follow(self, cx);
+        self.cloud_event(crate::session_model::Event::Machines(machines.cloud()), cx);
         self.cloud_panel_follow(cx);
         cloud_saved::SavedStarts::go_on(self);
         cloud_saved::SavedStarts::sync(self);
@@ -2402,7 +2420,8 @@ impl Workspace {
             return;
         }
         // Gateway keeps a cloud session's history under its own id: by the other (`cs_…`) it opens with no messages.
-        let id: &str = &self.change_target(id);
+        let key = self.session_key(id);
+        let id = key.id();
         if !self.journal.restoring {
             self.returns.clear();
             self.reopen_commands(id, cx);
@@ -3093,12 +3112,11 @@ impl Workspace {
             .when(show_navigation, |head| {
                 head.children(self.render_ide_explorer_toggle(palette, cx))
                     .when(!ide, |head| {
+                        let name = if open { "Hide sidebar" } else { "Show sidebar" };
                         head.child(
                             bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(if open { "Hide sidebar" } else { "Show sidebar" })
-                                        .action(&ToggleSidebar, None)
-                                        .build(window, cx)
+                                .tip_icon_with(name, move |window, cx| {
+                                    Tooltip::new(name).action(&ToggleSidebar, None).build(window, cx)
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                         )
@@ -3106,7 +3124,7 @@ impl Workspace {
                     .child(
                         bar_button("search", Lucide::Search, palette)
                             .when(!self.overlay.palette().is_some(), |button| {
-                                button.tooltip(|window, cx| {
+                                button.tip_icon_with("Search", |window, cx| {
                                     Tooltip::new("Search").action(&FindChat, None).build(window, cx)
                                 })
                             })
@@ -3115,7 +3133,7 @@ impl Workspace {
                     .when(!open, |head| {
                         head.child(
                             bar_button("title-new-chat", Lucide::SquarePen, palette)
-                                .tooltip(|window, cx| {
+                                .tip_icon_with("New session", |window, cx| {
                                     Tooltip::new("New session").action(&NewChat, None).build(window, cx)
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| this.start_new_session(window, cx))),
@@ -3127,12 +3145,12 @@ impl Workspace {
                     .when(open, |head| head.child(div().flex_1()))
                     .child(
                         nav_button("back", Lucide::ArrowLeft, self.journal.can_go_back(), palette)
-                            .tooltip(|window, cx| Tooltip::new(format!("Back  {BACK_HINT}")).build(window, cx))
+                            .aria_label("Back")
                             .on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx))),
                     )
                     .child(
                         nav_button("forward", Lucide::ArrowRight, self.journal.can_go_forward(), palette)
-                            .tooltip(|window, cx| Tooltip::new(format!("Forward  {FORWARD_HINT}")).build(window, cx))
+                            .aria_label("Forward")
                             .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
                     )
             });
@@ -3486,6 +3504,10 @@ impl Render for Workspace {
             .children(self.render_update_toast(palette, cx))
             .children(self.render_revoked_notice(palette, cx))
             .children(
+                (!self.panel && !self.prompts.revoked_notice.shown() && self.prompts.device_notice.read(cx).showing())
+                    .then(|| self.prompts.device_notice.clone()),
+            )
+            .children(
                 self.account_gateway()
                     .is_some()
                     .then(|| self.render_update_recovery(palette, cx))
@@ -3615,16 +3637,14 @@ impl Workspace {
     /// Inbox in the collapsed bar: with unread items, a 6px dot at the slot's corner in the Needs-you look.
     fn render_inbox_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let unread = self.inbox_state.unread;
+        let label = if unread > 0 {
+            format!("Inbox  {unread} unread")
+        } else {
+            "Inbox".to_string()
+        };
         bar_button("title-inbox", Lucide::Inbox, palette)
             .relative()
-            .tooltip(move |window, cx| {
-                let label = if unread > 0 {
-                    format!("Inbox  {unread} unread")
-                } else {
-                    "Inbox".to_string()
-                };
-                Tooltip::new(label).build(window, cx)
-            })
+            .tip_icon(label)
             .when(unread > 0, |button| {
                 button.child(
                     div()

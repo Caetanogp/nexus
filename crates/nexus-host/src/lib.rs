@@ -42,6 +42,7 @@ mod plan_accounts;
 pub mod project_secrets;
 pub mod provision;
 pub mod relay;
+pub mod remote_control;
 mod saved_mcp;
 mod secrets;
 pub mod server;
@@ -341,6 +342,8 @@ pub async fn serve_as(
         )
     });
     let mut features = workbench.features();
+    // Every host reserves its machine for a stop (`host_reserve`): the app asks before it replaces the host.
+    features.push(nexus_workbench::lease::RESERVE_FEATURE.into());
     if subsessions.is_some() {
         features.push(nexus_workbench::orchestra::LIMITS_FEATURE.into());
         features.push(nexus_workbench::orchestra::WATCH_NOTICE_LIMIT_FEATURE.into());
@@ -447,6 +450,10 @@ pub async fn serve_as(
             .set_machine_awake(Arc::new(nexus_workbench::machine_awake::MachineAwake::load(
                 &paths.keep_awake(),
             )));
+    }
+    // A job in the person's own shells holds the machine: a build, a server, a job in the background.
+    if let Some(shells) = &shells {
+        shells.claim_in(api.workbench());
     }
     let server = Arc::new(Server {
         api,
@@ -575,7 +582,11 @@ pub async fn serve_as(
                 // The heartbeat is the cheap clock that notices a wake's fresh token: agent launches use it from the
                 // next start, and the history and outputs uploads read it for each call of their own.
                 beat_once(&host, &server, &sources).await;
-                tokio::time::sleep(cloud::HEARTBEAT).await;
+                // A turn that starts after an idle beat is told at once: Gateway sleeps by the last report.
+                tokio::select! {
+                    _ = tokio::time::sleep(cloud::HEARTBEAT) => {}
+                    _ = server.hub.beat_now() => {}
+                }
             }
         })
     });
@@ -713,7 +724,12 @@ pub async fn serve_as(
     if let Some(idle) = idle {
         idle.abort();
     }
-    workbench.shutdown().await;
+    // The sessions it cuts say what happened: on a cloud machine the machine stopped (it sleeps or restarts), not Nexus.
+    if on_cloud {
+        workbench.shutdown_machine().await;
+    } else {
+        workbench.shutdown().await;
+    }
     drop(credential_recorder);
     if let Some(shells) = shells {
         // Nothing an app left open outlives the host.

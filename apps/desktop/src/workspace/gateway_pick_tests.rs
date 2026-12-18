@@ -57,7 +57,7 @@ fn window(
         }];
         let mut cloud = crate::code::cloud_children::tests::machine("cm_1", "cs_1", crate::cloud::CloudState::Ready);
         cloud.status = connected();
-        workspace.cloud_machines = vec![cloud];
+        workspace.set_cloud_machines(vec![cloud]);
         workspace.projects = copies;
     });
     gateway(&workspace, &backend, "acme", cx);

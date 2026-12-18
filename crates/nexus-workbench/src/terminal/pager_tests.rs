@@ -31,7 +31,7 @@ impl Host for NoHost {
 }
 
 /// A workbench whose one session has `mode` as its permission mode.
-fn workbench(mode: &str) -> Workbench {
+pub(super) fn workbench(mode: &str) -> Workbench {
     workbench_with_threads(mode, &[THREAD])
 }
 
@@ -192,6 +192,23 @@ async fn a_read_says_how_long_a_running_command_has_been_silent() {
     let (ended, _) = finish(&wb, &run["id"]).await;
     assert_eq!(ended["terminal"]["status"], "completed");
     assert!(ended["idleMs"].is_null());
+}
+
+/// `gh` asks the terminal for its colours, then for the cursor, and waits for answers. Nothing answered an agent's
+/// command outside Windows, so each `gh` call stalled for seconds.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agents_command_gets_an_answer_to_its_cursor_query() {
+    let wb = workbench("auto");
+    let probe = r#"stty -echo -icanon min 0 time 30; printf '\033[6n'; r=$(dd bs=1 count=6 2>/dev/null); stty sane
+case "$r" in *'[1;1R'*) echo answered ;; *) echo silent ;; esac"#;
+    let run = wb
+        .terminal(THREAD, "run", json!({"command": probe, "request_id": "cursor"}), false)
+        .await
+        .expect("run the command");
+    let (ended, output) = finish(&wb, &run["id"]).await;
+    assert_eq!(ended["terminal"]["exitCode"], 0);
+    assert!(output.trim_end().ends_with("answered"), "{output:?}");
 }
 
 #[tokio::test]

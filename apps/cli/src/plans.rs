@@ -6,6 +6,9 @@
 //! To bring plans back: build with the feature, and generate commands.json with it too: `interfaces/scripts/commands.mjs`
 //! builds the catalog without features. The TypeScript CLI needs the same (`interfaces/src/plans.ts`).
 
+use std::collections::BTreeMap;
+
+use nexus_client::billing as wire;
 use serde_json::{Value, json};
 
 use crate::billing::{NO_BILLING_API, Off, Wait, answered, checkout, day, dollars, owners_only, unavailable};
@@ -62,6 +65,9 @@ pub const PLAN_FLAG_TEXT: &[(&str, &str)] = &[
     ),
 ];
 
+/// The catalogue's names for renamed plans, by plan key ([`plan_names`]).
+pub(crate) type Names = BTreeMap<String, String>;
+
 /// `nexus billing plan …`: `args` after `plan`.
 pub fn plan_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     match args.first().map(String::as_str) {
@@ -70,29 +76,27 @@ pub fn plan_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     }
 }
 
-/// A plan's name as people read it.
-pub fn plan_name(plan: &str) -> String {
-    match plan {
-        "teams_free" => return "Teams Free".into(),
-        "teams_plus" => return "Teams Plus".into(),
-        "teams_pro" => return "Teams Pro".into(),
-        _ => {}
-    }
-    let words = plan.replace('_', " ");
-    let mut chars = words.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
+/// The plan catalogue's names for renamed plans, read once per command with no sign-in. Gateway sends none until it
+/// sells a new price list, so a name changes only when Gateway switches. A failed or timed-out read renames nothing.
+pub(crate) fn plan_names(cmd: &Cmd) -> Names {
+    cmd.core
+        .get(wire::PLANS_CATALOG)
+        .map(|answer| wire::legacy_names(&answer))
         .unwrap_or_default()
 }
 
+/// A plan key's name, under the catalogue's names ([`plan_names`]): `pro` is "Pro" until Gateway renames it.
+pub fn plan_name(plan: &str, names: &Names) -> String {
+    wire::plan_name(plan, names)
+}
+
 /// A plan as `GET /v1/billing` sends it: "Pro, monthly, $10.00 included each month".
-pub(crate) fn plan_text(style: &Style, plan: &Value) -> String {
+pub(crate) fn plan_text(style: &Style, names: &Names, plan: &Value) -> String {
     let seats = n(plan, "seats");
     let status = s(plan, "status").unwrap_or("");
     let mut text = format!(
         "{}, {}{}, {} included each month",
-        plan_name(s(plan, "plan").unwrap_or("")),
+        plan_name(s(plan, "plan").unwrap_or(""), names),
         if s(plan, "interval") == Some("year") {
             "yearly"
         } else {
@@ -113,7 +117,7 @@ pub(crate) fn plan_text(style: &Style, plan: &Value) -> String {
         let seats = n(pending, "seats");
         text.push_str(&format!(
             " (becomes {}, {}{} on {})",
-            plan_name(s(pending, "plan").unwrap_or("")),
+            plan_name(s(pending, "plan").unwrap_or(""), names),
             if s(pending, "interval") == Some("year") {
                 "yearly"
             } else {
@@ -294,7 +298,7 @@ fn change_plan(cmd: &Cmd, name: Option<&str>) -> Result<i32> {
         cmd.out(format!(
             "{} The pending change is cancelled. The plan stays: {}.",
             style.ok,
-            plan_text(style, &answer["plan"])
+            plan_text(style, &plan_names(cmd), &answer["plan"])
         ));
         return Ok(0);
     }
@@ -325,9 +329,10 @@ fn change_plan(cmd: &Cmd, name: Option<&str>) -> Result<i32> {
     }
     let now = s(&answer, "when") == Some("now");
     let at = day(s(&answer, "at").unwrap_or(""));
+    let names = plan_names(cmd);
     let what = format!(
         "{} ({}{})",
-        plan_name(name),
+        plan_name(name, &names),
         if interval == "year" { "yearly" } else { "monthly" },
         seats.map(|seats| format!(", {seats} seats")).unwrap_or_default()
     );
@@ -354,7 +359,7 @@ fn change_plan(cmd: &Cmd, name: Option<&str>) -> Result<i32> {
         cmd.out(format!(
             "{} Changed: {}. Stripe charged the prorated difference.",
             style.ok,
-            plan_text(style, &answer["plan"])
+            plan_text(style, &names, &answer["plan"])
         ));
     } else {
         cmd.out(format!(
@@ -416,12 +421,13 @@ fn start_plan(cmd: &Cmd, name: Option<&str>) -> Result<i32> {
         }
     };
     let was = plan_key(before.get("plan"));
+    let names = plan_names(cmd);
     checkout(
         cmd,
         &link,
         &format!(
             "Start {} ({})",
-            plan_name(name),
+            plan_name(name, &names),
             if interval == "year" { "yearly" } else { "monthly" }
         ),
         &Wait {
@@ -431,7 +437,7 @@ fn start_plan(cmd: &Cmd, name: Option<&str>) -> Result<i32> {
             // Another plan than before, and paid: an `incomplete` subscription waits for its payment.
             done: &|plan| {
                 (plan_key(Some(plan)) != was && matches!(s(plan, "status"), Some("active" | "trialing")))
-                    .then(|| format!("Started: {}", plan_text(style, plan)))
+                    .then(|| format!("Started: {}", plan_text(style, &names, plan)))
             },
         },
     )
@@ -443,10 +449,27 @@ mod tests {
 
     #[test]
     fn names_a_plan_as_people_read_it() {
-        assert_eq!(plan_name("teams_free"), "Teams Free");
-        assert_eq!(plan_name("teams_pro"), "Teams Pro");
-        assert_eq!(plan_name("teams_plus"), "Teams Plus");
-        assert_eq!(plan_name("plus"), "Plus");
-        assert_eq!(plan_name("pro"), "Pro");
+        let none = Names::new();
+        assert_eq!(plan_name("teams_free", &none), "Teams Free");
+        assert_eq!(plan_name("free", &none), "Free");
+        assert_eq!(plan_name("max_200", &none), "Max 200");
+    }
+
+    #[test]
+    fn an_earlier_plan_keeps_its_name_until_the_catalogue_renames_it() {
+        let earlier = ["plus", "pro", "teams_plus", "teams_pro"];
+        assert_eq!(
+            earlier.map(|key| plan_name(key, &Names::new())),
+            ["Plus", "Pro", "Teams Plus", "Teams Pro"]
+        );
+        let renamed = wire::legacy_names(
+            &json!({ "legacy_names": { "plus": "Lite", "pro": "Plus", "teams_plus": "Teams Lite", "teams_pro": "Teams Plus" } }),
+        );
+        assert_eq!(
+            earlier.map(|key| plan_name(key, &renamed)),
+            ["Lite", "Plus", "Teams Lite", "Teams Plus"]
+        );
+        let names = ["v4_lite", "v4_plus", "v4_pro", "v4_max", "v4_teams_max"].map(|key| plan_name(key, &renamed));
+        assert_eq!(names, ["Lite", "Plus", "Pro", "Max", "Teams Max"]);
     }
 }

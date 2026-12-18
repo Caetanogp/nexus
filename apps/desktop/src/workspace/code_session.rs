@@ -34,9 +34,6 @@ pub(super) struct CodeSessionState {
     pub(super) pull_hover: super::pull_hover::PullHover,
     /// Which device controlled the open session lately, beside its title (`controlled_from.rs`).
     pub(super) controlled_from: controlled_from::ControlledFromState,
-    /// The sub-agent line under each session's transcript, by session id: open or closed, Stop all asking, the row
-    /// the keys rest on (`agents_tool/crew_waiting.rs`). A line that leaves drops its entry.
-    pub(super) crew_lines: HashMap<String, super::agents_tool::CrewLine>,
     /// The open session's voice call (`session_voice.rs`).
     pub(super) voice: super::session_voice::SessionVoice,
     /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
@@ -70,7 +67,6 @@ impl CodeSessionState {
             title_fit: Default::default(),
             pull_hover: Default::default(),
             controlled_from: Default::default(),
-            crew_lines: HashMap::new(),
             voice: Default::default(),
             gateway_tree: Default::default(),
             stops: Default::default(),

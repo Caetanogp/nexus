@@ -14,7 +14,6 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClipboardItem, Div, ElementId, Entity, SharedString, Window, div, px};
 
@@ -23,6 +22,7 @@ use nexus_desktop_models::attached_files::SentFile;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::ButtonTip as _;
 
 /// Opens a sent file, by its path on the session's computer, in the Workbench.
 pub type OpenFile = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -148,7 +148,7 @@ impl RenderOnce for SentFileCard {
         file_card(
             FileCard {
                 id,
-                name: name.clone(),
+                name,
                 label: kind.label.into(),
                 detail: tr(kind.word),
                 thumbnail: None,
@@ -159,7 +159,6 @@ impl RenderOnce for SentFileCard {
         )
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
-        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
         .on_hover(move |hovered, _, cx| set_shown(&shown, cx, |shown| shown.hovered = *hovered))
         .on_click(move |_, window, cx| click.open(window, cx))
         .context_menu(move |menu, _, _| context.menu(menu))
@@ -186,8 +185,7 @@ fn more_button(key: &SharedString, actions: Actions, shown: Entity<Shown>, visib
         .w(px(MORE))
         .h(px(MORE))
         .rounded(px(nexus_desktop_ui::tokens::radius::CONTROL))
-        .accessibility_label(label.clone())
-        .tooltip(label)
+        .tip_icon(label)
         .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| actions.menu(menu))
         .on_open_change(move |open, _, cx| set_shown(&shown, cx, |shown| shown.menu = *open));
     motion::fade_to(

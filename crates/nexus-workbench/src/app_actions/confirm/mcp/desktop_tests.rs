@@ -592,7 +592,7 @@ fn notices(wb: &Workbench, caller: &str, id: &str) -> Vec<String> {
         .expect("log")
         .into_iter()
         .filter_map(|row| match row.event {
-            crate::event::WbEvent::Notice { text } if text.contains(id) => Some(text),
+            crate::event::WbEvent::Notice { text, .. } if text.contains(id) => Some(text),
             _ => None,
         })
         .collect()
@@ -1083,6 +1083,7 @@ async fn check_opencode_steer_order(timing: AcpSteerTiming) {
         state.steered_notices.push(
             "parked notice".into(),
             crate::steered_notices::NoticeKind::Other,
+            None,
             None,
             std::time::Instant::now(),
         );
