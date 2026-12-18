@@ -1,6 +1,7 @@
 //! The gauge's popover: who pays, what is left, and where both change (design page "Who pays lives in the gauge").
 //! Every surface draws the same three parts: Who pays at the top (a select, or a fact when only one payer can ever
-//! pay), then the payer's body, then the links. An open session adds its cost and context before the links.
+//! pay), then the payer's body, then the links. While a plan pays, a person signed in to Nexus also sees their Nexus
+//! budget under the plan. An open session adds its cost and context before the links.
 //!
 //! The part holds no state and knows no session. Its caller works out a [`GaugeLook`] and passes the clicks; the
 //! composer's gauge and the bot pages draw it the same way. The caller also owns the box it sits in (a menu box on
@@ -195,6 +196,9 @@ pub struct GaugeLink {
 pub struct GaugeLook {
     pub who_pays: WhoPays,
     pub body: GaugeBody,
+    /// The person's Nexus budget under a plan's body, when they are signed in to Nexus and a plan pays: Nexus
+    /// Gateway, its figures and its bar.
+    pub nexus: Option<BudgetCard>,
     /// An open session's facts: its cost and its context.
     pub facts: Vec<(SharedString, SharedString)>,
     /// One or two links: managing accounts on the left, the Settings page on the right.
@@ -205,6 +209,7 @@ pub struct GaugeLook {
 pub fn gauge_popover(look: GaugeLook, palette: Palette) -> Div {
     let rule = || div().h(px(1.)).mx(px(8.)).my(px(4.)).bg(palette.border.opacity(0.7));
     let body = body::render(look.body, palette);
+    let nexus = look.nexus.map(|card| body::nexus(card, palette));
     let facts = (!look.facts.is_empty()).then(|| {
         v_flex()
             .gap(px(2.))
@@ -216,6 +221,7 @@ pub fn gauge_popover(look: GaugeLook, palette: Palette) -> Div {
         .gap(px(1.))
         .child(who_pays(look.who_pays, palette))
         .children(body)
+        .when_some(nexus, |column, nexus| column.child(rule()).children(nexus))
         .when_some(facts, |column, facts| column.child(rule()).child(facts))
         .when_some(links, |column, links| column.child(rule()).child(links))
 }

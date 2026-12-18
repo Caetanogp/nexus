@@ -107,6 +107,8 @@ impl Queue {
                 | WbEvent::QueueSteer { .. }
                 | WbEvent::QueueNoticeHold { .. }
                 | WbEvent::Read { .. }
+                | WbEvent::QueueDelivered { .. }
+                | WbEvent::QueueDropped { .. }
         );
         if self.handoff && !change {
             self.handoff = false;
@@ -194,6 +196,23 @@ impl Queue {
                     self.unsend(*id, Delivery::Read { at });
                 }
             }
+            // A host that logs these says what happened to a queued message: no guess from the events around it.
+            WbEvent::QueueDelivered { seq: id } => {
+                self.settle_handoff(*id);
+                if let Some(place) = self.waiting.iter().position(|(seq, _)| seq == id) {
+                    self.waiting.remove(place);
+                    self.send(*id);
+                } else if self.delivery.get(id) == Some(&Delivery::Dropped) {
+                    self.send(*id);
+                }
+            }
+            WbEvent::QueueDropped { seq: id } => {
+                self.settle_handoff(*id);
+                self.waiting.retain(|(seq, _)| seq != id);
+                if self.delivery.contains_key(id) {
+                    self.unsend(*id, Delivery::Dropped);
+                }
+            }
             WbEvent::TurnEnd { .. } => {
                 self.turn_active = false;
                 // A turn ran with them and no `Read` came (the turn was stopped, the agent quit, or it never echoes):
@@ -213,6 +232,13 @@ impl Queue {
                 }
             }
             _ => {}
+        }
+    }
+    /// The handed-off message `id` is settled by the host's own event: the next event no longer decides it.
+    fn settle_handoff(&mut self, id: i64) {
+        if self.handed_off == Some(id) {
+            self.handed_off = None;
+            self.handoff = false;
         }
     }
     fn send(&mut self, id: i64) {
@@ -324,6 +350,21 @@ mod tests {
         );
         assert!(matches!(read.delivery[&2], Delivery::Read { .. }));
         assert_eq!(read.delivery[&3], Delivery::Sent);
+    }
+    /// The guess from event order calls a handed-off message dropped when a notice comes before its turn starts. A host
+    /// that logs delivery says what happened instead.
+    #[test]
+    fn the_hosts_delivery_events_overrule_the_guess() {
+        let notice = json!({"kind":"notice","text":"Checkpoint saved"});
+        let delivered = fold(json!([
+            user("a"), start(), user("b"), end(), notice, start(), {"kind":"queueDelivered","seq":2}
+        ]));
+        assert_eq!(delivered.delivery[&2], Delivery::Sent);
+        let dropped = fold(json!([
+            user("a"), start(), user("b"), user("c"), end(), start(), {"kind":"queueDropped","seq":3}
+        ]));
+        assert_eq!(dropped.delivery[&3], Delivery::Dropped);
+        assert!(dropped.waiting.is_empty(), "{:?}", dropped.waiting);
     }
     fn interrupted() -> Value {
         json!({"kind":"turnEnd","turnId":"t","status":"interrupted","durationMs":1,"costUsd":null,"error":null})

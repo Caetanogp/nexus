@@ -130,6 +130,14 @@ pub(super) fn render(body: GaugeBody, palette: Palette) -> Vec<AnyElement> {
     }
 }
 
+/// The person's Nexus budget under a plan's body.
+pub(super) fn nexus(card: BudgetCard, palette: Palette) -> Vec<AnyElement> {
+    vec![
+        heading("Nexus Gateway".into(), palette),
+        budget(card, palette).px(px(10.)).py(px(6.)).into_any_element(),
+    ]
+}
+
 fn plan_row(row: PlanRow, palette: Palette) -> Stateful<Div> {
     let end = match row.end {
         RowEnd::Check(on) => div()

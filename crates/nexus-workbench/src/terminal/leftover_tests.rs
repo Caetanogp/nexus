@@ -325,13 +325,3 @@ fn an_unknown_parent_is_called_a_subagent_and_not_its_tool_id() {
     assert!(!notice.contains("toolu_01unknown"), "{notice}");
     assert!(notice.starts_with("This command is still running"), "{notice}");
 }
-
-/// Readers find some notices by their text (`Workbench::steer_notice`): this one matches none of them.
-#[test]
-fn the_notice_matches_no_other_notice_reader() {
-    let text = format_notice(&[leftover("cmd-1", "npm run dev")]);
-    assert!(crate::terminal::watch::watch_notice(&text).is_none());
-    assert!(!text.starts_with(crate::moving::MOVED));
-    assert!(!text.contains("compacted the conversation"));
-    assert!(!text.starts_with("The watched "));
-}

@@ -47,11 +47,6 @@ impl Workbench {
         list(terminals, agent, idle && (state.agents_running() || owed))
     }
 
-    /// Whether any session's shared-terminal command still runs: the computer stays awake for it.
-    pub(crate) fn terminals_running(&self) -> bool {
-        self.inner.terminals.any_running()
-    }
-
     /// Every shared-terminal command that runs now, in every organization, with its session.
     pub(crate) fn terminal_commands(&self) -> Vec<(String, BackgroundWork)> {
         self.inner.terminals.running_everywhere()
@@ -275,7 +270,7 @@ mod terminal_tests {
     async fn a_terminal_command_shows_while_it_runs_and_keeps_the_computer_awake() {
         let shown = Arc::new(Shown::default());
         let wb = workbench(shown.clone());
-        assert!(!wb.has_active_work());
+        assert!(!wb.lease().held());
         wb.terminal(
             "t",
             "run",
@@ -296,7 +291,7 @@ mod terminal_tests {
             "no turn runs and no notice will come: the agent does not wait on it"
         );
         assert_eq!(started.background_total, 1);
-        assert!(wb.has_active_work(), "only a terminal command runs");
+        assert!(wb.lease().held(), "only a terminal command runs");
         let holds = wb.holds();
         assert_eq!(holds.len(), 1);
         assert_eq!(
@@ -307,7 +302,7 @@ mod terminal_tests {
         let ended = nth(&shown, 1);
         assert!(ended.background.is_empty());
         assert_eq!(ended.background_total, 0);
-        assert!(!wb.has_active_work());
+        assert!(!wb.lease().held());
         assert!(wb.holds().is_empty());
         assert_eq!(
             shown.0.lock().expect("shown").len(),

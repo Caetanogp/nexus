@@ -35,6 +35,7 @@ use crate::gateway::Verb;
 use crate::model::PageBlock;
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::tooltip::{ButtonTip as _, Tip as _};
 
 #[path = "page_comments_nexus.rs"]
 mod nexus;
@@ -499,8 +500,7 @@ impl PageCommentsRail {
             .size(px(28.))
             .rounded(px(crate::tokens::ROW_RADIUS))
             .icon(Icon::new(Lucide::ListFilter).size(px(16.)).text_color(palette.icon))
-            .accessibility_label("Filter comments")
-            .tooltip("Filter")
+            .tip_icon("Filter comments")
             .debug_selector(|| "page-comments-filter".into())
             .dropdown_menu(move |menu, _, _| {
                 let list = list.clone();
@@ -623,6 +623,7 @@ impl PageCommentsRail {
                         "Resolve",
                         palette,
                     )
+                    .tip_icon("Resolve")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.resolve(resolve_id.clone(), true, cx);
@@ -676,6 +677,7 @@ impl PageCommentsRail {
                         "Comment on the whole page",
                         palette,
                     )
+                    .tip_icon("Comment on the whole page")
                     .size(px(20.))
                     .on_click(cx.listener(|this, _, _, cx| this.clear_anchor(cx))),
                 )
@@ -754,8 +756,7 @@ pub(super) fn thread_menu(
             .size(px(24.))
             .rounded(px(crate::tokens::ROW_RADIUS))
             .icon(Icon::new(Lucide::Ellipsis).size(px(14.)).text_color(palette.icon))
-            .accessibility_label("More")
-            .tooltip("More")
+            .tip_icon("More")
             .debug_selector(move || selector.to_string())
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.min_w(px(176.));
@@ -798,11 +799,12 @@ pub(super) fn thread_menu(
     )
 }
 
-/// A square icon button with its tooltip, as the list's head and rows and the card's author row use.
+/// A square icon button named `name`, as the list's head and rows and the card's author row use. Add
+/// `.tip_icon(name)` where the icon alone does not say what it does; ✕ needs none.
 pub(super) fn icon_button(
     id: impl Into<ElementId>,
     icon: Lucide,
-    tooltip: &'static str,
+    name: &'static str,
     palette: Palette,
 ) -> Stateful<Div> {
     div()
@@ -816,7 +818,7 @@ pub(super) fn icon_button(
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .child(glyph(icon, palette.icon).size(px(14.)))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx))
+        .aria_label(name)
 }
 
 /// A comment author's initials in a round badge.

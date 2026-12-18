@@ -185,16 +185,9 @@ impl Workspace {
                             .text_color(if moving { palette.faint } else { palette.muted })
                             .child(glyph(Lucide::ArrowDownToLine, palette.icon))
                             .when(!moving, |button| {
-                                button
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(palette.hover))
-                                    .on_click(cx.listener(move |this, _, _, cx| this.move_to_background(id.clone(), cx)))
-                            })
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Stop waiting for this command: the agent goes on, and the command runs on in the background",
+                                button.cursor_pointer().hover(|style| style.bg(palette.hover)).on_click(
+                                    cx.listener(move |this, _, _, cx| this.move_to_background(id.clone(), cx)),
                                 )
-                                .build(window, cx)
                             })
                             .child("Move to background"),
                     ),

@@ -18,6 +18,7 @@ use nexus_desktop_models::code_sessions::Status;
 use nexus_desktop_ui::file_icons::FileIcon;
 use nexus_desktop_ui::glass::FloatingGround;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::Tip as _;
 
 /// What a mention names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,7 +325,8 @@ pub fn pill(
         .cursor_pointer()
         .child(glyph(&mentioned, state, palette))
         .child(div().min_w(px(0.)).truncate().child(label))
-        .tooltip(move |_, cx| {
+        // The pill names its target short (a file's name); the card shows it whole.
+        .tip_full_with(title.clone(), move |_, cx| {
             let (title, sub) = (title.clone().into(), sub.clone().map(Into::into));
             cx.new(|_| PillTip { title, sub }).into()
         })

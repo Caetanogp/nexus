@@ -9,6 +9,7 @@
 //! Off unless `NEXUS_DESKTOP_THEMES=1` ([`enabled`]).
 
 use std::collections::BTreeMap;
+#[cfg(not(any(test, feature = "test-support")))]
 use std::sync::RwLock;
 
 use gpui_kit::{Hsla, Rgba};
@@ -21,7 +22,22 @@ pub const SWITCH: &str = "NEXUS_DESKTOP_THEMES";
 
 /// Whether the app wears the account's colour theme: `NEXUS_DESKTOP_THEMES=1`.
 pub fn enabled() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = FORCED.get() {
+        return on;
+    }
     std::env::var(SWITCH).is_ok_and(|value| value == "1")
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// A test's own answer for [`enabled`] on this thread, without touching the process's environment. `None`: the switch.
+#[cfg(any(test, feature = "test-support"))]
+pub fn force_enabled(on: Option<bool>) {
+    FORCED.set(on);
 }
 
 /// The id of Nexus's own look: no theme.
@@ -211,26 +227,11 @@ pub fn parse(value: &Value) -> Option<ColourTheme> {
 /// The theme the account's answer (`{ selected, imported }`) puts on: a built-in or one of the imported, or `None` for
 /// Nexus's look, an unknown id, or a theme that does not check out.
 pub fn from_account(answer: &Value) -> Option<ColourTheme> {
-    let selected = answer.get("selected")?.as_str()?;
-    if selected == NEXUS {
-        return None;
-    }
-    if let Some(theme) = crate::colour_theme_builtin::find(selected) {
-        return Some(theme);
-    }
-    if !is_custom_id(selected) {
-        return None;
-    }
-    let entry = answer
-        .get("imported")?
-        .as_array()?
-        .iter()
-        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(selected))?;
-    parse(entry.get("theme")?)
+    crate::colour_theme_account::Account::read(answer)?.worn()
 }
 
 /// Web's id for an imported theme: `custom-` and 1 to 48 of `a-z`, `0-9` and `-`.
-fn is_custom_id(id: &str) -> bool {
+pub(crate) fn is_custom_id(id: &str) -> bool {
     id.strip_prefix("custom-").is_some_and(|rest| {
         (1..=48).contains(&rest.len())
             && rest
@@ -280,31 +281,44 @@ pub fn paint(mut palette: Palette, theme: &ColourTheme) -> Palette {
     palette
 }
 
+#[cfg(not(any(test, feature = "test-support")))]
 static ACTIVE: RwLock<Option<ColourTheme>> = RwLock::new(None);
+
+// Per thread in tests, so one test's theme never paints another's palette.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static ACTIVE: std::cell::RefCell<Option<ColourTheme>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn with_active<R>(change: impl FnOnce(&mut Option<ColourTheme>) -> R) -> R {
+    change(&mut ACTIVE.write().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn with_active<R>(change: impl FnOnce(&mut Option<ColourTheme>) -> R) -> R {
+    ACTIVE.with_borrow_mut(change)
+}
 
 /// Wear `theme` from now on (`None`: Nexus's look). True when that changed what the windows draw.
 pub fn set_active(theme: Option<ColourTheme>) -> bool {
-    let mut active = ACTIVE.write().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if *active == theme {
-        return false;
-    }
-    *active = theme;
-    true
+    with_active(|active| {
+        if *active == theme {
+            return false;
+        }
+        *active = theme;
+        true
+    })
 }
 
 /// Whether the worn theme has colours for this mode: its surfaces are then flat.
 pub fn covers(dark: bool) -> bool {
-    ACTIVE
-        .read()
-        .is_ok_and(|active| active.as_ref().is_some_and(|theme| theme.mode(dark).is_some()))
+    with_active(|active| active.as_ref().is_some_and(|theme| theme.mode(dark).is_some()))
 }
 
 /// `palette` in the worn theme's colours.
 pub fn worn(palette: Palette) -> Palette {
-    match ACTIVE.read() {
-        Ok(active) => active.as_ref().map_or(palette, |theme| paint(palette, theme)),
-        Err(_) => palette,
-    }
+    with_active(|active| active.as_ref().map_or(palette, |theme| paint(palette, theme)))
 }
 
 #[cfg(test)]

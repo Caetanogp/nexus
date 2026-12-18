@@ -377,7 +377,7 @@ impl BotPage {
             .px(px(24.))
             .pb(px(32.))
             .gap(px(24.))
-            .child(self.render_intro(bot, None, palette))
+            .child(self.render_intro(bot, None, palette, true))
             .children(pays)
             .child(schedules)
             .into_any_element()

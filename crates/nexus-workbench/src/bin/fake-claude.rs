@@ -871,7 +871,7 @@ fn main() {
                     let mut server = mcp::Server::claude(&args).expect("shared terminal server");
                     let called = server.call(
                         "terminal_run",
-                        json!({"command": "sleep 603", "request_id": "review-terminal"}),
+                        json!({"command": "sleep 603", "request_id": "review-terminal", "wait_ms": 0}),
                     );
                     out(
                         json!({"type": "assistant", "parent_tool_use_id": parent, "session_id": session,

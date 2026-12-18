@@ -26,7 +26,7 @@ fn said(text: &str) -> WbEvent {
 }
 
 fn notice(text: &str) -> WbEvent {
-    WbEvent::Notice { text: text.into() }
+    WbEvent::notice(text)
 }
 
 /// A turn: message `text`, then what its processes reported, and its end.

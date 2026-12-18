@@ -79,7 +79,7 @@ async fn grok_discovers_app_tools_in_each_mode_and_uses_native_approval() {
             mode != PermissionMode::Auto
         );
         assert!(!events.iter().any(|entry| matches!(&entry.event,
-            WbEvent::Notice { text } if text.contains("has not connected to Nexus's app tools"))));
+            WbEvent::Notice { text, .. } if text.contains("has not connected to Nexus's app tools"))));
 
         let tools = std::fs::read_to_string(s.host.memory.join("app-tools")).expect("authenticated tool discovery");
         let listed: Value = serde_json::from_str(tools.trim()).expect("MCP tool list");

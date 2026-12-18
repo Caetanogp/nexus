@@ -249,6 +249,8 @@ impl BotPage {
         GaugeLook {
             who_pays,
             body,
+            // Who pays picks the bot's payer: its budget shows only as its own body, never under a plan's.
+            nexus: None,
             facts: Vec::new(),
             links,
         }

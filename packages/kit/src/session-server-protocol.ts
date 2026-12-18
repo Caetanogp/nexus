@@ -106,6 +106,13 @@ export const REMOTE_CONTROL_NOT_ENABLED = "remote_control_not_enabled";
 export const SESSION_NOT_FOUND = "session_not_found";
 /** Gateway has no session store (no database): the 503 code. */
 export const SESSION_SERVER_UNAVAILABLE = "session_server_unavailable";
+/**
+ * The organization requires approvals, and no trusted device approved this one yet: a 409 code and a `bye` reason.
+ * Nothing on the device is wrong or deleted; it serves again once approved.
+ */
+export const DEVICE_APPROVAL_REQUIRED = "device_approval_required";
+/** What to tell the person when Gateway says {@link DEVICE_APPROVAL_REQUIRED}. */
+export const DEVICE_APPROVAL_REQUIRED_MESSAGE = "Approve this device from one of your trusted devices.";
 
 const text = (value: unknown, max = 4096): string | undefined => (typeof value === "string" && value.length <= max ? value : undefined);
 const whole = (value: unknown): number | undefined => (typeof value === "number" && Number.isSafeInteger(value) ? value : undefined);

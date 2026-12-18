@@ -13,6 +13,7 @@ use crate::Context;
 use crate::cli::Cmd;
 use crate::client::Client;
 use crate::error::{CliError, Result, usage};
+use crate::remote_control;
 use crate::this_computer::{self, Trust};
 
 /// What a run with Phone control on lets the phone do.
@@ -33,25 +34,40 @@ pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     let identity = identity(&cmd.core, &cmd.config.url)?;
     let trust = this_computer::read(&cmd.core, cmd.ctx, &cmd.config.url, &identity.user);
     let store = Store::open(&crate::session_log::log_path(cmd.ctx)).map_err(CliError::new)?;
+    let style = cmd.style;
     if let Some(enabled) = wanted {
         set_cli_control(&store, &identity, enabled).map_err(CliError::new)?;
+        // On asks "Enable Remote control on this computer?" (`--yes` answers it); off takes a yes back, as on the
+        // desktop.
+        let how = remote_control::How::of(cmd.ctx, cmd.json, cmd.has(remote_control::YES_FLAG));
+        let note = |line: &str| cmd.ctx.io.err(&style.dim(line));
+        // The switch is set: a question Gateway could not settle is said, and does not fail the command.
+        if let Err(error) = remote_control::switched(cmd.ctx, cmd.config, enabled, how, &note) {
+            note(&error);
+        }
     }
     let enabled = cli_control_in(&store, &identity, trust.followed).map_err(CliError::new)?;
+    let consent = remote_control::kept(&crate::session_log::log_path(cmd.ctx), &identity);
     let serve = crate::devices_serve::Status::of(cmd.ctx);
     if cmd.json {
         return Ok(cmd.print(&json!({
             "enabled": enabled,
+            "remoteControlConsent": consent,
             "trust": this_computer::trust_name(trust.followed),
             "serve": serve.json(),
         })));
     }
-    let style = cmd.style;
     if enabled {
         cmd.out(format!(
             "{} Phone control is on for this computer's terminal sessions.",
             style.ok
         ));
         cmd.out(style.dim(WHAT));
+        if consent == Some(true) {
+            cmd.out(style.dim(
+                "You agreed that Nexus servers hold this computer's sessions. `nexus devices control off` takes it back.",
+            ));
+        }
     } else {
         cmd.out(format!(
             "{} Phone control is off for this computer's terminal sessions.",

@@ -31,12 +31,12 @@ pub use retention::RetainedBrowser;
 pub mod width;
 
 use crate::ui::glass::FloatingGround;
+use crate::ui::tooltip::{self, Tip as _};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -471,9 +471,6 @@ impl Browser {
                 )
                 .child(
                     action("browser-request-always", "Always in this session")
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Every tab of this session's browser, until you take over").build(window, cx)
-                        })
                         .on_click(cx.listener(|this, _, _, cx| this.answer_request(agent::Answer::Always, cx))),
                 )
                 .child(
@@ -583,9 +580,6 @@ impl Browser {
                 )
                 .child(
                     action_button("browser-purchase-approve", "Approve", palette)
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Allow this purchase only. The next one asks again.").build(window, cx)
-                        })
                         .on_click(cx.listener(|this, _, _, cx| this.answer_purchase(true, cx))),
                 )
                 .child(
@@ -618,7 +612,6 @@ impl Browser {
                 )
                 .child(
                     action_button("browser-give-back", "Give back", palette)
-                        .tooltip(|window, cx| Tooltip::new("Let the agent use this browser again").build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| this.give_back(cx))),
                 )
                 .child(
@@ -657,7 +650,7 @@ impl Browser {
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .active(|style| style.opacity(0.8))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tip_icon(tip)
                 .when(allowed, |button| button.bg(aura_color().opacity(0.16)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if allowed {
@@ -772,15 +765,11 @@ impl Browser {
             )
             .child(
                 action("browser-take-over")
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Use the page yourself; the agent keeps working on the rest").build(window, cx)
-                    })
                     .on_click(cx.listener(|this, _, _, cx| this.take_over_agent(cx)))
                     .child("Take over"),
             )
             .child(
                 action("browser-stop")
-                    .tooltip(|window, cx| Tooltip::new("Stop the agent").build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.take_over_agent(cx);
                         cx.emit(BrowserEvent::StopAgent);
@@ -1445,7 +1434,7 @@ impl Browser {
                         .when(!chosen, |chip| {
                             chip.text_color(palette.muted).hover(|style| style.bg(palette.hover))
                         })
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tip_status(tip)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.chose(cx);
                             this.open_found(&address, window, cx);
@@ -1493,13 +1482,6 @@ impl Browser {
             .children(self.tabs.tabs.iter().enumerate().map(|(index, tab)| {
                 let selected = index == self.tabs.current;
                 let label = tab.label();
-                let tip = tab.title.clone().filter(|_| !tab.url.is_empty()).unwrap_or_else(|| {
-                    if tab.url.is_empty() {
-                        "New tab".into()
-                    } else {
-                        tab.url.clone()
-                    }
-                });
                 h_flex()
                     .id(("browser-tab", index))
                     .flex_none()
@@ -1515,10 +1497,15 @@ impl Browser {
                     .when(!selected, |tab| {
                         tab.text_color(palette.muted).hover(|style| style.bg(palette.hover))
                     })
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.select(index, window, cx)))
                     .child(Icon::new(Lucide::Globe).size(px(14.)).text_color(palette.icon))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(tooltip::truncated(("browser-tab-label", index), label.clone())),
+                    )
                     .child(
                         div()
                             .id(("browser-tab-close", index))
@@ -1529,9 +1516,7 @@ impl Browser {
                             .justify_center()
                             .rounded(px(4.))
                             .hover(|style| style.bg(palette.hover))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(format!("Close {}", address::tab_label(&label))).build(window, cx)
-                            })
+                            .aria_label(format!("Close {}", address::tab_label(&label)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close_tab(index, window, cx);
@@ -1585,7 +1570,7 @@ fn frame(id: &'static str, name: &'static str, enabled: bool, palette: Palette) 
         .items_center()
         .justify_center()
         .rounded(px(6.))
-        .tooltip(move |window, cx| Tooltip::new(name).build(window, cx));
+        .tip_icon(name);
     if enabled {
         button
             .cursor_pointer()
@@ -1713,15 +1698,12 @@ impl Render for Browser {
                     ))
                     // A server session's addresses are the server's: the bar names it.
                     .children(self.server.as_ref().map(|server| {
-                        let tip = server.tooltip();
                         div()
-                            .id("browser-server-name")
                             .flex_none()
                             .max_w(px(120.))
                             .truncate()
                             .text_color(palette.muted)
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                            .child(server.name.clone())
+                            .child(tooltip::truncated("browser-server-name", server.name.clone()))
                     }))
                     .child(
                         div()

@@ -128,14 +128,6 @@ impl SharedTerminals {
                     .child(age)
             }))
             .children(self.render_row_actions(entry, state.cursor, palette, cx))
-            .tooltip({
-                let command = if shell {
-                    entry.cwd.clone()
-                } else {
-                    list::tooltip(&entry.command)
-                };
-                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(command.clone()).build(window, cx)
-            })
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, window, cx| {
@@ -282,9 +274,7 @@ impl SharedTerminals {
                 .justify_center()
                 .rounded(px(6.))
                 .child(glyph(Lucide::Trash, palette.icon).size(px(13.)))
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("Delete from command history").build(window, cx)
-                })
+                .aria_label("Delete from command history")
                 // Out of the way until the row is pointed at or chosen with the keyboard.
                 .when(!cursor, |button| {
                     button.opacity(0.).group_hover("command-row", |style| style.opacity(1.))

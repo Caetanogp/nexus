@@ -1,4 +1,7 @@
+import { useMemo } from "react";
 import { Appearance, useColorScheme } from "react-native";
+import { paint } from "./colour-theme-paint";
+import { COLOUR_THEMES, useColourThemeState } from "./colour-theme-store";
 import { load, save } from "./store";
 
 // The phone layer of brand v5's product boards (Nexus AI P18 to P22, P31-M; 2026-11-02): the desktop's charcoal layer
@@ -111,7 +114,19 @@ const dark: typeof light = {
 };
 
 export type Theme = typeof light;
-export const useTheme = (): Theme => (useColorScheme() === "dark" ? dark : light);
+
+/**
+ * The phone's colours for the current scheme, in the account's colour theme when the build has them
+ * (`colour-theme-store.ts`). Every screen reads its colours here, so a theme reaches all of them at once.
+ */
+export function useTheme(): Theme {
+  const isDark = useColorScheme() === "dark";
+  const { worn } = useColourThemeState();
+  return useMemo(() => {
+    const base = isDark ? dark : light;
+    return COLOUR_THEMES ? paint(base, worn, isDark) : base;
+  }, [isDark, worn]);
+}
 
 /** The appearance chosen in Settings; `unspecified` follows the system. */
 export type AppearanceChoice = "light" | "dark" | "unspecified";

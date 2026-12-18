@@ -3,6 +3,7 @@
  * Native, so vitest runs it.
  */
 import type { ComputerPresence, ComputerProblem } from "@nexus/kit/computer-sessions";
+import { DEVICE_APPROVAL_REQUIRED_MESSAGE } from "@nexus/kit/session-server-protocol";
 import type { LinkProblem, LinkState } from "./computer-links";
 
 /**
@@ -67,6 +68,7 @@ const LINK_PROBLEM_WORDS: Record<LinkProblem, string> = {
   forbidden: "No access",
   not_found: "Not in your account",
   auth: "Connect again",
+  approval_required: "Needs approval",
 };
 
 /** The sentence for a computer this phone can't use right now, naming what happens next or what fixes it. */
@@ -87,6 +89,7 @@ export function linkStateText(state: LinkState, name: string): string {
       case "forbidden": return "This phone isn't allowed to reach this computer.";
       case "not_found": return "This computer is no longer in your account.";
       case "auth": return "This computer didn't recognize this phone. Connect them again.";
+      case "approval_required": return DEVICE_APPROVAL_REQUIRED_MESSAGE;
     }
   }
 }

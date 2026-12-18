@@ -54,6 +54,39 @@ const DRAG_THRESHOLD: f64 = 2.;
 const DEFAULT_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
 const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
 
+/// Nexus: the app's tooltip timing, read when the pointer enters a trigger. Upstream fixes each trigger's delay when
+/// it paints, so a cached view keeps an old one, and it has no handoff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooltipTiming {
+    /// How long the pointer rests on a trigger before its tooltip shows.
+    pub show_delay: Duration,
+    /// A trigger entered while a tooltip shows, or this soon after one hid, shows its tooltip at once.
+    pub handoff: Duration,
+}
+
+impl Global for TooltipTiming {}
+
+impl Default for TooltipTiming {
+    fn default() -> Self {
+        Self {
+            show_delay: DEFAULT_TOOLTIP_SHOW_DELAY,
+            handoff: Duration::ZERO,
+        }
+    }
+}
+
+impl TooltipTiming {
+    /// The delay for a trigger the pointer enters now. `own` is the trigger's `tooltip_show_delay`; `hidden_for` is
+    /// how long ago the window last showed a tooltip (zero while one shows, `None` if none ever did).
+    pub fn delay(&self, own: Option<Duration>, hidden_for: Option<Duration>) -> Duration {
+        if hidden_for.is_some_and(|hidden_for| hidden_for < self.handoff) {
+            Duration::ZERO
+        } else {
+            own.unwrap_or(self.show_delay)
+        }
+    }
+}
+
 /// The styling information for a given group.
 pub struct GroupStyle {
     /// The identifier for this group.
@@ -3870,7 +3903,6 @@ pub(crate) fn register_tooltip_mouse_handlers(
     window: &mut Window,
 ) {
     let current_view = window.current_view();
-    let show_delay = show_delay.unwrap_or(DEFAULT_TOOLTIP_SHOW_DELAY);
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
@@ -3969,7 +4001,7 @@ fn handle_tooltip_mouse_move(
     tooltip_id: Option<TooltipId>,
     current_view: EntityId,
     phase: DispatchPhase,
-    show_delay: Duration,
+    show_delay: Option<Duration>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -4029,6 +4061,12 @@ fn handle_tooltip_mouse_move(
             active_tooltip.borrow_mut().take();
         }
         Action::ScheduleShow => {
+            // Nexus: decided here, when the pointer enters (`TooltipTiming`).
+            let show_delay = cx
+                .try_global::<TooltipTiming>()
+                .copied()
+                .unwrap_or_default()
+                .delay(show_delay, window.tooltip_hidden_for());
             let delayed_show_task = window.spawn(cx, {
                 let weak_active_tooltip = Rc::downgrade(active_tooltip);
                 let build_tooltip = build_tooltip.clone();

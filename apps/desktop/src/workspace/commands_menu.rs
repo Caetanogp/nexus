@@ -9,7 +9,6 @@ use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::scripts::{self, ProjectScript};
@@ -19,6 +18,7 @@ use super::git_panel::popover;
 use crate::code::CodeSession;
 use crate::pages::PageId;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::code_dock::{menu_box, menu_label};
 use crate::workspace::settings_view::SettingsSection;
 use crate::workspace::{Workspace, bar_button, glyph};
@@ -123,8 +123,11 @@ impl Workspace {
         let (id, project) = (session.id.clone(), session.project_id.clone());
         let button = bar_button("code-commands", Lucide::Play, palette)
             .when(open, |button| button.bg(palette.selected))
-            .when(!open, |button| {
-                button.tooltip(move |window, cx| Tooltip::new(reason.unwrap_or(RUN_HERE)).build(window, cx))
+            // The ▶ alone needs its name; while commands cannot run here, the tooltip says why.
+            .when(open, |button| button.aria_label(RUN_HERE))
+            .when(!open, |button| match reason {
+                Some(reason) => button.aria_label(RUN_HERE).tip_disabled(reason),
+                None => button.tip_icon(RUN_HERE),
             })
             .menu_trigger(
                 open,
@@ -156,6 +159,7 @@ impl Workspace {
     ) -> AnyElement {
         let mac = cfg!(target_os = "macos");
         let item = |key: SharedString, icon: Lucide, label: SharedString, enabled: bool| {
+            let name = crate::ui::tooltip::truncated(SharedString::from(format!("{key}-label")), label);
             h_flex()
                 .id(key)
                 .h(px(30.))
@@ -168,7 +172,7 @@ impl Workspace {
                 })
                 .when(!enabled, |row| row.opacity(0.45))
                 .child(glyph(icon, palette.icon).size(px(14.)))
-                .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                .child(div().flex_1().min_w(px(0.)).truncate().child(name))
         };
         let rows = list.into_iter().map(|script| {
             let key = script
@@ -176,7 +180,6 @@ impl Workspace {
                 .as_deref()
                 .map(|key| crate::project_commands::key_label(key, mac))
                 .filter(|label| !label.is_empty());
-            let tip: SharedString = script.command.clone().into();
             let id = id.to_string();
             item(
                 format!("code-command-{}", script.id).into(),
@@ -184,7 +187,6 @@ impl Workspace {
                 script.name.clone().into(),
                 reason.is_none(),
             )
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .children(key.map(|key| {
                 div()
                     .flex_none()

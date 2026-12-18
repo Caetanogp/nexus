@@ -66,7 +66,7 @@ async fn native_provider_calls_are_recorded_once_with_their_actual_ownership_and
             .events(&created.id, 0)
             .expect("events")
             .into_iter()
-            .filter(|event| matches!(&event.event, WbEvent::Notice { text } if text.starts_with(nexus_workbench::terminal::BYPASS_NOTICE)))
+            .filter(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.starts_with(nexus_workbench::terminal::BYPASS_NOTICE)))
             .count();
         assert_eq!(notices, 1);
         s.workbench

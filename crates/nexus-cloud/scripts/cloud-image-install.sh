@@ -92,6 +92,9 @@ Environment=PLAYWRIGHT_BROWSERS_PATH=%h/.nexus/browsers
 ExecStart=/bin/sh -c '[ -n "$DISPLAY" ] || ! [ -S /tmp/.X11-unix/X0 ] || export DISPLAY=:0; exec "$(ls -1t "$HOME"/.nexus/host/*/nexus-host | head -n 1)" serve'
 Restart=on-failure
 RestartSec=5
+# The kernel's OOM killer ends only the process it picks, such as a build an agent runs. The default (stop) stops
+# the host and every agent on the machine with it.
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target

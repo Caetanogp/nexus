@@ -22,7 +22,6 @@ use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -32,6 +31,7 @@ use super::{Auth, View, Workspace, apply_kit_theme, glyph};
 use crate::model::SessionSummary;
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// The head's height and the round buttons in it (`.panel-head`, `.panel-icon`).
 const HEAD: f32 = 52.;
@@ -41,11 +41,6 @@ const GRIP: f32 = 20.;
 /// How far the surface drops as the panel opens, and how far apart the chips arrive.
 const DROP: f32 = 6.;
 const CHIP_STEP: Duration = Duration::from_millis(40);
-const OPEN_HINT: &str = if cfg!(target_os = "macos") {
-    "⌘↩"
-} else {
-    "Ctrl+Enter"
-};
 
 /// The panel's Settings: the App page's choices, compact, while signed in (they need the account's context).
 pub(crate) struct PanelSettings {
@@ -219,7 +214,6 @@ impl Workspace {
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .hover(|style| style.bg(palette.selected))
-                        .tooltip(|window, cx| Tooltip::new("Continue the app window's chat here").build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.move_here(window, cx)))
                         .child("Move here"),
                 )
@@ -412,7 +406,7 @@ impl Workspace {
                     .child(
                         head_button("panel-more", Lucide::EllipsisVertical, palette)
                             .when(self.overlay.panel_menu(), |button| button.bg(palette.selected))
-                            .tooltip(|window, cx| Tooltip::new("More").build(window, cx))
+                            .tip_icon("More")
                             .menu_trigger(
                                 self.overlay.panel_menu(),
                                 cx,
@@ -432,15 +426,13 @@ impl Workspace {
             .when(signed_in, |head| {
                 head.child(
                     head_button("panel-open-in-app", Lucide::AppWindow, palette)
-                        .tooltip(|window, cx| {
-                            Tooltip::new(format!("Open in the app window ({OPEN_HINT})")).build(window, cx)
-                        })
+                        .tip_icon_keys("Open in the app window", "secondary-enter")
                         .on_click(cx.listener(|this, _, _, cx| this.open_in_app(cx))),
                 )
             })
             .child(
                 head_button("panel-close", Lucide::X, palette)
-                    .tooltip(|window, cx| Tooltip::new("Close (Esc)").build(window, cx))
+                    .aria_label("Close")
                     .on_click(|_, _, cx| crate::panel::hide_later(cx)),
             )
     }
@@ -467,7 +459,6 @@ impl Workspace {
                     .cursor_pointer()
                     .when(self.overlay.org_menu().is_some(), |pill| pill.bg(palette.selected))
                     .hover(|style| style.bg(palette.selected))
-                    .tooltip(|window, cx| Tooltip::new("Switch organization").build(window, cx))
                     .menu_trigger(
                         self.overlay.org_menu().is_some(),
                         cx,

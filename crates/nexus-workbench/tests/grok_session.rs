@@ -151,7 +151,7 @@ async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_cei
     assert_eq!(turn_ends(&events).last(), Some(&TurnStatus::Completed));
     assert!(events.iter().any(|row| matches!(
         &row.event,
-        WbEvent::Notice { text }
+        WbEvent::Notice { text, .. }
             if text == "A session above this one lowered its permissions, so Grok stopped. \
                         It runs in Ask first when it resumes."
     )));
@@ -335,7 +335,7 @@ async fn grok_takes_a_picked_model_and_can_return_to_default_with_or_without_opt
         assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
         assert!(!events.iter().any(|row| matches!(
             &row.event,
-            WbEvent::Notice { text } if text.contains("did not take this session's model")
+            WbEvent::Notice { text, .. } if text.contains("did not take this session's model")
         )));
         let models = s.host.memory.join("models");
         assert_eq!(
@@ -373,7 +373,7 @@ async fn grok_shows_a_notice_when_it_rejects_the_picked_model() {
     let events = wait_for(&s.workbench, &thread.id, |events| !turn_ends(events).is_empty()).await;
     assert!(events.iter().any(|row| matches!(
         &row.event,
-        WbEvent::Notice { text }
+        WbEvent::Notice { text, .. }
             if text == "Grok did not take this session's model: Model refused by stand-in"
     )));
     assert_eq!(prompts(&s), ["hello"]);

@@ -2,7 +2,7 @@
 
 use std::rc::{Rc, Weak};
 
-use gpui_kit::{App, ClipboardItem, Global, SharedString, WindowId};
+use gpui_kit::{App, ClipboardItem, Global, Image, SharedString, WindowId};
 
 struct Pending {
     window: WindowId,
@@ -58,4 +58,10 @@ pub fn cancel_window(window: WindowId, cx: &mut App) {
 pub fn write(text: String, cx: &mut App) {
     cancel(cx);
     cx.write_to_clipboard(ClipboardItem::new_string(text));
+}
+
+/// Put an image on the clipboard, in its own format.
+pub fn write_image(image: &Image, cx: &mut App) {
+    cancel(cx);
+    cx.write_to_clipboard(ClipboardItem::new_image(image));
 }

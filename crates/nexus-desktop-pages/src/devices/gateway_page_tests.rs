@@ -61,6 +61,8 @@ fn open(cx: &mut TestAppContext) -> Page<'_> {
         remote_preview: false,
         trust: DeviceTrust::default(),
         offered: DeviceTrust::default(),
+        org_requires_approvals: false,
+        reset: super::reset::ResetState::new(cx.new(|cx| InputState::new(window, cx))),
         settling: false,
         gateway_waits: None,
         auto_registered: false,

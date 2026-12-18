@@ -484,6 +484,23 @@ pub fn set_auto(thread_id: &str, on: bool) -> Result<PullWatch, String> {
     Ok(watch)
 }
 
+/// The person's "Watch this one": the session's pull request is watched though "Watch pull requests" is off.
+pub fn set_person_watch(thread_id: &str, on: bool) -> Result<PullWatch, String> {
+    if !GpuiShell::running() {
+        return Err(NOT_RUNNING.into());
+    }
+    let watch = nexus_pull_requests::watch::set_person_watch(&GpuiShell, thread_id, on)?;
+    put(watch.clone());
+    Ok(watch)
+}
+
+/// "Watch pull requests" was saved: the watches follow it now, not at their next read.
+pub fn settings_changed() {
+    if GpuiShell::running() {
+        nexus_pull_requests::watch::settings_changed(&GpuiShell);
+    }
+}
+
 /// The person turns off the watch the session's agent armed (`wb_pull_watch_agent_off`).
 pub fn agent_off(thread_id: &str) -> Result<PullWatch, String> {
     if !GpuiShell::running() {

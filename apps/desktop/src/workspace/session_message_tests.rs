@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::code::Transcript;
+use crate::workspace::COPIED_FOR;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::overlay::OverlaySlot;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -178,6 +179,28 @@ fn a_linked_messages_images_show_under_it_and_open_full_size(cx: &mut TestAppCon
         workspace.read_with(cx, |workspace, _| workspace.overlay.image_viewer().is_some()),
         "a click opens the image full size"
     );
+    // Copy in the viewer's bar puts the image itself on the clipboard, and shows its check for `COPIED_FOR`.
+    draw(cx);
+    let copy = cx.debug_bounds("image-copy").expect("Copy sits in the viewer's bar");
+    cx.simulate_click(copy.center(), Modifiers::default());
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().expect("the clipboard holds the copy");
+    assert!(
+        matches!(copied.entries(), [gpui_kit::ClipboardEntry::Image(image)] if image.format == gpui_kit::ImageFormat::Png),
+        "Copy puts the image on the clipboard as a PNG"
+    );
+    let shows_copied = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace
+                .overlay
+                .image_viewer()
+                .is_some_and(|viewer| viewer.shows_copied())
+        })
+    };
+    assert!(shows_copied(cx), "Copy shows its check");
+    cx.executor().advance_clock(COPIED_FOR);
+    cx.run_until_parked();
+    assert!(!shows_copied(cx), "the check goes after a moment");
 }
 
 #[gpui_kit::test]

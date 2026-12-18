@@ -1341,6 +1341,8 @@ pub struct Window {
     next_hitbox_id: HitboxId,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
+    // Nexus: the start of the first frame after one that showed a tooltip (`tooltip_hidden_for`).
+    last_tooltip_frame: Option<Instant>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     // Nexus: passive work before an already requested draw creates no frame demand.
     before_draw_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
@@ -2021,15 +2023,22 @@ impl Window {
                 let force_render =
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
 
-                let power_state = handle
-                    .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
-                    .with_context(|| {
-                        format!(
-                            "reading power state for frame request for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
+                // Nexus: a request can also arrive while the app is updated but
+                // not drawing: Windows re-enters the window procedure from a
+                // nested message loop (a COM call, a modal loop) inside any
+                // update. Every update below would fail, and the next-frame and
+                // `before_next_native_draw` callbacks taken for this frame would
+                // drop unrun. A callback that re-arms itself then never runs
+                // again. Defer, as above: the window stays dirty, so the next
+                // request draws it.
+                let Ok((thermal_state, power_mode)) =
+                    handle.update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
+                else {
+                    log::debug!("deferring window frame request while the app is busy");
+                    deferred_force_render |= force_render;
+                    invalidator.wake_platform();
+                    return;
+                };
 
                 // Keep presenting briefly after high-rate input to prevent display
                 // underclocking, but subject to the same power limits as redraws.
@@ -2045,8 +2054,6 @@ impl Window {
                 let should_throttle = !request_frame_options.require_presentation;
                 let inactive_without_high_rate_input =
                     should_throttle && !active.get() && !high_rate_input;
-                let (thermal_state, power_mode) =
-                    power_state.unwrap_or((ThermalState::Nominal, crate::PowerMode::Unknown));
                 let min_frame_interval = minimum_frame_interval(
                     should_throttle,
                     inactive_without_high_rate_input,
@@ -2493,6 +2500,7 @@ impl Window {
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
+            last_tooltip_frame: None,
             dirty_views: FxHashSet::default(),
             focus_listeners: SingleSubscriberSet::new(),
             focus_lost_listeners: SingleSubscriberSet::new(),
@@ -4033,9 +4041,21 @@ impl Window {
         self.refresh();
     }
 
+    /// Nexus: how long ago this window last showed a tooltip: zero while one shows, `None` if none ever did.
+    /// `TooltipTiming` hands off to the next trigger within its window.
+    pub fn tooltip_hidden_for(&self) -> Option<Duration> {
+        // An empty tooltip (a view that drew nothing) does not count.
+        if self.tooltip_bounds.as_ref().is_some_and(|tooltip| !tooltip.bounds.size.is_zero()) {
+            return Some(Duration::ZERO);
+        }
+        self.last_tooltip_frame.map(|at| at.elapsed())
+    }
+
     fn draw_roots(&mut self, cx: &mut App) {
         self.invalidator.set_phase(DrawPhase::Prepaint);
-        self.tooltip_bounds.take();
+        if self.tooltip_bounds.take().is_some_and(|tooltip| !tooltip.bounds.size.is_zero()) {
+            self.last_tooltip_frame = Some(Instant::now());
+        }
 
         self.a11y.sync_active_flag();
         if self.a11y.is_active() {

@@ -137,6 +137,24 @@ pub fn session_server_proof(
     format!("nexus-session-server-v1\n{role}\n{gateway_origin}\n{computer_id}\n{device_id}\n{issued_at}")
 }
 
+/// The text both devices sign for `PUT /v1/computers/{computerId}/machine-devices/{deviceId}`: the computer's runner
+/// device says that `device_id` is on the same machine, and `device_id` says the same. The lines are
+/// `nexus-computer-same-machine-v1`, the Gateway origin, the tenant, the person, the computer, the runner device, the
+/// device and `issuedAt`, joined by `\n`, with no newline at the end.
+pub fn same_machine_proof(
+    gateway_origin: &str,
+    tenant_id: &str,
+    person_id: &str,
+    computer_id: &str,
+    runner_device_id: &str,
+    device_id: &str,
+    issued_at: &str,
+) -> String {
+    format!(
+        "nexus-computer-same-machine-v1\n{gateway_origin}\n{tenant_id}\n{person_id}\n{computer_id}\n{runner_device_id}\n{device_id}\n{issued_at}"
+    )
+}
+
 /// Unix milliseconds as RFC 3339 in UTC, with milliseconds.
 pub fn rfc3339(ms: i64) -> String {
     let at = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
@@ -172,6 +190,18 @@ mod tests {
         assert_eq!(
             gateway_proof(Leg::Host, "https://gw.example", "c", "d", "2026-12-04T10:00:00.000Z"),
             "nexus-link-gateway-v1\nhost\nhttps://gw.example\nc\nd\n2026-12-04T10:00:00.000Z"
+        );
+        assert_eq!(
+            same_machine_proof(
+                "https://gw.example",
+                "t",
+                "p",
+                "c",
+                "dev_desk",
+                "dev_cli",
+                "2026-12-04T10:00:00.000Z"
+            ),
+            "nexus-computer-same-machine-v1\nhttps://gw.example\nt\np\nc\ndev_desk\ndev_cli\n2026-12-04T10:00:00.000Z"
         );
         assert_eq!(rfc3339(1_764_842_400_123), "2025-12-04T10:00:00.123Z");
     }

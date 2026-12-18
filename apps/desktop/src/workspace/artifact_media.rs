@@ -14,7 +14,6 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -24,6 +23,7 @@ use super::artifact_switcher::SessionArtifact;
 use super::{Workspace, bar_button};
 use crate::code_media::{self, Media};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use crate::web::WebView;
 
 /// One image or video in the Artifacts tab: the path the answer wrote, what reading it gave, and the player once a
@@ -129,16 +129,19 @@ impl ArtifactMedia {
     ) -> Option<AnyElement> {
         let (at, of, back, forward) = self.steps().filter(|(_, of, _, _)| *of > 1)?;
         let arrow = |id: &'static str, icon: Lucide, to: Option<String>, forward: bool| {
-            let tip: SharedString = match &to {
-                Some(path) => code_media::file_name(path).into(),
-                None if forward => "This is the last screenshot or video".into(),
-                None => "This is the first screenshot or video".into(),
+            // The arrows say what they do. At an end, the tooltip says why the arrow is dim.
+            let why = if forward {
+                "This is the last screenshot or video"
+            } else {
+                "This is the first screenshot or video"
             };
             let workspace = workspace.clone();
             bar_button(id, icon, palette)
                 .debug_selector(move || id.into())
-                .when(to.is_none(), |button| button.opacity(0.4).cursor_default())
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .aria_label(if forward { "Next" } else { "Previous" })
+                .when(to.is_none(), |button| {
+                    button.opacity(0.4).cursor_default().tip_disabled(why)
+                })
                 .on_click(move |_, window, cx| {
                     if let Some(workspace) = workspace.upgrade() {
                         workspace.update(cx, |this, cx| this.step_artifact_media(forward, window, cx));

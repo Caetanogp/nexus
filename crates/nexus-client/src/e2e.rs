@@ -13,7 +13,8 @@
 //!   is [`LOCK_INFO_LABEL`], the thread id, the epoch and the holder id, each length-prefixed, and the
 //!   associated data is empty. Locked bytes are `enc (32) || ciphertext (32) || tag (16)`.
 //! - **Signatures**: Ed25519 over the colon-separated text Gateway verifies (`nexus-state`'s `devices` module):
-//!   [`approval_message`], [`thread_key_message`] and [`revocation_message`]. No field can hold a `:`.
+//!   [`approval_message`], [`thread_key_message`], [`revocation_message`], [`notice_dismiss_message`] and
+//!   [`reset_cancel_message`]. No field can hold a `:`.
 //! - **The team key**: an organization's X25519 pair, a [`HolderKey`] every member's trusted holders
 //!   hold. A team-visible thread's content key is locked to it as to any holder, with the team key's id as the holder
 //!   id. Its private half is locked to each holder with the same HPKE suite. That `info` is [`TEAM_KEY_LOCK_LABEL`], the
@@ -863,6 +864,20 @@ pub fn org_thread_key_message(
 pub fn revocation_message(device_id: &str) -> Result<String, E2eError> {
     check_holder_id(device_id)?;
     Ok(format!("nexus-device-revoke:v1:{device_id}"))
+}
+
+/// What an older device signs to close another device's new-device notice ("It was me"): Gateway's
+/// `notice_dismiss_message`, `nexus-device-notice-dismiss:v1:{deviceId}`, the id of the new device.
+pub fn notice_dismiss_message(device_id: &str) -> Result<String, E2eError> {
+    check_holder_id(device_id)?;
+    Ok(format!("nexus-device-notice-dismiss:v1:{device_id}"))
+}
+
+/// What a trusted device signs to cancel a device reset an admin started: Gateway's `reset_cancel_message`,
+/// `nexus-device-reset-cancel:v1:{resetId}`.
+pub fn reset_cancel_message(reset_id: &str) -> Result<String, E2eError> {
+    check_holder_id(reset_id)?;
+    Ok(format!("nexus-device-reset-cancel:v1:{reset_id}"))
 }
 
 /// What an approver signs over the trusted list it hands the device it approves:

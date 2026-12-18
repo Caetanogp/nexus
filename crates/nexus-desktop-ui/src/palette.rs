@@ -118,7 +118,12 @@ impl Palette {
 
     /// The solid palette, as an opaque window draws it, in the account's colour theme when one is worn.
     pub fn solid_for(dark: bool) -> Palette {
-        crate::colour_theme::worn(if dark { Palette::dark() } else { Palette::light() })
+        crate::colour_theme::worn(Palette::nexus(dark))
+    }
+
+    /// Nexus's own solid palette, whatever colour theme is worn: a theme's preview paints on it.
+    pub fn nexus(dark: bool) -> Palette {
+        if dark { Palette::dark() } else { Palette::light() }
     }
 
     /// This palette's theme, solid.

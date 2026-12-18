@@ -14,6 +14,11 @@ use super::super::Workspace;
 use crate::frost::{Look, Transparency};
 use crate::palette::{Palette, ThemeChoice};
 
+// The account's colour themes, in the same cards.
+#[path = "colour_theme_cards.rs"]
+mod colour_theme_cards;
+pub(in crate::workspace) use colour_theme_cards::render_colour;
+
 /// The preview's height, as `.you-preview`.
 const PREVIEW_HEIGHT: f32 = 96.;
 
@@ -48,16 +53,13 @@ fn card(
     let light = Palette::for_choice(ThemeChoice::Light, WindowAppearance::Light).solid();
     let dark = Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark).solid();
     let preview = match choice {
-        ThemeChoice::System => h_flex()
-            .size_full()
-            .child(window(light).w_1_2().rounded_r(px(0.)))
-            .child(window(dark).w_1_2().rounded_l(px(0.))),
-        ThemeChoice::Light => h_flex().size_full().child(window(light).w_full()),
-        ThemeChoice::Dark => h_flex().size_full().child(window(dark).w_full()),
+        ThemeChoice::System => split(light, dark),
+        ThemeChoice::Light => whole(light),
+        ThemeChoice::Dark => whole(dark),
     };
     let ids = ["theme-system", "theme-light", "theme-dark"];
     let focus = fields.focus(ids[ix], cx);
-    shell(("settings-theme", ix), &focus, preview, label, picked, palette)
+    shell(("settings-theme", ix), &focus, preview, label.into(), picked, palette)
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
             let next = match event.keystroke.key.as_str() {
                 "left" | "up" => (ix + 2) % 3,
@@ -102,7 +104,7 @@ fn transparency_card(
         ("settings-transparency", ix),
         &focus,
         preview,
-        level.label(),
+        level.label().into(),
         picked,
         palette,
     )
@@ -124,7 +126,7 @@ fn shell(
     id: (&'static str, usize),
     focus: &FocusHandle,
     preview: Div,
-    label: &'static str,
+    label: SharedString,
     picked: bool,
     palette: Palette,
 ) -> Stateful<Div> {
@@ -247,6 +249,19 @@ fn over_desktop(look: Look, theme: Palette) -> Div {
                         .child(line(relative(0.65).into(), theme.raised)),
                 ),
         )
+}
+
+/// A light and a dark window in miniature, side by side.
+fn split(light: Palette, dark: Palette) -> Div {
+    h_flex()
+        .size_full()
+        .child(window(light).w_1_2().rounded_r(px(0.)))
+        .child(window(dark).w_1_2().rounded_l(px(0.)))
+}
+
+/// One window in miniature, the card's full width.
+fn whole(theme: Palette) -> Div {
+    h_flex().size_full().child(window(theme).w_full())
 }
 
 /// A window in miniature, in `theme`'s colors: the sidebar's lines, and a page with a heading and two lines.

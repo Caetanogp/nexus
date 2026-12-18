@@ -154,10 +154,6 @@ impl SharedTerminals {
                     .child(format!("+{more}")),
             )
         })
-        .when(!open, |row| {
-            let command = super::list::tooltip(&entry.command);
-            row.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(command.clone()).build(window, cx))
-        })
         .on_click(cx.listener(move |this, _, _, cx| {
             this.pending_rows.toggle(&id);
             cx.notify();

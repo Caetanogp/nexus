@@ -253,8 +253,8 @@ pub fn run_of(repo: &str) -> project_start::ProjectRun {
 /// Sends the messages that waited for session `id`, in order, each answered before the next: the host puts each into
 /// the running turn at the agent's next step. A failed one goes back first, and the start fails with why; Try again
 /// sends it then.
-/// Only an error that proves the message did not arrive puts it back. A lost answer does not: the host may have the
-/// message, and sending it again would send it twice, so the error says to look in the session.
+/// A failed message goes back unless it may have reached a host that does not keep message ids
+/// ([`crate::send_once`]): sending it again there could tell the agent twice, so the error says to check the session.
 async fn send_waiting(machines: &Machines, machine: &str, id: &str, waiting: &Waiting) -> Result<(), String> {
     send_each(
         waiting,
@@ -263,48 +263,60 @@ async fn send_waiting(machines: &Machines, machine: &str, id: &str, waiting: &Wa
     .await
 }
 
-/// `send_waiting`'s rule, with the one send given: each message once, in order; a failure that proves the message did
-/// not arrive puts it back, a lost answer does not.
+/// How often a send waiting on a message being rewritten in the composer looks again (`waiting::Hold`).
+const HELD_LOOK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// `send_waiting`'s rule, with the one send given: each message in order, each answered before the next. A failed
+/// one goes back first, unless sending it again could tell the agent twice ([`crate::send_once::Failed::may_send_again`]).
+/// A message being rewritten waits, with those after it, until the rewrite ends.
 async fn send_each<F, Fut>(waiting: &Waiting, mut send: F) -> Result<(), String>
 where
     F: FnMut(Message) -> Fut,
-    Fut: Future<Output = Result<(), String>>,
+    Fut: Future<Output = Result<(), crate::send_once::Failed>>,
 {
-    while let Some(message) = waiting.next() {
-        if let Err(error) = send(message.clone()).await {
-            if error == LOST {
-                waiting.answered();
-                return Err(format!(
-                    "{error} Your last message may have reached the session, so it is not sent again: check the session."
-                ));
+    loop {
+        let Some(message) = waiting.next() else {
+            if waiting.holds() {
+                tokio::time::sleep(HELD_LOOK).await;
+                continue;
             }
-            waiting.put_back(message);
-            return Err(error);
+            return Ok(());
+        };
+        if let Err(failed) = send(message.clone()).await {
+            if failed.may_send_again() {
+                waiting.put_back(message);
+            } else {
+                waiting.answered();
+            }
+            return Err(failed.say());
         }
         waiting.answered();
     }
-    Ok(())
 }
 
-/// One message to session `id`, with its files (`wb_send`, or `wb_send_files` when it has some).
-async fn send(machines: &Machines, machine: &str, id: &str, message: &Message) -> Result<(), String> {
-    let files = machines.upload(machine, id, &message.attachments).await?;
+/// One message to session `id`, with its files (`wb_send`, or `wb_send_files` when it has some), named by its
+/// `send_id`. A lost answer goes again to a host that keeps ids ([`crate::send_once::send`]).
+async fn send(machines: &Machines, machine: &str, id: &str, message: &Message) -> Result<(), crate::send_once::Failed> {
+    let files = machines
+        .upload(machine, id, &message.attachments)
+        .await
+        .map_err(crate::send_once::Failed::not_sent)?;
     let images = crate::attachments::session_images(&message.attachments);
     let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
     let mut args = json!({ "threadId": id, "text": message.text, "images": images, "files": files });
+    if !message.send_id.is_empty() {
+        args["messageId"] = Value::from(message.send_id.as_str());
+    }
     // Only when set, as `Runs::send`: an older host ignores it, and the message joins the turn.
     if message.queued {
         args["queued"] = Value::Bool(true);
     }
-    answer(machines, machine, call, args).await.map(drop)
-}
-
-/// What a call says when the machine's answer never came: the call may or may not have been done.
-const LOST: &str = "The machine's answer was lost.";
-
-/// A call on machine `machine`, awaited.
-async fn answer(machines: &Machines, machine: &str, call: &str, args: Value) -> Result<Value, String> {
-    machines.call(machine, call, args).await.map_err(|_| LOST.to_string())?
+    let keeps_ids = machines.offers(machine, nexus_workbench::send_once::FEATURE);
+    crate::send_once::send(keeps_ids, &crate::send_once::RETRY_AFTER, || {
+        crate::machines::answer(machines.call_typed(machine, call, args.clone()))
+    })
+    .await
+    .map(drop)
 }
 
 /// Sends `start`'s machine the read-only copy of this computer's notes (`host_memory`), once it is connected and before

@@ -7,7 +7,6 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -25,6 +24,7 @@ use crate::motion;
 use crate::palette::Palette;
 /// Answers draw through the ui crate's `prose`; these paths keep it where it was.
 pub(crate) use crate::ui::prose::prose;
+use crate::ui::tooltip::Tip as _;
 
 /// How close to the bottom still counts as reading the latest.
 const NEAR_BOTTOM: f32 = 48.;
@@ -733,7 +733,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .active(|style| style.opacity(0.7))
-                .tooltip(|window, cx| Tooltip::new("Copy").build(window, cx))
+                .tip_icon("Copy")
                 // The text is read on click, not copied on every frame for every message.
                 .on_click(cx.listener(move |this, _, _, cx| this.copy_entry(id, cx)))
                 .child(glyph(
@@ -752,7 +752,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
             .active(|style| style.opacity(0.7))
-            .tooltip(|window, cx| Tooltip::new("Ask again").build(window, cx))
+            .tip_icon("Ask again")
             .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
             .child(glyph(gpui_kit::assets::IconName::RotateCcw, palette.faint));
         // The row of actions under a message shows on hover; under the latest answer it stays.
@@ -869,12 +869,11 @@ impl Workspace {
                     })
                     .when(done || entry.stopped, |column| {
                         // The quiet line (Nexus UI's `.msg-foot`): the web sources chip, then model, cost and tokens,
-                        // the exact time on hover, and the actions right after it. Nexus UI pushes them to the
+                        // and the actions right after it. Nexus UI pushes them to the
                         // column's right edge, which in this wider column left them ~550px from the line they belong
                         // to; they keep its reveal rule (on hover, always under the latest answer). The chip is
                         // content, so it always shows; it opens the sources list in place, under the line.
                         let line = entry.meta.line().filter(|_| done);
-                        let time = entry.meta.exact_time();
                         let has_sources = !entry.web_sources.is_empty();
                         let sources = has_sources.then(|| {
                             super::web_sources::chip(entry.id, &entry.web_sources, entry.sources_open, palette, cx)
@@ -915,12 +914,7 @@ impl Workspace {
                                                             ))
                                                         })
                                                     })
-                                                    .child(div().min_w(px(0.)).truncate().child(line))
-                                                    .when_some(time, |meta, time| {
-                                                        meta.tooltip(move |window, cx| {
-                                                            Tooltip::new(time.clone()).build(window, cx)
-                                                        })
-                                                    }),
+                                                    .child(div().min_w(px(0.)).truncate().child(line)),
                                             )
                                         })
                                         .child(

@@ -144,6 +144,7 @@ fn claude_code_through_gateway() {
                 "x-nexus-session: ags_01 x\nx-nexus-team: web"
             ),
             ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", "1"),
+            ("ENABLE_PROMPT_CACHING_1H", "1"),
             ("CLAUDE_CODE_ENABLE_TELEMETRY", "0"),
             ("OPENAI_API_KEY", "sk-own"),
             ("NEXUS_API_KEY", "nx_stale"),
@@ -359,6 +360,7 @@ fn least_input_on_each_route() {
                 ("ANTHROPIC_BASE_URL", "https://core.example/v1/anthropic"),
                 ("ANTHROPIC_CUSTOM_HEADERS", "x-nexus-session: s"),
                 ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", "1"),
+                ("ENABLE_PROMPT_CACHING_1H", "1"),
             ])
         )
     );

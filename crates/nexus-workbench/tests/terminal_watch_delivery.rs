@@ -1,5 +1,5 @@
 //! How a watched `terminal_run` command's exit notice reaches its session: as a steer mid-turn, as a new turn when
-//! idle, or as a transcript row when the agent cannot take it.
+//! idle, as a new turn of a stopped agent it starts again, or as a transcript row when the session is halted.
 
 use crate::support;
 
@@ -157,8 +157,8 @@ fn assert_private(text: &str, secret: &str) {
     }
 }
 
-/// A private watched command's notice and undelivered row name it "Private terminal" and hold nothing it printed.
-/// The command prints its secret only after the person marked it private.
+/// A private watched command's notice names it "Private terminal" and holds nothing it printed, whether it reaches a
+/// running agent or wakes a stopped one. The command prints its secret only after the person marked it private.
 #[tokio::test]
 async fn private_watched_command_is_named_private_terminal() {
     let s = setup_terminal("watch-private");
@@ -178,20 +178,27 @@ async fn private_watched_command_is_named_private_terminal() {
     assert_private(notice, "SECRET_TOKEN_XYZ");
     wait_for(wb, &thread.id, |e| turn_ends(e).len() == 2).await;
 
-    // With the agent not running, the person's row says the same.
+    // With its agent stopped, the exit starts the agent again with the same notice, as the watch promised. It used to
+    // write "The agent was not told" and wait for the person. The notice is Nexus's: no row in the person's name.
     wb.restart(&thread.id).expect("restart");
     until_stopped(wb, &thread.id).await;
-    let row_id = run_private(&s, &thread.id, "priv-2", "SECRET_ROW_XYZ").await;
-    let events = wait_for(wb, &thread.id, |e| !undelivered(e).is_empty()).await;
-    let row = &undelivered(&events)[0];
-    assert_eq!(
-        row,
-        &format!(
-            "The watched command \"Private terminal\" ({row_id}) exited with code 7. The agent was not told: the \
-             session was halted or its agent was not running. Send a message to tell it."
-        )
-    );
-    assert_private(row, "SECRET_ROW_XYZ");
+    let users = |events: &[nexus_workbench::event::StoredEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(e.event, WbEvent::User { .. }))
+            .count()
+    };
+    let before = users(&wb.events(&thread.id, 0).expect("events"));
+    let woken_id = run_private(&s, &thread.id, "priv-2", "SECRET_ROW_XYZ").await;
+    let events = wait_for(wb, &thread.id, |e| {
+        watch_notices(e).len() == 2 && turn_ends(e).len() >= 3
+    })
+    .await;
+    let notice = &watch_notices(&events)[1];
+    assert!(is_notice_for(notice, &woken_id, 7), "{notice}");
+    assert_private(notice, "SECRET_ROW_XYZ");
+    assert!(undelivered(&events).is_empty(), "{:?}", undelivered(&events));
+    assert_eq!(users(&events), before, "no message in the person's name");
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

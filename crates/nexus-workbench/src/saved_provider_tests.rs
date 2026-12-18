@@ -113,7 +113,7 @@ impl Host for TestHost {
 
     fn saved_server_models(&self, provider: &nexus_providers::InstanceId) -> Result<Vec<String>> {
         assert_eq!(provider.as_str(), "server:test");
-        Ok(vec!["team/replacement".into()])
+        Ok(vec!["team/replacement".into(), "team/other".into()])
     }
 
     fn end_local_run(&self, run: &str) {
@@ -380,6 +380,55 @@ fn prove_saved_server_model_updates(wb: &Workbench, source: &str) {
         )
         .expect("saved choice");
     assert_eq!(patched.model.as_deref(), Some("team/replacement"));
+
+    // A running agent keeps the model it launched with: the change waits for its turn to end, then moves it.
+    let (live, _input) = crate::test_live::test_live(Silent);
+    live.state().initialized = true;
+    live.state().pending.insert(
+        "r1".into(),
+        Asked {
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "make"}),
+            owner: None,
+            tool_use_id: None,
+            at: 0,
+        },
+    );
+    wb.inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert(id.clone(), live.clone());
+    let back = || ThreadPatch {
+        model: Some(Some("team/other".into())),
+        ..Default::default()
+    };
+    refused(
+        wb.update(id, back()),
+        "OpenCode is working. Change its server model once the turn ends.",
+    );
+    assert!(live.state().stop.is_none());
+    live.state().pending.clear();
+    let moved = wb.update(id, back()).expect("a change between turns");
+    assert_eq!(moved.model.as_deref(), Some("team/other"));
+    assert_eq!(live.state().stop, Some(StopReason::Move));
+    wb.inner.live.lock().expect("live registry").remove(id);
+}
+
+#[cfg(feature = "opencode")]
+struct Silent;
+
+#[cfg(feature = "opencode")]
+impl driver::Protocol for Silent {
+    fn open(&mut self) -> Vec<driver::Out> {
+        vec![]
+    }
+    fn say_with_seq(&mut self, _: Say, _: Option<i64>) -> Vec<driver::Out> {
+        vec![]
+    }
+    fn read(&mut self, _: &str) -> Vec<driver::Out> {
+        vec![]
+    }
 }
 
 #[test]
@@ -398,7 +447,7 @@ fn keyed_launch_notice_child() {
     assert!(
         events
             .iter()
-            .any(|entry| matches!(&entry.event, WbEvent::Notice { text } if text == NOTICE))
+            .any(|entry| matches!(&entry.event, WbEvent::Notice { text, .. } if text == NOTICE))
     );
     std::fs::write(std::env::var_os(NOTICE_CHILD_READY).expect("ready marker"), "").expect("write ready marker");
     // Hold the keyed process open until the workbench stops it.
@@ -506,7 +555,7 @@ async fn prove_keyed_launch_and_scope_stop(root: &Path, mut new: NewThread) {
     let events = wb.events(&saved.id, 0).expect("stored events");
     let notice = events
         .iter()
-        .position(|entry| matches!(&entry.event, WbEvent::Notice { text } if text == NOTICE));
+        .position(|entry| matches!(&entry.event, WbEvent::Notice { text, .. } if text == NOTICE));
     let spawn = events
         .iter()
         .position(|entry| matches!(entry.event, WbEvent::Session { .. }));

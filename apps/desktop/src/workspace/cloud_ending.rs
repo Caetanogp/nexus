@@ -112,7 +112,11 @@ impl Ending {
         }
         workspace.cloud_ui.forget(machine, &ids);
         workspace.forget_drafts(&ids, cx);
-        workspace.cloud_machines.retain(|known| known.id != machine);
+        let gone = crate::session_model::Event::Gone {
+            machine: machine.to_string(),
+            sessions: ids.clone(),
+        };
+        workspace.cloud_event(gone, cx);
         workspace.code_state.gateway_tree.ended(ids);
         workspace.code_state.gateway_tree.nest(&mut workspace.projects);
     }

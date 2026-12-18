@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 pub type Prices = HashMap<String, (f64, f64)>;
 pub type Logged = Vec<(i64, WbEvent)>;
 
-const MAX_TEXT: usize = 64 * 1024;
-const MAX_OUTPUT: usize = 32 * 1024;
+pub(super) const MAX_TEXT: usize = 64 * 1024;
+pub(super) const MAX_OUTPUT: usize = 32 * 1024;
 
 /// A model id as the catalog's prices are keyed: no `anthropic/`, dots as dashes, lower case (the desktop's).
 pub fn model_key(id: &str) -> String {
@@ -42,7 +42,7 @@ pub fn price(prices: &Prices, model: &str, tokens: [u64; 4]) -> f64 {
 }
 
 /// `text` cut to at most `max` bytes at a character boundary, and whether it was cut.
-fn cap(text: &str, max: usize) -> (String, bool) {
+pub(super) fn cap(text: &str, max: usize) -> (String, bool) {
     if text.len() <= max {
         return (text.to_string(), false);
     }
@@ -54,7 +54,7 @@ fn cap(text: &str, max: usize) -> (String, bool) {
 }
 
 /// A tool's input, unless it is too large to sync.
-fn input(value: Value) -> Value {
+pub(crate) fn input(value: Value) -> Value {
     if value.to_string().len() <= MAX_TEXT {
         value
     } else {
@@ -83,12 +83,12 @@ struct Turn {
 
 /// The open turn, if any.
 #[derive(Default)]
-struct Turns {
+pub(super) struct Turns {
     open: Option<Turn>,
 }
 
 impl Turns {
-    fn start(&mut self, at: i64, id: String, out: &mut Logged) {
+    pub(super) fn start(&mut self, at: i64, id: String, out: &mut Logged) {
         out.push((at, WbEvent::TurnStart { turn_id: id.clone() }));
         self.open = Some(Turn {
             id,
@@ -97,7 +97,11 @@ impl Turns {
         });
     }
 
-    fn end(&mut self, at: i64, status: TurnStatus, cursor: Option<String>, out: &mut Logged) {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub(super) fn end(&mut self, at: i64, status: TurnStatus, cursor: Option<String>, out: &mut Logged) {
         let Some(turn) = self.open.take() else {
             return;
         };
@@ -114,7 +118,7 @@ impl Turns {
         ));
     }
 
-    fn spent(&mut self, usd: f64) {
+    pub(super) fn spent(&mut self, usd: f64) {
         if let Some(turn) = &mut self.open {
             turn.cost += usd;
         }
@@ -333,9 +337,7 @@ impl Reader for Claude {
             }
             Some("system") if str_of(line, "subtype") == Some("compact_boundary") => out.push((
                 at,
-                WbEvent::Notice {
-                    text: "Claude Code compacted the conversation to fit its context window.".into(),
-                },
+                WbEvent::notice("Claude Code compacted the conversation to fit its context window."),
             )),
             _ => {}
         }

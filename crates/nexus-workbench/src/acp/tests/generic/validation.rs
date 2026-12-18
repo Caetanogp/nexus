@@ -385,8 +385,11 @@ fn updates_refine_the_tool_before_an_ask_and_allow_a_fresh_decision_after_mutati
         out.iter()
             .any(|out| matches!(out, Out::Cancelled { request_id } if request_id == &old_ask))
     );
-    assert!(out.iter().any(|out| matches!(out, Out::Event(WbEvent::Notice { text })
-        if text.contains("cancelled the pending approval"))));
+    assert!(
+        out.iter()
+            .any(|out| matches!(out, Out::Event(WbEvent::Notice { text, .. })
+        if text.contains("cancelled the pending approval")))
+    );
     let out = frame(&mut peer, ask(json!("fresh"), call));
     assert_eq!(approval_input(&out)["rawInput"], json!({"path": "b.rs"}));
     let fresh_ask = approval(&out);

@@ -101,7 +101,6 @@ impl AgentPage {
             .cursor_pointer()
             .when(open, |chip| chip.bg(palette.hover))
             .hover(|style| style.bg(palette.hover))
-            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(words::RUNS_ON_LABEL).build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_runs_on(cx)))
             .child(view.runs_on.label())
             .child(

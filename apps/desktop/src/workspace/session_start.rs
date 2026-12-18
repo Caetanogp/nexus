@@ -5,6 +5,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_code_view::action_card::MISSED;
 use nexus_desktop_code_view::start_card::{RunsOn, StartAnswer};
 use nexus_desktop_new_session::chips::where_chip;
 use nexus_workbench::session_choice::{Preference, StartChoice, StartPlace};
@@ -31,6 +32,14 @@ const CLOUD_HINT: &str = "A new machine of its own. It keeps going when this com
 enum StartMenu {
     RunsOn,
     Options,
+}
+
+/// Under a card's answers after a click it dropped (`ActionCard::missed`).
+pub(super) fn missed_line(palette: Palette) -> Div {
+    div()
+        .debug_selector(|| "card-missed".into())
+        .text_color(palette.muted)
+        .child(MISSED)
 }
 
 fn card_state(workspace: &Workspace) -> Option<&StartCard> {
@@ -525,6 +534,8 @@ impl Workspace {
                         ))
                     }),
             )
+            // Over the answers, so they stay under the pointer for the second click.
+            .when(state.answer.missed(), |element| element.child(missed_line(palette)))
             .child(
                 h_flex()
                     .gap(px(8.))

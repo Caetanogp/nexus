@@ -352,7 +352,6 @@ impl AgentPage {
             .cursor_pointer()
             .when(open, |chip| chip.bg(palette.hover))
             .hover(|style| style.bg(palette.hover))
-            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Model").build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.boxed.model_open = !this.boxed.model_open;
                 // One menu at a time: the Runs on picker closes (`runs_on.rs`).
