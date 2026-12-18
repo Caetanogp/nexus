@@ -127,13 +127,14 @@ pub(super) fn skill_word(workspace: &Workspace, cx: &App) -> bool {
         .is_some()
 }
 
+/// Start a read for the composer's context when its kept answer is missing or stale
+/// ([`FRESH`](nexus_desktop_composer::slash_menu::discovery::FRESH)). The menu draws at once with what is kept; the
+/// answer redraws it. A closed menu leaves a running read alone, so its answer is ready for the next "/".
 pub(in crate::workspace) fn refresh(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     if !skill_word(workspace, cx) {
-        workspace.slash.discovery.close();
         return;
     }
     let Some(context) = skill_context(workspace, cx) else {
-        workspace.slash.discovery.close();
         return;
     };
     if !workspace.slash.discovery.needs_read(&context) {

@@ -33,9 +33,15 @@ pub struct Inventory {
     pub skills: Vec<String>,
 }
 
+/// Codex keeps the skills it scanned for each folder. A running session's periodic reads use that copy, and a probe
+/// is a new process that scans anyway, so neither forces a rescan of the disk.
 pub(crate) fn codex_params(cwd: &str) -> Value {
-    json!({"cwds": [cwd], "forceReload": true})
+    json!({"cwds": [cwd], "forceReload": false})
 }
+
+/// At most this many probe processes run at once on a machine. Opening the slash menu in several places quickly
+/// queues reads instead of starting an agent process for each.
+static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 pub(crate) fn codex_names(result: &Value, cwd: &str) -> Option<Vec<String>> {
     let row = result
@@ -73,6 +79,10 @@ pub(crate) fn acp_commands(update: &Value) -> Option<Vec<String>> {
 /// A probe uses the same executable, account folder and work directory as the launch. It sends only initialization
 /// and inventory requests, and never creates a turn. An ACP inventory needs a session and is handled by the driver.
 async fn probe(kind: SkillProbe, mut spawn: Spawn) -> Result<Inventory> {
+    let _slot = PROBES
+        .acquire()
+        .await
+        .map_err(|_| "Skill reads are closed.".to_string())?;
     match kind {
         SkillProbe::Codex => {
             let cwd = spawn.cwd.to_string_lossy();
@@ -87,9 +97,12 @@ async fn probe(kind: SkillProbe, mut spawn: Spawn) -> Result<Inventory> {
             Ok(Inventory { commands: None, skills })
         }
         SkillProbe::Claude => {
-            // Add the normal launch's project trust flags. Keep the probe out of conversation history.
+            // Add the normal launch's project trust flags. Keep the probe out of conversation history, and start none
+            // of the person's MCP servers: each is a process of its own, and the commands come from skills and
+            // plugins. A running session reports its MCP prompts itself.
             let mut args: Vec<_> = plans::CLAUDE_PROBE[..6].iter().map(|arg| (*arg).to_owned()).collect();
             args.push("--no-session-persistence".into());
+            args.push("--strict-mcp-config".into());
             args.append(&mut spawn.args);
             spawn.args = args;
             let init = json!({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}});
@@ -136,7 +149,7 @@ impl Workbench {
             }
             return Ok(Inventory { commands, skills });
         }
-        let Some((kind, spawn)) = self.skill_spawn(&target)? else {
+        let Some((kind, spawn)) = self.blocking_skill_spawn(&target).await? else {
             return Ok(Inventory::default());
         };
         let result = probe(kind, spawn.clone()).await?;
@@ -145,10 +158,19 @@ impl Workbench {
         {
             return Err("The agent process started.".into());
         }
-        if !self.in_scope(&scope) || self.skill_spawn(&target)? != Some((kind, spawn)) {
+        if !self.in_scope(&scope) || self.blocking_skill_spawn(&target).await? != Some((kind, spawn)) {
             return Err("The agent's launch settings changed.".into());
         }
         Ok(result)
+    }
+
+    /// The launch settings read the store, the account folders and the login shell's `PATH`. They run off the async
+    /// workers, so a slow read never holds up session starts and other calls.
+    async fn blocking_skill_spawn(&self, target: &Target) -> Result<Option<(SkillProbe, Spawn)>> {
+        let (workbench, target) = (self.clone(), target.clone());
+        tokio::task::spawn_blocking(move || workbench.skill_spawn(&target))
+            .await
+            .map_err(|error| format!("Could not read the agent's launch settings: {error}"))?
     }
 
     fn skill_spawn(&self, target: &Target) -> Result<Option<(SkillProbe, Spawn)>> {
