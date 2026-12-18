@@ -224,6 +224,7 @@ fn session() -> CodeSession {
         fast: false,
         account: None,
         connection: None,
+        native_commands: None,
         via: nexus_workbench::event::Via::Subscription,
         pinned: false,
         branch: Some("nexus/plan-it".into()),

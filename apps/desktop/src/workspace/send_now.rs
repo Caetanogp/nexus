@@ -34,7 +34,7 @@ impl Workspace {
         {
             return;
         }
-        self.submit_code(prompt, queued, window, cx);
+        self.submit_code(self.slash_prompt(prompt, cx), queued, window, cx);
     }
 
     /// Send now (Ctrl+Enter) in a Code session. True when the keys were taken: elsewhere they do nothing here.

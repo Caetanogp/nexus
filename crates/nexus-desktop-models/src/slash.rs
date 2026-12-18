@@ -133,6 +133,8 @@ pub struct SlashCommand {
     pub hint: String,
     /// A Nexus command's control; None for the agent's.
     pub action: Option<Action>,
+    /// The text the harness accepts, including its invocation prefix.
+    pub invocation: Option<String>,
     /// Why it can't run now: the row is dimmed, and picking it says this.
     pub reason: Option<&'static str>,
 }
@@ -203,45 +205,60 @@ pub fn slash_at(text: &str, caret: usize) -> Option<SlashAt> {
 /// The commands for `agent` (`slashCommands`): Nexus's, then the agent's reported ones (only an agent whose harness
 /// reads its native commands), each once, renamed `agent:<name>` where it would shadow one of Nexus's.
 pub fn slash_commands(agent: SessionAgent, reported: Option<&[String]>, busy: bool) -> Vec<SlashCommand> {
-    let harness = nexus_workbench::harness::harness(agent);
+    commands_with_skills(agent, reported, &[], busy)
+}
+
+pub fn commands_with_skills(
+    agent: SessionAgent,
+    reported: Option<&[String]>,
+    skills: &[String],
+    busy: bool,
+) -> Vec<SlashCommand> {
+    use nexus_workbench::harness::{SkillProbe, harness};
+    let harness = harness(agent);
+    let features = harness.session_features();
     let mut commands: Vec<SlashCommand> = UI_COMMANDS
         .iter()
         .map(|&(action, name, hint)| SlashCommand {
             name: name.into(),
             hint: hint.into(),
             action: Some(action),
+            invocation: None,
             reason: None,
         })
         .collect();
-    if harness.session_features().native_commands.is_none() {
-        return commands;
-    }
-    let mut used: Vec<String> = commands.iter().map(|command| command.name.to_lowercase()).collect();
-    let reserved = used.clone();
-    let mut seen: Vec<&String> = Vec::new();
-    for name in reported.unwrap_or_default() {
-        let valid = !name.is_empty()
-            && !name.starts_with("__")
-            && name
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == ':' || c == '-');
-        if !valid || seen.contains(&name) || REPLACED.contains(&name.to_lowercase().as_str()) {
+    let native = features.native_commands.and(reported).unwrap_or_default();
+    let skills = features.skill_probe.map(|_| skills).unwrap_or_default();
+    let mut used: std::collections::HashSet<_> = commands.iter().map(|command| command.name.to_lowercase()).collect();
+    let mut seen = std::collections::HashSet::new();
+    for (name, prefix) in native.iter().map(|name| (name, '/')).chain(skills.iter().map(|name| {
+        let prefix = if features.skill_probe == Some(SkillProbe::Codex) {
+            '$'
+        } else {
+            '/'
+        };
+        (name, prefix)
+    })) {
+        let key = name.to_lowercase();
+        if name.is_empty()
+            || name.starts_with("__")
+            || !name.chars().all(command_char)
+            || REPLACED.contains(&key.as_str())
+            || !seen.insert(key)
+        {
             continue;
         }
-        seen.push(name);
         let mut alias = name.clone();
-        if reserved.contains(&name.to_lowercase()) {
-            alias = format!("agent:{name}");
-            while used.contains(&alias.to_lowercase()) {
-                alias = format!("agent:{alias}");
-            }
+        while !used.insert(alias.to_lowercase()) {
+            alias = format!("agent:{alias}");
         }
-        used.push(alias.to_lowercase());
         commands.push(SlashCommand {
             name: alias,
-            hint: format!("{} command: /{name}", harness.label()),
+            hint: format!("{} {prefix}{name}", harness.label()),
             action: None,
-            reason: busy.then_some("Wait for the current turn before running a Claude Code command."),
+            invocation: Some(format!("{prefix}{name}")),
+            reason: (busy && agent == SessionAgent::Claude)
+                .then_some("Wait for the current turn before running a Claude Code command."),
         });
     }
     commands
@@ -299,5 +316,64 @@ pub fn submission(text: &str, commands: &[SlashCommand]) -> Submission {
         )),
         Some(action) => Submission::Action(action),
         None => Submission::Text,
+    }
+}
+
+/// The command the harness gets after Nexus has handled its own commands. Keep arguments and whitespace intact.
+pub fn native_prompt(text: String, commands: &[SlashCommand]) -> String {
+    let Some(rest) = text.strip_prefix('/') else {
+        return text;
+    };
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let Some(token) = commands
+        .iter()
+        .find(|command| command.name.eq_ignore_ascii_case(&rest[..end]))
+        .and_then(|command| command.invocation.as_deref())
+    else {
+        return text;
+    };
+    format!("{token}{}", &rest[end..])
+}
+
+#[cfg(test)]
+mod skill_tests {
+    use super::*;
+
+    #[test]
+    fn inventory_matches_prefixes_and_sends_codex_skill_markers_with_arguments() {
+        let skills = ["shepherd-prs", "fix-ci", "fix-review"].map(str::to_owned);
+        let rows = commands_with_skills(SessionAgent::Codex, None, &skills, false);
+        assert_eq!(match_commands(rows.clone(), "shep")[0].name, "shepherd-prs");
+        assert_eq!(match_commands(rows.clone(), "fix").len(), 2);
+        assert_eq!(
+            native_prompt("/shepherd-prs  args".into(), &rows),
+            "$shepherd-prs  args"
+        );
+    }
+
+    #[test]
+    fn native_commands_win_duplicates_and_nexus_collisions_keep_their_alias() {
+        let commands = ["fixture", "model", "agent:model", "rename"].map(str::to_owned);
+        let inventory = ["Fixture", "MODEL", "another", "__private"].map(str::to_owned);
+        let rows = commands_with_skills(SessionAgent::Claude, Some(&commands), &inventory, false);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.action.is_none())
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["fixture", "agent:model", "agent:agent:model", "another"]
+        );
+        assert_eq!(submission("/model", &rows), Submission::Action(Action::Model));
+        assert_eq!(native_prompt("/agent:model fixture".into(), &rows), "/model fixture");
+        assert_eq!(native_prompt("/fixture hello".into(), &rows), "/fixture hello");
+    }
+
+    #[test]
+    fn an_unsupported_harness_keeps_nexus_controls_without_adopting_other_inventories() {
+        let found = ["fixture".to_string()];
+        let rows = commands_with_skills(SessionAgent::Nexus, Some(&found), &found, false);
+        assert!(match_commands(rows.clone(), "fixture").is_empty());
+        assert_eq!(submission("/model", &rows), Submission::Action(Action::Model));
+        assert_eq!(native_prompt("/fixture".into(), &rows), "/fixture");
     }
 }

@@ -1,20 +1,17 @@
 //! The "/" menu's state between frames: the highlighted row, the Esc that closed it, its scroll, the "@" menu that
-//! shares its popup, and the commands a session that has not started borrows. The app's `workspace/slash.rs` reads
+//! shares its popup, and the current harness inventory. The app's `workspace/slash.rs` reads
 //! the composer and runs the picks.
 
 use std::cell::RefCell;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;
-use nexus_desktop_models::code_sessions::CodeProject;
 use nexus_desktop_models::slash::{SlashAt, SlashCommand, slash_at};
-use nexus_workbench::event::SessionAgent;
 
 use crate::mention::MentionState;
 use crate::menu::{MenuRow, menu_row_child};
 
-pub mod recent;
-use recent::RecentKey;
+pub mod discovery;
 
 /// The menu's state between frames.
 #[derive(Default)]
@@ -28,42 +25,7 @@ pub struct SlashState {
     scroll: ScrollHandle,
     /// The "@" and "#" menu (`mention.rs`), which shares this one's popup.
     pub mention: MentionState,
-    /// The agent's commands a session that has not started borrows (`recent_sources`).
-    pub recent: Recent,
-}
-
-/// The commands borrowed for one project and agent, read again at each new "/" typed (`slash_recent.rs`).
-#[derive(Default)]
-pub struct Recent {
-    pub key: Option<RecentKey>,
-    pub commands: Option<Vec<String>>,
-    /// The composer had a "/" at its last edit: the next "/" after it loses them reads again.
-    pub typed: bool,
-    /// Keeps the read alive: dropping it cancels the read.
-    pub _read: Option<Task<()>>,
-}
-
-/// The sessions whose reported commands a new session in `project` with `agent` borrows, the best first: the
-/// project's, then any other project's on this computer (Claude Code's user skills and plugins are the same in each),
-/// the latest first. A server's project borrows none: its skills are the server's.
-// A plain two-key sort, as the app had it; `sort_by_key` would need `Reverse` and read worse.
-#[allow(clippy::unnecessary_sort_by)]
-pub fn recent_sources(projects: &[CodeProject], project: Option<&str>, agent: SessionAgent) -> Vec<String> {
-    if projects
-        .iter()
-        .any(|p| Some(p.id.as_str()) == project && p.machine.is_some())
-    {
-        return Vec::new();
-    }
-    let mut sessions: Vec<(bool, i64, &str)> = projects
-        .iter()
-        .filter(|p| p.machine.is_none())
-        .flat_map(|p| p.sessions.iter().map(move |s| (Some(p.id.as_str()) == project, s)))
-        .filter(|(_, s)| s.agent == agent && s.machine.is_none())
-        .map(|(own, s)| (own, s.updated_at, s.id.as_str()))
-        .collect();
-    sessions.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
-    sessions.into_iter().map(|(_, _, id)| id.to_string()).collect()
+    pub discovery: discovery::Discovery,
 }
 
 impl SlashState {

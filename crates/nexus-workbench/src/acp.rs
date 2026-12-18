@@ -308,6 +308,7 @@ enum PromptState {
 
 pub struct Driver {
     profile: Profile,
+    opening_commands: Option<(String, Vec<String>)>,
     cwd: String,
     native_id: String,
     resume: bool,
@@ -409,6 +410,7 @@ impl Driver {
             steering: profile.steering.before_initialize(),
             accepts_images: !profile.is_generic(),
             profile,
+            opening_commands: None,
             cwd: start.cwd.to_string(),
             native_id: start.native_id.to_string(),
             resume: start.resume,
@@ -708,6 +710,11 @@ impl Driver {
             model: self.model.clone(),
             version: self.version.clone(),
         }];
+        if let Some((id, commands)) = self.opening_commands.take()
+            && self.session.as_deref() == Some(&id)
+        {
+            out.push(Out::Event(WbEvent::Commands { commands }));
+        }
         if self.profile.is_generic() && !self.resume {
             out.push(Out::Event(WbEvent::notice(format!(
                 "{} manages its own permission mode.",
@@ -1638,6 +1645,20 @@ impl Driver {
         out
     }
 
+    fn advertised_commands(&mut self, params: &Value, update: &Value) -> Vec<Out> {
+        let Some((id, commands)) = field(params, "sessionId").zip(crate::code_skills::acp_commands(update)) else {
+            return Vec::new();
+        };
+        if self.matches_session(params) {
+            return vec![Out::Event(WbEvent::Commands { commands })];
+        }
+        // Some peers send the update before answering session/new. Publish it only if that answer names this session.
+        if self.session.is_none() && self.asked.values().any(|ask| matches!(ask, Asked::Open)) {
+            self.opening_commands = Some((id.into(), commands));
+        }
+        Vec::new()
+    }
+
     fn matches_session(&self, params: &Value) -> bool {
         self.session
             .as_deref()
@@ -1883,12 +1904,16 @@ impl Driver {
                     .to_string(),
             )],
             (Some("session/update"), None) => {
-                if self.profile.is_generic() && !self.matches_session(&message["params"]) {
-                    return Vec::new();
-                }
                 let Some(update) = message.pointer("/params/update") else {
                     return Vec::new();
                 };
+                let params = &message["params"];
+                if field(update, "sessionUpdate") == Some("available_commands_update") {
+                    return self.advertised_commands(params, update);
+                }
+                if self.profile.is_generic() && !self.matches_session(params) {
+                    return Vec::new();
+                }
                 if field(update, "sessionUpdate") == Some("config_option_update") {
                     self.config_updated(update);
                     return Vec::new();

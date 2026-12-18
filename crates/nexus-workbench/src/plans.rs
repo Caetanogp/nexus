@@ -33,7 +33,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Claude Code with only the control protocol: no prompt, none of the person's settings (their hooks would run), no
 /// transcript left behind.
-const CLAUDE_PROBE: [&str; 9] = [
+pub(crate) const CLAUDE_PROBE: [&str; 9] = [
     "-p",
     "--input-format",
     "stream-json",
@@ -297,7 +297,7 @@ pub fn claude_fetched_at(state: &Value, plan: &PlanUsage) -> Option<i64> {
 
 /// Codex's app server for the login in `home` (None: its own login, `~/.codex`), and the lines that greet it and then
 /// send `requests`.
-fn codex_server(
+pub(crate) fn codex_server(
     program: PathBuf,
     mut env: HashMap<String, String>,
     home: Option<&Path>,
@@ -537,7 +537,7 @@ fn group_name(name: &str) -> &str {
 /// Starts `spawn`, writes `lines` to it, and reads its output until `answer` has found each of `ids` or the output
 /// ends; then closes its stdin and lets it end by itself ([`process::retire`]): it may be saving a renewed sign-in.
 /// Fails when it cannot start or takes longer than [`PROBE_TIMEOUT`].
-async fn ask(
+pub(crate) async fn ask(
     spawn: &Spawn,
     lines: &[String],
     ids: &[&str],
@@ -585,7 +585,7 @@ async fn ask(
 }
 
 /// A `control_response` by its `request_id`: the answer, or `{"error": …}`.
-fn claude_answer(line: &Value) -> Option<(String, Value)> {
+pub(crate) fn claude_answer(line: &Value) -> Option<(String, Value)> {
     if line.get("type").and_then(Value::as_str) != Some("control_response") {
         return None;
     }
@@ -598,7 +598,7 @@ fn claude_answer(line: &Value) -> Option<(String, Value)> {
 }
 
 /// A JSON-RPC answer by its `id`: the result, or `{"error": …}`. Notifications and requests have a `method`.
-fn codex_answer(line: &Value) -> Option<(String, Value)> {
+pub(crate) fn codex_answer(line: &Value) -> Option<(String, Value)> {
     if line.get("method").is_some() {
         return None;
     }

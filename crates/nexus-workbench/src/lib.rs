@@ -59,6 +59,7 @@ mod codex_computer_use;
 pub mod default_setup;
 pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
+pub mod code_skills;
 mod commands;
 pub mod composer_drafts;
 pub mod computer;
@@ -313,6 +314,12 @@ pub trait Host: Send + Sync + 'static {
     /// uses it for the git that completes a shallow history.
     fn tool_path(&self) -> String {
         std::env::var("PATH").unwrap_or_default()
+    }
+    /// The environment a metadata probe inherits on this execution host.
+    fn skill_environment(&self) -> HashMap<String, String> {
+        let mut env: HashMap<_, _> = std::env::vars().collect();
+        env.insert("PATH".into(), self.tool_path());
+        env
     }
     /// Configuration search roots on the machine that launches OpenCode.
     fn opencode_config_roots(&self, env: &std::collections::HashMap<String, String>) -> opencode_config::Roots {

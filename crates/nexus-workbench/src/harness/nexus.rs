@@ -55,7 +55,7 @@ impl Harness for Nexus {
             compact_instructions_refusal: Some(LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
             effort_selection: true,
             cursor_starts_turn: false,
             local_only: false,

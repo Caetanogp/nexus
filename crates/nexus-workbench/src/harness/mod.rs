@@ -226,7 +226,7 @@ pub struct SessionFeatures {
     pub compact_instructions_refusal: Option<&'static str>,
     pub live_rename: bool,
     pub reads_account: bool,
-    pub discovers_skills: bool,
+    pub skill_probe: Option<SkillProbe>,
     /// Whether the composer offers reasoning effort.
     pub effort_selection: bool,
     /// A cursor can mark an agent-started turn.
@@ -239,6 +239,13 @@ pub struct SessionFeatures {
     /// The driver can take a message mid-turn. Only these agents get `terminal_run`'s `watch` option,
     /// since its exit notice must reach the turn under way.
     pub steers_mid_turn: bool,
+}
+
+/// Metadata-only probes that work before the harness opens a conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SkillProbe {
+    Claude,
+    Codex,
 }
 
 /// How a process reports its native command inventory.
@@ -433,7 +440,8 @@ mod tests {
         for agent in [SessionAgent::Antigravity, SessionAgent::Nexus] {
             let caps = harness(agent).live_capabilities(Some("1.0.0"), Some(&compact));
             assert!(!caps.compact);
-            assert_eq!(caps.commands, None);
+            let expected = (agent == SessionAgent::Antigravity).then(|| compact.clone());
+            assert_eq!(caps.commands, expected);
             assert_eq!(caps.version.as_deref(), Some("1.0.0"));
         }
     }

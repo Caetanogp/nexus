@@ -133,7 +133,7 @@ impl Workspace {
             // The window's subscription keeps the draft first (`Workspace::new`).
             ComposerEvent::Edited => {
                 self.chat_skills_typed(cx);
-                self.slash_recent_typed(cx);
+                super::slash::discovery::refresh(self, cx);
             }
         }
     }

@@ -527,6 +527,7 @@ pub(super) mod tests {
             acted_at: 0,
             account: None,
             connection: None,
+            native_commands: None,
             interrupted: false,
             live: false,
             started_mode: None,

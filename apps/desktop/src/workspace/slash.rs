@@ -4,11 +4,7 @@
 //! a "/word" at the caret lists the agent's commands only: Nexus's run only as a whole message. Up and Down move, Enter
 //! or Tab or a click puts "/name " in place of the word, Esc closes the menu for that text.
 //!
-//! The agent's names are what Claude Code reported when it started (its `commands` event, kept in the session's log):
-//! a session whose agent has not started yet borrows the list from the latest session of the same agent in its project
-//! on this computer, else in any project here (`recent_sources`), so its skills show before the first message. It reads
-//! that list again at each new "/" (`slash_recent.rs`), so a skill added while the app runs shows too. Codex reports
-//! none.
+//! The agent's rows come from the selected Code harness, scoped to its working folder and execution host.
 //!
 //! Nexus commands run local controls or typed session commands. Side chats remain separate work. `/name <name>` sets the
 //! open session's unique name through the same update as the store's other session changes, `/name --clear` clears it
@@ -28,17 +24,17 @@ use super::settings_view::SettingsSection;
 use super::side_pane::Tool;
 use super::{View, Workspace};
 use crate::palette::Palette;
-use nexus_desktop_composer::slash_menu::recent as slash_recent;
-pub(super) use nexus_desktop_composer::slash_menu::{SlashState, menu_rows, recent_sources};
+pub(super) use nexus_desktop_composer::slash_menu::{SlashState, menu_rows};
 
 // Declared here, not in `workspace/mod.rs`.
+#[path = "slash_discovery.rs"]
+pub(super) mod discovery;
 #[path = "mention.rs"]
 pub(super) mod mention;
-use crate::models::slash::no_session;
 pub(super) use crate::models::slash::{
-    Action, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules, slash_at,
-    slash_commands, submission,
+    Action, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules, slash_at, submission,
 };
+use crate::models::slash::{commands_with_skills, native_prompt, no_session};
 pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, render_menu};
 
 /// What `/context` says: the share of the window the session uses, as the top bar's meter reads it.
@@ -59,13 +55,19 @@ pub(super) fn context_note(context: Option<(u64, u64)>) -> String {
 
 impl Workspace {
     /// The commands the composer on screen offers: the open session's agent's, or the new session's.
-    fn slash_list(&self) -> Vec<SlashCommand> {
+    fn slash_list(&self, cx: &App) -> Vec<SlashCommand> {
+        let key = discovery::skill_context(self, cx);
+        let inventory = self.slash.discovery.inventory(key.as_ref());
+        let skills = inventory.map(|found| found.skills.as_slice()).unwrap_or_default();
+        let probed = inventory.and_then(|found| found.commands.as_deref());
         match &self.view {
             View::Code(view) if !view.is_draft() => {
                 let agent = self
                     .code_session()
                     .map_or(SessionAgent::Claude, |session| session.agent);
-                let mut commands = slash_commands(agent, view.commands.as_deref(), self.code_running());
+                let session = self.code_session();
+                let reported = session.and_then(|session| session.native_commands.as_deref());
+                let mut commands = commands_with_skills(agent, reported.or(probed), skills, self.code_running());
                 session_rules(
                     &mut commands,
                     self.code_session().is_some_and(|session| session.compact),
@@ -73,12 +75,7 @@ impl Workspace {
                 commands
             }
             View::Code(_) | View::NewCode => {
-                let key = (self.code_form.project.clone(), self.code_form.agent);
-                let recent = &self.slash.recent;
-                let borrowed = (recent.key.as_ref() == Some(&key))
-                    .then_some(recent.commands.as_deref())
-                    .flatten();
-                let mut commands = slash_commands(self.code_form.agent, borrowed, false);
+                let mut commands = commands_with_skills(self.code_form.agent, probed, skills, false);
                 for command in &mut commands {
                     if matches!(
                         command.action,
@@ -112,51 +109,8 @@ impl Workspace {
             composer.cursor(),
             !composer.selected_range().is_empty(),
         )?;
-        let rows = rows_for(&slash, self.slash_list());
+        let rows = rows_for(&slash, self.slash_list(cx));
         (!rows.is_empty()).then_some((slash, rows))
-    }
-
-    /// A "/" typed in a session that has not started: read the commands it borrows (`recent_sources`) away from the UI
-    /// thread, at each new "/" (`slash_recent::refresh`), so skills added since the last read show. The composer draws
-    /// again when they land.
-    pub(super) fn slash_recent_typed(&mut self, cx: &mut Context<Self>) {
-        let fresh = match &self.view {
-            View::NewCode => true,
-            View::Code(view) => view.is_draft(),
-            _ => false,
-        };
-        let typed = fresh && self.composer.text.read(cx).value().contains('/');
-        let was_typed = std::mem::replace(&mut self.slash.recent.typed, typed);
-        let key = (self.code_form.project.clone(), self.code_form.agent);
-        let clear = match slash_recent::refresh(self.slash.recent.key.as_ref(), &key, was_typed, typed) {
-            slash_recent::Refresh::Keep => return,
-            slash_recent::Refresh::Read { clear } => clear,
-        };
-        let Some(reader) = self.code.as_ref().map(crate::code::CodeStore::reader) else {
-            return;
-        };
-        let (project, agent) = key.clone();
-        let read = cx.background_executor().spawn(async move {
-            let projects = reader.overview().0.unwrap_or_default();
-            // ponytail: at most 8 log reads; a person whose last 8 sessions never started sees Nexus's commands only.
-            recent_sources(&projects, project.as_deref(), agent)
-                .iter()
-                .take(8)
-                .find_map(|id| reader.commands(id))
-        });
-        let read = cx.spawn(async move |this, cx| {
-            let commands = read.await;
-            let _ = this.update(cx, |this, cx| {
-                this.slash.recent.commands = commands;
-                this.composer.edit(cx, |_, cx| cx.notify());
-            });
-        });
-        let recent = &mut self.slash.recent;
-        if clear {
-            recent.commands = None;
-        }
-        recent.key = Some(key);
-        recent._read = Some(read);
     }
 
     fn slash_active(&self, query: &str, rows: usize) -> usize {
@@ -205,19 +159,31 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let Some((slash, _)) = self.slash_rows(cx) else {
+        let Some((slash, rows)) = self.slash_rows(cx) else {
             return;
         };
-        mention::put_token(
-            &self.composer.text,
-            &slash.at,
-            &format!("/{}", command.name),
-            window,
-            cx,
-        );
+        // The pointer can still be on a row drawn before the harness or inventory changed.
+        if !rows.contains(command) {
+            return;
+        }
+        let displayed = format!("/{}", command.name);
+        let token = command
+            .invocation
+            .as_deref()
+            .filter(|token| slash.inline || token.starts_with('$'))
+            .unwrap_or(&displayed);
+        mention::put_token(&self.composer.text, &slash.at, token, window, cx);
         self.composer.edit(cx, |composer, _| composer.empty = false);
         self.slash.picked();
         cx.notify();
+    }
+
+    pub(super) fn slash_prompt(&self, prompt: String, cx: &App) -> String {
+        if prompt.starts_with('/') {
+            native_prompt(prompt, &self.slash_list(cx))
+        } else {
+            prompt
+        }
     }
 
     /// A message that names a Nexus command opens its control instead of going to the agent; a disabled command says
@@ -233,7 +199,7 @@ impl Workspace {
             }
             return true;
         }
-        match submission(prompt, &self.slash_list()) {
+        match submission(prompt, &self.slash_list(cx)) {
             Submission::Text => false,
             Submission::Refused(reason) => {
                 self.composer
@@ -588,6 +554,16 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.composer.state(cx).focused
+            && discovery::skill_word(self, cx)
+            && discovery::skill_context(self, cx).is_some_and(|context| self.slash.discovery.needs_read(&context))
+        {
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                // Rendering can't start a read: the read updates this entity.
+                let _ = this.update(cx, discovery::refresh);
+            });
+        }
         let open = self.slash_matches(cx);
         let shown = open
             .as_ref()
@@ -628,12 +604,9 @@ mod trigger_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Action, Submission, context_note, enqueue, name_note, recent_sources, session_rules, slash_at, slash_commands,
-        submission,
-    };
-    use crate::code::{CodeProject, CodeSession};
-    use crate::models::slash::{match_commands, slash_query};
+    use super::{Action, Submission, context_note, enqueue, name_note, session_rules, slash_at, submission};
+    use crate::code::CodeSession;
+    use crate::models::slash::{match_commands, slash_commands, slash_query};
     use crate::workspace::overlay::{Overlay, OverlaySlot};
     use nexus_workbench::event::SessionAgent;
 
@@ -646,48 +619,6 @@ mod tests {
         }))
         .unwrap();
         CodeSession::of(summary)
-    }
-
-    fn project(id: &str, machine: Option<&str>, sessions: Vec<CodeSession>) -> CodeProject {
-        CodeProject {
-            id: id.into(),
-            name: id.into(),
-            branch: None,
-            pinned: false,
-            remotes: vec![],
-            machine: machine.map(String::from),
-            added_at: 0,
-            empty_workspace: false,
-            sessions,
-        }
-    }
-
-    #[test]
-    fn a_new_session_borrows_the_project_s_latest_commands_then_any_project_s() {
-        let projects = vec![
-            project(
-                "a",
-                None,
-                vec![session("a-old", "claude", 1), session("a-new", "claude", 5)],
-            ),
-            project(
-                "b",
-                None,
-                vec![session("b-newest", "claude", 9), session("b-codex", "codex", 10)],
-            ),
-            project("srv", Some("m1"), vec![session("srv-1", "claude", 20)]),
-        ];
-        let sources = |project| recent_sources(&projects, project, SessionAgent::Claude);
-        // Its own project's sessions first, the latest first; then the rest of this computer's; never a server's,
-        // never another agent's.
-        assert_eq!(sources(Some("a")), ["a-new", "a-old", "b-newest"]);
-        // A project with no session of its own, or none picked, borrows from the others.
-        assert_eq!(sources(Some("empty")), ["b-newest", "a-new", "a-old"]);
-        assert_eq!(sources(None), ["b-newest", "a-new", "a-old"]);
-        // A server's project borrows nothing: its skills are the server's.
-        assert!(sources(Some("srv")).is_empty());
-        assert_eq!(recent_sources(&projects, Some("b"), SessionAgent::Codex), ["b-codex"]);
-        assert!(recent_sources(&[], Some("a"), SessionAgent::Claude).is_empty());
     }
 
     #[test]

@@ -493,13 +493,18 @@ fn recorded_load_reopens_the_conversation_without_its_replay() {
         (load["sessionId"].as_str(), load["cwd"].as_str()),
         (Some(SESSION), Some("/work/repo"))
     );
+    // The advertised commands describe the reopened session, not its replayed transcript, so they are kept.
     assert!(
         after
             .iter()
-            .all(|out| !matches!(out, Out::Event(_) | Out::Delta { .. } | Out::Taken { .. })),
+            .all(|out| matches!(out, Out::Event(WbEvent::Commands { .. }))
+                || !matches!(out, Out::Event(_) | Out::Delta { .. } | Out::Taken { .. })),
         "{after:?}"
     );
     assert!(matches!(&after[0], Out::Init { native_id, .. } if native_id == SESSION));
+    assert!(after.iter().any(
+        |out| matches!(out, Out::Event(WbEvent::Commands { commands }) if commands.iter().any(|name| name == "goal"))
+    ));
 }
 
 #[test]
@@ -1917,4 +1922,36 @@ fn antigravity_composer_steer_keeps_its_queued_turn() {
     let finished = prompt_reply(&mut acp, &first[0], "end_turn");
     assert!(finished.iter().any(|out| matches!(out, Out::Result { .. })));
     assert_eq!(sent(&finished)[0]["params"]["prompt"][0]["text"], "Follow up");
+}
+
+#[test]
+fn slash_commands_belong_to_the_open_acp_session_and_go_back_in_the_prompt() {
+    let mut acp = antigravity(&start());
+    acp.open();
+    let mut handshake = include_str!("../../tests/fixtures/agy-1.5.8-acp-turns.jsonl").lines();
+    acp.read(handshake.next().expect("initialize reply"));
+    let update = |session: &str, names: &[&str]| {
+        json!({
+            "jsonrpc":"2.0", "method":"session/update", "params":{
+                "sessionId": session, "update": {
+                    "sessionUpdate":"available_commands_update",
+                    "availableCommands": names.iter().map(|name| json!({"name":name})).collect::<Vec<_>>()
+                }
+            }
+        })
+        .to_string()
+    };
+
+    assert!(acp.read(&update(SESSION, &["fixture"])).is_empty());
+    let out = acp.read(handshake.next().expect("session/new reply"));
+    assert!(out.contains(&Out::Event(WbEvent::Commands {
+        commands: vec!["fixture".into()]
+    })));
+    assert!(acp.read(&update("another", &["wrong"])).is_empty());
+    assert_eq!(
+        acp.read(&update(SESSION, &[])),
+        [Out::Event(WbEvent::Commands { commands: vec![] })]
+    );
+    let input = Driver::prompt_params(SESSION, "/fixture hello", vec![]);
+    assert_eq!(input["prompt"][0]["text"], "/fixture hello");
 }

@@ -328,6 +328,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_stop",
     "wb_compact",
     "wb_connection",
+    crate::code_skills::CALL,
     "wb_thread_update",
     "wb_thread_switch_agent",
     "wb_settle_merged",
@@ -1577,6 +1578,10 @@ impl Api {
             "wb_task_output" => {
                 let a: TaskArgs = args_of(name, args)?;
                 json(self.task_output(&a.thread_id, &a.task_id).await)
+            }
+            crate::code_skills::CALL => {
+                let target = args_of(name, args)?;
+                json(self.wb.code_skills(target).await)
             }
             "wb_connection" => {
                 let a: ThreadArg = args_of(name, args)?;
