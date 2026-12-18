@@ -234,6 +234,13 @@ impl<O: Clone> Proposals<O> {
         state.pending.take().map(|p| p.origin)
     }
 
+    /// Record a decline for a pending ticket whose review could not be loaded.
+    pub fn decline_unreviewable(&self, owner: OwnerEpoch, ticket: Ticket) -> Result<O, SaveError> {
+        let mut state = self.try_state()?;
+        state.find(owner, ticket)?;
+        Ok(state.finish(Decision::Declined))
+    }
+
     pub fn decline(&self, owner: OwnerEpoch, review: &ProposalReview) -> Result<O, SaveError> {
         self.reject(owner, review.generation)
     }
@@ -301,4 +308,24 @@ fn replacement_during_lookup_invalidates_the_result() {
     assert!(matches!(result, Err(SaveError::Stale)));
     assert_eq!(queue.discard_pending(owner, ticket), None);
     assert_eq!(queue.set_owner(None), Some(2));
+}
+
+#[test]
+fn an_unloadable_decline_leaves_an_accepted_save_in_flight() {
+    use super::{LocalScope, validate};
+    let owner = OwnerEpoch::new(
+        LocalScope {
+            installation: Uuid::new_v4(),
+            user: Uuid::new_v4(),
+        },
+        Uuid::new_v4(),
+    );
+    let queue = Proposals::default();
+    queue.set_owner(Some(owner));
+    let proposal = validate(&super::tests::request().to_string()).expect("valid proposal");
+    let ticket = queue.submit(owner, proposal, 1).expect("submit");
+    let reservation = queue.reserve_review(owner, ticket).expect("reserve");
+    queue.state().current(owner, reservation.generation).unwrap().phase = Phase::Saving(reservation.generation);
+    assert_eq!(queue.decline_unreviewable(owner, ticket), Err(SaveError::Stale));
+    assert_eq!(queue.in_flight(owner), Some((ticket, 1)));
 }

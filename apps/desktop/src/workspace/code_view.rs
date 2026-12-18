@@ -2854,7 +2854,10 @@ impl Workspace {
             Some(Block::Approval { tool, input, .. }) if tool == PLAN_TOOL => {
                 self.render_plan(view, input, palette, cx)
             }
-            _ => self.render_code_composer(view, palette, cx).into_any_element(),
+            _ => super::acp_review::dock_card(self, cx).map_or_else(
+                || self.render_code_composer(view, palette, cx).into_any_element(),
+                |card| card.into_any_element(),
+            ),
         }
     }
 }

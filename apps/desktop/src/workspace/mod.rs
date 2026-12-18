@@ -3476,7 +3476,7 @@ impl Render for Workspace {
             .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
             .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
-            .children(acp_review::window_card(self, cx).map(|card| self.dock_column().child(card)))
+            .children(acp_review::window_card(self, shows_center, cx).map(|card| self.dock_column().child(card)))
             .when(
                 self.overlay.person_menu() || self.overlay.attach_menu() || self.overlay.mic_menu(),
                 |root| {

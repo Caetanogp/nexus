@@ -19,10 +19,12 @@ use uuid::Uuid;
 use super::{CodeRunner, mcp_setup};
 use crate::services::{config, local_acp};
 
+mod decline;
 mod origin;
 mod queue;
 mod save;
 use crate::backend::SESSION_AUTH_TRANSITION;
+pub use decline::AcpProposalDecline;
 pub use origin::AcpProposalOrigin;
 use queue::{Receipts, Run, message};
 pub use save::{AcpProposalSave, AcpProposalSaveError, AcpProposalSavePreview};
