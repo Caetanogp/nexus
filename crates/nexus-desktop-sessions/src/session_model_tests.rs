@@ -112,6 +112,40 @@ fn a_taken_message_settles_when_its_machine_sleeps_again() {
     assert!(!model.delivering("t_1"));
 }
 
+fn connected() -> CloudView {
+    let mut connected = machine("cm_1", "cs_1", CloudState::Ready);
+    connected.status = nexus_remote::machine::Status::Connected {
+        host: nexus_workbench::api::HostInfo {
+            version: "1.0.0".into(),
+            protocol: 1,
+            machine: "cloud".into(),
+            org: None,
+            features: Vec::new(),
+        },
+        update: None,
+    };
+    connected
+}
+
+fn woke(model: &mut CloudSessions, machine: CloudView) -> Vec<String> {
+    model.apply(Event::Machines(vec![machine])).woke
+}
+
+/// A machine that answers after a sleep is reported once, so its open session's tabs read it again. One never seen
+/// asleep, or one not connected yet, is not.
+#[test]
+fn a_machine_that_answers_after_a_sleep_wakes_once() {
+    let mut model = CloudSessions::default();
+    assert!(woke(&mut model, connected()).is_empty(), "never asleep");
+    assert!(woke(&mut model, machine("cm_1", "cs_1", CloudState::Sleeping)).is_empty());
+    assert!(
+        woke(&mut model, machine("cm_1", "cs_1", CloudState::Ready)).is_empty(),
+        "not connected yet"
+    );
+    assert_eq!(woke(&mut model, connected()), ["cm_1"]);
+    assert!(woke(&mut model, connected()).is_empty(), "once");
+}
+
 #[test]
 fn a_gone_machine_leaves_with_its_sessions() {
     let mut model = model(CloudState::Ready);

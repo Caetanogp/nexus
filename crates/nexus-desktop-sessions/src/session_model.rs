@@ -1,5 +1,5 @@
-//! One model of this window's cloud sessions: their machines, and the messages the person sent them that have not
-//! shown in their own state yet (`outgoing.rs`), each by its message id.
+//! One model of this window's cloud sessions: their machines, the machines seen asleep, and the messages the person
+//! sent them that have not shown in their own state yet (`outgoing.rs`), each by its message id.
 //!
 //! Every source of change feeds it one [`Event`] through [`CloudSessions::apply`]: the machines read again, a send,
 //! the machine's answer, a list read, a machine gone. Views only read it. Before, each source changed flags on the
@@ -12,6 +12,7 @@ use crate::cloud::CloudState;
 use crate::cloud::words::is_asleep;
 use crate::machines::CloudView;
 use crate::outgoing::{Delivery, Message, Outgoing, Place};
+use nexus_remote::machine::Status;
 
 /// What happened to the cloud sessions.
 #[derive(Debug, Clone)]
@@ -30,6 +31,16 @@ pub enum Event {
     Listed(Vec<Listed>),
     /// `machine` is gone with `sessions`, under every id they had.
     Gone { machine: String, sessions: HashSet<String> },
+    /// Gateway's session rows were read again (`GatewayTree`). The model keeps none of them, but they can name a
+    /// session's own id (`session_key.rs`), so what reads the model follows.
+    GatewayRows,
+}
+
+/// What an event changed that the window acts on.
+#[derive(Debug, Default)]
+pub struct Applied {
+    /// The machines that answered again after they were seen asleep: their sessions' tabs read them again.
+    pub woke: Vec<String>,
 }
 
 /// A message the person sent to a cloud session.
@@ -60,13 +71,24 @@ pub struct Listed {
 pub struct CloudSessions {
     machines: Vec<CloudView>,
     outgoing: Outgoing,
+    /// The machines seen asleep that have not answered since.
+    slept: HashSet<String>,
 }
 
 impl CloudSessions {
     /// The one way the model changes.
-    pub fn apply(&mut self, event: Event) {
+    pub fn apply(&mut self, event: Event) -> Applied {
+        let mut applied = Applied::default();
         match event {
             Event::Machines(machines) => {
+                for machine in &machines {
+                    if is_asleep(&machine.info) {
+                        self.slept.insert(machine.id.clone());
+                    } else if matches!(machine.status, Status::Connected { .. }) && self.slept.remove(&machine.id) {
+                        applied.woke.push(machine.id.clone());
+                    }
+                }
+                self.slept.retain(|id| machines.iter().any(|machine| machine.id == *id));
                 self.machines = machines;
                 // A message to a machine that failed or went can no longer arrive.
                 let machines = &self.machines;
@@ -114,10 +136,13 @@ impl CloudSessions {
             }
             Event::Gone { machine, sessions } => {
                 self.machines.retain(|known| known.id != machine);
+                self.slept.remove(&machine);
                 self.outgoing
                     .retain(|message| message.machine != machine && !sessions.contains(&message.session));
             }
+            Event::GatewayRows => {}
         }
+        applied
     }
 
     /// The cloud machines, as last read.

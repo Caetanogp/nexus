@@ -112,10 +112,9 @@ pub(super) struct CloudUi {
     kept: Option<KeptStart>,
     /// The last refusal shown after returning the draft to this computer.
     refusal_note: Option<RefusalNote>,
-    /// The open session whose machine was seen asleep: its tabs read it again once it answers (`cloud_asleep.rs`).
-    pub slept: Option<String>,
-    /// The cloud machines, and the messages sent to their sessions by id, each until its session's own state shows it
-    /// (`session_model.rs`, `outgoing.rs`). It changes only through [`Workspace::cloud_event`]; the views only read it.
+    /// The cloud machines, which of them slept, and the messages sent to their sessions by id, each until its session's
+    /// own state shows it (`session_model.rs`, `outgoing.rs`). It changes only through [`Workspace::cloud_event`]; the
+    /// views only read it.
     pub sessions: CloudSessions,
     /// Messages held on this computer behind one on its way, not sent yet (`held_back.rs`).
     pub held: nexus_desktop_sessions::held_back::HeldBack,
@@ -173,8 +172,6 @@ impl CloudUi {
     /// it through its own event ([`Event::Gone`]).
     pub(super) fn forget(&mut self, machine: &str, ids: &HashSet<String>) {
         self.questions.answered(machine);
-        // A deleted session no longer waits for its machine to answer after a sleep (`cloud_asleep.rs`).
-        self.slept = self.slept.take().filter(|id| !ids.contains(id));
         for id in ids {
             self.held.forget(id);
         }
@@ -244,7 +241,6 @@ impl CloudUi {
             start_again: None,
             kept: None,
             refusal_note: None,
-            slept: None,
             sessions,
             held: Default::default(),
             codex_pages: Default::default(),
@@ -1431,12 +1427,12 @@ impl Workspace {
     }
 
     /// Every change to the cloud sessions comes here as one event (`session_model.rs`), whatever its source: the
-    /// machines read again, a send, the machine's answer, a list read, a machine's end. The model changes, then
-    /// everything that reads it follows, in one order. Before, each source called its own subset of these.
+    /// machines read again, a send, the machine's answer, a list read, Gateway's rows, a machine's end. The model
+    /// changes, then everything that reads it follows, in one order. Before, each source called its own subset.
     pub(super) fn cloud_event(&mut self, event: Event, cx: &mut Context<Self>) {
-        self.cloud_ui.sessions.apply(event);
+        let applied = self.cloud_ui.sessions.apply(event);
         // The open session's machine answered after a sleep: its tabs read it again (`cloud_asleep.rs`).
-        super::cloud_asleep::follow(self, cx);
+        super::cloud_asleep::woke(self, &applied.woke, cx);
         // The open cloud session's own id may be known or routable now (`session_key.rs`).
         self.settle_open_id(cx);
         // A machine on its way out was read: its rows may go by another id now (`cloud_ending.rs`).

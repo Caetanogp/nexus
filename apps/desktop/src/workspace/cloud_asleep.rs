@@ -7,7 +7,6 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_remote::machine::Status;
 
 use super::code_view::CodeView;
 use super::side_pane::Tool;
@@ -140,19 +139,13 @@ pub(super) fn tab(
     )
 }
 
-/// The machines changed: once the open session's machine answers after a sleep, its tabs read it again.
-pub(super) fn follow(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+/// The `machines` answered after a sleep (`session_model.rs`): when the open session's is one, its tabs read it again.
+pub(super) fn woke(workspace: &mut Workspace, machines: &[String], cx: &mut Context<Workspace>) {
     let View::Code(view) = &workspace.view else {
         return;
     };
-    let id = view.id.clone();
-    let Some(machine) = workspace.cloud_machine_of_session(&id) else {
-        return;
-    };
-    if words::is_asleep(&machine.info) {
-        workspace.cloud_ui.slept = Some(id);
-    } else if matches!(machine.status, Status::Connected { .. }) && workspace.cloud_ui.slept.as_ref() == Some(&id) {
-        workspace.cloud_ui.slept = None;
+    let open = workspace.cloud_machine_of_session(&view.id);
+    if open.is_some_and(|machine| machines.contains(&machine.id)) {
         workspace.refresh_side(cx);
     }
 }

@@ -95,8 +95,8 @@ impl Workspace {
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
-        // Gateway's rows may name the open cloud session's own id (`session_key.rs`).
-        self.settle_open_id(cx);
+        // Gateway's rows may name the open cloud session's own id (`session_key.rs`), or an ending machine's rows.
+        self.cloud_event(crate::session_model::Event::GatewayRows, cx);
         self.roll_up_pulls();
         self.probe_controlled_from(cx);
         cx.notify();

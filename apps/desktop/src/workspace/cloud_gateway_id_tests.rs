@@ -101,7 +101,7 @@ fn an_earlier_session_is_held_until_its_machine_routes_its_own_id(cx: &mut TestA
     // The machine woke and lists both: the open view goes on under the earlier session's own id.
     workspace.update(cx, |workspace, cx| {
         workspace.projects = vec![listed()];
-        workspace.settle_open_id(cx);
+        workspace.cloud_listed(cx);
     });
     workspace.read_with(cx, |workspace, _| {
         assert!(matches!(&workspace.view, View::Code(view) if view.id == "t_1"));
