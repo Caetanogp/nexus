@@ -1172,6 +1172,10 @@ export type WbEvent =
    * Codex `userMessage` item). A message without one was not confirmed: an older log, or one the agent never got.
    */
   | { kind: "read"; seq: number }
+  /** The agent was given the person's message `seq` (its `user` event), which waited behind another turn. */
+  | { kind: "queueDelivered"; seq: number }
+  /** The person's message `seq` (its `user` event) will not reach the agent: its run ended before it was given. */
+  | { kind: "queueDropped"; seq: number }
   /**
    * The files were put back as they were when the turn ending at event `turn` ended (`wb_revert_to_turn`); `files`
    * changed. The turns between it and this event are reverted: the agent no longer has them, and they can't be reverted to.

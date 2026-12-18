@@ -297,6 +297,102 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A workbench on `root`'s store again, as a host that starts after a stop.
+fn open(host: &Arc<TestHost>, root: &std::path::Path, resume_cut_turns: bool) -> Workbench {
+    let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        worktrees: Some(root.join("worktrees")),
+        shell: nexus_workbench::process::Shell::sh(),
+        resume_cut_turns,
+        ..Config::default()
+    };
+    Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A message that waited behind a turn when the host stopped is sent after the restart, once. A host that does not
+/// resume cut turns drops it and says so.
+#[tokio::test]
+async fn a_message_queued_at_a_restart_follows_the_resumed_turn_once() {
+    for resume in [true, false] {
+        let Setup {
+            host,
+            workbench,
+            project,
+            root,
+        } = setup(&format!("queued-restart-{resume}"), &[]);
+        workbench.shutdown().await;
+        drop(workbench);
+        let workbench = open(&host, &root, resume);
+        let id = create_on(&workbench, &project, "slow").await;
+        wait_for(&workbench, &id, |events| {
+            events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
+        })
+        .await;
+        // Queued, as the app's queue sends it: it waits for the turn to end instead of joining it.
+        workbench
+            .queue_message(&id, "after the restart", vec![])
+            .await
+            .expect("send");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let events = workbench.events(&id, 0).expect("events");
+        let seq = events
+            .iter()
+            .find_map(|e| {
+                matches!(&e.event, WbEvent::User { text, .. } if text == "after the restart").then_some(e.seq)
+            })
+            .expect("queued message");
+        let read = move |events: &[StoredEvent]| {
+            events
+                .iter()
+                .any(|e| matches!(e.event, WbEvent::Read { seq: read } if read == seq))
+        };
+        assert!(!read(&events), "the message waits behind the slow turn");
+        workbench.shutdown().await;
+        drop(workbench);
+
+        let next = open(&host, &root, resume);
+        let dropped = move |events: &[StoredEvent]| {
+            events
+                .iter()
+                .any(|e| matches!(e.event, WbEvent::QueueDropped { seq: dropped } if dropped == seq))
+        };
+        if resume {
+            let events = wait_for(&next, &id, |events| read(events) && turn_ends(events).len() == 3).await;
+            assert_eq!(
+                turn_ends(&events),
+                [TurnStatus::Interrupted, TurnStatus::Completed, TurnStatus::Completed]
+            );
+            let logged = events
+                .iter()
+                .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == "after the restart"))
+                .count();
+            assert_eq!(logged, 1, "sent again from its row, not logged again");
+            assert!(!dropped(&events));
+        } else {
+            wait_for(&next, &id, dropped).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!read(&next.events(&id, 0).expect("events")));
+        }
+        let before = next.events(&id, 0).expect("events").len();
+        next.shutdown().await;
+        drop(next);
+        // Settled: another restart sends it no more.
+        let again = open(&host, &root, resume);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let after = again.events(&id, 0).expect("events");
+        assert!(
+            after[before..]
+                .iter()
+                .all(|e| !matches!(e.event, WbEvent::Read { .. } | WbEvent::QueueDropped { .. })),
+            "{:#?}",
+            &after[before..]
+        );
+        again.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[tokio::test]
 async fn another_build_cannot_recover_a_running_owners_session() {
     let s = setup("second-build", &[]);

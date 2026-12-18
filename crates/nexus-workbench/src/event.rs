@@ -1264,6 +1264,16 @@ pub enum WbEvent {
     Read {
         seq: i64,
     },
+    /// The agent was given the person's queued message `seq` (its `User` event), once the turn before it ended
+    /// (`queued_turns.rs`). `Read` may still follow.
+    QueueDelivered {
+        seq: i64,
+    },
+    /// The person's message `seq` (its `User` event) will not reach the agent: its run ended, or Nexus closed, before
+    /// the agent was given it (`queued_turns.rs`).
+    QueueDropped {
+        seq: i64,
+    },
     /// The session's files were put back as they were when the turn ending at event `turn` ended
     /// (`Workbench::revert_to_turn`); `files` changed. The turns between that one and this event are reverted: the agent
     /// no longer has them in its conversation, and they can't be reverted to.

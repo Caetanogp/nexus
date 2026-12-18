@@ -70,6 +70,9 @@ mod pushed_branches;
 #[path = "store/sent_messages.rs"]
 mod sent_messages;
 
+#[path = "store/queued_turns.rs"]
+mod queued_turns;
+
 #[path = "store/inbox.rs"]
 mod inbox;
 mod inbox_notes;
@@ -883,6 +886,7 @@ impl Store {
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
+        db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -1770,6 +1774,8 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from sent_messages where thread_id = ?1", [id])
             .map_err(sql)?;
+        tx.execute("delete from queued_turns where thread_id = ?1", [id])
+            .map_err(sql)?;
         tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
@@ -2086,6 +2092,13 @@ impl Store {
             if let Err(error) = indexed {
                 eprintln!("nexus-workbench: could not index a message for search: {error}");
             }
+        }
+        // A message the log says is cancelled, given or dropped is no longer owed (queued_turns.rs).
+        if let WbEvent::QueueCancel { seq: owed }
+        | WbEvent::QueueDelivered { seq: owed }
+        | WbEvent::QueueDropped { seq: owed } = event
+        {
+            self.settle_turn(thread_id, *owed)?;
         }
         Ok(StoredEvent {
             thread_id: thread_id.into(),

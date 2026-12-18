@@ -146,6 +146,7 @@ pub mod pushed_branches;
 mod queue_hold;
 mod queue_races;
 pub mod queued_delivery;
+mod queued_turns;
 pub mod reader;
 mod receipt;
 mod reply_show;
@@ -1006,6 +1007,8 @@ struct Turn {
     spontaneous: bool,
     /// This input waits while a steered notice can still open a turn.
     parked_for_notice: bool,
+    /// It waited behind another turn (`held` was set): giving it to the agent logs `QueueDelivered`.
+    waited: bool,
 }
 
 #[derive(Clone)]
@@ -5346,6 +5349,8 @@ impl Workbench {
         // A subsession's parent wrote it: like the person's message, it gives the session its watch notices again.
         let from_parent = matches!(&from, Some(Sender::Session { thread_id: sender, .. })
             if record.summary.parent_thread_id.as_deref() == Some(sender.as_str()));
+        // The person's own message is owed to the agent until it is given it (`queued_turns`).
+        let owed = person && from.is_none();
         let user = WbEvent::User {
             text: text.into(),
             images,
@@ -5359,14 +5364,14 @@ impl Workbench {
         let user_seq = match by_nexus {
             Some(ByNexus::Logged(seq)) => seq,
             Some(ByNexus::Notice(row)) => self.append(thread_id, *row)?.seq,
-            None => match (&mut inbox_delivery, message_id) {
-                (Some(admission), _) => admission.log(user)?.seq,
-                (None, Some(message_id)) => match self.log_once(thread_id, message_id, user)? {
+            None => match &mut inbox_delivery {
+                Some(admission) => admission.log(user)?.seq,
+                None if owed => match self.log_person(thread_id, message_id, user)? {
                     Some(user) => user.seq,
                     // A send with this id, made at the same time, logged it first.
                     None => return Ok(None),
                 },
-                (None, None) => self.append(thread_id, user)?.seq,
+                None => self.append(thread_id, user)?.seq,
             },
         };
         if let Some(batch) = &batch {
@@ -5429,7 +5434,18 @@ impl Workbench {
             setup_authority
         };
         let turn = turn.with_setup(setup_authority);
-        let started = Box::pin(self.start(record, say, user_seq, turn, 0, admitted_execution)).await?;
+        let started = Box::pin(self.start(record, say, user_seq, turn, 0, admitted_execution))
+            .await
+            .inspect_err(|_| {
+                // A refused message is not owed: the sender has the error. One that a shutdown cut stays owed, and the
+                // next start sends it (`queued_turns`).
+                if owed
+                    && !self.shutting_down()
+                    && let Err(error) = self.drop_owed(thread_id, &[user_seq])
+                {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+            })?;
         if let Some(admission) = &mut inbox_delivery {
             if !started {
                 return Err(linked::inbox::BUSY.into());
@@ -5465,6 +5481,8 @@ impl Workbench {
         let mut started = None;
         let mut reservation = Ok(());
         let mut deferred = None;
+        // The person's message this input gives the agent, and whether it waited behind another turn.
+        let mut given = None;
         let sent = live.tell_before_output(
             say,
             seq,
@@ -5527,6 +5545,8 @@ impl Workbench {
                         state.spend_notice_pending = false;
                     }
                     state.unread.push_back((seq, text.clone()));
+                    let waited = state.turns.iter().any(|turn| turn.seq == Some(seq) && turn.waited);
+                    given = Some((seq, waited));
                 }
                 if can_run_unreserved_steer && let Say::Steer { text, .. } | Say::LinkedSteer { text, .. } = say {
                     state.unreserved_steers.sent(seq, text);
@@ -5570,6 +5590,11 @@ impl Workbench {
             (None, Some(seq)) => vec![Out::LinkedSteer { seq, taken: false }],
             (None, None) => return None,
         };
+        if let Some((seq, waited)) = given
+            && let Err(error) = self.give_owed(thread_id, seq, waited)
+        {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
         let result = self.outs(thread_id, live, outs);
         if let Some(id) = started {
             linked::child_interrupt::interrupt_released(self, thread_id, live, &id);
@@ -5826,6 +5851,7 @@ impl Workbench {
                         TurnPhase::Active
                     };
                     let (now, held) = if first { (say, None) } else { (None, say) };
+                    let waited = held.is_some();
                     let notice = matches!(cause, TurnCause::QueuedNotice(_));
                     let watch_turn = (first || notice) && state.steered_notices.opened(cause, &turn_id);
                     let turn = Turn {
@@ -5843,6 +5869,7 @@ impl Workbench {
                         watch_turn,
                         spontaneous: matches!(cause, TurnCause::Own),
                         parked_for_notice: park_message,
+                        waited,
                     };
                     if first {
                         state.paused = false;
@@ -6643,8 +6670,11 @@ impl Workbench {
                 let _turn_order = live.turn_order();
                 let mut state = live.state();
                 state.done = true;
-                let turns: Vec<(String, bool)> =
-                    state.turns.drain(..).map(|turn| (turn.id, turn.person_input)).collect();
+                let turns: Vec<(String, bool, Option<i64>)> = state
+                    .turns
+                    .drain(..)
+                    .map(|turn| (turn.id, turn.person_input, turn.seq))
+                    .collect();
                 (
                     turns,
                     unanswered_changes(&mut state.changes),
@@ -6657,9 +6687,12 @@ impl Workbench {
                 )
             };
             // The agent never got the queued messages or an unread prompt carried over from a failed resume.
-            let unread = retry_unread + steered + turns.iter().skip(1).filter(|(_, person)| *person).count();
+            let unread = retry_unread + steered + turns.iter().skip(1).filter(|(_, person, _)| *person).count();
+            let seqs: Vec<i64> = turns.iter().filter_map(|(_, _, seq)| *seq).collect();
             let written = (|| {
-                if let Some((turn_id, _)) = turns.into_iter().next() {
+                // No run is left to give them to (`queued_turns`).
+                this.drop_owed(&thread_id, &seqs)?;
+                if let Some((turn_id, _, _)) = turns.into_iter().next() {
                     this.append(
                         &thread_id,
                         WbEvent::TurnEnd {
@@ -8338,7 +8371,15 @@ impl Workbench {
                 self.restore_inbox_prompt(thread_id, seq)?;
             }
             if !crash_resume {
-                self.unread(thread_id, unanswered, "The agent stopped before it read")?;
+                // A host that resumes cut turns keeps what it owed past its own stop: its next start sends them
+                // (`queued_turns`). Otherwise they are dropped here.
+                let kept = if stop == Some(StopReason::Quit) && self.config().resume_cut_turns {
+                    self.owed_among(thread_id, &unread)?.len()
+                } else {
+                    self.drop_owed(thread_id, &unread)?;
+                    0
+                };
+                self.unread(thread_id, unanswered - kept, "The agent stopped before it read")?;
             }
             // A resume that goes on from Nexus's copy says so instead (`restart_unresumed`). A crash that resumes keeps
             // its notice's row: the resumed turn goes in under it (`resume_crashed_turn`).
