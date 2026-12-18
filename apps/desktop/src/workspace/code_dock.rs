@@ -696,6 +696,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A new session the person started with Speed Fast takes fast mode once it is made. Its first turn has started,
+    /// so the agent takes it at its next model call.
+    pub(super) fn start_fast(&self, id: &str) {
+        if let Some(runs) = self.runs(id) {
+            runs.update_session(UpdateArgs {
+                thread_id: id.to_string(),
+                fast: Some(true),
+                ..UpdateArgs::default()
+            });
+        }
+    }
+
     /// Whether the session's model has fast mode (`effort::has_fast`): the model picked, else the one the agent reported
     /// running, else the one Default runs.
     pub(super) fn session_has_fast(&self, session: &CodeSession) -> bool {

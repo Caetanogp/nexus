@@ -398,6 +398,10 @@ impl Workspace {
                         self.record_first_local_turn();
                     }
                     self.release_pending_first_provider(&draft, cx);
+                    if self.code_form.fast_start.as_ref() == Some(&draft) {
+                        self.code_form.fast_start = None;
+                        self.start_fast(&id);
+                    }
                     if self.code_form.starting.as_ref() == Some(&draft) {
                         self.code_form.starting = None;
                         self.clear_first_provider(cx);

@@ -230,6 +230,7 @@ impl Workspace {
         self.code_form.use_project();
         self.code_form.starting = None;
         self.code_form.api_once = false;
+        self.code_form.fast = false;
         self.probe_plans(cx);
         self.probe_readiness(cx);
         self.check_claude_trust(cx);
@@ -1737,14 +1738,7 @@ impl Workspace {
             // A session lists its own agent and those it can switch to; the switch refuses any other. Its own agent
             // stays whatever `offers_agent_on` says for the target machine.
             .filter(|agent| {
-                !self.is_local()
-                    || local_plan_agent(*agent)
-                    || session_pick.as_ref().is_some_and(|(current, _)| current == agent)
-                    || self
-                        .code_form
-                        .providers
-                        .iter()
-                        .any(|choice| choice.agents.contains(agent))
+                session_pick.as_ref().is_some_and(|(current, _)| current == agent) || self.lists_agent_here(*agent)
             })
             .filter(|agent| match session_pick {
                 Some((current, _)) if *agent == current => true,
@@ -1758,6 +1752,32 @@ impl Workspace {
             .collect::<Vec<_>>();
         super::code_picker::order_by_source(&mut catalogs);
         catalogs
+    }
+
+    /// Whether the panel lists `agent` on this computer: always, except in local mode, which lists an agent with a plan
+    /// or a provider for it.
+    fn lists_agent_here(&self, agent: SessionAgent) -> bool {
+        !self.is_local()
+            || local_plan_agent(agent)
+            || self
+                .code_form
+                .providers
+                .iter()
+                .any(|choice| choice.agents.contains(&agent))
+    }
+
+    /// The agents an open session's panel would list if it could switch to any of them: listed here, offered on the
+    /// session's machine, and installed. The ones it can't switch to show dim, with the reason.
+    fn session_offered_agents(&self) -> Vec<SessionAgent> {
+        let remote = self.picker_machine().is_some();
+        SessionAgent::ALL
+            .into_iter()
+            .filter(|agent| {
+                self.lists_agent_here(*agent)
+                    && super::harness::offers_agent_on(*agent, remote)
+                    && self.picker_agent_installed(*agent)
+            })
+            .collect()
     }
 
     /// The catalogs `agent` lists under the picker, one per group.
@@ -1833,23 +1853,29 @@ impl Workspace {
         let searching = !query.trim().is_empty();
         // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
         let missing = self.missing_panel_rows(cx);
-        // Gateway's models the organization blocks stay listed, locked, wherever the panel lists Gateway's catalog.
+        // Gateway's models that can't be picked stay listed, dim, wherever the panel lists Gateway's catalog: a blocked
+        // one with the organization's lock, one coming soon with that note.
         let blocked_harness = if plain {
             None
         } else {
             self.launch_picker_catalog()
                 .into_iter()
+                .find(|catalog| catalog.source == Source::Gateway || self.opencode_on_gateway(catalog.agent))
                 .map(|catalog| catalog.agent)
-                .find(|&agent| self.opencode_on_gateway(agent))
         };
-        let blocked: Vec<crate::model::ModelChoice> = if !panel.calm && (plain || blocked_harness.is_some()) {
-            super::blocked_models::blocked_models(&self.models, query)
-                .into_iter()
-                .cloned()
-                .collect()
+        let mut blocked = if !panel.calm && (plain || blocked_harness.is_some()) {
+            super::blocked_models::unavailable_models(&self.models, query)
         } else {
             Vec::new()
         };
+        // An open session lists the agents it can't switch to, dim, each with the reason.
+        if let Some((current, _)) = session.as_ref().filter(|_| !plain && !panel.calm) {
+            blocked.extend(super::blocked_models::unswitchable_agents(
+                *current,
+                &self.session_offered_agents(),
+                query,
+            ));
+        }
         // A search that finds only agents that can't run here, or only blocked models, lists them with no "No model
         // matches." over them.
         let extras = PanelExtras {
@@ -2233,10 +2259,10 @@ impl Workspace {
             },
             PanelItem::MissingSettings => self.render_missing_settings(palette, cx),
             PanelItem::Blocked(ix) => match launch.blocked.get(ix) {
-                Some(model) => {
+                Some(row) => {
                     let fixer = self.fixer(cx);
-                    super::blocked_models::render_blocked_model(
-                        model,
+                    super::blocked_models::render_unavailable(
+                        row,
                         launch.blocked_harness,
                         &launch.org,
                         &fixer,
@@ -2382,28 +2408,33 @@ impl Workspace {
             (None, _) => self.launch_row_effort(row),
         };
 
-        let speed = self
-            .code_session()
-            .filter(|session| in_session && session.agent == row.agent)
-            .filter(|session| {
-                super::code_dock::effort::has_fast(
-                    row.agent,
-                    session.via,
-                    &self.agent_catalog(row.agent),
-                    row.model.as_deref(),
-                )
-            })
-            .map(|session| {
-                let fast = session.fast_shown();
-                let off = session
-                    .connection
-                    .as_ref()
-                    .and_then(|connection| connection.fast_off.as_deref());
-                (
-                    fast,
-                    super::code_dock::fast_hint(row.agent, fast.then_some(off).flatten()),
-                )
-            });
+        // A new session's Speed is the form's, on the row it would start; an open session's is the session's.
+        let speed = if in_session {
+            self.code_session()
+                .filter(|session| session.agent == row.agent)
+                .filter(|session| {
+                    super::code_dock::effort::has_fast(
+                        row.agent,
+                        session.via,
+                        &self.agent_catalog(row.agent),
+                        row.model.as_deref(),
+                    )
+                })
+                .map(|session| {
+                    let fast = session.fast_shown();
+                    let off = session
+                        .connection
+                        .as_ref()
+                        .and_then(|connection| connection.fast_off.as_deref());
+                    (
+                        fast,
+                        super::code_dock::fast_hint(row.agent, fast.then_some(off).flatten()),
+                    )
+                })
+        } else {
+            self.row_has_fast(row)
+                .then(|| (picked && form.fast, super::code_dock::fast_hint(row.agent, None)))
+        };
 
         let mode_agent = session.map_or(row.agent, |session| session.agent);
         let started = session.and_then(|session| session.started_mode);
@@ -2509,9 +2540,44 @@ impl Workspace {
         }
     }
 
-    /// A Speed pick in an open session's model panel. Fast mode belongs to a model that has it, so on a row that is not
-    /// the session's model it moves the session there too, as Reasoning does. The panel stays open.
+    /// Whether a new session of `row` can start in fast mode: its model has fast mode on the route it would run, on this
+    /// computer. A cloud start goes through Gateway, which takes no speed, so Cloud offers none; another machine's
+    /// session sets it from the open session's panel.
+    fn row_has_fast(&self, row: &LaunchRow) -> bool {
+        let form = &self.code_form;
+        // The picked agent's route is the one the start sends; another agent's is its row's.
+        let via = if row.agent == form.agent {
+            form.effective_via()
+        } else {
+            form.row_pay(row.agent, "").via
+        };
+        !self.cloud_ui.on
+            && self.harness_machine().is_none()
+            && super::code_dock::effort::has_fast(row.agent, via, &self.agent_catalog(row.agent), row.model.as_deref())
+    }
+
+    /// Whether the next session starts in fast mode: Speed is Fast, and the picked model has fast mode.
+    pub(super) fn form_fast(&self) -> bool {
+        let form = &self.code_form;
+        form.fast
+            && !form.auto_any
+            && form.provider.is_none()
+            && self.row_has_fast(&LaunchRow {
+                agent: form.agent,
+                model: form.model.clone(),
+            })
+    }
+
+    /// A Speed pick in the model panel. For a new session it picks the highlighted row first, as Reasoning does. In an
+    /// open session fast mode belongs to a model that has it, so on a row that is not the session's model it moves the
+    /// session there too. The panel stays open.
     fn pick_panel_fast(&mut self, row: &LaunchRow, on: bool, cx: &mut Context<Self>) {
+        if self.session_pick().is_none() {
+            self.select_launch_options_row(row.clone());
+            self.code_form.fast = on;
+            cx.notify();
+            return;
+        }
         let model = self.panel_session_model(row);
         if model.is_some() {
             self.update_session(model, None, None, cx);

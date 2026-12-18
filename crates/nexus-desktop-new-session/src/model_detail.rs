@@ -28,7 +28,7 @@ pub enum DetailPick {
     Plan,
     /// This reasoning level; `None` is Default. `in_session` says the pane edits an open session.
     Effort { effort: Option<Effort>, in_session: bool },
-    /// An open session's fast mode on or off.
+    /// Fast mode on or off: for the open session, or for the new session when it starts.
     Fast(bool),
     /// This permission mode.
     Mode(PermissionMode),
@@ -72,7 +72,7 @@ pub struct DetailLook {
     pub efforts: Vec<(Effort, &'static str)>,
     /// The level picked now; `None` is Default.
     pub effort: Option<Effort>,
-    /// An open session's fast mode and its hint, on a model that has one.
+    /// Fast mode and its hint, on a model that has one: the open session's, or the new session's pick.
     pub speed: Option<(bool, String)>,
     /// The agent's permission modes.
     pub modes: Vec<ModeLook>,
@@ -232,7 +232,7 @@ pub fn render_model_detail<H: ModelPanelHost>(
         );
     }
 
-    // Speed: an open session's fast mode, on a model that has one.
+    // Speed: fast mode, on a model that has one.
     if let Some((fast, hint)) = look.speed {
         let buttons = [(false, "Standard"), (true, "Fast")].map(|(on, name)| {
             segment(

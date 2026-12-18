@@ -23,5 +23,6 @@ pub mod place;
 pub mod review_pick;
 #[cfg(test)]
 mod test_host;
+pub mod unavailable;
 pub mod where_line;
 pub mod workspace_menu;
