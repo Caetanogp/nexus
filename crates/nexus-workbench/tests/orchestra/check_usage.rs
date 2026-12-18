@@ -265,8 +265,13 @@ async fn check_usage_refuses_disabled_and_archived_sessions_before_reading() {
         let lead = lead(name).await;
         lead.s.workbench.update(&lead.id, patch).expect("update the caller");
 
-        let response = check(&lead.at, None).await;
-        assert_eq!(content(&response, true)["code"], "off");
+        let answer = post(&lead.at, &usage_call(None)).await;
+        // Archiving also stops the caller's agent (`rest`), and its endpoint with it: refused either way.
+        if answer.status == 200 {
+            assert_eq!(content(&rpc(&answer), true)["code"], "off");
+        } else {
+            assert_eq!((name, answer.status), ("usage-archived", 401), "{}", answer.body);
+        }
         assert_eq!(lead.s.host.plan_reads.load(Ordering::SeqCst), 0);
         done(lead).await;
     }
