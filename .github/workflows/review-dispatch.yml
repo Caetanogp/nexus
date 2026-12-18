@@ -36,10 +36,9 @@ permissions: {}
 
 jobs:
   dispatch:
-    # Drafts and the dependency bots are not reviewed. The reviewer skips a draft a comment names.
+    # The dependency bots are not reviewed. Drafts are: the reviewer reviews a draft it is sent.
     if: >-
       (github.event_name == 'pull_request_target' &&
-      !github.event.pull_request.draft &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
       (github.event.action != 'review_requested' ||
       github.event.requested_reviewer.login == 'nexus-coding-agent')) ||
