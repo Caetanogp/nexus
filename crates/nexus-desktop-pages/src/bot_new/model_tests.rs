@@ -126,13 +126,15 @@ fn the_windows_escape_goes_back_to_the_model_in_use_first(cx: &mut TestAppContex
     click(cx, "new-bot-model-chip");
     click(cx, "launch-row-0");
     cx.simulate_keystrokes("down");
-    form.update(cx, |form, cx| {
-        assert!(form.close_panel(cx));
+    form.update(cx, |form, cx| assert!(form.close_panel(cx)));
+    cx.run_until_parked();
+    form.read_with(cx, |form, _| {
         assert_eq!(form.models.cursor, 0, "back to the model in use");
         assert!(form.panel_open(), "still open");
-        assert!(form.close_panel(cx));
-        assert!(!form.panel_open(), "the second Escape closes");
     });
+    form.update(cx, |form, cx| assert!(form.close_panel(cx)));
+    cx.run_until_parked();
+    form.read_with(cx, |form, _| assert!(!form.panel_open(), "the second Escape closes"));
 }
 
 /// A level picked in the detail goes with the bot; on another row it moves the bot to that row first.
