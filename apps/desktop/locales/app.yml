@@ -167,9 +167,12 @@ _version: 2
 "Couldn't load your sessions. Try again":
   es: "No se pudieron cargar tus sesiones. Reintentar"
   pt-BR: "Não foi possível carregar suas sessões. Tentar de novo"
-"No sessions yet. + starts one here.":
-  es: "Todavía no hay sesiones. + abre una aquí."
-  pt-BR: "Ainda não há sessões. + inicia uma aqui."
+"No sessions yet. Point at this folder and click + to start one.":
+  es: "Todavía no hay sesiones. Apunta a esta carpeta y pulsa + para abrir una."
+  pt-BR: "Ainda não há sessões. Aponte para esta pasta e clique em + para iniciar uma."
+"No sessions yet. Use New session at the top to start one.":
+  es: "Todavía no hay sesiones. Usa Nueva sesión, arriba, para abrir una."
+  pt-BR: "Ainda não há sessões. Use Nova sessão, no topo, para iniciar uma."
 "Move sessions here from their ⋯ menu, or drag them.":
   es: "Mueve sesiones aquí desde su menú ⋯, o arrástralas."
   pt-BR: "Mova sessões para cá pelo menu ⋯ delas, ou arraste-as."

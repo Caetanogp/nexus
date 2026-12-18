@@ -2200,6 +2200,16 @@ mod tests {
         assert_eq!(Dest::Privacy.nav_sections(&Visibility::all()).len(), 2);
     }
 
+    /// A setup line's link to an agent's section names the page it opens.
+    #[test]
+    fn the_setup_link_names_the_agents_page() {
+        assert_eq!(
+            crate::setup::agent::SETTINGS_LINK,
+            format!("{} ›", Dest::Subscriptions.title())
+        );
+        assert!(Dest::Subscriptions.sections().contains(&S::Page(PageId::Agents)));
+    }
+
     /// Cloud and Servers left This computer for Cloud machines. Old links open them there.
     #[test]
     fn cloud_and_servers_open_under_cloud_machines() {

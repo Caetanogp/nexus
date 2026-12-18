@@ -1562,7 +1562,9 @@ impl Workspace {
             .min_w_0()
             .max_w(px(260.))
             .flex_shrink(1.)
-            .tip_status(tip)
+            .when_some(super::session_hints::tip_while_closed(model_open, tip), |chip, tip| {
+                chip.tip_status(tip)
+            })
             .menu_trigger(
                 model_open,
                 cx,
