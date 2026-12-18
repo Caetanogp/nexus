@@ -219,6 +219,7 @@ fn old_surface_cannot_commit_an_unchanged_review_after_remount() {
     let (surface, receiver) = adapter.mount().unwrap();
     r.fixture.receiver = receiver;
     r.fixture.receiver.try_recv().expect("pending review");
+    assert_eq!(adapter.pending_origin(r.surface).unwrap(), None);
     assert!(matches!(
         adapter.commit(r.surface, &r.authority, &prepared),
         Err(AcpProposalSaveError::Stale)
@@ -227,6 +228,7 @@ fn old_surface_cannot_commit_an_unchanged_review_after_remount() {
     let replacement = r.prepare();
     assert_eq!(replacement.review.ticket(), prepared.review.ticket());
     assert!(adapter.commit(surface, &r.authority, &replacement).is_ok());
+    assert_eq!(adapter.pending_origin(surface).unwrap(), None);
     assert!(matches!(r.fixture.status(&r.run), Outcome::Applied));
 }
 
@@ -245,12 +247,19 @@ fn changed_preview_at_preparation_requires_fresh_review_to_decline() {
         Err(SaveError::PreviewChanged)
     ));
     assert!(r.fixture.decline(r.surface, &review).is_err());
+    assert_eq!(
+        r.fixture.adapter.pending_origin(r.surface).unwrap(),
+        Some(AcpProposalOrigin {
+            session_id: "session".into(),
+        })
+    );
     let fresh = r.fixture.review();
     assert_eq!(
         fresh.preview().declaration().unwrap().resolved,
         replacement.canonicalize().unwrap()
     );
     r.fixture.decline(r.surface, &fresh).unwrap();
+    assert_eq!(r.fixture.adapter.pending_origin(r.surface).unwrap(), None);
     assert!(matches!(r.fixture.status(&r.run), Outcome::Declined));
     assert_eq!(r.rows(), 0);
 }
