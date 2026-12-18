@@ -609,8 +609,18 @@ function runPs(t, { manifest, body, env = {} }) {
     join(dir, "run.ps1"),
     `. '${join(dir, "lib.ps1")}'
 $script:log = @()
-function Invoke-RestMethod { param($Uri, [switch]$UseBasicParsing) $script:log += "irm $Uri"; Get-Content -Raw '${join(dir, "manifest.json")}' }
-function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing) $script:log += "iwr $Uri"; [IO.File]::WriteAllBytes($OutFile, [Text.Encoding]::ASCII.GetBytes('fake installer')) }
+function Invoke-RestMethod {
+  param($Uri, [switch]$UseBasicParsing)
+  $script:log += "irm $Uri"
+  if ($env:FAKE_NETWORK_FAILURE -eq 'manifest') { throw [System.Net.WebException]::new('raw network error') }
+  Get-Content -Raw '${join(dir, "manifest.json")}'
+}
+function Invoke-WebRequest {
+  param($Uri, $OutFile, [switch]$UseBasicParsing)
+  $script:log += "iwr $Uri"
+  if ($env:FAKE_NETWORK_FAILURE -eq 'installer') { throw [System.Net.WebException]::new('raw network error') }
+  [IO.File]::WriteAllBytes($OutFile, [Text.Encoding]::ASCII.GetBytes('fake installer'))
+}
 function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
   $script:log += "start $([IO.Path]::GetFileName($FilePath)) $ArgumentList"
   if ($FilePath -like '*.exe' -and $ArgumentList -eq '/S') {
@@ -627,7 +637,7 @@ $script:log | ForEach-Object { Write-Host "LOG $_" }
   const r = spawnSync("pwsh", ["-NoProfile", "-File", join(dir, "run.ps1")], {
     encoding: "utf8",
     timeout: 60_000,
-    env: psEnv({ LOCALAPPDATA: join(dir, "local"), PROCESSOR_ARCHITECTURE: "AMD64", NEXUS_NO_LAUNCH: "", FAKE_EXIT: "0", ...env }),
+    env: psEnv({ LOCALAPPDATA: join(dir, "local"), PROCESSOR_ARCHITECTURE: "AMD64", NEXUS_NO_LAUNCH: "", FAKE_EXIT: "0", FAKE_NETWORK_FAILURE: "", ...env }),
   });
   return { ...r, dir };
 }
@@ -669,9 +679,26 @@ test("install.ps1: refuses an off-host address, a missing entry and a bad digest
   assert.match(bad.stdout, /RESULT error: .*64-character/);
 });
 
-test("install.ps1: a failing installer and a non-x64 machine throw", { skip: !hasPwsh && "pwsh is not installed" }, (t) => {
+test("install.ps1: a failing installer and 32-bit Windows throw", { skip: !hasPwsh && "pwsh is not installed" }, (t) => {
   const failed = runPs(t, { manifest: psManifest(sha("fake installer")), body: "Install-Nexus", env: { FAKE_EXIT: "2" } });
   assert.match(failed.stdout, /RESULT error: .*exit code 2/);
-  const arm = runPs(t, { manifest: psManifest(sha("fake installer")), body: "Install-Nexus", env: { PROCESSOR_ARCHITECTURE: "ARM64" } });
-  assert.match(arm.stdout, /RESULT error: .*64-bit x86/);
+  const x86 = runPs(t, { manifest: psManifest(sha("fake installer")), body: "Install-Nexus", env: { PROCESSOR_ARCHITECTURE: "x86" } });
+  assert.match(x86.stdout, /RESULT error: .*64-bit x86/);
+});
+
+test("install.ps1: ARM64 installs the x64 build with an emulation notice", { skip: !hasPwsh && "pwsh is not installed" }, (t) => {
+  const result = runPs(t, { manifest: psManifest(sha("fake installer")), body: "Install-Nexus", env: { PROCESSOR_ARCHITECTURE: "ARM64" } });
+  assert.match(result.stdout, /emulated x64 app on Windows 11 on ARM/);
+  assert.match(result.stdout, /LOG start nexus-desktop-9\.9\.9-windows-x86_64\.exe \/S/);
+  assert.match(result.stdout, /RESULT ok/);
+});
+
+test("install.ps1: network failures identify the failed request and suggest what to try", { skip: !hasPwsh && "pwsh is not installed" }, (t) => {
+  for (const request of ["manifest", "installer"]) {
+    const result = runPs(t, { manifest: psManifest(sha("fake installer")), body: "Install-Nexus", env: { FAKE_NETWORK_FAILURE: request } });
+    const expected = request === "manifest" ? /Could not get the Nexus release information/ : /Could not download nexus-desktop-.*\.exe/;
+    assert.match(result.stdout, expected);
+    assert.match(result.stdout, /Check your connection or proxy and retry/);
+    assert.doesNotMatch(result.stdout + result.stderr, /raw network error|LOG start|RESULT ok/);
+  }
 });
