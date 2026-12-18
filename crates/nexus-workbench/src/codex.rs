@@ -34,9 +34,11 @@ use crate::provider_retry::Busy;
 
 mod child_turns;
 mod lead_replies;
+mod tool_items;
 
 use child_turns::{ChildTurns, Item as ChildItem, Start as ChildStart};
 use lead_replies::LeadReplies;
+use tool_items::ToolKind;
 
 /// The arguments for one run: the model and effort as config overrides (so the host can replace the model, as it does
 /// Claude Code's `--model`), then the app server.
@@ -498,13 +500,14 @@ impl Driver {
         let item = params.get("item").unwrap_or(&Value::Null);
         let done = matches!(event, ChildItemEvent::Completed);
         let kind = item.get("type").and_then(Value::as_str);
+        let is_command = matches!(ToolKind::of(item), Some(ToolKind::Command));
         let id = text(item.get("id"));
         let mut out = match child.turns.item(turn) {
             ChildItem::Current => vec![],
             ChildItem::Discovered => vec![Out::TaskReady(thread.into())],
             ChildItem::Ignore => {
                 // A known command can finish after its turn or while a successor runs.
-                let draining = kind == Some("commandExecution") && child.open.contains(&id);
+                let draining = is_command && child.open.contains(&id);
                 if !done || !(draining || (kind == Some("agentMessage") && child.turns.admits_late_turn(turn))) {
                     return vec![];
                 }
@@ -534,7 +537,7 @@ impl Driver {
             }
         }
         out.extend(events);
-        if kind == Some("commandExecution") {
+        if is_command {
             if !done {
                 child.open.insert(id);
             } else if child.open.remove(&id) && child.turns.ended() && child.open.is_empty() {
@@ -1019,8 +1022,42 @@ impl Driver {
     /// One item, made under `parent` (a sub-agent's `Agent` call) when a sub-agent's thread made it.
     fn item(&mut self, item: &Value, done: bool, parent: Option<String>) -> Vec<Out> {
         let id = text(item.get("id"));
-        let kind = text(item.get("type"));
-        match kind.as_str() {
+        if let Some(kind) = ToolKind::of(item) {
+            let calls = kind.calls(item);
+            let mut out = Vec::new();
+            if self.started.insert(id.clone()) {
+                if let Some((_, name, input)) = calls.first() {
+                    self.tools.insert(id.clone(), (name.clone(), input.clone()));
+                }
+                out.extend(calls.iter().map(|(id, name, input)| {
+                    Out::Event(WbEvent::Tool {
+                        id: id.clone(),
+                        name: name.clone(),
+                        input: input.clone(),
+                        parent: parent.clone(),
+                    })
+                }));
+            }
+            if done {
+                self.started.remove(&id);
+                self.tools.remove(&id);
+                let (output, is_error) = kind.outcome(item);
+                let (output, truncated) = cap(output);
+                let images = crate::tool_images::extract(kind.image_content(item));
+                out.extend(calls.into_iter().map(|(id, ..)| {
+                    Out::Event(WbEvent::ToolResult {
+                        images: images.clone(),
+                        id,
+                        output: output.clone(),
+                        is_error,
+                        truncated,
+                        parent: parent.clone(),
+                    })
+                }));
+            }
+            return out;
+        }
+        match item.get("type").and_then(Value::as_str).unwrap_or_default() {
             "agentMessage" if done => {
                 self.texts.remove(&id);
                 let text = text(item.get("text"));
@@ -1049,46 +1086,6 @@ impl Driver {
             "contextCompaction" if done && parent.is_none() => vec![Out::Event(
                 crate::event::NoticeKind::Compacted.notice(crate::context_breakdown::CODEX_COMPACTION_NOTICE),
             )],
-            "commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch" => {
-                let calls = calls(item);
-                let mut out = Vec::new();
-                if self.started.insert(id.clone()) {
-                    if let Some((_, name, input)) = calls.first() {
-                        self.tools.insert(id.clone(), (name.clone(), input.clone()));
-                    }
-                    out.extend(calls.iter().map(|(id, name, input)| {
-                        Out::Event(WbEvent::Tool {
-                            id: id.clone(),
-                            name: name.clone(),
-                            input: input.clone(),
-                            parent: parent.clone(),
-                        })
-                    }));
-                }
-                if done {
-                    self.started.remove(&id);
-                    self.tools.remove(&id);
-                    let (output, is_error) = outcome(item);
-                    let (output, truncated) = cap(output);
-                    let content = match text(item.get("type")).as_str() {
-                        "mcpToolCall" => item.pointer("/result/content"),
-                        "dynamicToolCall" => item.get("contentItems"),
-                        _ => None,
-                    };
-                    let images = crate::tool_images::extract(content);
-                    out.extend(calls.into_iter().map(|(id, ..)| {
-                        Out::Event(WbEvent::ToolResult {
-                            images: images.clone(),
-                            id,
-                            output: output.clone(),
-                            is_error,
-                            truncated,
-                            parent: parent.clone(),
-                        })
-                    }));
-                }
-                out
-            }
             // A newer model's sub-agent: it started (on the item's start and again on its completion), or ended.
             "subAgentActivity" => {
                 let thread = text(item.get("agentThreadId"));
@@ -1734,133 +1731,6 @@ fn title(prompt: &str) -> String {
         Some((at, _)) => format!("{}…", &line[..at]),
         None => line.to_string(),
     }
-}
-
-/// An item's tool calls as Claude Code's tools: (id, name, input). A file change is one call per file, the first under
-/// the item's id.
-fn calls(item: &Value) -> Vec<(String, String, Value)> {
-    let id = text(item.get("id"));
-    match text(item.get("type")).as_str() {
-        "commandExecution" => vec![(id, "Bash".into(), json!({"command": command(item)}))],
-        "fileChange" => item
-            .get("changes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(n, change)| {
-                let id = if n == 0 { id.clone() } else { format!("{id}:{n}") };
-                let (name, input) = file_change(change);
-                (id, name, input)
-            })
-            .collect(),
-        "mcpToolCall" => vec![(
-            id,
-            codex_computer_use::tool_name(item)
-                .unwrap_or_else(|| format!("mcp__{}__{}", text(item.get("server")), text(item.get("tool")))),
-            item.get("arguments").cloned().unwrap_or(Value::Null),
-        )],
-        "dynamicToolCall" => vec![(
-            id,
-            text(item.get("tool")),
-            item.get("arguments").cloned().unwrap_or(Value::Null),
-        )],
-        "webSearch" => vec![(id, "WebSearch".into(), json!({"query": text(item.get("query"))}))],
-        _ => vec![],
-    }
-}
-
-/// The command as typed: Codex's own reading of it when it is one command, else the line it runs.
-fn command(item: &Value) -> String {
-    match item.get("commandActions").and_then(Value::as_array).map(Vec::as_slice) {
-        Some([action]) if action.get("command").and_then(Value::as_str).is_some() => text(action.get("command")),
-        _ => text(item.get("command")),
-    }
-}
-
-/// One file of a change: a new file is `Write` with its content; a changed or deleted one is `Edit`, with the lines
-/// its diff takes out and puts in.
-fn file_change(change: &Value) -> (String, Value) {
-    let path = text(change.get("path"));
-    let diff = text(change.get("diff"));
-    match change.pointer("/kind/type").and_then(Value::as_str) {
-        Some("add") => ("Write".into(), json!({"file_path": path, "content": diff})),
-        Some("delete") => (
-            "Edit".into(),
-            json!({"file_path": path, "old_string": diff, "new_string": ""}),
-        ),
-        _ => {
-            let path = change
-                .pointer("/kind/move_path")
-                .and_then(Value::as_str)
-                .map_or(path, String::from);
-            let (mut before, mut after) = (Vec::new(), Vec::new());
-            // Later: hunks are joined, so lines between two hunks don't show; parse @@ ranges if that misleads.
-            for line in diff.lines() {
-                if line.starts_with("@@") || line.starts_with('\\') {
-                    continue;
-                }
-                // By prefix, never by byte: a line may start with a multi-byte character, and slicing it would panic.
-                if let Some(rest) = line.strip_prefix('-') {
-                    before.push(rest);
-                } else if let Some(rest) = line.strip_prefix('+') {
-                    after.push(rest);
-                } else {
-                    let rest = line.strip_prefix(' ').unwrap_or(line);
-                    before.push(rest);
-                    after.push(rest);
-                }
-            }
-            (
-                "Edit".into(),
-                json!({"file_path": path, "old_string": before.join("\n"), "new_string": after.join("\n")}),
-            )
-        }
-    }
-}
-
-/// What a finished item gave back, and whether it failed.
-fn outcome(item: &Value) -> (String, bool) {
-    let status = text(item.get("status"));
-    let declined = status == "declined";
-    let failed = declined || status == "failed";
-    let output = match text(item.get("type")).as_str() {
-        "commandExecution" => {
-            let exit = item.get("exitCode").and_then(Value::as_i64);
-            let output = text(item.get("aggregatedOutput"));
-            return (
-                if declined { "Declined.".into() } else { output },
-                failed || exit.is_some_and(|code| code != 0),
-            );
-        }
-        "mcpToolCall" => match item.pointer("/error/message").and_then(Value::as_str) {
-            Some(error) => return (error.to_string(), true),
-            None => blocks(item.pointer("/result/content")),
-        },
-        "dynamicToolCall" => {
-            let output = blocks(item.get("contentItems"));
-            return (output, failed || item.get("success") == Some(&Value::Bool(false)));
-        }
-        _ => String::new(),
-    };
-    if declined {
-        ("Declined.".into(), true)
-    } else if failed {
-        ("The change was not applied.".into(), true)
-    } else {
-        (output, false)
-    }
-}
-
-/// The text of a list of content blocks.
-fn blocks(content: Option<&Value>) -> String {
-    content
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Whether `program` (a path or a name) is a POSIX shell, whose `-c` line is the command itself.
@@ -3243,16 +3113,6 @@ mod tests {
         assert_eq!(label(json!(["cargo", "test"])), "Always allow cargo test from now on");
     }
 
-    #[test]
-    fn a_diff_line_starting_with_a_multi_byte_character_does_not_panic() {
-        let change =
-            json!({"path": "a.txt", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-old\n+new\né context\n ü kept"});
-        let (tool, input) = file_change(&change);
-        assert_eq!(tool, "Edit");
-        assert_eq!(input["old_string"], "old\né context\nü kept");
-        assert_eq!(input["new_string"], "new\né context\nü kept");
-    }
-
     fn question_request(blocking: bool) -> Value {
         json!({"method":"item/tool/requestUserInput","id":7,"params":{
             "threadId":"thr_1","turnId":"turn_1","itemId":"question-1","isBlocking":blocking,
@@ -3358,41 +3218,6 @@ mod tests {
         assert_eq!(start["model"], "gpt-next-test");
         assert_eq!(start["effort"], "max");
         assert!(start.get("collaborationMode").is_none());
-    }
-
-    /// File changes as `codex-cli` 0.163.0 reported them: a new file, then an edit.
-    #[test]
-    fn shows_file_changes_as_writes_and_edits() {
-        let added = json!({"type":"fileChange","id":"exec-a","changes":[{"path":"/r/notes.txt","kind":{"type":"add"},"diff":"one\ntwo\n"}],"status":"completed"});
-        assert_eq!(
-            calls(&added),
-            [(
-                "exec-a".into(),
-                "Write".into(),
-                json!({"file_path": "/r/notes.txt", "content": "one\ntwo\n"})
-            )]
-        );
-        let edited = json!({"type":"fileChange","id":"exec-b","changes":[
-            {"path":"/r/notes.txt","kind":{"type":"update","move_path":null},"diff":"@@ -1,2 +1,2 @@\n one\n-two\n+three\n"},
-            {"path":"/r/old.txt","kind":{"type":"delete"},"diff":"gone\n"}],"status":"declined"});
-        assert_eq!(
-            calls(&edited),
-            [
-                (
-                    "exec-b".into(),
-                    "Edit".into(),
-                    json!({"file_path": "/r/notes.txt", "old_string": "one\ntwo", "new_string": "one\nthree"})
-                ),
-                (
-                    "exec-b:1".into(),
-                    "Edit".into(),
-                    json!({"file_path": "/r/old.txt", "old_string": "gone\n", "new_string": ""})
-                ),
-            ]
-        );
-        assert_eq!(outcome(&edited), ("Declined.".into(), true));
-        let failed = json!({"type":"commandExecution","status":"failed","aggregatedOutput":"boom","exitCode":2});
-        assert_eq!(outcome(&failed), ("boom".into(), true));
     }
 
     /// A Codex on `thread`, in the turn `turn`, then every line of a recorded app-server run.
