@@ -6,8 +6,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::palette::Palette;
 
-use nexus_desktop_sidebar::project_groups::Section;
-
 use crate::form::{CodeForm, LaunchRow};
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
@@ -31,16 +29,6 @@ pub trait NewSessionHost: Sized + 'static {
     fn toggle_launch_menu(&mut self, menu: LaunchMenu, window: &mut Window, cx: &mut Context<Self>);
     /// Which side of its chip the open where-line menu takes (`menu_side.rs`).
     fn menu_side(&self) -> &MenuSide;
-    /// The project's sections, for the section chip.
-    fn sections(&self) -> &[Section];
-    /// The section the new session goes in once it is made; `None` keeps it in its project.
-    fn section_pending(&self) -> Option<&str>;
-    /// The section menu's list scroll, shared with the session menu's Move to section page.
-    fn section_scroll(&self) -> &ScrollHandle;
-    /// File the new session in section `id`, or in none, and close the menu.
-    fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>);
-    /// Start a new section for the new session, and close the menu.
-    fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Run the new session where `pick` says, or open Settings › Servers to add one, and close the menu.
     fn pick_machine(&mut self, pick: MachinePick, window: &mut Window, cx: &mut Context<Self>);
     /// Work where `pick` says. A worktree or a review keeps the menu open on its list; the project folder closes it.
