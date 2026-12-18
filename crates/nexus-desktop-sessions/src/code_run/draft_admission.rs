@@ -146,6 +146,7 @@ impl GpuiHost {
             return false;
         }
         self.source_generation.fetch_add(1, Ordering::SeqCst);
+        self.clear_acp_proposal_account();
         let hidden = if let Ok(mut state) = self.draft_admission.state.lock()
             && let AdmissionState::Open(admission) = &mut *state
         {
