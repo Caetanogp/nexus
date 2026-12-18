@@ -3,9 +3,9 @@
 //! desktop's link folder and under its lock ([`crate::Config::desktop_link`]), as a vouched run does. When the desktop
 //! app starts, it asks for the lock, and the service hands it over and hosts its own computer again.
 //!
-//! There the service carries its own sessions, and starts none: it refuses every request. A start under the desktop's
-//! computer would need the desktop's Remote control switch, its phones' grants and its projects. They are in the
-//! desktop's store, so the service cannot admit a request for the desktop.
+//! There the service carries its own sessions, and admits a phone's request as the desktop app would: by the
+//! desktop's consent, which the desktop's host wrote to its link folder (`consent_snapshot.rs`). Without it, the service
+//! refuses every request. A session it starts there stays the desktop's computer's (`desktop_sessions.rs`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use nexus_link::local::Offer;
 use serde_json::Value;
 use tokio::sync::{Notify, watch};
 
+use super::consent_snapshot::Desktop;
 use super::host::{Computer, Ended, Host};
 use crate::Workbench;
 use crate::api::Api;
@@ -23,13 +24,12 @@ use crate::session_sync::Identity;
 use crate::session_sync::control::OwnedDesktop;
 use crate::session_sync::control_loop::Performer;
 
-/// What the phone reads when it asks the service, on the desktop's computer, for anything.
-const REFUSED: &str = "Open the Nexus desktop app to start sessions on this computer from your phone.";
-
 /// The desktop app's computer, as `nexus devices serve` hosts it.
 pub(super) struct Away {
     api: Api,
     machine: Offer,
+    /// The desktop's link folder, which holds its consent.
+    desktop: Desktop,
     /// Gateway refused this device the desktop's computer.
     void: Notify,
 }
@@ -39,12 +39,23 @@ impl Computer for Away {
         self.api.workbench()
     }
 
+    /// The desktop's computer, at the generation of its consent when there is one to read.
     fn info(&self) -> BoxFuture<'_, Option<Info>> {
-        Box::pin(async move { Some(super::machine::info(&self.machine)) })
+        Box::pin(async move {
+            let mut info = super::machine::info(&self.machine);
+            let backend = self.api.workbench().inner.host.session_sync();
+            if let Some(consent) = backend.and_then(|backend| self.desktop.consent(backend.identity())) {
+                info.generation = consent.generation;
+            }
+            Some(info)
+        })
     }
 
-    fn request<'a>(&'a self, _phone: &'a str, body: Value) -> BoxFuture<'a, Value> {
-        Box::pin(async move { crate::computer::link_request::refusal_reply(&body, "unavailable", REFUSED) })
+    fn request<'a>(&'a self, phone: &'a str, body: Value) -> BoxFuture<'a, Value> {
+        Box::pin(
+            self.api
+                .desktop_link_request(&self.desktop.dir, &self.desktop.computer_id, phone, body),
+        )
     }
 
     fn performer(&self) -> Arc<dyn Performer> {
@@ -67,8 +78,12 @@ impl Computer for Away {
         true
     }
 
+    /// What the desktop app's computer offers: the service answers for it.
     fn capabilities(&self) -> Vec<String> {
-        Vec::new()
+        super::run::CAPABILITIES
+            .iter()
+            .map(|capability| capability.to_string())
+            .collect()
     }
 
     fn drain(&self) -> BoxFuture<'_, ()> {
@@ -119,6 +134,10 @@ impl Api {
         let computer_id = machine.computer_id.clone();
         let away = Arc::new(Away {
             api: self.clone(),
+            desktop: Desktop {
+                dir: desktop.to_path_buf(),
+                computer_id: computer_id.clone(),
+            },
             machine,
             void: Notify::new(),
         });

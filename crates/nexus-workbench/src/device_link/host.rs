@@ -310,12 +310,31 @@ impl Host {
         *self.dir.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir.clone());
         self.state_once().await;
         self.show();
+        // The desktop app's consent goes to its link folder at once when it changes, not at the next refresh: a phone
+        // must not reach `nexus devices serve` with a consent the person took back here a moment before quitting.
+        let consent_changed = Arc::new(Notify::new());
+        if self.computer.vouches() {
+            let wake = consent_changed.clone();
+            let watched = self
+                .computer
+                .workbench()
+                .store()
+                .watch_consent(Some(Box::new(move || wake.notify_one())));
+            if let Err(error) = watched {
+                eprintln!("nexus-workbench: device link: this computer's consent is not watched: {error}");
+            }
+        }
+        self.keep_consent(&dir);
         self.computer.started().await;
         let refresh = async {
             loop {
-                tokio::time::sleep(REFRESH).await;
+                tokio::select! {
+                    () = tokio::time::sleep(REFRESH) => {}
+                    () = consent_changed.notified() => {}
+                }
                 self.state_once().await;
                 self.show();
+                self.keep_consent(&dir);
             }
         };
         let sleeping = async {
@@ -381,6 +400,11 @@ impl Host {
             () = sleeping => Ended::Stopped,
             () = wanted => Ended::Yielded,
         };
+        if self.computer.vouches() {
+            let _ = self.computer.workbench().store().watch_consent(None);
+            // The consent as it is when this host stops: what `nexus devices serve` reads until the desktop app is back.
+            self.keep_consent(&dir);
+        }
         let linked = !self.peers.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
         // Stopping, or handing the link to a process that answers requests: the phones dial again and reach it.
         self.close_all(Bye::ShuttingDown);
@@ -390,6 +414,14 @@ impl Host {
         }
         super::state::write(&dir, &super::state::LinkState::Off);
         ended
+    }
+
+    /// A computer that vouches (the desktop app's) writes its consent to its link folder `dir`, for `nexus devices
+    /// serve` to read while it hosts this computer (`consent_snapshot.rs`).
+    fn keep_consent(&self, dir: &std::path::Path) {
+        if let Some(state) = self.state().filter(|_| self.computer.vouches()) {
+            super::consent_snapshot::keep(self.computer.workbench(), dir, &state);
+        }
     }
 
     async fn state_once(&self) {

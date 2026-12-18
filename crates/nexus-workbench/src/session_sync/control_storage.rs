@@ -306,6 +306,42 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
+    /// Whether control is scoped to the granted devices ([`Self::control_allows_in`]).
+    pub(crate) fn control_scoped(&self, identity: &Identity) -> Result<bool> {
+        self.db
+            .query_row(
+                "select exists (select 1 from code_control_pairing_mode where scope=?1 and owner=?2 and scoped=1)",
+                params![identity.scope, identity.user],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
+    /// Calls `changed` after each write to a table the desktop's consent snapshot reads (`consent_snapshot.rs`), from
+    /// any writer of this store. None stops it.
+    pub(crate) fn watch_consent(&mut self, changed: Option<Box<dyn Fn() + Send>>) -> Result<()> {
+        const READ: &[&str] = &[
+            "code_control_settings",
+            "code_control_choices",
+            "code_control_pairing_mode",
+            "code_control_device_grants",
+            "code_control_revoked_devices",
+            "computer_generations",
+            "computer_identity",
+            "projects",
+            "project_defaults",
+            "project_claude_trust",
+        ];
+        let hook = changed.map(|changed| {
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                if READ.contains(&table) {
+                    changed();
+                }
+            }
+        });
+        self.db.update_hook(hook).map_err(sql)
+    }
+
     pub(crate) fn set_control_enabled(&self, identity: &Identity, enabled: bool) -> Result<()> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         if enabled {

@@ -15,13 +15,7 @@ impl Api {
     ) -> Result<Outcome> {
         let local = self.owned_session_target(backend, thread_id)?;
         let workbench = self.workbench();
-        let guard = crate::CreationGuard {
-            identity: backend.identity().clone(),
-            expires_at: request.expires_at,
-            generation: request.generation,
-            sender: request.sender.clone(),
-            selection: None,
-        };
+        let guard = crate::CreationGuard::of_request(backend.identity(), request, None);
         workbench.check_creation_admission(Some(&guard)).await?;
         workbench.checkpoint_written(&local.local).await;
         let record = workbench.record(&local.local)?;

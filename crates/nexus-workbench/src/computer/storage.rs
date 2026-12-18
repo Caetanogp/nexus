@@ -228,7 +228,13 @@ impl Store {
                 Ok(ExecutionIdentity {
                     local_id: id.clone(),
                     sync_id: sync,
-                    origin: self.computer_origin(scope, owner)?,
+                    origin: self.session_origin(
+                        &crate::session_sync::Identity {
+                            scope: scope.into(),
+                            user: owner.into(),
+                        },
+                        id,
+                    )?,
                 })
             })
             .collect()

@@ -1997,6 +1997,7 @@ async fn remote_creation_rechecks_scope_after_the_creation_gate() {
             generation,
             sender: "phone".into(),
             selection: None,
+            desktop: None,
         };
         let mut blocked =
             Box::pin(f.wb.create_thread_once_mentioning_guarded(new, &request_id, String::new(), Some(guard)));

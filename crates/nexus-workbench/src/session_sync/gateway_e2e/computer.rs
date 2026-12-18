@@ -377,6 +377,7 @@ async fn phones_and_desktops_pair_through_gateway_and_a_new_generation_refuses_a
             generation,
             sender: phone.clone(),
             selection: None,
+            desktop: None,
         };
         let mut blocked =
             Box::pin(wb.create_thread_once_mentioning_guarded(new, &creation, String::new(), Some(guard)));

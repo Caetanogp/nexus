@@ -40,10 +40,10 @@ const HANDED_OVER: Duration = Duration::from_secs(30);
 #[cfg(unix)]
 const TAKE_OVER: Duration = Duration::from_secs(5);
 /// The capabilities a computer that answers requests offers, as its signed presence names them.
-const CAPABILITIES: [&str; 4] = ["changes", "projects", "settings", "start"];
+pub(super) const CAPABILITIES: [&str; 4] = ["changes", "projects", "settings", "start"];
 
 /// A computer that answers requests: the desktop app, its service, `nexus-host`, `nexus devices serve`.
-struct Answering(Api);
+pub(super) struct Answering(pub(super) Api);
 
 impl Computer for Answering {
     fn workbench(&self) -> &Workbench {
@@ -62,15 +62,12 @@ impl Computer for Answering {
         Arc::new(OwnedDesktop(self.0.workbench().clone()))
     }
 
-    /// Every session in this computer's own store is its own.
+    /// Every session in this computer's own store is its own, except one `nexus devices serve` started under the
+    /// desktop app's computer: that one stays the desktop's (`desktop_sessions.rs`).
     fn owns(&self, identity: &Identity, thread: &str) -> Option<String> {
-        self.0
-            .workbench()
-            .store()
-            .control_by_sync(identity, thread)
-            .ok()
-            .flatten()
-            .map(|target| target.local)
+        let wb = self.0.workbench();
+        let target = wb.store().control_by_sync(identity, thread).ok().flatten()?;
+        (!wb.desktop_holds(identity, &target.local)).then_some(target.local)
     }
 
     fn capabilities(&self) -> Vec<String> {
@@ -160,9 +157,11 @@ impl Api {
                 away = now;
             }
         };
+        // Beside it, the sessions this service started under the desktop's computer go back to the desktop app's host.
         let moved = tokio::select! {
             _ = &mut hosted => return false,
             moved = watched => moved,
+            () = self.hand_back(stop) => false,
         };
         // The host sees `stepped_down` and says goodbye to its phones.
         let _ = stepped_down.send(true);

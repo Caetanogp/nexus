@@ -190,13 +190,7 @@ impl Api {
         thread: &str,
     ) -> Result<Outcome> {
         let local = self.owned_session_target(backend, thread)?;
-        let guard = crate::CreationGuard {
-            identity: backend.identity().clone(),
-            expires_at: target.expires_at,
-            generation: target.generation,
-            sender: target.sender.clone(),
-            selection: None,
-        };
+        let guard = crate::CreationGuard::of_request(backend.identity(), target, None);
         self.workbench().check_creation_admission(Some(&guard)).await?;
         let current = self.owned_session_target(backend, thread)?;
         if current.local != local.local {
@@ -225,13 +219,7 @@ impl Api {
         let record = self.workbench().record(&local.local)?;
         let profile = (record.summary.agent, record.summary.account);
         let choices = self.execution_choices(Some(profile.clone())).await?;
-        let guard = crate::CreationGuard {
-            identity: backend.identity().clone(),
-            expires_at: target.expires_at,
-            generation: target.generation,
-            sender: target.sender.clone(),
-            selection: None,
-        };
+        let guard = crate::CreationGuard::of_request(backend.identity(), target, None);
         self.workbench().check_creation_admission(Some(&guard)).await?;
         let current = self.owned_session_target(backend, thread)?;
         if current.local != local.local {

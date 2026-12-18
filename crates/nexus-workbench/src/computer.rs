@@ -10,6 +10,7 @@ mod controller;
 mod join;
 mod link;
 pub(crate) mod link_request;
+mod project_choices;
 pub mod settings;
 mod worker;
 pub(crate) use join::PAIRING_KIND;
@@ -453,6 +454,10 @@ pub struct RequestTarget {
     pub generation: i64,
     pub expires_at: i64,
     pub creation_hash: Option<String>,
+    /// The desktop app's computer, when `nexus devices serve` answers the request for it: the request is admitted by
+    /// the desktop's consent, not this computer's. Never kept: only a request that runs now has one.
+    #[serde(skip)]
+    pub(crate) desktop: Option<crate::device_link::consent_snapshot::Desktop>,
 }
 #[derive(Clone)]
 pub struct Request {

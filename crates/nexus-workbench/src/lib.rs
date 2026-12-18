@@ -765,6 +765,26 @@ pub(crate) struct CreationGuard {
     pub generation: i64,
     pub sender: String,
     pub selection: Option<(SessionAgent, computer::Selection)>,
+    /// The desktop app's computer the request was for ([`computer::RequestTarget::desktop`]).
+    pub desktop: Option<device_link::consent_snapshot::Desktop>,
+}
+
+impl CreationGuard {
+    /// The guard of a phone's request to `target`, from `identity`'s account.
+    pub(crate) fn of_request(
+        identity: &session_sync::Identity,
+        target: &computer::RequestTarget,
+        selection: Option<(SessionAgent, computer::Selection)>,
+    ) -> CreationGuard {
+        CreationGuard {
+            identity: identity.clone(),
+            expires_at: target.expires_at,
+            generation: target.generation,
+            sender: target.sender.clone(),
+            selection,
+            desktop: target.desktop.clone(),
+        }
+    }
 }
 
 /// The execution choice checked at admission, carried with the first message.
@@ -3768,21 +3788,48 @@ impl Workbench {
                 .host
                 .session_sync()
                 .map_or(session_sync::DeviceTrust::Approvals, |backend| backend.device_trust());
+            let desktop = guard.desktop.as_ref();
             let current = self.config().scope == guard.identity.scope
                 && crate::now_ms() < guard.expires_at
                 && self.session_sync_identity(&guard.identity.scope).as_ref() == Some(&guard.identity)
-                && self.store().control_allows_in(&guard.identity, trust, &guard.sender)?
-                && self
-                    .store()
-                    .computer_info(&guard.identity.scope, &guard.identity.user)?
-                    .generation
-                    == guard.generation;
+                && self.request_sender_allowed(&guard.identity, trust, &guard.sender, desktop)?
+                && self.request_generation(&guard.identity, desktop)? == Some(guard.generation);
             if !current {
                 return Err("Computer request expired, was disabled, or its account changed.".into());
             }
         }
         Ok(())
     }
+    /// Whether `sender` may control the computer a request is for: this one by its store, or the desktop app's by the
+    /// consent it wrote (`device_link/consent_snapshot.rs`).
+    pub(crate) fn request_sender_allowed(
+        &self,
+        identity: &session_sync::Identity,
+        trust: session_sync::DeviceTrust,
+        sender: &str,
+        desktop: Option<&device_link::consent_snapshot::Desktop>,
+    ) -> Result<bool> {
+        match desktop {
+            Some(desktop) => Ok(desktop.consent(identity).is_some_and(|consent| consent.allows(sender))),
+            None => self.store().control_allows_in(identity, trust, sender),
+        }
+    }
+
+    /// The generation of the computer a request is for, as [`Self::request_sender_allowed`] reads it. None: the
+    /// desktop's consent cannot be read.
+    fn request_generation(
+        &self,
+        identity: &session_sync::Identity,
+        desktop: Option<&device_link::consent_snapshot::Desktop>,
+    ) -> Result<Option<i64>> {
+        match desktop {
+            Some(desktop) => Ok(desktop.consent(identity).map(|consent| consent.generation)),
+            None => Ok(Some(
+                self.store().computer_info(&identity.scope, &identity.user)?.generation,
+            )),
+        }
+    }
+
     async fn check_creation_admission(&self, guard: Option<&CreationGuard>) -> Result<Option<AdmittedExecution>> {
         self.check_creation_guard(guard)?;
         let Some(guard) = guard else { return Ok(None) };
@@ -6432,7 +6479,14 @@ impl Workbench {
         let review = self
             .worktree_of(&record)
             .is_some_and(|worktree| worktree.review.is_some());
-        let trust = self.claude_trust_launch(record.summary.agent, &project, &cwd, review, &events);
+        let trust = self.claude_trust_launch(
+            record.summary.agent,
+            &project,
+            &cwd,
+            review,
+            &events,
+            &record.summary.id,
+        );
         // Shared memory follows the project's Memory choice, and a review keeps to its repository.
         let memory_sharing = self.memory_sharing_launch(&project, review);
         // Claude Code reads the workbench's instructions from a file: inline, they would put line breaks on its command

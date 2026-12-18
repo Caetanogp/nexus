@@ -26,6 +26,8 @@ use crate::Workbench;
 mod away;
 pub mod consent;
 pub mod consent_answer;
+pub(crate) mod consent_snapshot;
+mod desktop_sessions;
 mod host;
 mod leasing;
 mod machine;

@@ -28,8 +28,12 @@ pub(super) fn parse(identity: &Identity, value: &str) -> Option<Offer> {
 
 /// The desktop's computer that `identity`'s device may host the link under, from the CLI computer store at `store`.
 pub(super) fn kept(store: &Path, identity: &Identity) -> Option<Offer> {
-    let value = Store::open(store).ok()?.link_setting(MACHINE_KEY).ok().flatten()?;
-    parse(identity, &value)
+    kept_in(&Store::open(store).ok()?, identity)
+}
+
+/// [`kept`], from a store open already.
+pub(super) fn kept_in(store: &Store, identity: &Identity) -> Option<Offer> {
+    parse(identity, &store.link_setting(MACHINE_KEY).ok().flatten()?)
 }
 
 /// Keeps that `identity`'s device may host the link under `offer`'s computer.

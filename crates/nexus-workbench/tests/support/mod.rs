@@ -72,6 +72,8 @@ pub struct TestHost {
     pub agent_context_notice: Mutex<Option<String>>,
     /// The agents the workbench brought agent context for, in order.
     pub agent_context_calls: Mutex<Vec<SessionAgent>>,
+    /// The host reads its agents' choices for a phone: none to offer, and no error (`tests/device_link/away.rs`).
+    pub computer_choices: AtomicBool,
     #[cfg(feature = "grok")]
     pub grok_billing: AtomicBool,
     #[cfg(feature = "grok")]
@@ -89,6 +91,23 @@ impl Host for TestHost {
     #[cfg(feature = "grok")]
     fn allows_live_plan_usage(&self) -> bool {
         self.grok_billing.load(Ordering::SeqCst)
+    }
+
+    fn computer_choices(
+        &self,
+        _agents: Vec<SessionAgent>,
+        _claude_account: Option<PathBuf>,
+    ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
+        let answers = self.computer_choices.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if !answers {
+                return Err("Execution settings are not available on this computer.".into());
+            }
+            Ok(nexus_workbench::computer::settings::NativeChoices {
+                agents: vec![],
+                logins: vec![],
+            })
+        })
     }
 
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
