@@ -144,6 +144,22 @@ fn the_plan_lists_this_computers_logins_with_set_up(cx: &mut TestAppContext) {
     assert_eq!(*set_up.borrow(), [Some("a_3".to_string())]);
 }
 
+/// A login whose approval failed keeps Set up, so the person can ask again.
+#[gpui_kit::test]
+fn a_failed_approval_offers_set_up_again(cx: &mut TestAppContext) {
+    let mut on_plan = bot(None);
+    on_plan["pays"] = json!("plan");
+    let (page, _, cx) = linked(cx, on_plan, vec![]);
+    let logins = vec![
+        login(None, OnCloud::Ready(String::new())),
+        login(Some("a_3"), OnCloud::Failed("The browser was closed.".into())),
+    ];
+    let (_, set_up) = paid(&page, cx, logins);
+    click(cx, "bot-pay-gauge");
+    click(cx, "bot-account-1-setup");
+    assert_eq!(*set_up.borrow(), [Some("a_3".to_string())]);
+}
+
 /// One login: no list, but that login's limits, as the session's usage popover shows them (board B5).
 #[gpui_kit::test]
 fn one_login_shows_its_limits(cx: &mut TestAppContext) {

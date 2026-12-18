@@ -68,6 +68,15 @@ pub(super) fn held(workspace: &Workspace, cx: &App) -> Option<(Option<String>, b
     Some((approving.account.clone(), matches!(approving.step, Step::Failed(_))))
 }
 
+/// The approval held now, when it failed: its plan account and why.
+pub(super) fn failed(workspace: &Workspace, cx: &App) -> Option<(Option<String>, String)> {
+    let approving = &workspace.cloud_ui.approval.as_ref()?.approval.read(cx).approving;
+    match &approving.step {
+        Step::Failed(why) => Some((approving.account.clone(), why.clone())),
+        _ => None,
+    }
+}
+
 /// Set up: asks for `plan`'s cloud approval now. The menu stays open, and the row waits until the person approves.
 pub(super) fn set_up(workspace: &mut Workspace, plan: &PlanUsage, window: &mut Window, cx: &mut Context<Workspace>) {
     use super::cloud_start_account::{Asked, hold};
