@@ -136,6 +136,7 @@ impl Workbench {
                 // The session's folder: `worktree_of` reads it from the session, so the side chat never owns it.
                 worktree: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,

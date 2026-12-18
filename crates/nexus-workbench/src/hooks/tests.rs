@@ -114,6 +114,7 @@ fn env_names_the_session_its_worktree_and_the_check() {
         removed: false,
         pull_request: Some("https://github.com/a/b/pull/3".into()),
         pull_requests: Vec::new(),
+        created_pull_requests: Vec::new(),
         review: None,
         changes: None,
     });

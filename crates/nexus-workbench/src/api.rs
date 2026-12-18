@@ -776,6 +776,16 @@ struct SendArgs {
     message_id: Option<String>,
 }
 
+/// `wb_session_reach`: whether `nexus sessions send` from session `from`'s agent, with its run's send token, would
+/// reach each of `thread_ids` ([`Workbench::reach_as_session`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReachArgs {
+    pub from: String,
+    pub token: String,
+    pub thread_ids: Vec<String>,
+}
+
 /// `wb_send_as_session`: `nexus sessions send` run by session `from`'s agent, with its run's send token
 /// ([`Workbench::send_as_session`]).
 #[derive(Deserialize)]
@@ -1393,6 +1403,7 @@ impl Api {
             }
             "wb_send" | "wb_send_files" => json(self.send_once(args_of(name, args)?).await),
             "wb_send_as_session" => json(self.send_as_session(args_of(name, args)?).await),
+            "wb_session_reach" => json(Ok(self.session_reach(args_of(name, args)?))),
             "wb_attachment_chunk" => json(self.attachment_chunk(args_of(name, args)?).await),
             "wb_attachment_cancel" => {
                 #[derive(Deserialize)]
@@ -2830,6 +2841,15 @@ impl Api {
             .await
             .map_err(|error| error.message)?;
         Ok(serde_json::json!({"messageId": sent.message_id, "status": sent.inbox_state()}))
+    }
+
+    /// `wb_session_reach`: each of `thread_ids` with `ok` or the refusal a send from session `from` would give.
+    pub fn session_reach(&self, args: SessionReachArgs) -> serde_json::Map<String, serde_json::Value> {
+        let reach = self.wb.reach_as_session(&args.from, &args.token, &args.thread_ids);
+        args.thread_ids
+            .into_iter()
+            .zip(reach.into_iter().map(Into::into))
+            .collect()
     }
 
     /// [`Api::send_files`], `queued`: the message waits for the running turn to end, editable and cancellable, rather

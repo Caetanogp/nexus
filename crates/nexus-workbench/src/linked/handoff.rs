@@ -238,7 +238,6 @@ impl Workbench {
                 listed_at: Some(now),
                 archived: false,
                 pinned: c.pinned,
-                pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -264,7 +263,8 @@ impl Workbench {
                     title: c.title.clone(),
                     agent: c.agent,
                 }),
-                // Its place: the same project, parent, depth and orchestration, the name and the worktree.
+                // Its place: the same project, parent, depth and orchestration, the name and the worktree. Its pull
+                // requests and the ones it created come too, so it owns them; the archived session keeps its copy.
                 ..c.clone()
             },
             native_id: uuid::Uuid::new_v4().to_string(),

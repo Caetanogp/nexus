@@ -53,11 +53,12 @@ pub const FILE_LINK_GUIDANCE: &str = "Nexus opens each file your reply links or 
 /// Commands use the desktop's execution broker even when they need no approval.
 pub const TERMINAL_GUIDANCE: &str = include_str!("terminal/instructions.txt").trim_ascii_end();
 
-/// How an agent reaches another of the app's sessions by its name, and starts an independent one: the `nexus` CLI's
-/// `sessions` commands, through the app's Outside access. No tool of its own. Said to every agent whose prompt the
+/// How an agent finds another of the app's sessions (by its branch, its pull requests, or a pull request's owner) and
+/// reaches it by id, and starts an independent one: the `nexus` CLI's `sessions` commands, through the app's Outside
+/// access. No tool of its own, and no live list of sessions in the prompt. Said to every agent whose prompt the
 /// workbench builds, with or without the subsession tools; an agent with its own prompt (`Instructions::OwnPrompt`:
 /// Nexus) does not get it. When to archive or hand off is in the subsession tools' own text.
-pub const SESSIONS_GUIDANCE: &str = "To reach another session: `nexus sessions list`, then `nexus sessions send <name> \"<message>\"`. Use start_session for coordinated work, even if the person says \"new session\", and in another trusted project. If it refuses the project, tell the person why and wait. Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
+pub const SESSIONS_GUIDANCE: &str = "Your session's id is `$NEXUS_SESSION_ID`. `nexus sessions list --json` shows each session's id, branch, pull requests and whether you can reach it. `nexus sessions list --pr <url>` names a pull request's owner. Address a session by its id: `nexus sessions send <id> \"<message>\"`. Use start_session for coordinated work, even if the person says \"new session\", and in another trusted project. If it refuses the project, tell the person why and wait. Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
 
 /// What the workbench adds to every agent's system prompt: Claude Code's `--append-system-prompt`, Codex's
 /// `developerInstructions`. The commit trailer's note holds with or without the hook (only some accounts get it), so every session gets it.
@@ -917,11 +918,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Every agent is told how to reach another desktop session by its name, through the CLI.
+    /// Every agent is told how to find another desktop session and a pull request's owner, and to reach it by id,
+    /// through the CLI.
     #[test]
     fn every_agent_is_told_how_to_reach_another_session() {
         let text = instructions();
-        for command in ["nexus sessions list", "nexus sessions send"] {
+        for command in [
+            "`$NEXUS_SESSION_ID`",
+            "nexus sessions list --json",
+            "nexus sessions list --pr <url>",
+            "nexus sessions send <id>",
+        ] {
             assert!(text.contains(command), "the instructions lack `{command}`");
         }
     }
@@ -948,9 +955,9 @@ mod tests {
         for text in [instructions(), session_tool_instructions()] {
             assert!(text.contains(SESSIONS_GUIDANCE));
         }
-        // It is in many agents' prompts: keep it short.
+        // It is in many agents' prompts: keep it short. The finding sentences (id, list --json, --pr) cost about 30 words.
         let words = SESSIONS_GUIDANCE.split_whitespace().count();
-        assert!(words <= 100, "SESSIONS_GUIDANCE holds {words} words");
+        assert!(words <= 130, "SESSIONS_GUIDANCE holds {words} words");
     }
 
     #[test]

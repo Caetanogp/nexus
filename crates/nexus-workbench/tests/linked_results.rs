@@ -1287,6 +1287,7 @@ async fn recover_ends_a_child_that_never_started_or_never_read_its_message() {
             removed: false,
             pull_request: None,
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         });

@@ -763,6 +763,54 @@ fn list_shows_a_name_column_only_when_a_session_has_a_name() {
     );
 }
 
+/// The list shows each session's branch and pull requests (a `*` on those it created) when any has one. `--pr` asks
+/// the app for the sessions that hold a pull request, and a pull request names its owner, the app's first, for `send`.
+/// In a session the list asks for each session's reach, as that session.
+#[test]
+fn list_shows_branches_and_pull_requests_and_a_pull_request_names_its_owner() {
+    let dir = temp("pulls");
+    let (socket, seen) = fake_app(&dir, false, None);
+    const PR: &str = "https://github.com/acme/app/pull/7";
+    seen.lock().expect("seen").sessions = vec![
+        json!({"id": "t_1", "title": "Ship it", "status": "idle", "worktree": {"branch": "nexus/ship"},
+               "pullRequests": [PR, "https://github.com/acme/app/pull/8"], "createdPullRequests": [PR]}),
+        json!({"id": "t_2", "title": "Review", "status": "idle", "pullRequests": [PR]}),
+    ];
+    let listed = run(&dir, &socket, &["sessions", "list", "--pr", "acme/app#7"], "");
+    assert_eq!(listed.code, 0, "{}", listed.err);
+    assert_eq!(
+        listed.out,
+        "t_1  idle        nexus/ship  #7* #8  Ship it\nt_2  idle                    #7      Review"
+    );
+    let sent = run(&dir, &socket, &["sessions", "send", PR, "Rebase it"], "");
+    assert_eq!(sent.out, "Sent to t_1.", "{}", sent.err);
+    let agent = [
+        ("NEXUS_SESSION_ID", "t_lead"),
+        ("NEXUS_SESSION_SEND_TOKEN", "send-token"),
+    ];
+    assert_eq!(run_with(&dir, &socket, &["sessions", "list"], "", &agent).code, 0);
+    let lists: Vec<Value> = seen
+        .lock()
+        .expect("seen")
+        .calls
+        .iter()
+        .filter(|call| call["name"] == "list_sessions")
+        .map(|call| call["args"].clone())
+        .collect();
+    assert_eq!(
+        lists,
+        [
+            json!({"pull_request": "acme/app#7"}),
+            json!({"pull_request": PR, "limit": 1}),
+            json!({"as_session": {"session_id": "t_lead", "token": "send-token"}}),
+        ]
+    );
+    seen.lock().expect("seen").sessions.clear();
+    let none = run(&dir, &socket, &["sessions", "stop", "acme/app#9"], "");
+    assert_eq!(none.code, 1);
+    assert!(none.err.contains("No session holds acme/app#9."), "{}", none.err);
+}
+
 #[test]
 fn relays_mcp_messages_and_answers_initialize_itself() {
     let dir = temp("mcp");

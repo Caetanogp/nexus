@@ -4064,8 +4064,8 @@
       "subcommands": [
         {
           "name": "sessions list",
-          "usage": "nexus sessions list [--project P] [--archived] [--limit N] [--json]",
-          "description": "Code sessions in Nexus for desktop, newest first: id, status, name, title and project",
+          "usage": "nexus sessions list [--project P] [--archived] [--limit N] [--pr <url|owner/repo#N>] [--json]",
+          "description": "Code sessions in Nexus for desktop, newest first: id, status, name, branch, pull requests (* marks one the session created), title and project. --pr lists only the sessions that hold that pull request, its owner first (the session that created it). Run in a session, --json also says whether that session can reach each one",
           "flags": [
             {
               "name": "--project",
@@ -4082,6 +4082,11 @@
               "description": "At most this many sessions (1 to 200, default 50)"
             },
             {
+              "name": "--pr",
+              "value": "<url|owner/repo#N>",
+              "description": "Only the sessions that hold this pull request (its link or owner/repo#N), its owner first"
+            },
+            {
               "name": "--json",
               "description": "Print only JSON on stdout"
             }
@@ -4090,8 +4095,8 @@
         },
         {
           "name": "sessions show",
-          "usage": "nexus sessions show <id|name|title> [--turns N] [--json]",
-          "description": "A session's status and its latest turns: each prompt, the agent's last answer and how the turn ended. Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
+          "usage": "nexus sessions show <id|name|title|pr> [--turns N] [--json]",
+          "description": "A session's status and its latest turns: each prompt, the agent's last answer and how the turn ended. Name a session by its id (a word starting with t_), by a pull request it owns (its link or owner/repo#N), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
           "flags": [
             {
               "name": "--turns",

@@ -313,6 +313,8 @@ export interface Worktree {
   pullRequest: string | null;
   /** Every pull request the session opened, oldest first; absent when it has none, or from an older core. */
   pullRequests?: string[];
+  /** Those of `pullRequests` its agent's `gh pr create` opened: the session owns them. Absent when none. */
+  createdPullRequests?: string[];
   /** Someone else's pull request, checked out to review: never pushed, no pull request opened from it. */
   review?: { number: number; url: string } | null;
   /** A subsession's: what its branch changed against `base` when its last turn ended. Absent until measured. */
