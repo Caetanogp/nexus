@@ -16,7 +16,7 @@ impl Workbench {
     pub(crate) fn put_to_rest(&self, summary: &ThreadSummary) {
         let id = &summary.id;
         let commands = self.inner.terminals.rest_thread(&self.config().scope, id);
-        let agent = self.live(id).is_some_and(|live| self.rest_agent(live));
+        let agent = self.live(id).is_some_and(|live| self.rest_agent(id, live));
         let why = if summary.archived { "archived" } else { "settled" };
         let Some(row) = rest_row(why, agent, &commands) else {
             return;
@@ -32,7 +32,7 @@ impl Workbench {
     /// Stops a dormant session's agent: at once when idle; in a turn, once that turn ends, at most [`TURN_END_WAIT`]
     /// later. The turn finishes what it was saying, such as the answer to its own `archive_session`, and no turn comes
     /// after it: a dormant session takes none (`snooze::dormant_refusal`). True when there was an agent to stop.
-    fn rest_agent(&self, live: Arc<Live>) -> bool {
+    fn rest_agent(&self, id: &str, live: Arc<Live>) -> bool {
         // Stopping needs the runtime (`stop_live`). Called with none, the idle stop takes it within a minute, once its
         // turn ends (`reap_idle`).
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -42,12 +42,15 @@ impl Workbench {
             return self.stop_live(&live, StopReason::Stop, None).is_some();
         }
         let this = self.clone();
+        let id = id.to_owned();
         runtime.spawn(async move {
             let until = tokio::time::Instant::now() + TURN_END_WAIT;
             while !live.state().turns.is_empty() && tokio::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            this.stop_live(&live, StopReason::Stop, None);
+            if this.is_dormant(&id) {
+                this.stop_live(&live, StopReason::Stop, None);
+            }
         });
         true
     }
