@@ -9,19 +9,19 @@
 //! `FeedbackEvent`: close, the draft as typed (kept in `FeedbackSlot` for the next open) and send. The window sends
 //! and answers through `finished`.
 
-use crate::workspace::glass::FloatingGround;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{View, Workspace, glyph};
+use super::{View, Workspace};
 use crate::feedback::{self, Kind};
 use crate::gateway::Verb;
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::kit;
 
 const ENDPOINT: &str = nexus_client::diagnostics::FEEDBACK;
 
@@ -318,43 +318,15 @@ impl Render for FeedbackDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::pages::palette(cx);
         let head = |title: &'static str| {
-            h_flex()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.strong)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .id("feedback-close")
-                        .size(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(palette.hover))
-                        .child(glyph(Lucide::X, palette.icon))
-                        .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                )
+            let close = kit::IconButton::new("feedback-close", Lucide::X, kit::IconSize::Medium)
+                .name("Close")
+                .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                .render(palette);
+            kit::dialog_head(title, close, palette)
         };
         let note = |text: String| div().text_size(px(13.)).text_color(palette.muted).child(text);
-        let dialog = v_flex()
-            .id("feedback-dialog")
-            .occlude()
-            .w(px(460.))
-            .max_w(relative(0.94))
-            .p(px(20.))
-            .gap(px(12.))
-            .rounded(px(14.))
-            .floating_ground(14., palette.pop, false, &palette)
-            .shadow(palette.pop_shadow(palette.border))
-            .text_color(palette.foreground)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+        let dialog =
+            kit::dialog("feedback-dialog", palette).on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.close(cx);
                     cx.stop_propagation();
@@ -387,15 +359,7 @@ impl Render for FeedbackDialog {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| this.pick_kind(kind, window, cx)))
                 }))))
-                .child(
-                    div()
-                        .p(px(8.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(palette.border)
-                        .text_size(px(13.))
-                        .child(Textarea::new(text).appearance(false).disabled(self.busy)),
-                )
+                .child(kit::field(palette).child(Textarea::new(text).appearance(false).disabled(self.busy)))
                 .children(
                     feedback::count(self.chars)
                         .map(|count| div().text_size(px(12.)).text_color(palette.faint).child(count)),

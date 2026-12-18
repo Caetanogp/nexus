@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::{Workspace, glyph};
 use crate::crash::{self, SeenCrash};
 use crate::gateway::Verb;
+use crate::ui::kit;
 
 /// How long the "report went" note stays.
 const SENT_NOTE_FOR: Duration = Duration::from_secs(6);
@@ -266,42 +267,12 @@ impl Render for CrashPrompt {
                 .when(!open.busy, |button| button.cursor_pointer())
                 .child(label)
         };
-        let dialog = v_flex()
-            .id("crash-prompt")
-            .occlude()
-            .w(px(460.))
-            .max_w(relative(0.94))
-            .p(px(20.))
-            .gap(px(12.))
-            .rounded(px(14.))
-            .floating_ground(14., palette.pop, false, &palette)
-            .shadow(palette.pop_shadow(palette.border))
-            .text_color(palette.foreground)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                h_flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.strong)
-                            .child("Nexus quit unexpectedly"),
-                    )
-                    .child(
-                        div()
-                            .id("crash-close")
-                            .size(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(palette.hover))
-                            .child(glyph(Lucide::X, palette.icon))
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                    ),
-            )
+        let close = kit::IconButton::new("crash-close", Lucide::X, kit::IconSize::Medium)
+            .name("Close")
+            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+            .render(palette);
+        let dialog = kit::dialog("crash-prompt", palette)
+            .child(kit::dialog_head("Nexus quit unexpectedly", close, palette))
             .child(div().text_size(px(13.)).text_color(palette.muted).child(
                 "Send a crash report so the Nexus team can fix it. It says what failed and where in the Nexus code, \
                  never your chats, code or keys.",
@@ -312,15 +283,7 @@ impl Render for CrashPrompt {
                     .text_color(palette.faint)
                     .child("What were you doing? (optional)"),
             )
-            .child(
-                div()
-                    .p(px(8.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(palette.border)
-                    .text_size(px(13.))
-                    .child(Textarea::new(&open.note).appearance(false)),
-            )
+            .child(kit::field(palette).child(Textarea::new(&open.note).appearance(false)))
             .child(
                 h_flex()
                     .id("crash-details")

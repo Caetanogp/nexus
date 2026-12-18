@@ -14,7 +14,7 @@ use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::menu_item_hover;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::Tip as _;
-use nexus_desktop_ui::{motion, tokens};
+use nexus_desktop_ui::{kit, motion, tokens};
 
 /// A picked row's fill: the primary tone, soft enough to keep the text readable, stronger than the open row's grey.
 /// Moved from the app's `workspace/sidebar_select.rs`.
@@ -51,26 +51,11 @@ pub fn place_row_with(
     palette: Palette,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    h_flex()
-        .id(id)
+    kit::Row::new(id)
+        .selected(selected)
+        .render(palette)
         .debug_selector(|| id.into())
-        .h(px(ROW))
-        .px(px(8.))
-        .gap(px(8.))
-        .rounded(px(tokens::radius::CONTROL))
         .text_size(px(ROW_TEXT))
-        .cursor_pointer()
-        .relative()
-        .when(selected, |row| row.bg(palette.selected).text_color(palette.foreground))
-        // The fill fades under the pointer; a selected row is filled already.
-        .when(!selected, |row| {
-            row.child(motion::hover_fill("hover", palette.hover, 8.))
-        })
-        // Hover is set on every row, selected or not: left off a selected row, it kept the last hover's bright text
-        // once the row lost its selection.
-        .hover(move |style| style.text_color(palette.foreground))
-        .when(!selected, |row| row.text_color(palette.secondary))
-        .active(|style| style.opacity(0.85))
         .child(icon)
         .child(div().flex_1().child(label))
 }

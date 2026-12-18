@@ -8,7 +8,6 @@
 use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::{Bot, BotOwnerKind};
@@ -264,20 +263,8 @@ fn all_bots(more: usize, palette: Palette) -> Stateful<Div> {
 
 /// A sidebar row's frame, as the places' rows: 32px, the row text, a fill under the pointer, filled when picked.
 fn row_frame(id: impl Into<ElementId>, picked: bool, palette: Palette) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .h(px(ROW))
-        .px(px(8.))
-        .gap(px(8.))
-        .rounded(px(crate::tokens::radius::CONTROL))
+    crate::ui::kit::Row::new(id)
+        .selected(picked)
+        .render(palette)
         .text_size(px(ROW_TEXT))
-        .cursor_pointer()
-        .relative()
-        .when(picked, |row| row.bg(palette.selected).text_color(palette.foreground))
-        .when(!picked, |row| {
-            row.text_color(palette.secondary)
-                .child(crate::motion::hover_fill("hover", palette.hover, 8.))
-        })
-        .hover(move |style| style.text_color(palette.foreground))
-        .active(|style| style.opacity(0.85))
 }
