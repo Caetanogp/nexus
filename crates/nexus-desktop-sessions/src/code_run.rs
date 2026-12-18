@@ -130,8 +130,8 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
-    /// Session `0`, on another machine, took the message sent to it.
-    Sent(String),
+    /// Session `thread_id`, on another machine, took message `message_id` (`Runs::send`).
+    Sent { thread_id: String, message_id: String },
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.
@@ -160,9 +160,11 @@ pub enum CodeEvent {
     Failed(String),
     /// The session that draft view `draft` asked for could not be made, for a person.
     StartFailed { draft: String, error: String },
-    /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`.
+    /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`. A
+    /// message to another machine names its id; one to this computer has none, as it never waits in the outbox.
     Unsent {
         thread_id: String,
+        message_id: Option<String>,
         text: String,
         attachments: crate::attachments::Draft,
         error: String,
@@ -1577,6 +1579,7 @@ impl CodeRunner {
                 Ok(()) => CodeEvent::Changed,
                 Err(error) => CodeEvent::Unsent {
                     thread_id,
+                    message_id: None,
                     text,
                     attachments,
                     error,

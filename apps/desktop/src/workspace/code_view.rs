@@ -405,7 +405,7 @@ impl Workspace {
                 return;
             }
             View::Code(view) => {
-                let after = super::cloud_outgoing::last_logged(view.loaded, &view.blocks);
+                let after = crate::outgoing::last_logged(view.loaded, &view.blocks);
                 if let Some((runs, route)) = self.routed(&view.id) {
                     let id = route.thread().to_string();
                     // To a sleeping cloud machine, the send wakes it and waits: the session shows as working.
@@ -414,13 +414,15 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
-                    // On a server or cloud machine, the message shows until the machine takes it: in the transcript
-                    // when it starts the next turn, else on the queue (`cloud_outgoing.rs`).
+                    // On a server or cloud machine, the message shows until the machine answers it, by the id its sends
+                    // carry: in the transcript when it starts the next turn, else on the queue (`outgoing.rs`).
+                    let message_id = nexus_desktop_sessions::send_once::new_id();
                     if matches!(runs, super::runs::Runs::There(_)) {
                         let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
-                        self.cloud_ui.outgoing.sent(&id, prompt.clone(), after, place);
+                        let outgoing = &mut self.cloud_ui.outgoing;
+                        outgoing.sent(&id, message_id.clone(), prompt.clone(), after, place);
                     }
-                    runs.send(&route, prompt, draft, queued);
+                    runs.send(&route, message_id, prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
                     self.replies_sent(&id);
@@ -2135,7 +2137,13 @@ impl Workspace {
     fn ask_to_fix(&mut self, message: String, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else { return };
         match self.routed(&view.id) {
-            Some((runs, route)) => runs.send(&route, message, Default::default(), true),
+            Some((runs, route)) => runs.send(
+                &route,
+                nexus_desktop_sessions::send_once::new_id(),
+                message,
+                Default::default(),
+                true,
+            ),
             None if self.session_key(&view.id).route().is_none() => self
                 .composer
                 .set_note(Some(super::cloud_view::STILL_OPENING.into()), cx),

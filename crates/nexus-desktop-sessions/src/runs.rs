@@ -347,10 +347,13 @@ impl Runs {
     }
 
     /// Send a message (`CodeRunner::send`): `queued` waits for the running turn to end rather than joining it. It goes
-    /// only to a [`Route`](crate::session_key::Route): never by an id that no machine can route.
+    /// only to a [`Route`](crate::session_key::Route): never by an id that no machine can route. `message_id`
+    /// ([`crate::send_once::new_id`]) names the message from the outbox (`outgoing.rs`) to the host: every send of it
+    /// carries it, and the answer names it.
     pub fn send(
         &self,
         route: &crate::session_key::Route,
+        message_id: String,
         text: String,
         attachments: crate::attachments::Draft,
         queued: bool,
@@ -380,7 +383,7 @@ impl Runs {
                         // them, and the agent is told once (`send_once`). An older host ignores it.
                         let mut args = json!({
                             "threadId": session, "text": text, "images": images, "files": files,
-                            "messageId": crate::send_once::new_id(),
+                            "messageId": message_id,
                         });
                         // Only when set: an older host ignores it, and the message joins the turn.
                         if queued {
@@ -396,9 +399,10 @@ impl Runs {
                         .await
                     };
                     let event = match sent.await {
-                        Ok(_) => CodeEvent::Sent(thread_id),
+                        Ok(_) => CodeEvent::Sent { thread_id, message_id },
                         Err(failed) => CodeEvent::Unsent {
                             thread_id,
+                            message_id: Some(message_id),
                             text,
                             attachments,
                             error: relay.plain_error(&failed.say()),

@@ -147,6 +147,7 @@ fn a_deleted_session_leaves_no_local_record_and_no_late_read_brings_it_back(cx: 
         workspace.sending_to_cloud("cs_1", cx);
         workspace.cloud_ui.outgoing.sent(
             "t_1",
+            "m_1".into(),
             "And the tests".into(),
             None,
             crate::workspace::cloud_outgoing::Place::Transcript,

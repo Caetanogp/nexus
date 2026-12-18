@@ -54,15 +54,18 @@ fn a_message_to_a_starting_machine_waits_in_the_queue(cx: &mut TestAppContext) {
             workspace.cloud_delivering("cs_1"),
             "the session shows its message on its way"
         );
-        workspace
-            .cloud_ui
-            .outgoing
-            .sent("cs_1", "Pick this up after the restart".into(), None, Place::Queue);
+        workspace.cloud_ui.outgoing.sent(
+            "cs_1",
+            "m_1".into(),
+            "Pick this up after the restart".into(),
+            None,
+            Place::Queue,
+        );
         cx.notify();
     });
     assert!(drawn(cx, "on-queue-outgoing-0"), "the message waits in the queue");
     workspace.update(cx, |workspace, cx| {
-        workspace.cloud_ui.outgoing.answered("cs_1");
+        workspace.cloud_ui.outgoing.answered("cs_1", "m_1");
         cx.notify();
     });
     assert!(
@@ -81,10 +84,13 @@ fn the_message_that_starts_the_turn_shows_in_the_transcript_with_one_check(cx: &
         workspace.sending_to_cloud("cs_1", cx);
         let place = workspace.cloud_ui.outgoing.place_for("cs_1", workspace.code_running());
         assert_eq!(place, Place::Transcript, "nothing runs and nothing is ahead of it");
-        workspace
-            .cloud_ui
-            .outgoing
-            .sent("cs_1", "Find why the login test fails".into(), Some(-1), place);
+        workspace.cloud_ui.outgoing.sent(
+            "cs_1",
+            "m_1".into(),
+            "Find why the login test fails".into(),
+            Some(-1),
+            place,
+        );
         cx.notify();
     });
     assert!(drawn(cx, "outgoing-message-0"), "in the transcript");
@@ -97,7 +103,7 @@ fn the_message_that_starts_the_turn_shows_in_the_transcript_with_one_check(cx: &
         workspace
             .cloud_ui
             .outgoing
-            .sent("cs_1", "Then add a test for it".into(), Some(-1), place);
+            .sent("cs_1", "m_2".into(), "Then add a test for it".into(), Some(-1), place);
         cx.notify();
     });
     assert!(drawn(cx, "outgoing-message-0"));

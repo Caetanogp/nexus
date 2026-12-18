@@ -39,6 +39,7 @@ mod record;
 // Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
 pub(crate) use nexus_desktop_rich_text as rich_text;
 mod selection;
+pub(crate) use nexus_desktop_sessions::outgoing;
 pub(crate) use nexus_desktop_sessions::service;
 pub(crate) use nexus_desktop_sessions::session_key;
 pub(crate) use nexus_desktop_sessions::session_model;

@@ -795,7 +795,13 @@ impl Workspace {
                     cx.listener(move |this, _, _, cx| {
                         // As the Nexus app's Continue: the composer's draft stays where it is.
                         if let Some((runs, route)) = this.routed(&now) {
-                            runs.send(&route, nexus_workbench::CONTINUE.to_string(), Default::default(), false);
+                            runs.send(
+                                &route,
+                                nexus_desktop_sessions::send_once::new_id(),
+                                nexus_workbench::CONTINUE.to_string(),
+                                Default::default(),
+                                false,
+                            );
                         }
                         cx.notify();
                     }),
@@ -822,8 +828,8 @@ impl Workspace {
             })
             .collect();
         // Messages on their way to the session's machine while it is asleep, starting or reconnecting, that wait behind
-        // a turn or another message (`cloud_outgoing.rs`): first, as the oldest of what waits. The one that starts the
-        // next turn is in the transcript instead.
+        // a turn or another message (`outgoing.rs`): first, as the oldest of what waits. The one that starts the next
+        // turn is in the transcript instead.
         let outgoing: Vec<&str> = if self.cloud_delivering(&view.id) {
             self.cloud_ui
                 .outgoing

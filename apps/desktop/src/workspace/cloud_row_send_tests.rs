@@ -221,7 +221,11 @@ fn the_row_works_in_one_place_from_the_send_until_its_own_state_follows(cx: &mut
     assert_eq!(the_row(cx).origin, start.origin, "its own row takes the same place");
     assert_eq!(mark(&workspace, cx), (Status::Running, true));
     // The machine took it, and the turn runs, then ends: the session's own state, as on this computer.
-    tell(&workspace, cx, CodeEvent::Sent("cs_1".into()));
+    let sent = CodeEvent::Sent {
+        thread_id: "cs_1".into(),
+        message_id: "m_1".into(),
+    };
+    tell(&workspace, cx, sent);
     list(&workspace, cx, vec![running()]);
     assert_eq!(mark(&workspace, cx), (Status::Running, true));
     assert!(workspace.read_with(cx, |workspace, _| !workspace.cloud_delivering("cs_1")));
@@ -312,6 +316,7 @@ fn a_send_that_fails_puts_the_row_back_to_what_is_true(cx: &mut TestAppContext) 
         cx,
         CodeEvent::Unsent {
             thread_id: "cs_1".into(),
+            message_id: Some("m_1".into()),
             text: "hi".into(),
             attachments: Default::default(),
             error: "No answer.".into(),

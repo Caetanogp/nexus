@@ -116,8 +116,8 @@ pub(super) struct CloudUi {
     /// The cloud machines, and the sessions a message went to that show as working until their own state follows it
     /// (`session_model.rs`). It changes only through [`Workspace::cloud_event`]; the views only read it.
     pub sessions: CloudSessions,
-    /// Messages on their way to a machine that has not taken them yet, shown in the queue (`cloud_outgoing.rs`).
-    pub outgoing: super::cloud_outgoing::Outgoing,
+    /// Messages on their way to a machine that has not taken them yet, shown in the queue (`outgoing.rs`).
+    pub outgoing: crate::outgoing::Outgoing,
     /// The Codex codes whose page opened already (`cloud_codex.rs`).
     pub codex_pages: super::cloud_codex::OpenedPages,
     _search: Subscription,
@@ -1236,7 +1236,13 @@ impl Workspace {
         match waiting.push(message) {
             Push::Late(message) => match thread.and_then(|thread| self.routed(&thread)) {
                 Some((runs, route)) => {
-                    runs.send(&route, message.text, message.attachments, message.queued);
+                    runs.send(
+                        &route,
+                        nexus_desktop_sessions::send_once::new_id(),
+                        message.text,
+                        message.attachments,
+                        message.queued,
+                    );
                     true
                 }
                 // No machine routes the made session yet: nothing goes to this computer in its place.

@@ -358,10 +358,10 @@ impl Workspace {
                 CodeEvent::Changed => self.queue_actions_answered(),
                 CodeEvent::Streamed => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
-                // (`cloud_outgoing.rs`).
-                CodeEvent::Sent(id) => {
-                    self.cloud_ui.outgoing.answered(&id);
-                    self.cloud_event(crate::session_model::Event::Taken(id), cx);
+                // (`outgoing.rs`).
+                CodeEvent::Sent { thread_id, message_id } => {
+                    self.cloud_ui.outgoing.answered(&thread_id, &message_id);
+                    self.cloud_event(crate::session_model::Event::Taken(thread_id), cx);
                 }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
@@ -438,11 +438,14 @@ impl Workspace {
                 }
                 CodeEvent::Unsent {
                     thread_id,
+                    message_id,
                     text,
                     attachments,
                     error,
                 } => {
-                    self.cloud_ui.outgoing.answered(&thread_id);
+                    if let Some(message_id) = &message_id {
+                        self.cloud_ui.outgoing.answered(&thread_id, message_id);
+                    }
                     self.code_state.voice.unsent(&thread_id, cx);
                     self.cloud_event(crate::session_model::Event::Refused(thread_id.clone()), cx);
                     self.unsent(&thread_id, text, attachments, error, window, cx)
