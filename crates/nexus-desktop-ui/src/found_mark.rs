@@ -1,10 +1,109 @@
-//! The mark on a setting that Settings search (or a setup fix) opened on: a line in the text ink runs once around the
-//! setting's edge, clockwise from its top-left corner, holds closed, then fades (design `pag_eQbwFcurhIgw`, "Trace,
-//! quick"). `settings_fields.rs` draws it behind each field; this module holds its timing and its geometry.
+//! The mark on a setting that Settings search (or a setup fix) opened on (design `pag_eQbwFcurhIgw`). By default a
+//! line in the text ink runs once around the setting's edge, clockwise from its top-left corner, holds closed, then
+//! fades ("Trace, quick"). The person can pick another [`Style`] and its [`Timing`] in Settings › Appearance › "Mark a
+//! found setting"; the app keeps the choice in [`FoundMark`], a global. `settings_fields.rs` draws the mark on each
+//! field; this module holds its styles, its timing and its geometry.
 
 use std::time::Duration;
 
-use gpui_kit::{Bounds, Hsla, PathBuilder, Pixels, Window, point, px};
+use gpui_kit::{App, Bounds, Global, Hsla, PathBuilder, Pixels, Window, point, px};
+
+/// How a found setting shows where it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    /// A line runs once around it, then fades.
+    #[default]
+    Trace,
+    /// Its edge lights up, then fades.
+    Edge,
+    /// It fills as if pointed at, then fades.
+    Fill,
+    /// The rest of the page fades for a moment.
+    StepBack,
+    /// Its content rises into place over a fill.
+    Rise,
+    /// No mark. The page still moves to it.
+    Off,
+}
+
+impl Style {
+    pub const ALL: [Style; 6] = [
+        Style::Trace,
+        Style::Edge,
+        Style::Fill,
+        Style::StepBack,
+        Style::Rise,
+        Style::Off,
+    ];
+
+    /// Its name in `settings.json`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Style::Trace => "trace",
+            Style::Edge => "edge",
+            Style::Fill => "fill",
+            Style::StepBack => "step-back",
+            Style::Rise => "rise",
+            Style::Off => "off",
+        }
+    }
+
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.key() == key)
+    }
+
+    /// Its name in Settings (English: the key `tr` translates).
+    pub fn label(self) -> &'static str {
+        match self {
+            Style::Trace => "Trace",
+            Style::Edge => "Edge",
+            Style::Fill => "Fill",
+            Style::StepBack => "Step back",
+            Style::Rise => "Name rises",
+            Style::Off => "Off",
+        }
+    }
+
+    /// Its one line in Settings (English).
+    pub fn detail(self) -> &'static str {
+        match self {
+            Style::Trace => "A line runs once around it, then fades.",
+            Style::Edge => "Its edge lights up, then fades.",
+            Style::Fill => "It fills as if pointed at, then fades.",
+            Style::StepBack => "The rest of the page fades for a moment.",
+            Style::Rise => "Its name rises into place over a fill.",
+            Style::Off => "No mark. The page still moves to it.",
+        }
+    }
+}
+
+/// The person's choice: a style and its timing. The default is the quick trace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoundMark {
+    pub style: Style,
+    pub timing: Timing,
+}
+
+impl Default for FoundMark {
+    fn default() -> Self {
+        Self {
+            style: Style::Trace,
+            timing: QUICK,
+        }
+    }
+}
+
+impl Global for FoundMark {}
+
+/// The mark the person chose, or the default before the app read it.
+pub fn current(cx: &App) -> FoundMark {
+    cx.try_global::<FoundMark>().copied().unwrap_or_default()
+}
+
+/// Use `mark` from the next arrival on.
+pub fn set(mark: FoundMark, cx: &mut App) {
+    cx.set_global(mark);
+}
 
 /// How long each step of the mark takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,15 +123,54 @@ pub const QUICK: Timing = Timing {
     fade: crate::motion::SLOW,
 };
 
+/// The trace's other named speed: the line runs round in `motion::SLOW`.
+pub const CALM: Timing = Timing {
+    draw: crate::motion::SLOW,
+    ..QUICK
+};
+
+/// What each step may be, and its step, in ms (Settings › "Mark a found setting" › Fine-tune).
+pub const DRAW_MS: (u32, u32, u32) = (100, 1000, 20);
+pub const HOLD_MS: (u32, u32, u32) = (0, 2000, 100);
+pub const FADE_MS: (u32, u32, u32) = (100, 1500, 100);
+
 impl Timing {
+    /// A timing from ms, each step held to its range and its step.
+    pub fn from_ms(draw: u32, hold: u32, fade: u32) -> Self {
+        let fit = |value: u32, (min, max, step): (u32, u32, u32)| {
+            let value = value.clamp(min, max);
+            Duration::from_millis(u64::from(min + (value - min + step / 2) / step * step).min(u64::from(max)))
+        };
+        Self {
+            draw: fit(draw, DRAW_MS),
+            hold: fit(hold, HOLD_MS),
+            fade: fit(fade, FADE_MS),
+        }
+    }
+
+    /// Each step in ms: draw, hold, fade.
+    pub fn ms(self) -> (u32, u32, u32) {
+        let ms = |d: Duration| u32::try_from(d.as_millis()).unwrap_or(u32::MAX);
+        (ms(self.draw), ms(self.hold), ms(self.fade))
+    }
+
+    /// The speed's name, when it is one: Quick or Calm (English).
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            t if t == QUICK => Some("Quick"),
+            t if t == CALM => Some("Calm"),
+            _ => None,
+        }
+    }
+
     /// The whole mark, from the pick to the last frame.
     pub fn total(self) -> Duration {
         self.draw + self.hold + self.fade
     }
 
-    /// How much of the line shows and how strongly, `into` the mark: (0 to 1 of the way round, 0 to 1 opacity).
-    /// Both steps move on the standard curve. Under less motion the closed line shows through the draw and the
-    /// hold, and then goes in one step.
+    /// How far the mark has come in and how strongly it shows, `into` the mark: (0 to 1 of its way in, 0 to 1 of its
+    /// strength). For the trace the first is how much of the line is drawn. Both steps move on the standard curve.
+    /// Under less motion the whole mark shows through the draw and the hold, and then goes in one step.
     pub fn at(self, into: Duration, reduce_motion: bool) -> (f32, f32) {
         let shown = self.draw + self.hold;
         if reduce_motion {
@@ -144,18 +282,32 @@ pub fn trimmed(points: &[(f32, f32)], fraction: f32) -> Vec<(f32, f32)> {
     out
 }
 
-/// Paint the first `fraction` of the line round `bounds`, in `color`.
-pub fn paint(bounds: Bounds<Pixels>, radii: Radii, offset: f32, fraction: f32, color: Hsla, window: &mut Window) {
+/// Paint the first `fraction` of a `width` px line round `bounds`, in `color`.
+pub fn paint(
+    bounds: Bounds<Pixels>,
+    radii: Radii,
+    offset: f32,
+    fraction: f32,
+    width: f32,
+    color: Hsla,
+    window: &mut Window,
+) {
     if fraction <= 0. || color.a <= 0. {
         return;
     }
-    let width = f32::from(bounds.size.width);
-    let height = f32::from(bounds.size.height);
-    let points = trimmed(&outline(width, height, radii, offset), fraction);
+    let points = trimmed(
+        &outline(
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+            radii,
+            offset,
+        ),
+        fraction,
+    );
     if points.len() < 2 {
         return;
     }
-    let mut path = PathBuilder::stroke(px(STROKE));
+    let mut path = PathBuilder::stroke(px(width));
     for (ix, (x, y)) in points.into_iter().enumerate() {
         let at = point(bounds.origin.x + px(x), bounds.origin.y + px(y));
         if ix == 0 {
@@ -237,6 +389,32 @@ mod tests {
         let (_, fading) = QUICK.at(ms(1180), false);
         assert!(fading > 0. && fading < 1.);
         assert_eq!(QUICK.at(ms(1480), false), (1., 0.));
+    }
+
+    #[test]
+    fn every_style_reads_back_from_its_key() {
+        for style in Style::ALL {
+            assert_eq!(Style::parse(style.key()), Some(style));
+        }
+        assert_eq!(Style::parse("glow"), None);
+        assert_eq!(FoundMark::default().style, Style::Trace);
+        assert_eq!(FoundMark::default().timing, QUICK);
+    }
+
+    #[test]
+    fn a_timing_from_ms_keeps_to_each_range_and_step() {
+        assert_eq!(Timing::from_ms(280, 600, 600), QUICK);
+        assert_eq!(Timing::from_ms(600, 600, 600), CALM);
+        assert_eq!(Timing::from_ms(0, 9_000, 50).ms(), (100, 2000, 100));
+        assert_eq!(Timing::from_ms(291, 649, 1449).ms(), (300, 600, 1400));
+        assert_eq!(Timing::from_ms(99_999, 0, 99_999).ms(), (1000, 0, 1500));
+    }
+
+    #[test]
+    fn the_speed_is_named_only_at_its_points() {
+        assert_eq!(QUICK.name(), Some("Quick"));
+        assert_eq!(CALM.name(), Some("Calm"));
+        assert_eq!(Timing::from_ms(300, 600, 600).name(), None);
     }
 
     #[test]
