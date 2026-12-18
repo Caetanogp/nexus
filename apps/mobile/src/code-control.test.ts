@@ -2,7 +2,8 @@ import { createCoreClient, type CodeAction, type CodeCommand, type CodeCommandEn
 import { generateDeviceKey } from "@nexus/kit/e2e";
 import { fixtureDevice, fixtureDeviceKey, fixtureKeyCopy, FIXTURE } from "@nexus/kit/synced-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CLAIM_STALL_MS, codeControlSession, deliveryPending, deliveryText, deliveryUnderway, POLL_MS, SLOW_POLL_MS } from "./code-control";
+import { CODE_COMMAND_WAIT_MS } from "@nexus/kit/remote-control";
+import { CLAIM_STALL_MS, codeControlSession, deliveryPending, deliveryText, deliveryUnderway, POLL_MS, PRESENCE_MS, SLOW_POLL_MS } from "./code-control";
 import type { CodeWait, CodeWaitStore } from "./code-draft";
 import { commandFeed } from "./command-feed";
 import type { ComputerLinks } from "./computer-links";
@@ -12,17 +13,17 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const missing = () => json({ error: { message: "Not found", code: "not_found" } }, 404);
 
 /**
- * `online`: Gateway lists the runner's computer presence unexpired, though the session's lease has lapsed (`asleep`).
+ * A session on `computer-1`, with no live link: its computer sleeps. `presence`: what Gateway lists for it
+ * (`enabled` is Remote control), or nothing.
  */
-async function setup({ lose = "none", locked = false, supported = true, delayPost = false, refuseRetry = false, asleep = false, online = false, gateway }: { lose?: "none" | "stored" | "missing"; locked?: boolean; supported?: boolean; delayPost?: boolean; refuseRetry?: boolean; asleep?: boolean; online?: boolean; gateway?: Map<string, CodeCommand> } = {}) {
-  // Gateway's receipts, by command id: a message and a Stop can be outstanding together. `gateway` keeps them across a
-  // simulated app restart.
+async function setup({ lose = "none", locked = false, supported = true, delayPost = false, refuseRetry = false, presence = { enabled: true }, gateway }: { lose?: "none" | "stored" | "missing"; locked?: boolean; supported?: boolean; delayPost?: boolean; refuseRetry?: boolean; presence?: { enabled: boolean } | null; gateway?: Map<string, CodeCommand> } = {}) {
+  // Gateway's receipts, by command id. `gateway` keeps them across a simulated app restart.
   const stored = gateway ?? new Map<string, CodeCommand>();
   const posts: CodeCommandEnvelope[] = [];
   const cancels: string[] = [];
   let lost = false;
   let releasePost: (() => void) | undefined;
-  const sleeping = { value: asleep };
+  let presenceReads = 0;
   /**
    * `loseCancelAnswer`: Gateway applies the cancel, and its answer is lost. `cancelDeletes`: Gateway keeps no tombstone,
    * so a later read is a 404 (a Gateway that lost the command).
@@ -33,7 +34,6 @@ async function setup({ lose = "none", locked = false, supported = true, delayPos
     fetch: async (input, init) => {
       if (faults.offline) throw new TypeError("Connection lost");
       const url = new URL(String(input));
-      if (url.pathname.endsWith("/control")) return supported ? json({ runnerDeviceId: FIXTURE.deviceId, enabled: true, expiresAt: Date.now() + (sleeping.value ? -1_000 : 60_000) }) : missing();
       if (url.pathname.endsWith("/cancel") && init?.method === "POST") {
         const id = decodeURIComponent(url.pathname.split("/").at(-2)!);
         cancels.push(id);
@@ -48,10 +48,12 @@ async function setup({ lose = "none", locked = false, supported = true, delayPos
       }
       if (url.pathname === "/v1/devices") return json({ devices: [fixtureDevice()] });
       if (url.pathname === "/v1/computers") {
+        if (!supported) return missing();
+        presenceReads += 1;
         const now = Date.now();
-        // Unsigned: the phone reads only whether the runner device's presence is unexpired.
-        const presence = { runnerDeviceId: FIXTURE.deviceId, name: "Studio", expiresAt: now + (online ? 30_000 : -1_000) };
-        return json({ computers: [presence], serverTime: now });
+        // Unsigned: the phone reads the runner device and whether Remote control is on. The expiry says nothing now.
+        const listed = presence ? [{ computerId: "computer-1", runnerDeviceId: FIXTURE.deviceId, name: "Studio", enabled: presence.enabled, expiresAt: now - 60_000 }] : [];
+        return json({ computers: listed, serverTime: now });
       }
       if (url.pathname.endsWith("/keys")) return locked ? missing() : json(fixtureKeyCopy());
       if (url.pathname === `/v1/threads/${FIXTURE.threadId}`) return json({ threadId: FIXTURE.threadId, keyVersion: 1 });
@@ -78,14 +80,18 @@ async function setup({ lose = "none", locked = false, supported = true, delayPos
   });
   const reader = { deviceId: FIXTURE.deviceId, holder: await fixtureDeviceKey() };
   const session = codeControlSession(core, FIXTURE.threadId, reader);
+  session.attachLink(undefined, "computer-1");
   session.start();
-  await vi.waitFor(() => expect(session.snapshot().control.kind).toBe(!supported ? "unsupported" : asleep ? "offline" : "ready"));
+  await vi.waitFor(() => expect(session.snapshot().control.kind).toBe(!supported ? "unsupported" : presence?.enabled === false ? "disabled" : "offline"));
   /** Moves one command's receipt (`id`), or every stored one. */
   const state = (next: CodeCommand["state"], id?: string) => {
     for (const [key, command] of stored) if (!id || key === id) stored.set(key, { ...command, state: next });
   };
-  return { session, core, posts, cancels, sleeping, stored, faults, releasePost: () => releasePost?.(), state };
+  return { session, core, posts, cancels, stored, faults, releasePost: () => releasePost?.(), state, presenceReads: () => presenceReads };
 }
+
+/** Sends `text` as a message that waits for the sleeping computer. */
+const waiting = (text: string) => [{ kind: "send", text }, { waits: true }] as const;
 
 /** The phone's journal of waiting messages, as the disk keeps it across a restart (the real one is ciphertext). */
 function waitJournal() {
@@ -98,23 +104,54 @@ function waitJournal() {
   return { store, saved: () => saved };
 }
 
-describe("a session whose lease lapsed", () => {
+describe("a session without a live link", () => {
   beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
   afterEach(() => vi.useRealTimers());
 
-  it("says its computer is online when the computer's presence is fresh, and nothing waits for it", async () => {
-    const { session } = await setup({ asleep: true, online: true });
+  it("reads as asleep when Remote control is on, whatever the presence's expiry says", async () => {
+    const { session } = await setup();
     try {
-      await vi.waitFor(() => expect(session.snapshot().control).toEqual({ kind: "offline", online: { computer: fixtureDevice().name } }));
+      await vi.waitFor(() => expect(session.snapshot().control).toEqual({ kind: "offline", waits: { computer: fixtureDevice().name } }));
     } finally {
       session.pause();
     }
   });
 
-  it("reads as asleep when the computer's presence expired too", async () => {
-    const { session } = await setup({ asleep: true });
+  it("says the link is opening when Gateway lists the computer's link host", async () => {
+    const { session } = await setup();
+    const links = { live: () => false, online: (id: string) => id === "computer-1", control: () => undefined, subscribe: () => () => {}, watch: () => () => {} } as unknown as ComputerLinks;
     try {
-      await vi.waitFor(() => expect(session.snapshot().control).toEqual({ kind: "offline", waits: { computer: fixtureDevice().name } }));
+      session.attachLink(links, "computer-1");
+      await vi.waitFor(() => expect(session.snapshot().control).toEqual({ kind: "reconnecting" }));
+    } finally {
+      session.pause();
+      session.attachLink(undefined, undefined);
+    }
+  });
+
+  it("lets nothing wait when Remote control is off, or Gateway does not list the computer", async () => {
+    const off = await setup({ presence: { enabled: false } });
+    const gone = await setup({ presence: null });
+    try {
+      expect(off.session.snapshot().control).toEqual({ kind: "disabled" });
+      expect(gone.session.snapshot().control).toEqual({ kind: "offline" });
+      await off.session.submit(...waiting("Run the slow suite"));
+      expect(off.session.snapshot().delivery.kind).toBe("failed");
+      expect(off.posts).toHaveLength(0);
+    } finally {
+      off.session.pause();
+      gone.session.pause();
+    }
+  });
+
+  it("reads the presence at most every PRESENCE_MS", async () => {
+    const { session, presenceReads } = await setup();
+    try {
+      const first = presenceReads();
+      await vi.advanceTimersByTimeAsync(PRESENCE_MS - POLL_MS);
+      expect(presenceReads()).toBe(first);
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(presenceReads()).toBe(first + 1);
     } finally {
       session.pause();
     }
@@ -125,19 +162,19 @@ describe("a waiting message after an app restart", () => {
   /** Sends a waiting message, then "restarts": a new client and session with the same Gateway and journal. */
   async function restarted() {
     const journal = waitJournal();
-    const first = await setup({ asleep: true });
+    const first = await setup();
     first.session.attachWaits(journal.store);
     await first.session.submit({ kind: "send", text: "Run the slow suite" }, { waits: true });
     await vi.waitFor(() => expect(journal.saved()?.envelope.id).toBe(first.posts[0]!.id));
     expect(journal.saved()).toMatchObject({ text: "Run the slow suite", envelope: { waits: true } });
     first.session.pause();
-    const second = await setup({ asleep: true, gateway: first.stored });
+    const second = await setup({ gateway: first.stored });
     return { journal, first, second };
   }
 
   it("comes back as its receipt, sends nothing again, and clears when the computer completes it", async () => {
     const { journal, first, second } = await restarted();
-    const { session, posts, sleeping, state } = second;
+    const { session, posts, state } = second;
     try {
       session.attachWaits(journal.store);
       await vi.waitFor(() => expect(session.snapshot().delivery).toMatchObject({ kind: "queued", id: first.posts[0]!.id, waitsFor: fixtureDevice().name }));
@@ -145,7 +182,6 @@ describe("a waiting message after an app restart", () => {
       // The composer's slot is taken: a resend from the kept draft sends nothing.
       await session.submit({ kind: "send", text: "Run the slow suite" }, { waits: true });
       expect(posts).toHaveLength(0);
-      sleeping.value = false;
       state("completed");
       await vi.advanceTimersByTimeAsync(POLL_MS);
       expect(session.snapshot().delivery).toMatchObject({ kind: "completed", action: { kind: "send", text: "Run the slow suite" } });
@@ -172,7 +208,7 @@ describe("a waiting message after an app restart", () => {
 
   it("reads as cancelled when the app closed after a cancel and before it forgot the message", async () => {
     const journal = waitJournal();
-    const first = await setup({ asleep: true });
+    const first = await setup();
     first.session.attachWaits(journal.store);
     await first.session.submit({ kind: "send", text: "Run the slow suite" }, { waits: true });
     await vi.waitFor(() => expect(journal.saved()?.envelope.id).toBe(first.posts[0]!.id));
@@ -182,7 +218,7 @@ describe("a waiting message after an app restart", () => {
     first.session.pause();
     // The cancel landed on Gateway, but the app closed before it removed its journal entry.
     await journal.store.save(saved);
-    const { session, posts } = await setup({ asleep: true, gateway: first.stored });
+    const { session, posts } = await setup({ gateway: first.stored });
     try {
       session.attachWaits(journal.store);
       await vi.waitFor(() => expect(session.snapshot().delivery.kind).toBe("cancelled"));
@@ -209,7 +245,7 @@ describe("a waiting message after an app restart", () => {
       expect(cancels).toEqual([first.posts[0]!.id]);
       session.pause();
       expect(journal.saved()?.cancelling).toBe(true);
-      const third = await setup({ asleep: true, gateway: second.stored });
+      const third = await setup({ gateway: second.stored });
       try {
         third.session.attachWaits(journal.store);
         await vi.waitFor(() => expect(third.session.snapshot().delivery.kind).toBe("recheck"));
@@ -228,7 +264,7 @@ describe("a waiting message after an app restart", () => {
 
   it("is journaled when it began waiting before the journal attached", async () => {
     const journal = waitJournal();
-    const { session, posts } = await setup({ asleep: true });
+    const { session, posts } = await setup();
     try {
       await session.submit({ kind: "send", text: "Sent before the person was known" }, { waits: true });
       expect(journal.saved()).toBeUndefined();
@@ -242,12 +278,12 @@ describe("a waiting message after an app restart", () => {
 
   it("reads as expired when it expired while the app was closed, and is forgotten", async () => {
     const journal = waitJournal();
-    const first = await setup({ asleep: true });
+    const first = await setup();
     first.session.attachWaits(journal.store);
     await first.session.submit({ kind: "send", text: "Too late" }, { waits: true });
     first.session.pause();
     first.state("expired");
-    const { session, posts } = await setup({ asleep: true, gateway: first.stored });
+    const { session, posts } = await setup({ gateway: first.stored });
     try {
       session.attachWaits(journal.store);
       await vi.waitFor(() => expect(session.snapshot().delivery.kind).toBe("expired"));
@@ -262,7 +298,7 @@ describe("a waiting message after an app restart", () => {
 
 describe("a message that waits for a sleeping computer", () => {
   it("names the computer, waits a day, and keeps the draft until the computer runs it", async () => {
-    const { session, posts, sleeping, state } = await setup({ asleep: true });
+    const { session, posts, state } = await setup();
     try {
       const control = session.snapshot().control;
       expect(control).toMatchObject({ kind: "offline", waits: { computer: fixtureDevice().name } });
@@ -282,7 +318,6 @@ describe("a message that waits for a sleeping computer", () => {
       await session.submit({ kind: "stop" }, { waits: true });
       expect(session.snapshot().stop.kind).toBe("failed");
       expect(posts).toHaveLength(1);
-      sleeping.value = false;
       state("claimed");
       await vi.advanceTimersByTimeAsync(POLL_MS);
       expect(session.canCancel()).toBe(false);
@@ -295,19 +330,19 @@ describe("a message that waits for a sleeping computer", () => {
   });
 
   it("keeps the waiting message visible offline and checks its original receipt after reconnection", async () => {
-    const { session, faults, posts, sleeping, state } = await setup({ asleep: true });
+    const { session, faults, posts, state } = await setup();
     try {
       await session.submit({ kind: "send", text: "Run the slow suite" }, { waits: true });
       faults.offline = true;
       await vi.advanceTimersByTimeAsync(POLL_MS);
       const offline = session.snapshot();
-      expect(offline.control.kind).toBe("reconnecting");
+      // The computer's presence is read at most every PRESENCE_MS: the receipt read is what finds the network gone.
+      expect(offline.control.kind).toBe("offline");
       expect(offline.delivery).toMatchObject({ id: posts[0]!.id, waitsFor: fixtureDevice().name });
       expect(deliveryText(offline.delivery)).toBe("Connection lost. Checking your message when Nexus is reachable.");
       expect(deliveryPending(offline.delivery)).toBe(true);
       expect(session.canCancel()).toBe(false);
 
-      sleeping.value = false;
       state("completed");
       faults.offline = false;
       await vi.advanceTimersByTimeAsync(POLL_MS);
@@ -319,7 +354,7 @@ describe("a message that waits for a sleeping computer", () => {
   });
 
   it("cancels before the computer receives it, and checks the receipt when it already has", async () => {
-    const { session, posts, cancels, state } = await setup({ asleep: true });
+    const { session, posts, cancels, state } = await setup();
     try {
       await session.submit({ kind: "send", text: "Never mind" }, { waits: true });
       await session.cancel();
@@ -339,7 +374,7 @@ describe("a message that waits for a sleeping computer", () => {
 
   it("reads cancelled when the cancel's answer is lost, and never sends the message again", async () => {
     const journal = waitJournal();
-    const { session, posts, cancels, faults } = await setup({ asleep: true });
+    const { session, posts, cancels, faults } = await setup();
     try {
       session.attachWaits(journal.store);
       await session.submit({ kind: "send", text: "Never mind" }, { waits: true });
@@ -358,7 +393,7 @@ describe("a message that waits for a sleeping computer", () => {
   });
 
   it("offers Check again, never Retry, when a cancel's receipt is missing", async () => {
-    const { session, posts, faults } = await setup({ asleep: true });
+    const { session, posts, faults } = await setup();
     try {
       await session.submit({ kind: "send", text: "Do not run this" }, { waits: true });
       faults.cancelDeletes = true;
@@ -391,7 +426,7 @@ describe("a phone command's delivery", () => {
   it("keeps a delayed queued receipt pending when the runner claimed it before the receipt arrived", async () => {
     const { session, posts, state, releasePost } = await setup({ delayPost: true });
     try {
-      const sending = session.submit({ kind: "send", text: "Run this once" });
+      const sending = session.submit(...waiting("Run this once"));
       await vi.waitFor(() => expect(posts).toHaveLength(1));
       state("claimed");
       vi.setSystemTime(Date.now() + 60_500);
@@ -399,7 +434,7 @@ describe("a phone command's delivery", () => {
       await sending;
       expect(session.snapshot().delivery.kind).toBe("queued");
       expect(deliveryPending(session.snapshot().delivery)).toBe(true);
-      await session.submit({ kind: "send", text: "Run this once" });
+      await session.submit(...waiting("Run this once"));
       expect(posts).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(2000);
       expect(session.snapshot().delivery.kind).toBe("claimed");
@@ -412,7 +447,7 @@ describe("a phone command's delivery", () => {
     const { session, core, posts } = await setup({ lose: "stored" });
     let reopened = session;
     try {
-      await session.submit({ kind: "send", text: "Still waiting for this receipt" });
+      await session.submit(...waiting("Still waiting for this receipt"));
       const first = session.snapshot().delivery;
       expect(first.kind).toBe("unknown");
       session.pause();
@@ -420,7 +455,7 @@ describe("a phone command's delivery", () => {
       reopened.start();
       await vi.waitFor(() => expect(reopened.snapshot().delivery.kind).toBe("queued"));
       expect(reopened.snapshot().delivery).toMatchObject({ id: posts[0]!.id, action: { kind: "send", text: "Still waiting for this receipt" } });
-      await reopened.submit({ kind: "send", text: "Still waiting for this receipt" });
+      await reopened.submit(...waiting("Still waiting for this receipt"));
       expect(posts).toHaveLength(1);
     } finally {
       session.pause();
@@ -431,7 +466,7 @@ describe("a phone command's delivery", () => {
   it("does not expose a pending action under another account, thread, device or device key", async () => {
     const { session, core } = await setup({ lose: "stored" });
     try {
-      await session.submit({ kind: "send", text: "Private to this account and device" });
+      await session.submit(...waiting("Private to this account and device"));
       session.pause();
       const reader = { deviceId: FIXTURE.deviceId, holder: await fixtureDeviceKey() };
       const otherCore = createCoreClient({ baseUrl: "https://gateway.test", apiKey: "other-account" });
@@ -452,44 +487,20 @@ describe("a phone command's delivery", () => {
     }
   });
 
-  it("keeps queued and claimed actions pending until the computer reports completion", async () => {
-    const { session, posts, state } = await setup();
-    try {
-      await session.submit({ kind: "send", text: "Check the parser" });
-      expect(session.snapshot().delivery.kind).toBe("queued");
-      expect(deliveryPending(session.snapshot().delivery)).toBe(true);
-      expect(deliveryText(session.snapshot().delivery)).toBe("Waiting for the computer to receive it…");
-      expect(deliveryUnderway(session.snapshot().delivery)).toBe(true);
-      expect(posts).toHaveLength(1);
-      expect(JSON.stringify(posts[0])).not.toContain("Check the parser");
-      state("claimed");
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(session.snapshot().delivery.kind).toBe("claimed");
-      expect(deliveryPending(session.snapshot().delivery)).toBe(true);
-      expect(deliveryUnderway(session.snapshot().delivery)).toBe(true);
-      state("completed");
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(session.snapshot().delivery).toMatchObject({ kind: "completed", action: { kind: "send", text: "Check the parser" } });
-      expect(deliveryPending(session.snapshot().delivery)).toBe(false);
-      expect(deliveryUnderway(session.snapshot().delivery)).toBe(false);
-    } finally {
-      session.pause();
-    }
-  });
-
-  it("checks a lost receipt on refocus without posting the action again", async () => {
+  it("checks a lost receipt on refocus without posting the message again", async () => {
     const { session, posts, state } = await setup({ lose: "stored" });
     try {
-      await session.submit({ kind: "stop" });
-      expect(session.snapshot().stop.kind).toBe("unknown");
-      await session.submit({ kind: "stop" });
+      await session.submit(...waiting("Run the slow suite"));
+      expect(session.snapshot().delivery.kind).toBe("unknown");
+      await session.submit(...waiting("Run the slow suite"));
       session.pause();
       session.start();
-      await vi.waitFor(() => expect(session.snapshot().stop.kind).toBe("queued"));
+      await vi.waitFor(() => expect(session.snapshot().delivery.kind).toBe("queued"));
       expect(posts).toHaveLength(1);
+      expect(JSON.stringify(posts[0])).not.toContain("Run the slow suite");
       state("rejected");
       await vi.advanceTimersByTimeAsync(2000);
-      expect(session.snapshot().stop.kind).toBe("rejected");
+      expect(session.snapshot().delivery.kind).toBe("rejected");
     } finally {
       session.pause();
     }
@@ -498,7 +509,7 @@ describe("a phone command's delivery", () => {
   it("retries an unconfirmed delivery with the same encrypted command and id", async () => {
     const { session, posts } = await setup({ lose: "missing" });
     try {
-      await session.submit({ kind: "send", text: "Keep this draft" });
+      await session.submit(...waiting("Keep this draft"));
       await vi.advanceTimersByTimeAsync(2000);
       expect(session.snapshot().delivery.kind).toBe("retry");
       await session.retry();
@@ -513,14 +524,14 @@ describe("a phone command's delivery", () => {
   it("does not infer expiry from a missing receipt or resend after the local deadline", async () => {
     const { session, posts } = await setup({ lose: "missing" });
     try {
-      await session.submit({ kind: "send", text: "Delivery is uncertain" });
-      vi.setSystemTime(Date.now() + 60_500);
+      await session.submit(...waiting("Delivery is uncertain"));
+      vi.setSystemTime(Date.now() + CODE_COMMAND_WAIT_MS + 500);
       await vi.advanceTimersByTimeAsync(2000);
       expect(session.snapshot().delivery.kind).toBe("unknown");
       expect(deliveryPending(session.snapshot().delivery)).toBe(true);
       await session.retry();
       expect(session.snapshot().delivery.kind).toBe("unknown");
-      await session.submit({ kind: "send", text: "Delivery is uncertain" });
+      await session.submit(...waiting("Delivery is uncertain"));
       expect(posts).toHaveLength(1);
       session.stopChecking();
       expect(session.snapshot().delivery.kind).toBe("unconfirmed");
@@ -532,14 +543,14 @@ describe("a phone command's delivery", () => {
   it("queries the original receipt when a retry is refused after an uncertain send", async () => {
     const { session, posts, state } = await setup({ lose: "stored", refuseRetry: true });
     try {
-      await session.submit({ kind: "send", text: "The computer may already have this" });
+      await session.submit(...waiting("The computer may already have this"));
       state("claimed");
       await session.retry();
       expect(posts).toHaveLength(2);
       expect(posts[1]).toEqual(posts[0]);
       expect(session.snapshot().delivery.kind).toBe("claimed");
       expect(deliveryPending(session.snapshot().delivery)).toBe(true);
-      await session.submit({ kind: "send", text: "The computer may already have this" });
+      await session.submit(...waiting("The computer may already have this"));
       expect(posts).toHaveLength(2);
     } finally {
       session.pause();
@@ -549,7 +560,7 @@ describe("a phone command's delivery", () => {
   it("sends nothing when the phone cannot open the session's current key", async () => {
     const { session, posts } = await setup({ locked: true });
     try {
-      await session.submit({ kind: "send", text: "Cannot send without the key" });
+      await session.submit(...waiting("Cannot send without the key"));
       expect(session.snapshot().delivery.kind).toBe("failed");
       expect(posts).toHaveLength(0);
     } finally {
@@ -557,89 +568,35 @@ describe("a phone command's delivery", () => {
     }
   });
 
-  it("never calls a claimed action expired, and lets the person stop checking after its deadline", async () => {
+  it("lets the person stop checking a claimed message that gets no result, long before its day is up", async () => {
     const { session, posts, state } = await setup();
     try {
-      await session.submit({ kind: "send", text: "Do not submit this twice" });
-      state("claimed");
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(session.canStopChecking()).toBe(false);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(session.snapshot().delivery.kind).toBe("claimed");
-      expect(session.canStopChecking()).toBe(true);
-      await session.submit({ kind: "send", text: "Do not submit this twice" });
-      expect(posts).toHaveLength(1);
-      session.stopChecking();
-      expect(session.snapshot().delivery.kind).toBe("unconfirmed");
-      expect(deliveryText(session.snapshot().delivery)).toContain("may already have run");
-      expect(deliveryPending(session.snapshot().delivery)).toBe(false);
-      expect(posts).toHaveLength(1);
-    } finally {
-      session.pause();
-    }
-  });
-
-  it("lets the person stop checking a claimed message that gets no result, long before its day is up", async () => {
-    const { session, posts, sleeping, state } = await setup({ asleep: true });
-    try {
-      await session.submit({ kind: "send", text: "Run the slow suite" }, { waits: true });
-      sleeping.value = false;
+      await session.submit(...waiting("Run the slow suite"));
       state("claimed");
       await vi.advanceTimersByTimeAsync(POLL_MS);
       expect(session.snapshot().delivery.kind).toBe("claimed");
       expect(session.canStopChecking()).toBe(false);
       await vi.advanceTimersByTimeAsync(CLAIM_STALL_MS);
       expect(session.canStopChecking()).toBe(true);
+      // Never called expired, and never sent again.
+      await session.submit(...waiting("Run the slow suite"));
       session.stopChecking();
       expect(session.snapshot().delivery.kind).toBe("unconfirmed");
+      expect(deliveryText(session.snapshot().delivery)).toContain("may already have run");
       expect(posts).toHaveLength(1);
     } finally {
       session.pause();
     }
   });
 
-  it("sends Stop while a message is still queued, each with its own command and receipt", async () => {
+  it("says when a waiting message expired, and keeps the draft", async () => {
     const { session, posts, state } = await setup();
     try {
-      await session.submit({ kind: "send", text: "Refactor the parser" });
-      expect(session.snapshot().delivery.kind).toBe("queued");
-      await session.submit({ kind: "stop" });
-      expect(posts).toHaveLength(2);
-      expect(posts[1]!.id).not.toBe(posts[0]!.id);
-      expect(session.snapshot().stop).toMatchObject({ kind: "queued", id: posts[1]!.id, action: { kind: "stop" } });
-      expect(session.snapshot().delivery).toMatchObject({ kind: "queued", id: posts[0]!.id });
-      // A second Stop while the first is outstanding sends nothing.
-      await session.submit({ kind: "stop" });
-      expect(posts).toHaveLength(2);
-      state("completed", posts[1]!.id);
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(session.snapshot().stop.kind).toBe("completed");
-      expect(deliveryText(session.snapshot().stop)).toBe("The session stopped.");
-      expect(session.snapshot().delivery.kind).toBe("queued");
+      await session.submit(...waiting("Refactor the parser"));
       state("expired", posts[0]!.id);
-      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(POLL_MS);
       expect(session.snapshot().delivery.kind).toBe("expired");
       expect(deliveryText(session.snapshot().delivery)).toContain("Your draft is still here");
-    } finally {
-      session.pause();
-    }
-  });
-
-  it("retries an unconfirmed Stop with the same command, apart from a pending message", async () => {
-    const { session, posts } = await setup({ lose: "missing" });
-    try {
-      await session.submit({ kind: "stop" });
-      expect(session.snapshot().stop.kind).toBe("unknown");
-      await session.submit({ kind: "send", text: "Then do this" });
-      expect(session.snapshot().delivery.kind).toBe("queued");
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(session.snapshot().stop.kind).toBe("retry");
-      expect(session.snapshot().delivery.kind).toBe("queued");
-      await session.retry("stop");
-      expect(posts).toHaveLength(3);
-      expect(posts[2]).toEqual(posts[0]);
-      expect(session.snapshot().stop.kind).toBe("queued");
-      expect(session.snapshot().delivery.kind).toBe("queued");
     } finally {
       session.pause();
     }
@@ -679,16 +636,16 @@ describe("receipts on the session's stream", () => {
     const feed = commandFeed(core, FIXTURE.threadId);
     const close = feed.open();
     try {
-      await session.submit({ kind: "stop" });
-      expect(session.snapshot().stop.kind).toBe("queued");
+      await session.submit(...waiting("Announced"));
+      expect(session.snapshot().delivery.kind).toBe("queued");
       state("completed");
       // Well inside the slow poll, nothing reads the receipt but an announcement.
       await vi.advanceTimersByTimeAsync(POLL_MS * 3);
-      expect(session.snapshot().stop.kind).toBe("queued");
+      expect(session.snapshot().delivery.kind).toBe("queued");
       feed.publish({ threadId: FIXTURE.threadId, id: posts[0]!.id, runnerDeviceId: FIXTURE.deviceId, state: "completed" });
-      await vi.waitFor(() => expect(session.snapshot().stop.kind).toBe("completed"));
+      await vi.waitFor(() => expect(session.snapshot().delivery.kind).toBe("completed"));
       // The slow poll is the backstop for an announcement that was lost.
-      await session.submit({ kind: "send", text: "Lost announcement" });
+      await session.submit(...waiting("Lost announcement"));
       state("claimed", posts[1]!.id);
       await vi.advanceTimersByTimeAsync(SLOW_POLL_MS);
       expect(session.snapshot().delivery.kind).toBe("claimed");
@@ -703,7 +660,7 @@ describe("receipts on the session's stream", () => {
     const feed = commandFeed(core, FIXTURE.threadId);
     const close = feed.open();
     try {
-      await session.submit({ kind: "send", text: "Waiting" });
+      await session.submit(...waiting("Waiting"));
       state("claimed");
       feed.publish({ threadId: "another-thread", id: posts[0]!.id, runnerDeviceId: FIXTURE.deviceId, state: "claimed" });
       await vi.advanceTimersByTimeAsync(POLL_MS * 3);
@@ -752,16 +709,15 @@ describe("over a live device link", () => {
     return { links, commands, ids, control: (enabled: boolean, reason?: string) => control?.({ threadId: FIXTURE.threadId, enabled, ...(reason ? { reason } : {}) }), drop: () => { live = false; for (const listener of listeners) listener(); } };
   }
 
-  it("takes control state and sends commands on the link, with no control poll and no mailbox post", async () => {
-    const { session, core, posts } = await setup();
-    const controlReads = vi.spyOn(core, "codeControl");
+  it("takes control state and sends commands on the link, with no presence poll and no Gateway post", async () => {
+    const { session, posts, presenceReads } = await setup();
     const fake = fakeLinks(async () => ({ state: "completed" }));
     session.attachLink(fake.links, "computer-1");
     fake.control(true);
     expect(session.snapshot().control.kind).toBe("ready");
-    const before = controlReads.mock.calls.length;
+    const before = presenceReads();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(controlReads.mock.calls.length).toBe(before);
+    expect(presenceReads()).toBe(before);
     await session.submit({ kind: "send", text: "Ship it" });
     expect(fake.commands).toEqual([{ threadId: FIXTURE.threadId, action: { kind: "send", text: "Ship it" } }]);
     expect(session.snapshot().delivery).toMatchObject({ kind: "completed", id: "link-command" });
@@ -771,9 +727,9 @@ describe("over a live device link", () => {
     expect(posts).toEqual([]);
     fake.control(false);
     expect(session.snapshot().control.kind).toBe("disabled");
-    // The link went away: Gateway's control is read again.
+    // The link went away: the computer's presence is read again.
     fake.drop();
-    await vi.waitFor(() => expect(controlReads.mock.calls.length).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(presenceReads()).toBeGreaterThan(before));
     session.pause();
     session.attachLink(undefined, undefined);
   });

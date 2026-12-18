@@ -3,8 +3,9 @@
 //! The app names a version only when that host can reach the machine:
 //!
 //! - A signed release build names its own version. Gateway installs that published host during the hold.
-//! - A build with its own host ([`Source::Local`]) names that host's version. This app installs it over SSH once the
-//!   machine's setup ends (`machine_setup.rs`).
+//! - A build with its own host ([`Source::Local`]) names that host's version (`+hst-…`, never published). Gateway then
+//!   also holds the machine's setup for it (`heldSetup` in `cloud.json`): the image's host clones nothing and stays idle,
+//!   so this app installs its host over SSH at once (`machine_setup.rs`), and that host clones and runs the setup.
 //! - A keyless build of a release version names none: its version is usually not published, so nothing could
 //!   install it, and the hold would only delay the turn.
 

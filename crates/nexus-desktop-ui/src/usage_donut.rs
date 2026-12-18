@@ -4,14 +4,17 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::palette::Palette;
+use crate::tooltip::Tip as _;
 
-/// The gauge's chip in a composer's strip: quiet until hovered, its hover `hint` naming each limit. The hover rests
-/// while its popover is `open`, which says the same. The caller adds the donut, the number and what a click opens.
+/// The gauge's chip in a composer's strip: quiet until hovered, its hover `hint` naming who pays and what is left. While
+/// its popover is `open` the chip holds the hover's look and the hover rests, as the popover says the same. The caller
+/// adds the mark, the number and what a click opens.
 pub fn usage_gauge(id: impl Into<ElementId>, hint: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
     gpui_kit::component::h_flex()
         .id(id)
         .role(Role::Button)
         .aria_label(hint.clone())
+        .flex_none()
         .h(px(26.))
         .px(px(4.))
         .gap(px(5.))
@@ -20,9 +23,10 @@ pub fn usage_gauge(id: impl Into<ElementId>, hint: SharedString, open: bool, pal
         .text_color(palette.faint)
         .cursor_pointer()
         .hover(|style| style.text_color(palette.foreground))
-        .when(!open, |gauge| {
-            gauge.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx))
+        .when(open, |gauge| {
+            gauge.bg(palette.menu_hover).text_color(palette.foreground)
         })
+        .when(!open, |gauge| gauge.tip_status(hint))
 }
 
 /// The donut: the share used as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no

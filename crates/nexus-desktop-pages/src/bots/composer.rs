@@ -4,7 +4,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Enter, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bots::Bot;
@@ -17,6 +17,7 @@ use nexus_desktop_ui::composer_parts::{
     ComposerBody, composer_body, composer_frame, composer_note_line, composer_shell, queue_pill, send_circle,
     stop_ring, toolbar_slot,
 };
+use nexus_desktop_ui::tooltip::Tip as _;
 
 use super::BotPage;
 use crate::motion;
@@ -175,7 +176,7 @@ impl BotPage {
             palette,
         )
         .debug_selector(|| "bot-chat-stop".into())
-        .tooltip(|window, cx| Tooltip::new("Stop").build(window, cx))
+        .tip_icon("Stop")
         .when(stopping, |button| button.opacity(0.5))
         .when(!stopping, |button| {
             button.on_click(cx.listener(|this, _, _, cx| {
@@ -220,15 +221,14 @@ impl BotPage {
         };
         let stop = self.stoppable(cx);
 
-        let send_tip = state.blocked.unwrap_or("Send (Enter)");
         let send = send_circle("bot-chat-send", enabled, palette)
             .debug_selector(|| "bot-chat-send".into())
-            .tooltip(move |window, cx| Tooltip::new(send_tip).build(window, cx))
+            .aria_label("Send")
+            .when_some(state.blocked, |send, why| send.tip_disabled(why))
             .on_click(cx.listener(|this, _, _, cx| this.send(cx)));
         // While a run is queued or at work the primary becomes Queue, which Enter presses, as a chat's.
         let queue = queue_pill("bot-chat-queue", Lucide::ListOrdered, "Queue".into(), palette)
             .debug_selector(|| "bot-chat-queue".into())
-            .tooltip(|window, cx| Tooltip::new("Queue: starts another run (Enter)").build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| this.send(cx)));
         let send_shown = if minimal {
             strip::send_shown(has_text, state.queues, false, enabled, false)
@@ -254,14 +254,15 @@ impl BotPage {
         };
         let shell = composer_shell(false, palette)
             .debug_selector(|| "bot-chat-box".into())
-            .child(motion::reveal(
-                "bot-composer-note",
-                note.is_some(),
-                note.map(|note| composer_note_line(note, None::<AnyElement>, palette).into_any_element()),
-            ))
             .children(composer_body(minimal, body));
+        // The note sits over the box, outside its ring, as the session's (`composer_note_line`).
+        let note = motion::reveal(
+            "bot-composer-note",
+            note.is_some(),
+            note.map(|note| composer_note_line(note, None::<AnyElement>, palette).into_any_element()),
+        );
         let focused = input.focus_handle(cx).contains_focused(window, cx);
-        composer_frame(shell, focused, palette)
+        let frame = composer_frame(shell, focused, palette)
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.recall_sent(false, window, cx) {
                     cx.stop_propagation();
@@ -280,8 +281,8 @@ impl BotPage {
                 {
                     cx.stop_propagation();
                 }
-            }))
-            .into_any_element()
+            }));
+        v_flex().w_full().child(note).child(frame).into_any_element()
     }
 }
 

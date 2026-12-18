@@ -36,7 +36,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         let mut machine = tests::machine("cm_1", "cs_1", CloudState::Sleeping);
         machine.read = false;
         machine.info.title = Some(TITLE.into());
-        workspace.cloud_machines = vec![machine];
+        workspace.set_cloud_machines(vec![machine]);
         let view = crate::workspace::code_view::new_code_view("cs_1".into(), window, cx);
         workspace.view = View::Code(view);
         workspace
@@ -97,7 +97,7 @@ fn a_deleted_cloud_row_leaves_on_the_click_and_stays_folded_until_its_machine_is
 
     // The machine was read: its row goes by the session's id there, and stays folded on the same clock.
     workspace.update(cx, |workspace, cx| {
-        workspace.cloud_machines[0].info.thread_id = Some("t_1".into());
+        workspace.edit_cloud_machines(|machines| machines[0].info.thread_id = Some("t_1".into()));
         Ending::follow(workspace, cx);
     });
     assert!(row(&workspace, "t_1", FOLDED, cx).is_some_and(|row| row.leaving && row.height == 0.));
@@ -141,22 +141,28 @@ fn a_deleted_session_leaves_no_local_record_and_no_late_read_brings_it_back(cx: 
         let session = tests::session("t_1", "p", None);
         vec![tests::project("p", Some("cm_1"), vec![session])]
     };
-    workspace.update(cx, |workspace, _| {
-        workspace.cloud_machines[0].info.thread_id = Some("t_1".into());
+    workspace.update(cx, |workspace, cx| {
+        workspace.edit_cloud_machines(|machines| machines[0].info.thread_id = Some("t_1".into()));
         workspace.projects = listed();
-        workspace.sending_to_cloud("cs_1");
-        workspace.cloud_ui.outgoing.sent("t_1", "And the tests".into(), None);
+        workspace.sending_to_cloud("cs_1", cx);
+        workspace.cloud_ui.outgoing.sent(
+            "t_1",
+            "m_1".into(),
+            "And the tests".into(),
+            None,
+            crate::workspace::cloud_outgoing::Place::Transcript,
+        );
     });
     delete(&workspace, cx);
     // The machine can leave the list before the delete answers.
-    workspace.update(cx, |workspace, _| workspace.cloud_machines.clear());
+    workspace.update(cx, |workspace, _| workspace.set_cloud_machines(Vec::new()));
     answer(&workspace, Ok(Ended::Gone), cx);
     workspace.update(cx, |workspace, _| {
         assert!(
             workspace.projects.is_empty(),
             "the count and the recents follow at once"
         );
-        assert_eq!(workspace.cloud_ui.sent_to().count(), 0);
+        assert_eq!(workspace.cloud_ui.sessions.sent_to().count(), 0);
         assert_eq!(workspace.cloud_ui.outgoing.waiting("t_1").count(), 0);
 
         // A read that began before the delete lands now.

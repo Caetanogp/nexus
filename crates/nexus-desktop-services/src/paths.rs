@@ -435,26 +435,6 @@ pub fn save_sidebar_open(open: bool) {
     });
 }
 
-/// What the sidebar's usage card shows, as the person last picked it (`sidebarUsageCard`: `nexus` or `plans`); None
-/// when never picked. Kept as `sidebar_folds` is in a test.
-pub fn sidebar_usage_card() -> Option<String> {
-    #[cfg(any(test, feature = "test-support"))]
-    if !app_settings_isolated() {
-        return None;
-    }
-    stored_setting("sidebarUsageCard").and_then(|view| view.as_str().map(String::from))
-}
-
-pub fn save_sidebar_usage_card(view: &str) {
-    #[cfg(any(test, feature = "test-support"))]
-    if !app_settings_isolated() {
-        return;
-    }
-    update_app_settings(|stored| {
-        stored.insert("sidebarUsageCard".into(), Value::from(view));
-    });
-}
-
 #[cfg(any(test, feature = "test-support"))]
 fn app_settings_isolated() -> bool {
     TEST_APP_SETTINGS.with_borrow(Option::is_some)
@@ -777,6 +757,35 @@ pub fn save_assistant_sounds(on: bool) -> Result<(), String> {
     })
 }
 
+/// Settings › Appearance's "Sync theme across devices" (`colourThemeSync`), kept on this computer only. On by default:
+/// the colour theme is the account's. Off keeps `false`, and this computer keeps its own choice (`colourTheme`).
+pub fn colour_theme_sync() -> bool {
+    stored_setting("colourThemeSync")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn save_colour_theme_sync(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.remove("colourThemeSync");
+        } else {
+            stored.insert("colourThemeSync".into(), Value::Bool(false));
+        }
+    })
+}
+
+/// This computer's own colour theme record (`{ selected, imported }`), worn while sync is off.
+pub fn local_colour_theme() -> Option<Value> {
+    stored_setting("colourTheme").filter(Value::is_object)
+}
+
+pub fn save_local_colour_theme(record: &Value) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        stored.insert("colourTheme".into(), record.clone());
+    })
+}
+
 /// Settings › Appearance's "Agent logos" (`agentLogos`): each session row shows its agent's mark. On by default; off
 /// keeps `false`. Every session row reads it while it draws, so the file is read once and the value is kept in
 /// memory; `save_agent_logos` keeps the two the same.
@@ -908,6 +917,54 @@ thread_local! {
 
 /// `pin_prompt`'s value in memory, in `AGENT_LOGOS`'s states.
 static PIN_PROMPT: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
+/// Settings › Appearance's "Show team in sidebar" (`sidebarTeam`): the Team section sits above the person row.
+/// Off by default; on keeps `true`. The sidebar reads it while it draws, so the value is kept in memory, as
+/// `agent_logos`'s.
+pub fn sidebar_team() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = SIDEBAR_TEAM_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match SIDEBAR_TEAM.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("sidebarTeam")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            SIDEBAR_TEAM.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_sidebar_team(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("sidebarTeam".into(), Value::Bool(true));
+        } else {
+            stored.remove("sidebarTeam");
+        }
+    })?;
+    SIDEBAR_TEAM.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests show or hide the Team section in memory only, for their own thread, as `set_pin_prompt_in_memory` does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_sidebar_team_in_memory(on: bool) {
+    SIDEBAR_TEAM_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The Team switch a test picked on this thread (`set_sidebar_team_in_memory`).
+    static SIDEBAR_TEAM_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `sidebar_team`'s value in memory, in `AGENT_LOGOS`'s states.
+static SIDEBAR_TEAM: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
 
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.
@@ -1105,7 +1162,7 @@ pub fn save_page_comment_sides(page: &str, sides: Value) {
     });
 }
 
-fn stored_setting(key: &str) -> Option<Value> {
+pub(crate) fn stored_setting(key: &str) -> Option<Value> {
     app_settings_file()
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -1119,7 +1176,7 @@ fn update_app_settings(change: impl FnOnce(&mut serde_json::Map<String, Value>))
 }
 
 /// [`update_app_settings`], answering why a write failed, for a setting whose row says so.
-fn try_update_app_settings(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
+pub(crate) fn try_update_app_settings(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
     let Some(file) = app_settings_file() else {
         return Err("This computer has no config folder.".into());
     };
@@ -1221,6 +1278,27 @@ mod tests {
         })
         .unwrap();
         assert_eq!(super::update_channel(), None);
+    }
+
+    /// Theme sync is on until this computer turns it off, and its own choice is kept beside it.
+    #[test]
+    fn colour_theme_sync_and_the_local_choice_are_kept_on_this_computer() {
+        let _settings = super::IsolatedAppSettings::new();
+        assert!(super::colour_theme_sync());
+        assert_eq!(super::local_colour_theme(), None);
+        super::save_colour_theme_sync(false).expect("saved");
+        assert!(!super::colour_theme_sync());
+        let record = json!({ "selected": "harbor", "imported": [] });
+        super::save_local_colour_theme(&record).expect("saved");
+        assert_eq!(super::local_colour_theme(), Some(record));
+        super::save_colour_theme_sync(true).expect("saved");
+        assert!(super::colour_theme_sync());
+        let file = super::app_settings_file().expect("settings file");
+        let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert!(
+            stored.get("colourThemeSync").is_none(),
+            "on is the default and is not written"
+        );
     }
 
     /// A test never reaches the person's own folders: each of them resolves under the test root.

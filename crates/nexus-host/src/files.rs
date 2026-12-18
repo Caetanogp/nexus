@@ -94,6 +94,11 @@ impl Paths {
         self.dir.join("setup.json")
     }
 
+    /// On a cloud machine only: the hold and keep-awake settings ([`nexus_workbench::machine_awake`]).
+    pub fn keep_awake(&self) -> PathBuf {
+        self.dir.join("keep-awake.json")
+    }
+
     /// On a server or a cloud machine: Settings' MCP servers as the app last handed them ([`crate::saved_mcp`]).
     pub fn mcp_servers(&self) -> PathBuf {
         self.dir.join(crate::saved_mcp::FILE)

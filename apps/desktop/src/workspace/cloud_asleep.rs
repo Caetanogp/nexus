@@ -32,8 +32,9 @@ fn note(tool: Tool) -> &'static str {
     }
 }
 
-/// Wake: the open session's machine starts now.
-fn wake(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+/// Wake: the open session's machine starts now. A message held until the machine lists the session wakes it too
+/// (`code_view.rs`).
+pub(super) fn wake(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     let View::Code(view) = &workspace.view else {
         return;
     };

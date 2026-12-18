@@ -5,9 +5,9 @@ use super::glass::FloatingGround;
 use super::{View, Workspace};
 use crate::palette::Palette;
 pub(super) use crate::ui::bounds::{BoundsCell, bounds_probe};
+use crate::ui::tooltip::Tip as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TextSelection;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -300,7 +300,7 @@ impl Workspace {
                         .px(px(0.))
                         .justify_center()
                         .child(Icon::new(Lucide::Mic).size(px(15.)).text_color(palette.muted))
-                        .tooltip(|window, cx| Tooltip::new("Reply by voice").build(window, cx))
+                        .tip_icon("Reply by voice")
                         .on_click(cx.listener(|this, _, window, cx| this.reply_to_selection(true, window, cx))),
                 )
             })

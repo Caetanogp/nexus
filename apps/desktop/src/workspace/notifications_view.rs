@@ -21,6 +21,7 @@ use super::super::settings_shell::RowStatus;
 use super::{card_head, error_line, note};
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// An hour, and a working day, in milliseconds: the pause's lengths.
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -336,12 +337,7 @@ impl ThisComputer {
         );
         if push_off {
             return switch
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
-                        "This computer gets these through Push: turn Push on first",
-                    )
-                    .build(window, cx)
-                })
+                .tip_disabled("This computer gets these through Push: turn Push on first")
                 .into_any_element();
         }
         switch

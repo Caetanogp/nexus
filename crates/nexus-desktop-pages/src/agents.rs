@@ -18,7 +18,6 @@ mod sign_in_card;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -26,6 +25,7 @@ use nexus_client::agent_setup::{self, SetupOptions, SetupStep};
 use nexus_client::agents::Route;
 use nexus_client::local_agents::update::{self, UpdateCommand, UpdatePlan};
 use nexus_client::local_agents::{LocalAgent, Login};
+use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_workbench::allowance;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::PlanUsage;
@@ -1100,8 +1100,7 @@ impl AgentsPage {
             .size(px(ui::CONTROL_HEIGHT))
             .justify_center()
             .opacity(0.5)
-            .aria_label("Checking")
-            .tooltip(|window, cx| Tooltip::new("Checking…").build(window, cx))
+            .tip_status("Checking…")
             .child(icon)
             .into_any_element()
     }

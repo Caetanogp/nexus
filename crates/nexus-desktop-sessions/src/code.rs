@@ -10,7 +10,7 @@ use nexus_desktop_core::page_links;
 use nexus_workbench::crew_fold::{CrewCounts, fold_crew};
 #[cfg(test)]
 use nexus_workbench::event::Decision;
-use nexus_workbench::event::{PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
+use nexus_workbench::event::{NoticeKind, PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
 use nexus_workbench::interrupt::interrupted_since_message;
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::session_scope::SessionScope;
@@ -673,7 +673,11 @@ impl CodeReader {
                 self.reader.events_after(thread_id, from - 1)?
             }
         };
-        crate::stream::settle(thread_id, events.iter().map(|stored| &stored.event));
+        crate::stream::settle(
+            &crate::stream::DraftStore::Local,
+            thread_id,
+            events.iter().map(|stored| &stored.event),
+        );
         Ok(Transcript::of(
             events
                 .into_iter()
@@ -899,6 +903,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
         if let Some(read) = read_now {
             move_to_end(&mut blocks, &mut users, read);
         }
+        let notice_kind = event.notice_kind();
         match event {
             WbEvent::Setup {
                 id,
@@ -1162,7 +1167,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     }
                 }
             }
-            WbEvent::Notice { text } if text == crate::machines::OMITTED => {
+            WbEvent::Notice { .. } if notice_kind == Some(NoticeKind::Omitted) => {
                 // The missing event could have separated two distinct errors.
                 turn_error = None;
                 turn_notices.clear();
@@ -1211,14 +1216,19 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             // A command the agent ran outside the shared terminal: the first notice of each code says why, and the
             // repeats are left out. An agent with its own shell bypasses on every command, which would bury the
             // conversation. The Terminal tab lists each command with its reason, but not under the background service.
-            WbEvent::Notice { text }
+            WbEvent::Notice { text, .. }
                 if text
                     .strip_prefix(nexus_workbench::terminal::BYPASS_NOTICE)
                     .and_then(|rest| rest.split_once(')'))
                     .is_some_and(|(code, _)| !bypasses.insert(code.to_string())) => {}
-            WbEvent::Notice { text } if !text.trim().is_empty() => {
+            WbEvent::Notice { text, .. } if !text.trim().is_empty() => {
                 turn_notices.insert(text.trim().to_owned());
-                let slot = blocks.place((seq, Block::Notice(text.clone())), None);
+                // A watched command's end reads as its step, not as the sentence the agent got.
+                let block = match notice_kind {
+                    Some(NoticeKind::Watch(watch)) => Block::Watched(Box::new(watch)),
+                    _ => Block::Notice(text.clone()),
+                };
+                let slot = blocks.place((seq, block), None);
                 account.notice(&text, slot);
             }
             WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
@@ -2536,7 +2546,7 @@ mod tests {
             error: None,
             cursor: None,
         };
-        let notice = |text: &str| WbEvent::Notice { text: text.into() };
+        let notice = |text: &str| WbEvent::notice(text);
         let compacted = "Claude Code compacted the conversation to fit its context window.";
         let bypass = format!(
             "{}native_execution_unintercepted): The provider bypassed shared terminal routing; the cause is unknown.",
@@ -2689,9 +2699,7 @@ mod tests {
             (2, end()),
             (
                 3,
-                WbEvent::Notice {
-                    text: "The agent could not start, so it did not read your last message.".into(),
-                },
+                WbEvent::notice("The agent could not start, so it did not read your last message."),
             ),
             (4, error()),
             (5, start()),
@@ -2711,9 +2719,7 @@ mod tests {
             (11, end()),
             (
                 12,
-                WbEvent::Notice {
-                    text: crate::machines::OMITTED.into(),
-                },
+                nexus_workbench::event::NoticeKind::Omitted.notice(crate::machines::OMITTED),
             ),
             (13, error()),
         ]);

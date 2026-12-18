@@ -30,6 +30,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::agent::{self as rules, Message};
+use nexus_desktop_ui::tooltip::Tip as _;
 
 use super::ask::{AskReading, Read};
 use super::call::{Call, Command, Timer, VoiceReply, VoiceState};
@@ -615,7 +616,7 @@ pub fn button(id: &'static str, in_call: bool, palette: nexus_desktop_ui::palett
         .when(!in_call, |button| {
             button.cursor_pointer().hover(|style| style.bg(palette.hover))
         })
-        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Talk to Nexus").build(window, cx))
+        .tip_icon("Talk to Nexus")
         .child(Icon::new(Lucide::AudioLines).size(px(15.)).text_color(palette.muted))
 }
 
@@ -828,12 +829,6 @@ impl Render for VoicePane {
                             .text_color(palette.strong)
                             .cursor_pointer()
                             .hover(|style| style.bg(palette.selected))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Leave voice and keep the conversation (Esc)",
-                                )
-                                .build(window, cx)
-                            })
                             .on_click(cx.listener(|this, _, _, cx| this.end(cx)))
                             .child(Icon::new(Lucide::Mic).size(px(14.)).text_color(palette.strong))
                             .child("Voice")

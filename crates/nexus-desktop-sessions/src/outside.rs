@@ -366,6 +366,7 @@ impl GpuiOutside {
                 worktree: choice.worktree.then(WorktreeArgs::default),
                 orchestration: None,
                 name: asked.name.clone(),
+                fast: None,
             },
             prefix,
         ))?;

@@ -594,10 +594,7 @@ impl Workspace {
                             .border_color(p.border)
                             .text_size(px(12.))
                             .text_color(p.muted)
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(view_model::LEAD_NOTE).build(window, cx)
-                            })
-                            .child(label),
+                            .child(crate::ui::tooltip::truncated("agent-about-chip-label", label)),
                     )
                 });
                 let composer = v_flex()

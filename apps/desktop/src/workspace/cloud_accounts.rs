@@ -1,17 +1,18 @@
 //! A cloud session's Claude accounts: the ones allowed on Cloud in Agents and plans, which its fork page (`session_menu.rs`) and
-//! its usage popover (`usage_meter.rs`) offer as they offer this computer's accounts for a session here. A pick puts
+//! the gauge's popover (`gauge.rs`) offer as they offer this computer's accounts for a session here. A pick puts
 //! that account on the session's machine first (`nexus_cloud`'s `use_claude_account`), then asks the machine's
 //! workbench for the fork or the switch. The machine reports no usage for an account and moves no session by itself,
 //! so a row has no bars and the list no switching setting.
 
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_ui::gauge_popover::{PlanRow, RowEnd, click};
 
 use super::overlay::OverlaySlot as _;
-use super::session_accounts::{Chip, chip_for, side_chip};
+use super::session_accounts::{Chip, chip_for};
 use super::{SettingsSection, Workspace};
 use crate::cloud::CloudAccount;
 use crate::machines::NOT_HERE;
@@ -187,47 +188,40 @@ pub(super) fn render_fork(
     Some(v_flex().children(rows).into_any_element())
 }
 
-/// The popover's account section for a cloud session: "This session runs on", and a row per account.
-pub(super) fn render(rows: &[Row], palette: Palette, cx: &mut Context<Workspace>) -> AnyElement {
-    let quiet = |text: &'static str| {
-        div()
-            .px(px(4.))
-            .text_size(px(12.))
-            .line_height(px(17.))
-            .text_color(palette.muted)
-            .child(text)
-    };
-    let list = rows.iter().enumerate().map(|(ix, row)| {
-        let side = match row.chip {
-            Some(chip) => Some(side_chip(ix, chip, palette)),
-            None => row.checked.then(|| {
-                Icon::new(gpui_kit::assets::IconName::Check)
-                    .size(px(14.))
-                    .text_color(palette.foreground)
-                    .into_any_element()
-            }),
-        };
-        let element = account_row(format!("usage-cloud-account-{ix}"), &row.choice, side, palette);
-        if row.checked || !row.offered {
-            return element.into_any_element();
-        }
-        let account = row.choice.id.clone().unwrap_or_default();
-        element
-            .cursor_pointer()
-            .hover(|style| super::menu_item_hover(style, palette))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_cloud_account(account.clone(), cx)))
-            .into_any_element()
-    });
-    let list: Vec<AnyElement> = list.collect();
-    v_flex()
-        .gap(px(8.))
-        .child(quiet("This session runs on"))
-        .child(v_flex().mx(px(-4.)).gap(px(2.)).children(list))
-        .child(quiet(
-            "A pick starts with the next turn. A cloud session changes account only when you pick one.",
-        ))
-        .into_any_element()
+/// The gauge's rows for a cloud session: one per account, its token's hint under its name. A click on a row calls
+/// `Workspace::pick_cloud_account`. The machine reports no usage for an account, so a row has no bars.
+pub(super) fn plan_rows(rows: &[Row], cx: &mut Context<Workspace>) -> Vec<PlanRow> {
+    rows.iter()
+        .enumerate()
+        .map(|(ix, row)| {
+            let end = match row.chip {
+                Some(Chip::ThisTurn) => RowEnd::ThisTurn,
+                Some(Chip::NextTurn) => RowEnd::NextTurn,
+                None => RowEnd::Check(row.checked),
+            };
+            let account = row.choice.id.clone().unwrap_or_default();
+            PlanRow {
+                id: format!("usage-cloud-account-{ix}").into(),
+                name: row.choice.label.clone().into(),
+                plan: None,
+                hint: row.choice.hint.clone().map(Into::into),
+                end,
+                state: None,
+                off: false,
+                dim: false,
+                meters: Vec::new(),
+                resets: None,
+                extra: None,
+                click: (!row.checked && row.offered)
+                    .then(|| click(cx.listener(move |this, _, _, cx| this.pick_cloud_account(account.clone(), cx)))),
+            }
+        })
+        .collect()
 }
+
+/// What the rows of a cloud session mean, under them.
+pub(super) const CLOUD_ROWS_NOTE: &str =
+    "A pick starts with the next turn. A cloud session changes account only when you pick one.";
 
 /// One account: its name over its token's hint, and what stands beside it.
 fn account_row(id: String, choice: &Choice, side: Option<AnyElement>, palette: Palette) -> Stateful<Div> {

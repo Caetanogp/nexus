@@ -94,6 +94,33 @@ fn keeps_an_unknown_line_and_the_error_after_claudes_prompt() {
     assert!(!port_error("Successfully logged in"));
 }
 
+/// Codex prints a refused token exchange as its first line plus the server's JSON. The card showed only `}`.
+#[test]
+fn keeps_a_json_error_whole_not_its_closing_brace() {
+    let said = feed(
+        "Error logging in: token endpoint returned status 400 Bad Request: {\n  \"error\": {\n    \"message\": \
+         \"Invalid authorization code.\",\n    \"code\": \"invalid_grant\"\n  }\n}\n",
+        Instant::now(),
+    );
+    assert_eq!(
+        said.last(),
+        Some(&Event::Line(
+            "Error logging in: token endpoint returned status 400 Bad Request: { \"error\": { \"message\": \
+             \"Invalid authorization code.\", \"code\": \"invalid_grant\" } }"
+                .into()
+        ))
+    );
+    // After the close, the next line is a message of its own; a lone bracket is none.
+    let mut parser = Parser::default();
+    parser.feed("Error: {", Instant::now());
+    parser.feed("}", Instant::now());
+    assert_eq!(parser.feed("]", Instant::now()), []);
+    assert_eq!(
+        parser.feed("Login server error: x", Instant::now()),
+        [Event::Line("Login server error: x".into())]
+    );
+}
+
 #[test]
 fn offers_only_https_links_on_the_sign_in_hosts() {
     for good in [

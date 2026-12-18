@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{CompletionProvider, EditorState, Rope};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use lsp_types::{
@@ -238,7 +237,6 @@ impl FileView {
                 .hover(|style| style.bg(palette.hover))
                 .cursor_pointer()
                 .child("AI")
-                .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
                 .on_click(move |_, window, cx| {
                     focus.focus(window, cx);
                     project.update(cx, Project::toggle);

@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -32,6 +31,7 @@ use super::{Place, View, Workspace, glyph, settings_registry};
 use crate::motion::{self, TweenExt as _};
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 /// How long "Saved" stays beside a control.
 const SAVED_FOR: Duration = Duration::from_secs(2);
@@ -340,6 +340,8 @@ impl Workspace {
             self.settings.copied = None;
             self.settings.shell.status.clear();
             self.settings.scroll.set_offset(point(px(0.), px(0.)));
+            // A theme picked on web since the app last read it.
+            self.load_colour_theme();
             if shown.contains(&SettingsSection::Notifications) {
                 self.settings.this_computer.load();
                 self.refresh_channels(cx);
@@ -1120,13 +1122,11 @@ impl Workspace {
                             row.opacity(0.65)
                                 .gap(px(4.))
                                 .child(ui::requires_sign_in(palette).text_size(px(11.)))
-                                .aria_label(reason)
-                                .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+                                .tip_disabled(reason)
                         })
                         .when(!native && disabled.is_none(), |row| {
                             row.child(div().flex_1())
                                 .child(glyph(Lucide::ArrowUpRight, palette.faint))
-                                .tooltip(|window, cx| Tooltip::new("Opens in your browser").build(window, cx))
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.settings.shell.cursor = Some(NavItem::Row(dest));
@@ -1168,7 +1168,7 @@ impl Workspace {
                             .when_some(self.settings_account_status(each), |row, reason| {
                                 row.opacity(0.65)
                                     .child(ui::requires_sign_in(palette).text_size(px(11.)))
-                                    .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+                                    .tip_disabled(reason)
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.settings.shell.cursor = Some(NavItem::Section(each));

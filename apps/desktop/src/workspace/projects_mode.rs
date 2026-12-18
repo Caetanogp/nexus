@@ -8,7 +8,6 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -20,6 +19,7 @@ use crate::models::project_parts_parse::{Setup, SetupFailure};
 use crate::models::project_store::SetupStatus;
 use crate::models::projects_mode::{Mode, unavailable_line};
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 
 pub(super) use crate::ui::menu::UNAVAILABLE;
 /// The setup line key of the unavailable note: nobody in the app can fix it, so nothing waits on it.
@@ -176,7 +176,7 @@ pub(super) enum Chip {
 }
 
 /// A project row's setup status chip. Verifying is an arc and a word; Failed a red dot and a word on a faint red
-/// fill. Hover says what it means; a click opens the page on Setup. Nothing shows until the status is read, and
+/// fill. A click opens the page on Setup. Nothing shows until the status is read, and
 /// nothing shows in Local mode.
 ///
 /// Only a project's own saved script shows a chip (`chip_of`): a project with none runs the Nexus default and is
@@ -189,8 +189,10 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
     let id = SharedString::from(format!("project-status-{}", link.row));
     let setup = link.setup?;
     let status = chip_of(&setup)?;
-    let tip = chip_tip(&setup);
     let to_github = chip_opens_github(&setup);
+    // The chip says Failed or Verifying in words, so it needs no tooltip, except when a click would go somewhere
+    // unexpected: a failed GitHub connection opens Settings, and the tooltip says why.
+    let tip = to_github.then(|| chip_tip(&setup));
     let mark_id = format!("project-setup-{}", link.row);
     let chip = h_flex()
         .id(id)
@@ -224,7 +226,7 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
                 (link.open)(Tab::Setup, window, cx);
             }
         })
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+        .when_some(tip, |chip, tip| chip.tip_status(tip));
     Some(chip.into_any_element())
 }
 

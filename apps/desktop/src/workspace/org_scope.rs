@@ -65,7 +65,7 @@ pub(super) struct OrgScope {
     had_account: bool,
     /// `GET /v1/spend` as last read, for the composer's pay notice (`pay_notice.rs`).
     spend: Option<serde_json::Value>,
-    /// `GET /v1/people/me/budget` as last read: an owner's or admin's own month, for the sidebar's budget card.
+    /// `GET /v1/people/me/budget` as last read: an owner's or admin's own month, for the composer's usage popover.
     own_budget: Option<serde_json::Value>,
 }
 
@@ -353,6 +353,7 @@ impl Workspace {
                     .map(|project| crate::pages::bot_new::ProjectChoice {
                         id: project.id.clone(),
                         name: project.name.clone(),
+                        repos: project.repos.iter().map(|repo| repo.full_name.clone()).collect(),
                     })
                     .collect()
             })

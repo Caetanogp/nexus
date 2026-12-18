@@ -39,7 +39,7 @@ struct Leaving {
     args: UpdateArgs,
 }
 
-/// "Archive with subsessions"'s tooltip.
+/// What "Archive with subsessions" does, as its accessible description.
 pub(super) const ARCHIVE_TREE_TIP: &str = "Stop what still runs, then archive this session and every subsession under \
      it. Undo brings back the ones on this computer and on servers. Cloud sessions are deleted with their machines.";
 

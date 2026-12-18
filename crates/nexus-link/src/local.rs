@@ -11,6 +11,23 @@
 //!
 //! Nothing a run sends is dropped: the host reads its next line only once the last one is on the phone's link, so a run
 //! that sends faster than the phone reads waits ([`Replier::send`]).
+//!
+//! The host also carries the attached runs' sessions on its own `serve` socket to the session server, so the phone
+//! sees one computer ([`Hub::carry`]). While that socket is open, each run gets `{"type":"serveOpen","account":"…"}`
+//! (the host's account, `scope\nuser`) and then `{"type":"serveDown","message":{…}}` for each of Gateway's messages
+//! for it, starting with Gateway's `hello`. A run whose account is the host's answers with
+//! `{"type":"serveUp","message":{…}}`: its sessions' rows, events, controls and command states, which the host sends
+//! on as its own. `{"type":"serveEnded"}` says the socket closed. While the socket is open, the link folder's
+//! [`SERVING_FILE`] names the account, so a run of another computer on the same machine finds the host ([`carries`]).
+//!
+//! A host that is its computer's runner device (the desktop app) also offers its computer to the runs it carries:
+//! `{"type":"vouchOffer","computer":{"computerId":"…","runnerDeviceId":"…","name":"…","generation":1}}`, after
+//! `serveOpen`. A run of the host's account answers once with its own device's half of the vouch
+//! (`auth::same_machine_proof`):
+//! `{"type":"vouch","proof":{"deviceId":"…","issuedAt":"…","deviceSignature":"…"}}`. The host signs as the runner, sends
+//! both to Gateway, and tells the run `{"type":"vouched","computerId":"…"}` or
+//! `{"type":"vouchRefused","computerId":"…","code":"…"}` (Gateway's error code). A vouched run may host the link under
+//! that computer while no host runs there ([`Offer`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -25,11 +42,15 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 
 use crate::message::Message;
+use crate::serve_message::{Down, Up};
 
 /// The lock's file in the link folder.
 pub const LOCK_FILE: &str = "host.lock";
 /// The socket's file in the link folder.
 pub const SOCKET_FILE: &str = "host.sock";
+/// The account (`scope\nuser`) whose sessions the host's `serve` socket carries now, in the link folder. Absent while
+/// none is open ([`carries`]).
+pub const SERVING_FILE: &str = "serving";
 /// The longest line on the socket: a whole link message and its envelope.
 #[cfg(unix)]
 const MAX_LINE: u64 = crate::frame::MAX_OBJECT as u64 + 4096;
@@ -97,6 +118,15 @@ pub fn held(dir: &Path) -> bool {
     }
 }
 
+/// The account whose sessions the link host in `dir` carries on its `serve` socket now: None while no host runs there
+/// or its socket is closed. A run of that account attaches there to go up as that computer's.
+pub fn carries(dir: &Path) -> Option<String> {
+    if !held(dir) {
+        return None;
+    }
+    std::fs::read_to_string(dir.join(SERVING_FILE)).ok()
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Line {
@@ -119,6 +149,113 @@ enum Line {
     Sleep,
     /// A process that answers requests wants the host's lock: a run hosting hands it over.
     Yield,
+    /// The host's `serve` socket is open for `account` (`scope\nuser`): Gateway's messages for the run follow.
+    ServeOpen {
+        account: String,
+    },
+    /// One of Gateway's messages on the host's `serve` socket, for the run's sessions.
+    ServeDown {
+        message: Down,
+    },
+    /// A run's message for the session server, sent on the host's `serve` socket.
+    ServeUp {
+        message: Up,
+    },
+    /// The host's `serve` socket closed.
+    ServeEnded,
+    /// The host's computer, for a run of its account to be vouched for on it.
+    VouchOffer {
+        computer: Offer,
+    },
+    /// A run's device's half of the vouch.
+    Vouch {
+        proof: Vouch,
+    },
+    /// Gateway took the vouch: the run's device may host the link under `computer_id`.
+    Vouched {
+        #[serde(rename = "computerId")]
+        computer_id: String,
+    },
+    /// Gateway refused the vouch, with its error code.
+    VouchRefused {
+        #[serde(rename = "computerId")]
+        computer_id: String,
+        code: String,
+    },
+}
+
+/// A host's computer, offered to the runs of its account: its runner device vouches for theirs on it
+/// (`PUT /v1/computers/{computerId}/machine-devices/{deviceId}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offer {
+    pub computer_id: String,
+    pub runner_device_id: String,
+    pub name: String,
+    pub generation: i64,
+}
+
+impl Offer {
+    /// Whether the ids can go in a Gateway path.
+    pub fn valid(&self) -> bool {
+        crate::gateway::valid_segment(&self.computer_id) && crate::gateway::valid_segment(&self.runner_device_id)
+    }
+}
+
+/// A run's device's half of a vouch: its standard base64 Ed25519 signature over [`crate::auth::same_machine_proof`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Vouch {
+    pub device_id: String,
+    pub issued_at: String,
+    pub device_signature: String,
+}
+
+impl Vouch {
+    /// Whether the host may send it to Gateway: a device id that can go in a path, a short time, and a signature of 64
+    /// bytes.
+    pub fn valid(&self) -> bool {
+        crate::gateway::valid_segment(&self.device_id)
+            && !self.issued_at.is_empty()
+            && self.issued_at.len() <= 64
+            && crate::auth::unb64(&self.device_signature).is_some_and(|signature| signature.len() == 64)
+    }
+}
+
+/// What the host's `serve` socket gets from the attached runs ([`Hub::carry`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Carried {
+    /// Run `run`'s message for the session server.
+    Up { run: u64, message: Box<Up> },
+    /// Run `run` went: its sessions have no one to answer for them.
+    Detached { run: u64 },
+    /// Run `run`'s device's half of a vouch on the offered computer ([`Hub::offer`]). Answer with [`Hub::vouched`].
+    Vouch { run: u64, proof: Vouch },
+}
+
+/// What a run gets from the host's `serve` socket ([`Attachment::serving`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Serving {
+    /// The socket is open for `account` (`scope\nuser`).
+    Open { account: String },
+    /// Gateway's message for the run's sessions.
+    Down(Box<Down>),
+    /// The socket closed.
+    Ended,
+    /// The host's computer, for this run's device to be vouched for on it.
+    Offer(Offer),
+    /// Gateway's answer to this run's vouch on `computer_id`: None when it took it, else its error code.
+    Vouched {
+        computer_id: String,
+        refused: Option<String>,
+    },
+}
+
+/// The host's `serve` socket while it carries the runs' sessions.
+struct Carrying {
+    account: String,
+    hello: Down,
+    carried: mpsc::UnboundedSender<Carried>,
 }
 
 /// A message for an attached run's thread, from the phone on link `peer`.
@@ -142,11 +279,130 @@ pub struct Hub {
     next: Mutex<u64>,
     sleep: tokio::sync::Notify,
     wanted: tokio::sync::Notify,
+    /// Taken before `runs` wherever both are.
+    carrying: Mutex<Option<Carrying>>,
+    /// The link folder it serves, for [`SERVING_FILE`].
+    dir: Mutex<Option<PathBuf>>,
+    /// The host's computer, offered to the runs it carries ([`Self::offer`]).
+    offer: Mutex<Option<Offer>>,
+}
+
+/// The lines that open the host's `serve` socket for a run.
+fn opening(carrying: &Carrying, offer: Option<&Offer>) -> Vec<Line> {
+    let mut lines = vec![Line::ServeOpen {
+        account: carrying.account.clone(),
+    }];
+    if let Some(offer) = offer {
+        lines.push(Line::VouchOffer {
+            computer: offer.clone(),
+        });
+    }
+    lines.push(Line::ServeDown {
+        message: carrying.hello.clone(),
+    });
+    lines
 }
 
 impl Hub {
     fn runs(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Run>> {
         self.runs.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn carrying(&self) -> std::sync::MutexGuard<'_, Option<Carrying>> {
+        self.carrying.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn dir(&self) -> Option<PathBuf> {
+        self.dir.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    fn offered(&self) -> Option<Offer> {
+        self.offer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Offers the host's computer to each run its `serve` socket carries from the next [`Self::carry`] on: only a host
+    /// that is the computer's runner device can vouch for a run's device. None offers nothing.
+    pub fn offer(&self, offer: Option<Offer>) {
+        *self.offer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = offer;
+    }
+
+    /// Tells run `run` Gateway's answer to its vouch on `computer_id`: None when Gateway took it, else its error code.
+    pub fn vouched(&self, run: u64, computer_id: String, refused: Option<String>) {
+        let line = match refused {
+            None => Line::Vouched { computer_id },
+            Some(code) => Line::VouchRefused { computer_id, code },
+        };
+        if let Some(run) = self.runs().get(&run) {
+            let _ = run.lines.try_send(line);
+        }
+    }
+
+    /// The host's `serve` socket opened for `account` (`scope\nuser`) and Gateway said `hello`: each attached run, and
+    /// each run that attaches while it stays open, gets both, then Gateway's messages for it ([`Self::carry_down`]).
+    /// The runs' messages for the session server come out of the receiver, until [`Self::uncarry`].
+    pub fn carry(&self, account: String, hello: Down) -> mpsc::UnboundedReceiver<Carried> {
+        let (carried, receiver) = mpsc::unbounded_channel();
+        let mut carrying = self.carrying();
+        if let Some(dir) = self.dir() {
+            let _ = std::fs::write(dir.join(SERVING_FILE), &account);
+        }
+        let now = Carrying {
+            account,
+            hello,
+            carried,
+        };
+        let offer = self.offered();
+        for run in self.runs().values() {
+            for line in opening(&now, offer.as_ref()) {
+                let _ = run.lines.try_send(line);
+            }
+        }
+        *carrying = Some(now);
+        receiver
+    }
+
+    /// The host's `serve` socket closed: the runs hear it, and their messages go nowhere until it opens again.
+    pub fn uncarry(&self) {
+        let mut carrying = self.carrying();
+        if let Some(dir) = self.dir() {
+            let _ = std::fs::remove_file(dir.join(SERVING_FILE));
+        }
+        if carrying.take().is_some() {
+            for run in self.runs().values() {
+                let _ = run.lines.try_send(Line::ServeEnded);
+            }
+        }
+    }
+
+    /// Hands Gateway's message for one of run `run`'s sessions to it, waiting for room on its socket. False when the run
+    /// is gone or stuck.
+    pub async fn carry_down(&self, run: u64, message: Down) -> bool {
+        let lines = self.runs().get(&run).map(|run| run.lines.clone());
+        let Some(lines) = lines else { return false };
+        lines
+            .send_timeout(Line::ServeDown { message }, FORWARD_WAIT)
+            .await
+            .is_ok()
+    }
+
+    /// Hands Gateway's message for every session to each run: `viewers`, or a full store.
+    pub fn carry_all(&self, message: Down) {
+        for run in self.runs().values() {
+            let _ = run.lines.try_send(Line::ServeDown {
+                message: message.clone(),
+            });
+        }
+    }
+
+    /// The attached run that names `thread` among its threads.
+    pub fn run_of(&self, thread: &str) -> Option<u64> {
+        self.runs()
+            .iter()
+            .find(|(_, run)| run.threads.contains(thread))
+            .map(|(id, _)| *id)
     }
 
     /// Whether an attached run owns `thread`.
@@ -201,11 +457,17 @@ impl Hub {
     pub async fn serve(self: Arc<Self>, dir: &Path, reply: Reply, stop: watch::Receiver<bool>) -> io::Result<()> {
         private_dir(dir)?;
         let path = dir.join(SOCKET_FILE);
-        // The lock is held, so a socket file left here is a dead host's.
+        // The lock is held, so a socket file left here is a dead host's, and so is an account it carried.
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(dir.join(SERVING_FILE));
+        *self.dir.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(dir.to_path_buf());
         let listener = tokio::net::UnixListener::bind(&path)?;
         let me = nix::unistd::getuid().as_raw();
+        // The attached runs' tasks end with this host: when it stops or hands over, each run's socket closes and the
+        // run looks for the next host.
+        let mut runs = tokio::task::JoinSet::new();
         loop {
+            while runs.try_join_next().is_some() {}
             let accepted = tokio::select! {
                 accepted = listener.accept() => accepted,
                 () = crate::stopped(&stop) => break,
@@ -219,9 +481,10 @@ impl Hub {
                 *next += 1;
                 *next
             };
-            tokio::spawn(self.clone().run(id, stream, reply.clone()));
+            runs.spawn(self.clone().run(id, stream, reply.clone()));
         }
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(dir.join(SERVING_FILE));
         Ok(())
     }
 
@@ -230,13 +493,21 @@ impl Hub {
         use tokio::io::AsyncWriteExt;
         let (read, mut write) = stream.into_split();
         let (lines, mut queue) = mpsc::channel::<Line>(256);
-        self.runs().insert(
-            id,
-            Run {
-                threads: HashSet::new(),
-                lines,
-            },
-        );
+        {
+            let carrying = self.carrying();
+            if let Some(carrying) = carrying.as_ref() {
+                for line in opening(carrying, self.offered().as_ref()) {
+                    let _ = lines.try_send(line);
+                }
+            }
+            self.runs().insert(
+                id,
+                Run {
+                    threads: HashSet::new(),
+                    lines,
+                },
+            );
+        }
         let writer = tokio::spawn(async move {
             while let Some(line) = queue.recv().await {
                 let Ok(mut bytes) = serde_json::to_vec(&line) else {
@@ -248,7 +519,14 @@ impl Hub {
                 }
             }
         });
+        let _attached = Attached {
+            hub: self.clone(),
+            id,
+            writer: Some(writer.abort_handle()),
+        };
         let mut reader = tokio::io::BufReader::new(read);
+        // A run's vouch goes to Gateway once.
+        let mut vouched = false;
         while let Some(line) = read_line(&mut reader).await {
             match line {
                 Line::Attach { threads } => {
@@ -260,11 +538,73 @@ impl Hub {
                 Line::Send { peer, message } => reply(peer, message).await,
                 Line::Sleep => self.sleep.notify_waiters(),
                 Line::Yield => self.wanted.notify_waiters(),
-                Line::Deliver { .. } | Line::Gone { .. } => {}
+                // Dropped while no `serve` socket is open: nothing uploads without one.
+                Line::ServeUp { message } => {
+                    if let Some(carrying) = self.carrying().as_ref() {
+                        let _ = carrying.carried.send(Carried::Up {
+                            run: id,
+                            message: Box::new(message),
+                        });
+                    }
+                }
+                // Only to an offered computer, while the run is carried, and once a run.
+                Line::Vouch { proof } => {
+                    if !vouched
+                        && proof.valid()
+                        && self.offered().is_some()
+                        && let Some(carrying) = self.carrying().as_ref()
+                    {
+                        vouched = carrying.carried.send(Carried::Vouch { run: id, proof }).is_ok();
+                    }
+                }
+                Line::Deliver { .. }
+                | Line::Gone { .. }
+                | Line::ServeOpen { .. }
+                | Line::ServeDown { .. }
+                | Line::ServeEnded
+                | Line::VouchOffer { .. }
+                | Line::Vouched { .. }
+                | Line::VouchRefused { .. } => {}
             }
         }
-        self.runs().remove(&id);
-        writer.abort();
+    }
+}
+
+/// How long a run's socket stays open after its run goes off the hub, for the lines already queued for it (such as
+/// Gateway's answer to its vouch) to reach it.
+#[cfg(unix)]
+const DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// An attached run on the hub. Its going, also when the host's task ends first, takes it off and closes its socket
+/// once the lines queued for it are written, or after [`DRAIN`].
+#[cfg(unix)]
+struct Attached {
+    hub: Arc<Hub>,
+    id: u64,
+    writer: Option<tokio::task::AbortHandle>,
+}
+
+#[cfg(unix)]
+impl Drop for Attached {
+    fn drop(&mut self) {
+        {
+            let carrying = self.hub.carrying();
+            // The run's queue closes with its sender: the writer ends when it has written what is queued.
+            self.hub.runs().remove(&self.id);
+            if let Some(carrying) = carrying.as_ref() {
+                let _ = carrying.carried.send(Carried::Detached { run: self.id });
+            }
+        }
+        let Some(writer) = self.writer.take() else { return };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    tokio::time::sleep(DRAIN).await;
+                    writer.abort();
+                });
+            }
+            Err(_) => writer.abort(),
+        }
     }
 }
 
@@ -308,6 +648,8 @@ pub struct Attachment {
     pub deliveries: mpsc::Receiver<Delivery>,
     /// Links that ended: their peers get nothing more.
     pub gone: mpsc::Receiver<u64>,
+    /// The host's `serve` socket: when it opens and closes, and Gateway's messages for this run's sessions.
+    pub serving: mpsc::Receiver<Serving>,
     lines: mpsc::Sender<Line>,
 }
 
@@ -320,6 +662,16 @@ impl Replier {
     /// is gone.
     pub async fn send(&self, peer: u64, message: Message) -> bool {
         self.0.send(Line::Send { peer, message }).await.is_ok()
+    }
+
+    /// Sends `message` to the session server on the host's `serve` socket. False once the host is gone.
+    pub async fn serve_up(&self, message: Up) -> bool {
+        self.0.send(Line::ServeUp { message }).await.is_ok()
+    }
+
+    /// Sends this run's device's half of a vouch on the host's offered computer. False once the host is gone.
+    pub async fn vouch(&self, proof: Vouch) -> bool {
+        self.0.send(Line::Vouch { proof }).await.is_ok()
     }
 }
 
@@ -349,6 +701,7 @@ pub async fn attach(dir: &Path, threads: Vec<String>) -> io::Result<Attachment> 
     let (lines, mut queue) = mpsc::channel::<Line>(256);
     let (delivered, deliveries) = mpsc::channel(256);
     let (ended, gone) = mpsc::channel(64);
+    let (served, serving) = mpsc::channel(256);
     lines
         .try_send(Line::Attach { threads })
         .map_err(|_| io::Error::other("link: the attachment closed"))?;
@@ -375,13 +728,57 @@ pub async fn attach(dir: &Path, threads: Vec<String>) -> io::Result<Attachment> 
                 Line::Gone { peer } => {
                     let _ = ended.try_send(peer);
                 }
-                Line::Attach { .. } | Line::Send { .. } | Line::Sleep | Line::Yield => {}
+                Line::ServeOpen { account } => {
+                    if served.send(Serving::Open { account }).await.is_err() {
+                        break;
+                    }
+                }
+                Line::ServeDown { message } => {
+                    if served.send(Serving::Down(Box::new(message))).await.is_err() {
+                        break;
+                    }
+                }
+                Line::ServeEnded => {
+                    if served.send(Serving::Ended).await.is_err() {
+                        break;
+                    }
+                }
+                Line::VouchOffer { computer } => {
+                    if computer.valid() && served.send(Serving::Offer(computer)).await.is_err() {
+                        break;
+                    }
+                }
+                Line::Vouched { computer_id } => {
+                    let answer = Serving::Vouched {
+                        computer_id,
+                        refused: None,
+                    };
+                    if served.send(answer).await.is_err() {
+                        break;
+                    }
+                }
+                Line::VouchRefused { computer_id, code } => {
+                    let answer = Serving::Vouched {
+                        computer_id,
+                        refused: Some(code),
+                    };
+                    if served.send(answer).await.is_err() {
+                        break;
+                    }
+                }
+                Line::Attach { .. }
+                | Line::Send { .. }
+                | Line::Sleep
+                | Line::Yield
+                | Line::ServeUp { .. }
+                | Line::Vouch { .. } => {}
             }
         }
     });
     Ok(Attachment {
         deliveries,
         gone,
+        serving,
         lines,
     })
 }
@@ -498,6 +895,286 @@ mod tests {
             .await
             .expect("a host is asked to hand over")
             .expect("task");
+        let _ = stop_tx.send(true);
+        let _ = serving.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The host's `serve` socket carries a run's sessions only while it is open: before, the run's lines go nowhere;
+    /// while open, they come out with the run's number, Gateway's messages reach the run, and its going is told.
+    #[tokio::test]
+    async fn a_run_is_carried_on_the_hosts_serve_socket_only_while_it_is_open() {
+        let dir = dir();
+        let _lock = try_lock(&dir).expect("lock").expect("the host's");
+        let hub = Arc::new(Hub::default());
+        let (stop_tx, stop) = watch::channel(false);
+        let reply: Reply = Arc::new(|_, _| Box::pin(async {}));
+        let serving = tokio::spawn({
+            let (hub, dir) = (hub.clone(), dir.clone());
+            async move { hub.serve(&dir, reply, stop).await }
+        });
+        let mut run = loop {
+            if let Ok(run) = attach(&dir, vec!["t1".into()]).await {
+                break run;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        while hub.run_of("t1").is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let id = hub.run_of("t1").expect("attached");
+        let row = |session: &str| Up::Delete {
+            session_id: session.into(),
+        };
+        let wait = std::time::Duration::from_secs(5);
+        // No socket yet: a line the run sends now is dropped, and the run hears nothing.
+        assert!(run.replier().serve_up(row("before")).await);
+        // The host reads a run's lines in order: once it has the next one, it has read that one.
+        assert!(run.threads(vec!["t1".into(), "t2".into()]));
+        while hub.run_of("t2").is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(carries(&dir), None, "no socket open");
+        let hello = Down::Viewers { ready: true };
+        let mut carried = hub.carry("gw|org\nperson-a".into(), hello.clone());
+        assert_eq!(
+            carries(&dir).as_deref(),
+            Some("gw|org\nperson-a"),
+            "a run finds whose it carries"
+        );
+        async fn next(serving: &mut mpsc::Receiver<Serving>) -> Option<Serving> {
+            tokio::time::timeout(std::time::Duration::from_secs(5), serving.recv())
+                .await
+                .expect("in time")
+        }
+        assert_eq!(
+            next(&mut run.serving).await,
+            Some(Serving::Open {
+                account: "gw|org\nperson-a".into()
+            })
+        );
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Down(Box::new(hello))));
+        assert!(run.replier().serve_up(row("s1")).await);
+        let got = tokio::time::timeout(wait, carried.recv()).await.expect("in time");
+        assert_eq!(
+            got,
+            Some(Carried::Up {
+                run: id,
+                message: Box::new(row("s1"))
+            }),
+            "not the line sent before"
+        );
+        let appended = Down::Watching {
+            session_id: "s1".into(),
+            viewers: 1,
+        };
+        assert!(hub.carry_down(id, appended.clone()).await);
+        assert!(!hub.carry_down(id + 1, appended.clone()).await, "no such run");
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Down(Box::new(appended))));
+        hub.uncarry();
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Ended));
+        assert_eq!(carries(&dir), None, "closed");
+        let mut carried = hub.carry("gw|org\nperson-a".into(), Down::Viewers { ready: false });
+        drop(run);
+        let got = tokio::time::timeout(wait, async {
+            loop {
+                match carried.recv().await {
+                    Some(Carried::Detached { run }) => return run,
+                    Some(_) => {}
+                    None => panic!("the socket's receiver closed"),
+                }
+            }
+        })
+        .await
+        .expect("in time");
+        assert_eq!(got, id);
+        let _ = stop_tx.send(true);
+        let _ = serving.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A host that stops, or hands over, ends its runs' attachments: they look for the next host instead of waiting on
+    /// one that serves no more.
+    #[tokio::test]
+    async fn a_host_that_stops_ends_its_runs_attachments() {
+        let dir = dir();
+        let hub = Arc::new(Hub::default());
+        let (stop_tx, stop) = watch::channel(false);
+        let reply: Reply = Arc::new(|_, _| Box::pin(async {}));
+        let serving = tokio::spawn({
+            let (hub, dir) = (hub.clone(), dir.clone());
+            async move { hub.serve(&dir, reply, stop).await }
+        });
+        let mut run = loop {
+            if let Ok(run) = attach(&dir, vec!["t1".into()]).await {
+                break run;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        while !hub.owns("t1") {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let _ = stop_tx.send(true);
+        let _ = serving.await;
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), run.deliveries.recv())
+            .await
+            .expect("the attachment ends");
+        assert_eq!(ended, None);
+        assert!(!hub.owns("t1"), "the run is off the hub");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_a_vouch_gateway_could_take_goes_on() {
+        let good = Vouch {
+            device_id: "dev_cli-1.a".into(),
+            issued_at: "2026-12-04T10:00:00.000Z".into(),
+            device_signature: crate::auth::b64(&[7; 64]),
+        };
+        assert!(good.valid());
+        let bad = [
+            Vouch {
+                device_id: "../dev".into(),
+                ..good.clone()
+            },
+            Vouch {
+                issued_at: String::new(),
+                ..good.clone()
+            },
+            Vouch {
+                device_signature: crate::auth::b64(&[7; 63]),
+                ..good.clone()
+            },
+            Vouch {
+                device_signature: "not base64".into(),
+                ..good.clone()
+            },
+        ];
+        for vouch in bad {
+            assert!(!vouch.valid(), "{vouch:?}");
+        }
+        let offer = Offer {
+            computer_id: "c1".into(),
+            runner_device_id: "dev_desk".into(),
+            name: "Mac".into(),
+            generation: 1,
+        };
+        assert!(offer.valid());
+        assert!(
+            !Offer {
+                computer_id: "c/1".into(),
+                ..offer
+            }
+            .valid()
+        );
+    }
+
+    /// A host that offers its computer: a carried run gets the offer after `serveOpen`, its vouch reaches the host once
+    /// however often it sends it, and Gateway's answer reaches the run. A host that offers nothing passes no vouch on.
+    #[tokio::test]
+    async fn a_runs_vouch_reaches_the_offering_host_once_and_the_answer_comes_back() {
+        let dir = dir();
+        let _lock = try_lock(&dir).expect("lock").expect("the host's");
+        let hub = Arc::new(Hub::default());
+        let (stop_tx, stop) = watch::channel(false);
+        let reply: Reply = Arc::new(|_, _| Box::pin(async {}));
+        let serving = tokio::spawn({
+            let (hub, dir) = (hub.clone(), dir.clone());
+            async move { hub.serve(&dir, reply, stop).await }
+        });
+        let mut run = loop {
+            if let Ok(run) = attach(&dir, vec!["t1".into()]).await {
+                break run;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        while hub.run_of("t1").is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let id = hub.run_of("t1").expect("attached");
+        let wait = std::time::Duration::from_secs(5);
+        async fn next(serving: &mut mpsc::Receiver<Serving>) -> Option<Serving> {
+            tokio::time::timeout(std::time::Duration::from_secs(5), serving.recv())
+                .await
+                .expect("in time")
+        }
+        let proof = Vouch {
+            device_id: "dev_cli".into(),
+            issued_at: "2026-12-04T10:00:00.000Z".into(),
+            device_signature: crate::auth::b64(&[7; 64]),
+        };
+        let hello = Down::Viewers { ready: true };
+
+        // No offer: the run hears none, and its vouch goes nowhere.
+        let mut carried = hub.carry("gw|org\nperson-a".into(), hello.clone());
+        assert!(matches!(next(&mut run.serving).await, Some(Serving::Open { .. })));
+        assert_eq!(
+            next(&mut run.serving).await,
+            Some(Serving::Down(Box::new(hello.clone())))
+        );
+        assert!(run.replier().vouch(proof.clone()).await);
+        assert!(
+            run.replier()
+                .serve_up(Up::Delete {
+                    session_id: "s0".into()
+                })
+                .await
+        );
+        let got = tokio::time::timeout(wait, carried.recv()).await.expect("in time");
+        assert!(matches!(got, Some(Carried::Up { .. })), "not a vouch: {got:?}");
+        hub.uncarry();
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Ended));
+
+        let offer = Offer {
+            computer_id: "c_desk".into(),
+            runner_device_id: "dev_desk".into(),
+            name: "Mac".into(),
+            generation: 3,
+        };
+        hub.offer(Some(offer.clone()));
+        let mut carried = hub.carry("gw|org\nperson-a".into(), hello.clone());
+        assert!(matches!(next(&mut run.serving).await, Some(Serving::Open { .. })));
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Offer(offer)));
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Down(Box::new(hello))));
+        let forged = Vouch {
+            device_signature: "short".into(),
+            ..proof.clone()
+        };
+        assert!(run.replier().vouch(forged).await);
+        assert!(run.replier().vouch(proof.clone()).await);
+        assert!(run.replier().vouch(proof.clone()).await);
+        assert!(
+            run.replier()
+                .serve_up(Up::Delete {
+                    session_id: "s1".into()
+                })
+                .await
+        );
+        let mut vouches = Vec::new();
+        loop {
+            match tokio::time::timeout(wait, carried.recv()).await.expect("in time") {
+                Some(Carried::Vouch { run, proof }) => vouches.push((run, proof)),
+                Some(Carried::Up { .. }) => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(vouches, vec![(id, proof)], "the valid one, once");
+        hub.vouched(id, "c_desk".into(), None);
+        assert_eq!(
+            next(&mut run.serving).await,
+            Some(Serving::Vouched {
+                computer_id: "c_desk".into(),
+                refused: None
+            })
+        );
+        hub.vouched(id, "c_desk".into(), Some("device_not_trusted".into()));
+        assert_eq!(
+            next(&mut run.serving).await,
+            Some(Serving::Vouched {
+                computer_id: "c_desk".into(),
+                refused: Some("device_not_trusted".into())
+            })
+        );
         let _ = stop_tx.send(true);
         let _ = serving.await;
         let _ = std::fs::remove_dir_all(dir);

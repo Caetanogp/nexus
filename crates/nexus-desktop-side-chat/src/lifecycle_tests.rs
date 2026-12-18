@@ -240,13 +240,14 @@ fn side_chat_restored_source_never_trusts_same_id_global_partial_text(cx: &mut T
     cx.update(gpui_kit::init);
     let rpc = Rpc::default();
     let id = "side-retained-stream-provenance-fixture";
-    crate::stream::delta(&nexus_workbench::event::Delta {
+    let old_draft = nexus_workbench::event::Delta {
         thread_id: id.into(),
         id: "old-source".into(),
         text: "unproven old account partial".into(),
         parent: None,
         offset: None,
-    });
+    };
+    crate::stream::delta_from(&crate::stream::DraftSource::InProcess, &old_draft);
     let saved = {
         let (chat, cx) = cx.add_window_view(|window, cx| {
             SideChat::new(
@@ -325,7 +326,8 @@ fn side_chat_restored_source_never_trusts_same_id_global_partial_text(cx: &mut T
     rpc.take("wb_interrupt").answer.send(Ok(json!(true))).unwrap();
     cx.run_until_parked();
     assert_eq!(rpc.count("wb_interrupt"), 1);
-    crate::stream::event(
+    crate::stream::event_from(
+        &crate::stream::DraftSource::InProcess,
         id,
         &WbEvent::Text {
             id: "old-source".into(),

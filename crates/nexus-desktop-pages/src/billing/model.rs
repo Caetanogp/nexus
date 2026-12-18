@@ -475,7 +475,8 @@ impl Allowance {
 pub(super) struct Billing {
     pub(super) test_mode: bool,
     pub(super) allowance: Option<Allowance>,
-    pub(super) plan_name: Option<&'static str>,
+    /// The key of the plan the Mode row names: a plan with an allowance that its subscription holds.
+    pub(super) plan_key: Option<String>,
     pub(super) card: Option<Card>,
     pub(super) method: Option<Method>,
     /// What Nexus gave once, and what is left of it.
@@ -558,20 +559,17 @@ pub(super) fn parse_billing(answer: &Value) -> Option<Billing> {
     };
     let allowance = Allowance::read(answer);
     let plan = &answer["plan"];
-    let plan_name = match (allowance.is_some(), plan["status"].as_str(), plan["plan"].as_str()) {
-        (true, Some("active" | "trialing" | "past_due" | "unpaid"), Some(name)) => match name {
-            "plus" => Some("Plus"),
-            "pro" => Some("Pro"),
-            "teams_plus" => Some("Teams Plus"),
-            "teams_pro" => Some("Teams Pro"),
-            _ => None,
-        },
+    // The page names it from the plan catalogue when it shows it (`plans::plan_name`).
+    let plan_key = match (allowance.is_some(), plan["status"].as_str(), plan["plan"].as_str()) {
+        (true, Some("active" | "trialing" | "past_due" | "unpaid"), Some(key)) if plans::named_plan(key) => {
+            Some(key.to_string())
+        }
         _ => None,
     };
     Some(Billing {
         test_mode: ui::text(answer, "mode") == "test",
         allowance,
-        plan_name,
+        plan_key,
         card,
         method,
         free_start: object(answer, "freeStart")
@@ -1083,6 +1081,8 @@ pub(super) enum Busy {
     Trial(String),
     /// The backup card becomes the primary, or goes.
     Backup,
+    /// A promo or partner code is on its way to Gateway.
+    Redeem,
 }
 
 #[derive(Debug, Clone)]

@@ -9,8 +9,10 @@
 /// Calls that only read what the Code screen shows in the background (the sidebar, the new-session sheet): they get
 /// "asleep" from a sleeping machine instead of waking it. Anything else (opening or starting a session, sending,
 /// git) is the person using the machine, and wakes it first.
-pub const NO_WAKE: [&str; 13] = [
+pub const NO_WAKE: [&str; 14] = [
     "wb_overview",
+    // The Keep awake page's look at a cloud machine's hold: a sleeping machine holds nothing.
+    "host_keep_awake",
     // The pull request watch's look at the branches a session pushed: it runs at every watch read.
     "wb_pushed_branches",
     // The Resources page's "stops in" line, read while it is open.

@@ -55,11 +55,12 @@ pub enum NewBotEvent {
 
 impl EventEmitter<NewBotEvent> for NewBotForm {}
 
-/// A project the bot can work in: Gateway's id and its name.
+/// A project the bot can work in: Gateway's id, its name and its repositories (`owner/name`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectChoice {
     pub id: String,
     pub name: String,
+    pub repos: Vec<String>,
 }
 
 /// What the dialog needs from its window when it opens.
@@ -87,7 +88,6 @@ enum Adding {
 /// The trigger form's text fields, made once and cleared for each new trigger.
 struct SheetFields {
     branch: Entity<InputState>,
-    repos: Entity<InputState>,
     channel: Entity<InputState>,
     prompt: Entity<InputState>,
 }
@@ -113,6 +113,8 @@ pub struct NewBotForm {
     /// The trigger whose form is open in its row, when one is being changed rather than added.
     editing: Option<usize>,
     event: GithubEvent,
+    /// The GitHub trigger's repositories picked. Empty: every repository it works in.
+    repos: Vec<String>,
     sheet: SheetFields,
     sheet_error: Option<&'static str>,
     /// The form's own check, under the field it names.
@@ -143,7 +145,6 @@ impl NewBotForm {
         });
         let sheet = SheetFields {
             branch: input("Any branch", window, cx),
-            repos: input("Every repository it works in", window, cx),
             channel: input("#channel", window, cx),
             prompt: input("What it should do then", window, cx),
         };
@@ -191,6 +192,7 @@ impl NewBotForm {
             schedule,
             editing: None,
             event: GithubEvent::default(),
+            repos: Vec::new(),
             sheet,
             sheet_error: None,
             error: None,
@@ -280,11 +282,14 @@ impl NewBotForm {
             } else {
                 BotAudience::Projects
             }),
-            triggers: self
-                .triggers
-                .iter()
-                .filter_map(|trigger| trigger.request().ok())
-                .collect(),
+            triggers: {
+                let every = self.every_repo();
+                self.triggers
+                    .iter()
+                    .filter_map(|trigger| trigger.requests(&every).ok())
+                    .flatten()
+                    .collect()
+            },
             ..Default::default()
         }
     }
@@ -313,6 +318,21 @@ impl NewBotForm {
             Err(error) => self.error = Some(error.line()),
         }
         cx.notify();
+    }
+
+    /// "Every repository it works in": the repositories of the projects picked in Works in, each once.
+    fn every_repo(&self) -> Vec<String> {
+        let mut repos: Vec<String> = Vec::new();
+        for project in &self.setup.projects {
+            if self.projects.contains(&project.id) {
+                for repo in &project.repos {
+                    if !repos.contains(repo) {
+                        repos.push(repo.clone());
+                    }
+                }
+            }
+        }
+        repos
     }
 
     fn toggle_project(&mut self, id: &str) {

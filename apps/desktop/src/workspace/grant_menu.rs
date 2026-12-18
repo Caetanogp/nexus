@@ -1,5 +1,6 @@
 //! The session runner confirms removal before a row disappears.
 use super::*;
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::code_dock::menu_box;
 use gpui_kit::component::v_flex;
 use nexus_desktop_ui::tokens;
@@ -86,7 +87,11 @@ impl Menu {
             .hover(|s| s.bg(p.hover))
             .when(open, |s| s.bg(p.selected))
             .child(glyph(Lucide::KeyRound, if open { p.foreground } else { p.icon }))
-            .when(!open, |s| s.tooltip(move |w, cx| Tooltip::new(tooltip()).build(w, cx)))
+            .when(!open, |s| {
+                s.tip_status_with(tooltip(), move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tooltip()).build(w, cx)
+                })
+            })
             .menu_trigger(
                 open,
                 cx,

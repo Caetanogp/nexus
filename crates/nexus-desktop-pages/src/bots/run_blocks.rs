@@ -136,7 +136,7 @@ fn run_blocks(log: &RunLog, base: i64) -> Vec<Block> {
         }
         let event = event
             .clone()
-            .unwrap_or_else(|| WbEvent::Notice { text: OMITTED.into() });
+            .unwrap_or_else(|| nexus_workbench::event::NoticeKind::Omitted.notice(OMITTED));
         Some((base + seq, *at, event))
     });
     code::blocks_at(events.collect::<Vec<_>>())
