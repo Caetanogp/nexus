@@ -157,3 +157,23 @@ fn an_older_page_tracks_its_rows_without_extending_the_initial_window() {
     assert!(matches!(transcript.observe("a", 19, Source::Wire), Delivery::Push));
     assert_eq!(transcript.cursors(), [("a".into(), 29)]);
 }
+
+#[test]
+fn the_first_wire_row_sets_the_history_window_without_a_page() {
+    let mut transcript = Transcript::default();
+    assert!(!transcript.holds("unpaged"));
+    assert!(matches!(
+        transcript.observe("unpaged", 500, Source::Wire),
+        Delivery::Push
+    ));
+    transcript.begin_connection();
+    assert_eq!(transcript.cursors(), [("unpaged".into(), 500)]);
+    assert!(matches!(
+        transcript.observe("unpaged", 500, Source::CatchUp),
+        Delivery::Skip
+    ));
+    assert!(matches!(
+        transcript.observe("unpaged", 501, Source::CatchUp),
+        Delivery::Push
+    ));
+}

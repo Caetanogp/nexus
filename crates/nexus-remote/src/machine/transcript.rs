@@ -19,6 +19,10 @@ struct Cursor {
 
 impl Cursor {
     fn apply(&mut self, first: i64, last: i64) {
+        if self.durable_through == 0 {
+            self.history_start = first;
+            self.durable_through = first.saturating_sub(1);
+        }
         let older_first = first.max(self.wire_through.saturating_add(1));
         let older_last = last.min(self.history_start.saturating_sub(1));
         if older_first <= older_last {
@@ -95,11 +99,6 @@ impl Transcript {
     pub(super) fn read_page(&mut self, thread: &str, rows: Option<(i64, i64)>) {
         let cursor = self.0.entry(thread.to_owned()).or_default();
         if let Some((first, last)) = rows {
-            if cursor.durable_through == 0 {
-                cursor.history_start = first;
-                cursor.durable_through = first.saturating_sub(1);
-                cursor.applied.retain(|rows| *rows.end() >= first);
-            }
             cursor.apply(first, last);
         }
     }

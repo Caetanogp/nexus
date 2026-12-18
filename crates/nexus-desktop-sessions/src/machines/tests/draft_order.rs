@@ -232,3 +232,40 @@ async fn a_page_applied_after_the_socket_drops_advances_catch_up() {
     drop(service);
     machines.shutdown();
 }
+
+#[tokio::test]
+async fn an_unpaged_thread_catches_up_after_its_first_live_row() {
+    let fake = Fake::new(PROTOCOL);
+    let machines = machines(&fake);
+    let machine = "unpaged-wire-cursor";
+    let thread = "t-unpaged-wire";
+    machines.sync(&settings(&[(machine, "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let remote = machines.remote(machine).expect("remote");
+    assert!(!remote.holds(thread));
+    fake.push(
+        "wb:event",
+        json!({
+            "threadId": thread, "seq": 500, "at": 500,
+            "event": {"kind": "notice", "text": "First live row"}
+        }),
+    );
+    disconnect_after_tracking(&fake, &machines, &remote, thread).await;
+
+    fake.up.store(true, Ordering::SeqCst);
+    machines.reconnect(machine).expect("reconnect the machine");
+    until("catch-up requested the unpaged thread", || {
+        fake.host
+            .lock()
+            .expect("fake host")
+            .events_reads
+            .iter()
+            .any(|(id, _)| id == thread)
+    })
+    .await;
+    assert_eq!(
+        fake.host.lock().expect("fake host").events_reads,
+        [(thread.into(), 500)]
+    );
+    machines.shutdown();
+}
