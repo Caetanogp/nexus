@@ -1,0 +1,27 @@
+# The UI gallery: each piece of nexus-desktop-ui in its states, in a window or as PNG files (README.md). A dev tool. It
+# links the UI crate, not the app, so a one-line change to a widget rebuilds and opens in seconds.
+[package]
+name = "nexus-desktop-gallery"
+description = "Nexus Desktop's UI gallery: every widget in its states, in a window or as PNG files."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[[bin]]
+name = "nexus-gallery"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# `test-support` turns on GPUI's headless context and renderer, which draw `--shots` with no window and no display.
+# The code reaches them through `gpui_kit`. Do not use gpui-kit's own `test-support` feature: it names the optional
+# gpui-fast, which Cargo then puts in the lockfile, and gpui-fast's pinned taffy conflicts with our vendored gpui-pre.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui-pre-platform = { version = "=0.3.11", features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+
+[lints]
+workspace = true
