@@ -60,6 +60,9 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   (fingers off the touchpad), which upstream drops, comes as a zero-delta scroll with `TouchPhase::Ended`: the app
   starts a fling there.
 - `gpui-pre-linux/src/linux/x11/client.rs`: scroll events carry the XI2 event's time.
+- `gpui-pre-linux/src/linux/wayland/clipboard.rs`, `wayland/client.rs` and `x11/client.rs`: a copied image with no text
+  goes to other programs in its own format. Upstream offers text only, so the image viewer's Copy
+  (`apps/desktop/src/workspace/image_viewer.rs`) reached only this app.
 - Smooth wheel scrolling. Upstream applies a wheel's notch (60px in a list) in one frame.
   - `gpui-pre/src/wheel_scroll.rs` (new): `WheelScroll` glides a notch along Chromium's wheel curve
     (`cc::ScrollOffsetAnimationCurve`): ease-in-out over 200ms, down to 100ms for long moves, timed on the notch's
