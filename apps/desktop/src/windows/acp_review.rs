@@ -2,25 +2,54 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use futures::channel::mpsc;
-use gpui_kit::{App, Global};
+use futures::{StreamExt as _, channel::mpsc, stream};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, EntityId, Global, Task, WindowId};
+use uuid::Uuid;
 
 use super::{Shell, retention::Identity};
 use crate::backend::{Backend, ExecutionAuthority};
 use crate::code_run::{AcpProposalSurface, CodeRunner};
 use crate::gateway::Account;
+use crate::workspace::acp_review::{self as view, ReviewCard};
 use crate::workspace::gateway_access::{AccountGateway, account_for_read};
 
+mod card;
 mod lifecycle;
+mod state;
+
+pub(crate) use card::CardContent;
 use lifecycle::{AccountRead, Change, Event, Owner, transition};
+pub(crate) use state::Decision;
+use state::Pending;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Placement {
+    Dock,
+    Window,
+}
+
+struct Presentation {
+    window: WindowId,
+    placement: Placement,
+    entity: Entity<ReviewCard>,
+}
+
+enum Message {
+    Changed,
+    Answer(Uuid, Decision),
+}
 
 struct ReviewHost {
     runner: Rc<CodeRunner>,
     account: AccountGateway,
     identity: Identity,
     scope: String,
-    _surface: AcpProposalSurface,
-    _changes: mpsc::Receiver<()>,
+    id: Uuid,
+    surface: Rc<AcpProposalSurface>,
+    answers: mpsc::UnboundedSender<Message>,
+    pending: Option<(Uuid, CardContent)>,
+    presentation: Option<Presentation>,
+    _reader: Task<()>,
 }
 
 impl Global for ReviewHost {}
@@ -61,44 +90,65 @@ fn select_account(
 
 pub(crate) fn account_read(
     runner: &Rc<CodeRunner>,
-    gateway: &str,
     scope: &str,
     account: &Account,
     execution: &ExecutionAuthority,
+    sign_in: AccountGateway,
     cx: &mut App,
 ) {
-    let accepted = canonical_account(gateway, execution, cx).and_then(|sign_in| {
-        let identity = Identity::at(gateway, sign_in.marker()?, account)?;
-        Some((sign_in, identity))
-    });
-    let host = cx.try_global::<ReviewHost>();
-    let read = accepted.as_ref().map(|(_, identity)| AccountRead {
-        identity,
-        scope,
-        same_runner: host.is_some_and(|host| Rc::ptr_eq(&host.runner, runner)),
-    });
-    if transition(host.map(ReviewHost::owner), Event::AccountRead(read)) != Change::Replace {
+    if cx.global::<Shell>().windows.is_empty() {
         return;
     }
-    let Some((sign_in, identity)) = accepted else { return };
+    let gateway = sign_in.url().to_owned();
+    let Some(identity) = sign_in
+        .marker()
+        .and_then(|marker| Identity::at(&gateway, marker, account))
+    else {
+        return;
+    };
+    let host = cx.try_global::<ReviewHost>();
+    let read = AccountRead {
+        identity: &identity,
+        scope,
+        same_runner: host.is_some_and(|host| Rc::ptr_eq(&host.runner, runner)),
+    };
+    if transition(host.map(ReviewHost::owner), Event::AccountRead(Some(read))) == Change::Keep {
+        runner.set_acp_proposal_account(account, &gateway, Some((execution.clone(), sign_in)));
+        route_changed(cx);
+        return;
+    }
     withdraw(cx);
     let Some((surface, changes)) = runner.install_acp_proposal_review() else {
         return;
     };
-    // The account stays unbound until Desktop can show and resolve reviews.
+    let surface = Rc::new(surface);
+    let id = Uuid::new_v4();
+    let (answers, replies) = mpsc::unbounded();
+    let reader = listen(id, surface.clone(), changes, replies, cx);
     cx.set_global(ReviewHost {
         runner: runner.clone(),
-        account: sign_in,
+        account: sign_in.clone(),
         identity,
         scope: scope.to_owned(),
-        _surface: surface,
-        _changes: changes,
+        id,
+        surface,
+        answers,
+        pending: None,
+        presentation: None,
+        _reader: reader,
     });
+    runner.set_acp_proposal_account(account, &gateway, Some((execution.clone(), sign_in)));
 }
 
 fn apply(event: Event<'_>, cx: &mut App) {
-    if transition(cx.try_global::<ReviewHost>().map(ReviewHost::owner), event) == Change::Withdraw {
-        drop(cx.remove_global::<ReviewHost>());
+    if transition(cx.try_global::<ReviewHost>().map(ReviewHost::owner), event) != Change::Withdraw {
+        return;
+    }
+    let host = cx.remove_global::<ReviewHost>();
+    host.surface.deactivate();
+    host.runner.clear_acp_proposal_account();
+    if let Some(shown) = host.presentation {
+        refresh(shown.window, cx);
     }
 }
 
@@ -126,4 +176,134 @@ pub(super) fn window_closed(cx: &mut App) {
         },
         cx,
     );
+    route_changed(cx);
+}
+
+fn listen(
+    id: Uuid,
+    surface: Rc<AcpProposalSurface>,
+    changes: mpsc::Receiver<()>,
+    replies: mpsc::UnboundedReceiver<Message>,
+    cx: &mut App,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        let mut pending = None;
+        let mut events = stream::select(changes.map(|()| Message::Changed), replies);
+        let mut request_id = Uuid::new_v4();
+        while let Some(event) = events.next().await {
+            pending = match event {
+                Message::Changed => Pending::load(&*surface).await,
+                Message::Answer(answer_id, decision) if answer_id == request_id => match pending.take() {
+                    Some(review) => review.answer(&*surface, decision).await,
+                    None => continue,
+                },
+                Message::Answer(..) => continue,
+            };
+            request_id = Uuid::new_v4();
+            cx.update(|cx| {
+                if cx
+                    .try_global::<ReviewHost>()
+                    .is_some_and(|host| host.id == id && host.account.current())
+                {
+                    let host = cx.global_mut::<ReviewHost>();
+                    host.pending = pending
+                        .as_ref()
+                        .map(|pending| (request_id, CardContent::new(request_id, pending)));
+                    if let Some(shown) = host.presentation.take() {
+                        refresh(shown.window, cx);
+                    }
+                    route_changed(cx);
+                }
+            });
+        }
+    })
+}
+
+pub(crate) fn route_changed(cx: &mut App) {
+    if cx.try_global::<ReviewHost>().is_some_and(|host| host.pending.is_some()) {
+        cx.defer(route);
+    }
+}
+
+fn route(cx: &mut App) {
+    let Some(host) = cx.try_global::<ReviewHost>() else {
+        return;
+    };
+    let Some((id, content)) = host.pending.as_ref().filter(|_| host.account.current()) else {
+        return;
+    };
+    let target = target_window(&host.identity, content.origin.as_deref(), cx);
+    if host.presentation.as_ref().map(|shown| (shown.window, shown.placement))
+        == target.map(|(window, placement)| (window.window_id(), placement))
+    {
+        return;
+    }
+    let id = *id;
+    let content = content.clone();
+    if let Some(shown) = cx.global_mut::<ReviewHost>().presentation.take() {
+        refresh(shown.window, cx);
+    }
+    if let Some((target, placement)) = target
+        && let Ok(entity) = target.update(cx, |_, window, cx| {
+            cx.new(|cx| ReviewCard::new(id, content, window, cx))
+        })
+    {
+        let window = target.window_id();
+        cx.global_mut::<ReviewHost>().presentation = Some(Presentation {
+            window,
+            placement,
+            entity,
+        });
+        refresh(window, cx);
+    }
+}
+
+fn target_window(identity: &Identity, origin: Option<&str>, cx: &App) -> Option<(AnyWindowHandle, Placement)> {
+    let shell = cx.global::<Shell>();
+    let open = |id| shell.windows.iter().find(|open| open.window.window_id() == id);
+    let id = shell.order.target_matching(
+        |id| {
+            origin.is_some_and(|session| {
+                open(id).is_some_and(|open| view::session(open.workspace.read(cx)) == Some(session))
+            })
+        },
+        |id| open(id).is_some_and(|open| view::identity(open.workspace.read(cx), cx).as_ref() == Some(identity)),
+    )?;
+    let open = open(id)?;
+    let placement = if view::session(open.workspace.read(cx)).is_some() {
+        Placement::Dock
+    } else {
+        Placement::Window
+    };
+    Some((open.window, placement))
+}
+
+fn refresh(window: WindowId, cx: &mut App) {
+    if let Some(workspace) = cx
+        .global::<Shell>()
+        .windows
+        .iter()
+        .find(|open| open.window.window_id() == window)
+        .map(|open| open.workspace.clone())
+    {
+        cx.defer(move |cx| workspace.update(cx, |_, cx| cx.notify()));
+    }
+}
+
+pub(crate) fn card(window: WindowId, placement: Placement, cx: &App) -> Option<Entity<ReviewCard>> {
+    let host = cx.try_global::<ReviewHost>().filter(|host| host.account.current())?;
+    let shown = host.presentation.as_ref()?;
+    (shown.window == window && shown.placement == placement).then(|| shown.entity.clone())
+}
+
+pub(crate) fn answer(id: Uuid, entity: EntityId, window: WindowId, decision: Decision, cx: &App) -> bool {
+    cx.try_global::<ReviewHost>().is_some_and(|host| {
+        host.account.current()
+            && host
+                .presentation
+                .as_ref()
+                .is_some_and(|shown| shown.window == window && shown.entity.entity_id() == entity)
+            && host.pending.as_ref().is_some_and(|(current, _)| *current == id)
+            && host.answers.unbounded_send(Message::Answer(id, decision)).is_ok()
+    })
 }

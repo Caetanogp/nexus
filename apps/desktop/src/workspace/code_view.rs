@@ -2806,6 +2806,9 @@ impl Workspace {
 
     /// What the dock holds: a secret request, the question or approval the agent waits on, or the composer.
     fn render_code_dock_card(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(card) = super::acp_review::card(self, crate::windows::acp_review::Placement::Dock, cx) {
+            return card.into_any_element();
+        }
         if let Some(session) = self.code_session()
             && let Some(choice) = session.start_choices.first()
         {
@@ -2815,7 +2818,7 @@ impl Workspace {
         if let Some(session) = self.code_session()
             && let Some(request) = session.action_requests.first()
         {
-            return super::action_card::render_action_card(
+            return super::action_card::render_app_action_card(
                 &view.action_card,
                 request,
                 session.action_requests.len(),
