@@ -58,6 +58,9 @@ pub fn set_before_sign_out(hook: BeforeSignOut) {
     }
 }
 
+/// How long sign-out waits for Gateway to revoke each token, after the person is already signed out here.
+const REVOKE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 async fn before_sign_out(gateway: &str, client: &Client) {
     if let Some(hook) = BEFORE_SIGN_OUT.get() {
         hook(gateway, client).await;
@@ -478,6 +481,9 @@ struct Inner {
     /// memory only, never in the keychain, and the switcher reads each account's Assistant with its own
     /// (`workspace/account_states.rs`). The sign-in's token is the one in `client`, never one of these.
     peers: Mutex<std::collections::HashMap<String, String>>,
+    /// The peers' tokens that Gateway gave this app, which sign-out revokes. A pasted API key the person switched away
+    /// from is a peer too, and is never revoked.
+    minted_peers: Mutex<std::collections::HashSet<String>>,
 }
 
 /// The browser sign-in and the window entitled to cancel it.
@@ -701,6 +707,7 @@ impl Gateway {
             frames: Mutex::default(),
             sides: Mutex::new(Vec::new()),
             peers: Mutex::default(),
+            minted_peers: Mutex::default(),
             url,
         });
         if let Ok(mut current) = SIGNALS_INNER.lock() {
@@ -1954,6 +1961,7 @@ impl Gateway {
             self.set_token(Some(token.clone()));
         }
         crate::keychain::save_token(&self.inner.url, &token);
+        crate::paths::set_sign_in_minted(&self.inner.url, true);
         self.allow_future_restore();
         // "Enable Remote control on this computer?" asks for a recent sign-in.
         crate::paths::set_signed_in_at(&self.inner.url, nexus_desktop_services::clock::now_ms());
@@ -1996,6 +2004,7 @@ impl Gateway {
                     }
                     gateway.keep_peer(leaving, entering);
                     crate::keychain::save_token(&gateway.inner.url, &token);
+                    crate::paths::set_sign_in_minted(&gateway.inner.url, true);
                     // The other organization's pages must not show this one's pictures.
                     crate::web::WebView::clear_snapshots();
                     gateway.set_token(Some(token));
@@ -2012,13 +2021,38 @@ impl Gateway {
         let Some(current) = self.client().options().api_key.clone() else {
             return;
         };
+        let minted = crate::paths::sign_in_minted(&self.inner.url);
         let Ok(mut peers) = self.inner.peers.lock() else { return };
         if let Some(entering) = entering {
             peers.remove(&entering);
         }
         if let Some(leaving) = leaving {
+            if minted && let Ok(mut owned) = self.inner.minted_peers.lock() {
+                owned.insert(current.clone());
+            }
             peers.insert(leaving, current);
         }
+    }
+
+    /// The tokens sign-out revokes: the sign-in's when Gateway gave it to this app, and every peer it gave.
+    fn minted_tokens(&self) -> Vec<String> {
+        let mut tokens: Vec<String> = self
+            .inner
+            .minted_peers
+            .lock()
+            .map(|owned| owned.iter().cloned().collect())
+            .unwrap_or_default();
+        if crate::paths::sign_in_minted(&self.inner.url)
+            && let Some(current) = self
+                .client()
+                .options()
+                .api_key
+                .clone()
+                .filter(|token| !token.is_empty())
+        {
+            tokens.push(current);
+        }
+        tokens
     }
 
     /// The other accounts' tokens held this launch, by organization key.
@@ -2054,6 +2088,8 @@ impl Gateway {
                 Ok(_) => {
                     let _write = gateway.inner.credential_writes.lock().await;
                     crate::keychain::save_token(&gateway.inner.url, &key);
+                    // The person's own key: sign-out forgets it here and never revokes it.
+                    crate::paths::set_sign_in_minted(&gateway.inner.url, false);
                     gateway.allow_future_restore();
                     gateway.set_token(Some(key));
                     gateway.send_all(|| Event::SignedIn);
@@ -2097,13 +2133,30 @@ impl Gateway {
         self.inner.runtime.spawn(async move {
             // Reserve sign-out before revocation waits on the network. An earlier organization
             // switch either already completed or must wait and see this credential invalidated.
-            let _write = gateway.inner.credential_writes.lock().await;
+            let write = gateway.inner.credential_writes.lock().await;
             gateway.cancel_all_device_sign_in();
             let client = gateway.client();
             crate::before_sign_out(&gateway.inner.url, &client).await;
+            let revoke = gateway.minted_tokens();
+            if let Ok(mut owned) = gateway.inner.minted_peers.lock() {
+                owned.clear();
+            }
             crate::keychain::forget_token(&gateway.inner.url);
+            crate::paths::set_sign_in_minted(&gateway.inner.url, false);
             gateway.set_token(None);
             gateway.send_all(|| Event::SignedOut);
+            drop(write);
+            // Signed out here first, so a slow or offline Gateway never holds the sign-out up. A token left alive would
+            // keep working for its whole life (90 days) for anyone who copied it.
+            for token in revoke {
+                let holder = client.with_api_key(Some(token));
+                let revoking = holder.post(nexus_client::account::LOGOUT, json!({}));
+                match tokio::time::timeout(REVOKE_WAIT, revoking).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => eprintln!("nexus-desktop-gpui: sign-out: a token was not revoked: {error}"),
+                    Err(_) => eprintln!("nexus-desktop-gpui: sign-out: Gateway did not revoke a token in time"),
+                }
+            }
         });
     }
 
@@ -4003,4 +4056,117 @@ fn another_window_cannot_cancel_or_replace_the_device_sign_in() {
         other_active.load(Ordering::SeqCst),
         "a queued failure is still cancellable"
     );
+}
+
+/// A Gateway that answers `200 {}` to every call (an organization switch gets `nx_org_b`) and records each one as `"<METHOD> <path> <bearer token>"`.
+#[cfg(test)]
+async fn recording_gateway() -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buffer = vec![0; 16 * 1024];
+            let read = stream.read(&mut buffer).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let line = request.lines().next().unwrap_or_default();
+            let mut parts = line.split_whitespace();
+            let (method, path) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+            let bearer = request
+                .lines()
+                .find_map(|header| {
+                    let (name, value) = header.split_once(':')?;
+                    name.eq_ignore_ascii_case("authorization")
+                        .then(|| value.trim().trim_start_matches("Bearer ").to_string())
+                })
+                .unwrap_or_default();
+            record.lock().unwrap().push(format!("{method} {path} {bearer}"));
+            // An organization switch gets that organization's own token.
+            let body = if path == nexus_client::account::SWITCH_ORG {
+                r#"{"token":"nx_org_b"}"#
+            } else {
+                "{}"
+            };
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+    });
+    (url, seen)
+}
+
+#[cfg(test)]
+#[test]
+fn sign_out_revokes_a_browser_sign_in_and_never_a_pasted_key() {
+    let _settings = paths::IsolatedAppSettings::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let (url, seen) = runtime.block_on(recording_gateway());
+    let (gateway, _events) = Gateway::at(runtime.handle().clone(), &url);
+    let logouts = |seen: &Arc<Mutex<Vec<String>>>| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.starts_with(&format!("POST {}", nexus_client::account::LOGOUT)))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let settle = |runtime: &tokio::runtime::Runtime| {
+        // Built inside the runtime: a sleep made outside it has no timer to register with.
+        runtime.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(300)).await });
+    };
+
+    // A browser sign-in: Gateway gave the token, so sign-out ends it there too.
+    let attempt = gateway.begin_device_attempt().expect("attempt");
+    assert!(runtime.block_on(gateway.finish_device_sign_in(&attempt, "nx_browser".into())));
+    gateway.sign_out();
+    settle(&runtime);
+    assert_eq!(
+        logouts(&seen),
+        [format!("POST {} nx_browser", nexus_client::account::LOGOUT)],
+        "sign-out revokes the token Gateway gave this app"
+    );
+    assert!(!paths::sign_in_minted(&url));
+
+    // A pasted API key is the person's: sign-out forgets it here and never revokes it.
+    gateway.sign_in_with_key("nx_pasted".into());
+    settle(&runtime);
+    assert_eq!(gateway.client().options().api_key.as_deref(), Some("nx_pasted"));
+    gateway.sign_out();
+    settle(&runtime);
+    assert_eq!(
+        logouts(&seen).len(),
+        1,
+        "the pasted key was not revoked: {:?}",
+        seen.lock().unwrap()
+    );
+    assert_eq!(gateway.client().options().api_key, None);
+
+    // Signed in again in the browser after a key: Gateway gave this token, so it is the app's again.
+    let attempt = gateway.begin_device_attempt().expect("attempt");
+    assert!(runtime.block_on(gateway.finish_device_sign_in(&attempt, "nx_org_a".into())));
+    // Another organization: its token is the sign-in's now, and the first one is kept to switch back.
+    gateway.switch_org_keeping("b".into(), Some("org_a".into()), Some("org_b".into()));
+    settle(&runtime);
+    assert_eq!(gateway.client().options().api_key.as_deref(), Some("nx_org_b"));
+    assert_eq!(gateway.peer_tokens(), [("org_a".to_string(), "nx_org_a".to_string())]);
+    gateway.sign_out();
+    settle(&runtime);
+    let mut ended = logouts(&seen)[1..].to_vec();
+    ended.sort();
+    assert_eq!(
+        ended,
+        [
+            format!("POST {} nx_org_a", nexus_client::account::LOGOUT),
+            format!("POST {} nx_org_b", nexus_client::account::LOGOUT),
+        ],
+        "sign-out revokes the kept organization's token too"
+    );
+    assert!(gateway.peer_tokens().is_empty(), "no token is kept after sign-out");
 }

@@ -309,6 +309,37 @@ pub fn set_signed_in_at(url: &str, at: i64) {
     });
 }
 
+/// Whether `url`'s saved sign-in is a token Gateway gave this app (a browser sign-in or an organization switch), which
+/// sign-out revokes. A pasted API key is not: revoking it would break it everywhere else it is used.
+pub fn sign_in_minted(url: &str) -> bool {
+    stored_setting("mintedSignIns")
+        .and_then(|value| {
+            value
+                .as_array()
+                .map(|urls| urls.iter().any(|saved| saved.as_str() == Some(url)))
+        })
+        .unwrap_or(false)
+}
+
+pub fn set_sign_in_minted(url: &str, minted: bool) {
+    update_app_settings(|settings| {
+        let mut urls: Vec<Value> = settings
+            .get("mintedSignIns")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        urls.retain(|saved| saved.as_str() != Some(url));
+        if minted {
+            urls.push(Value::String(url.into()));
+        }
+        if urls.is_empty() {
+            settings.remove("mintedSignIns");
+        } else {
+            settings.insert("mintedSignIns".into(), Value::Array(urls));
+        }
+    });
+}
+
 /// A Gateway chosen from Local keeps its saved credential parked across app launches.
 pub fn gateway_restore_suppressed(url: &str) -> bool {
     stored_setting("signedOutGateway")
