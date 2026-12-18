@@ -10,7 +10,7 @@ Each row says what works today and what is coming.
 | --- | --- | --- |
 | macOS 11 or later, Apple silicon or Intel | `.dmg`, or `curl -fsSL https://nexus.inc/install \| sh` | Works. Signed and notarized. |
 | macOS, with Homebrew | `brew install --cask nexus-xyz/tap/nexus-desktop` | Coming, when the tap is public. |
-| Windows 10 and 11, 64-bit | `.exe` installer, or `irm https://nexus.inc/install.ps1 \| iex` | Works. Not code-signed yet. |
+| Windows 10 and 11, 64-bit | `.exe` installer, or `$env:NEXUS_INSTALL_APP = 'desktop'; irm https://api.nexus.inc/install.ps1 \| iex` | Works. Not code-signed yet. |
 | Linux x86_64, glibc 2.35 or later | `.tar.xz`, or `curl -fsSL https://nexus.inc/install \| sh` | Works. |
 | Linux: Debian, Ubuntu, Fedora, openSUSE, any distribution | `.deb`, `.rpm`, AppImage | Coming. |
 | Arch Linux | AUR `nexus-desktop-bin` | Coming, with an AUR account. |
@@ -45,10 +45,11 @@ brew install --cask nexus-xyz/tap/nexus-desktop
 ## Windows
 
 ```powershell
-irm https://nexus.inc/install.ps1 | iex
+$env:NEXUS_INSTALL_APP = 'desktop'; irm https://api.nexus.inc/install.ps1 | iex
 ```
 
-The script downloads the installer, checks its SHA-256 and runs it. You can also download
+Without `NEXUS_INSTALL_APP`, this script installs only the CLI. With `desktop`, it reads the stable channel's
+manifest, downloads the installer, checks its SHA-256 and runs it. You can also download
 `nexus-desktop-<version>-windows-x86_64.exe` and run it. Then SmartScreen may say "Windows protected your PC": click
 "More info", then "Run anyway". The warning goes away when the installer is code-signed.
 
