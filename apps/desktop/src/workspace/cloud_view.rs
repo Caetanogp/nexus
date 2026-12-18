@@ -1315,8 +1315,21 @@ impl Workspace {
     }
 
     /// The cloud machine session `session` runs on: Gateway's session id (`cs_…`) or the session on the machine
-    /// (`t_…`, [`Self::machine_thread`]), so a sleeping machine's session is found before its threads are read.
+    /// (`t_…`, [`Self::machine_thread`]), so a sleeping machine's session is found before its threads are read. A
+    /// machine holds only its latest session: an earlier one there is found by the machine Gateway's row names.
     pub(super) fn cloud_machine_of_session(&self, session: &str) -> Option<&CloudView> {
+        self.machine_holding(session).or_else(|| {
+            let named = self.gateway_row(session)?.machine_id()?;
+            self.cloud_ui
+                .sessions
+                .machines()
+                .iter()
+                .find(|machine| machine.id == named)
+        })
+    }
+
+    /// The cloud machine whose latest session is `session`, by Gateway's id or its own on the machine.
+    pub(super) fn machine_holding(&self, session: &str) -> Option<&CloudView> {
         self.cloud_ui
             .sessions
             .machines()
@@ -1468,7 +1481,8 @@ impl Workspace {
     pub(super) fn session_key(&self, id: &str) -> SessionKey {
         let routed = self.machine_source.machine_of(id);
         let cloud = self.cloud_machine_of_session(id).map(|machine| {
-            let own = self.machine_thread(machine);
+            // Its own id: the machine's latest session's, or the one Gateway's row names for an earlier session there.
+            let own = self.cloud_thread(id);
             let own_routed =
                 own.and_then(|own| self.machine_source.machine_of(own)).as_deref() == Some(machine.id.as_str());
             Hold {

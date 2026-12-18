@@ -293,6 +293,28 @@ impl Workspace {
         )
     }
 
+    /// Gateway's row for session `id`, by Gateway's id (`cs_…`) or its own on its machine (`t_…`), as the app last read
+    /// it. It names an earlier session of a machine that now runs a later one.
+    pub(super) fn gateway_row(&self, id: &str) -> Option<&nexus_client::sessions::Session> {
+        let rows = self.code_state.gateway_tree.rows();
+        rows.iter()
+            .find(|row| row.id == id)
+            .or_else(|| rows.iter().find(|row| row.thread_id.as_deref() == Some(id)))
+    }
+
+    /// The id cloud session `id` has on its machine (`t_…`): its machine's latest session's, as [`Self::machine_thread`]
+    /// finds it, else the one Gateway's row names for an earlier session there. None while nothing names it yet.
+    pub(super) fn cloud_thread(&self, id: &str) -> Option<&str> {
+        match self.machine_holding(id) {
+            Some(machine) => self.machine_thread(machine),
+            None => self
+                .gateway_row(id)?
+                .thread_id
+                .as_deref()
+                .filter(|thread| !thread.trim().is_empty()),
+        }
+    }
+
     /// The id an unread session's row has: its own on its machine (`t_…`) once known ([`Self::machine_thread`]), so
     /// its section, its history and its row once read are the same session's. Until then Gateway's (`cs_…`), or the
     /// machine's when it has no session. A row opened by an id the machines cannot route yet neither reads nor sends
@@ -1044,6 +1066,10 @@ mod cloud_row_place_tests;
 #[cfg(test)]
 #[path = "cloud_row_send_tests.rs"]
 mod cloud_row_send_tests;
+
+#[cfg(test)]
+#[path = "cloud_gateway_id_tests.rs"]
+mod cloud_gateway_id_tests;
 
 #[cfg(test)]
 mod tests {
