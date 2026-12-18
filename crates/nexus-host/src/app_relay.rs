@@ -677,15 +677,15 @@ mod tests {
         let token = relay.grant("thr", "gw|acme", "run", "me");
         let call = |token: &str, message: Value| relay_to_app(&relay.address(), token, &message);
         let probe = || call(&token, json!({"id":1, "method":secret_files::CAPABILITIES}));
-        let release = |token: &str| {
+        let release = |token: &str, arguments: Value| {
             call(
                 token,
                 json!({"id":2,"method":"tools/call",
-            "params":{"name":"release_secret","arguments":{"all":true}}}),
+            "params":{"name":"release_secret","arguments":arguments}}),
             )
         };
         assert_eq!(probe()["result"]["release"], false);
-        assert_eq!(release(&token)["result"]["isError"], true);
+        assert_eq!(release(&token, json!({"all":true}))["result"]["isError"], true);
         let dir = tempfile::tempdir().expect("store");
         relay.write_secrets_in(FileLocation::Server(dir.path().join("files")));
         assert_eq!(probe()["result"]["release"], true);
@@ -697,18 +697,33 @@ mod tests {
             )
         };
         let rows = || relay.written.snapshot("gw|acme", "me");
-        assert!(issue()["result"]["structuredContent"]["grant_id"].is_string());
+        let answer = issue();
+        assert_eq!(answer["result"]["isError"], false);
+        assert!(!answer.to_string().contains("fixture"));
+        let delivery = &answer["result"]["structuredContent"];
+        let id = delivery["grant_id"].as_str().expect("grant ID");
+        let path = std::path::Path::new(delivery["path"].as_str().expect("secret file path"));
+        assert!(path.starts_with(dir.path().join("files")));
+        assert_eq!(std::fs::read_to_string(path).expect("secret file"), "fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         assert_eq!(relay.hub.clients(), 0);
         for (thread, run) in [("other", "run"), ("thr", "other")] {
             let other = relay.grant(thread, "gw|acme", run, "me");
-            assert_eq!(release(&other)["result"]["isError"], false);
+            assert_eq!(release(&other, json!({"grant_id":id}))["result"]["isError"], false);
+            assert!(path.is_file());
             assert_eq!(rows().len(), 1);
         }
-        assert_eq!(release(&token)["result"]["isError"], false);
+        assert_eq!(release(&token, json!({"grant_id":id}))["result"]["isError"], false);
+        assert!(!path.exists());
         assert!(rows().is_empty());
         issue();
         let mut events = relay.hub.subscribe();
-        assert_eq!(release(&token)["result"]["isError"], false);
+        assert_eq!(release(&token, json!({"all":true}))["result"]["isError"], false);
         assert!(events.try_recv().expect("event").contains(secret_files::CHANGED));
     }
 

@@ -220,16 +220,17 @@ fn release_secret_on_the_in_process_socket_requires_the_same_session() {
         .expect("answered")
         .expect("provided");
     let answer = asking.join().expect("request");
-    let id = answer["result"]["structuredContent"]["grant_id"]
-        .as_str()
-        .expect("grant ID");
+    let delivery = &answer["result"]["structuredContent"];
+    let id = delivery["grant_id"].as_str().expect("grant ID");
     assert!(text(&answer).contains(id));
-    let path = std::fs::read_dir(dir.join("secret-files").join(SESSION))
-        .expect("session folder")
-        .next()
-        .expect("file")
-        .expect("entry")
-        .path();
+    let path = Path::new(delivery["path"].as_str().expect("secret file path"));
+    assert!(path.starts_with(dir.join("secret-files").join(SESSION)));
+    assert_eq!(std::fs::read_to_string(path).expect("secret file"), VALUE);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
     let call = tool_call(4, "release_secret", json!({"grant_id":id}));
     let grant = nexus_workbench::app_socket::Grant {
         thread: SESSION.into(),
