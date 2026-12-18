@@ -188,7 +188,7 @@ impl Ops {
 
 /// The login to run, found on the runner's thread.
 fn options(request: Request) -> Result<login::Options, String> {
-    let program = super::find(request.agent).ok_or("The agent is not installed on this computer.")?;
+    let program = super::find(request.agent).ok_or_else(|| crate::setup::agent::not_installed(request.agent))?;
     login::check_login_storage(request.agent)?;
     Ok(login::Options {
         agent: request.agent,
@@ -205,7 +205,7 @@ fn options(request: Request) -> Result<login::Options, String> {
 
 /// One login's reading, as a check reads it.
 fn read_login(agent: SessionAgent, account: Option<String>) -> Result<PlanUsage, String> {
-    let program = super::find(agent).ok_or("The agent is not installed on this computer.")?;
+    let program = super::find(agent).ok_or_else(|| crate::setup::agent::not_installed(agent))?;
     let env = super::plan_env(agent);
     let root = super::accounts_root();
     let dir = match (&account, &root) {
