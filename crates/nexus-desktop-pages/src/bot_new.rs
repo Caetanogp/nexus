@@ -133,7 +133,7 @@ impl NewBotForm {
                 .placeholder("What should it do, and when should it tell you?")
                 .rows(4)
         });
-        let sheet = cx.new(|cx| TriggerSheet::new("new-bot", &setup.timezone, window, cx));
+        let sheet = cx.new(|cx| TriggerSheet::new("new-bot", &setup.timezone, bots.clone(), window, cx));
         let watch = cx.subscribe(&bots, |this: &mut Self, _, event: &BotsEvent, cx| match event {
             BotsEvent::Created(id) if this.sent => {
                 this.sent = false;

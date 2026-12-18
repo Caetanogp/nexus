@@ -4,10 +4,12 @@
 //! [`crate::bots::Bots::write_triggers`] sends the writes as one batch.
 
 use nexus_client::bot_triggers::{BotTrigger, BotTriggerRequest, TriggerKind};
+use nexus_client::connector_reads::SlackChannel;
 use serde_json::Value;
 
 use crate::bot_github::{Upgrade, read, repos_of, upgrade};
 use crate::bot_schedule::ScheduleDraft;
+use crate::bot_slack;
 use crate::bots_triggers::TriggerDraft;
 
 /// One write of [`crate::bots::Bots::write_triggers`].
@@ -28,13 +30,28 @@ pub const MANUAL_NEVER: &str = "This trigger never runs. Message the bot to run 
 /// The line under a mention trigger: a Slack trigger is what wakes on an @-mention.
 pub const MENTION_NEVER: &str = "This trigger never runs. Use a Slack trigger on @-mentions.";
 
+/// What the page knows beside the triggers, to read them back and name them.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Known<'a> {
+    /// The repositories of the projects the bot works in.
+    pub every: &'a [String],
+    /// The Slack channels Nexus's Slack connector sees.
+    pub channels: &'a [SlackChannel],
+}
+
 /// Why `trigger` can never run, as the red line under its row; None when it can. Such a row keeps its switch and its
-/// Delete, and does not open.
+/// Delete. It does not open, but for a Slack trigger saved with a channel's name: it opens to pick the channel again.
 pub fn never_line(trigger: &BotTrigger) -> Option<&'static str> {
     match trigger.kind {
         TriggerKind::Webhook => Some(WEBHOOK_NEVER),
         TriggerKind::Manual => Some(MANUAL_NEVER),
         TriggerKind::Mention => Some(MENTION_NEVER),
+        TriggerKind::Slack => trigger
+            .filter
+            .as_ref()
+            .and_then(bot_slack::read)
+            .filter(|watch| !bot_slack::is_slack_id(&watch.channel))
+            .map(|_| bot_slack::NAME_NEVER),
         _ => match upgrade(trigger) {
             Some(Upgrade::Never(line)) => Some(line),
             _ => None,
@@ -43,10 +60,11 @@ pub fn never_line(trigger: &BotTrigger) -> Option<&'static str> {
 }
 
 /// The trigger form for one row: `group` is one trigger, or the GitHub triggers that differ only in repository
-/// ([`crate::bot_github::groups`]). A GitHub row on exactly `every` (the repositories of the projects the bot works in)
-/// reads as "every repository it works in". None for a row the form can't show: a kind the Add menu does not offer, or
-/// a filter in another shape.
-pub fn draft_of(group: &[BotTrigger], every: &[String]) -> Option<TriggerDraft> {
+/// ([`crate::bot_github::groups`]). A GitHub row on exactly `known.every` reads as "every repository it works in". A
+/// Slack row saved with a channel's name opens with no channel picked. None for a row the form can't show: a kind the
+/// Add menu does not offer, or a filter in another shape.
+pub fn draft_of(group: &[BotTrigger], known: Known) -> Option<TriggerDraft> {
+    let every = known.every;
     let first = group.first()?;
     let prompt = first.prompt.clone();
     match first.kind {
@@ -68,12 +86,24 @@ pub fn draft_of(group: &[BotTrigger], every: &[String]) -> Option<TriggerDraft> 
             })
         }
         TriggerKind::Slack => {
-            let fields = first.filter.as_ref()?.as_object()?;
-            if fields.len() != 1 {
-                return None;
-            }
-            let channel = fields.get("channel")?.as_str()?.to_string();
-            Some(TriggerDraft::Slack { channel, prompt })
+            let watch = bot_slack::read(first.filter.as_ref()?)?;
+            let channel = if bot_slack::is_slack_id(&watch.channel) {
+                watch.channel
+            } else {
+                String::new()
+            };
+            let name = known
+                .channels
+                .iter()
+                .find(|seen| !channel.is_empty() && seen.id == channel)
+                .map(|seen| seen.name.clone())
+                .unwrap_or_default();
+            Some(TriggerDraft::Slack {
+                channel,
+                name,
+                mentions: watch.mentions,
+                prompt,
+            })
         }
         _ => None,
     }

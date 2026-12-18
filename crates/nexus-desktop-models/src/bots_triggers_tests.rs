@@ -112,15 +112,24 @@ fn a_github_event_saves_one_trigger_per_repository_and_says_where() {
 }
 
 #[test]
-fn slack_needs_a_channel_and_every_kind_needs_a_prompt() {
-    let slack = TriggerDraft::Slack {
-        channel: "#ci".into(),
+fn slack_saves_the_channel_id_in_both_modes_and_every_kind_needs_a_prompt() {
+    let slack = |mentions| TriggerDraft::Slack {
+        channel: "C024BE91L".into(),
+        name: "ci".into(),
+        mentions,
         prompt: "Answer".into(),
     };
-    assert_eq!(wire(&slack)["filter"], json!({ "channel": "ci" }));
-    assert_eq!(slack.title(), "A message in #ci");
+    assert_eq!(wire(&slack(false))["filter"], json!({ "channel": "C024BE91L" }));
+    assert_eq!(slack(false).title(), "A message in #ci");
+    assert_eq!(
+        wire(&slack(true))["filter"],
+        json!({ "channel": "C024BE91L", "kind": "mention" })
+    );
+    assert_eq!(slack(true).title(), "An @-mention in #ci");
     let no_channel = TriggerDraft::Slack {
-        channel: " # ".into(),
+        channel: " ".into(),
+        name: String::new(),
+        mentions: false,
         prompt: "Answer".into(),
     };
     assert_eq!(request(&no_channel), Err(TriggerError::NoChannel));

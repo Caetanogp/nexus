@@ -27,6 +27,13 @@ fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|name| name.to_string()).collect()
 }
 
+fn every(repos: &[String]) -> Known<'_> {
+    Known {
+        every: repos,
+        ..Default::default()
+    }
+}
+
 #[test]
 fn only_triggers_that_cannot_run_get_a_line() {
     let line = |kind, filter| never_line(&trigger("t", kind, filter));
@@ -40,7 +47,12 @@ fn only_triggers_that_cannot_run_get_a_line() {
     );
     assert_eq!(line(TriggerKind::Github, Some(json!({ "kind": "push" }))), None);
     assert_eq!(line(TriggerKind::Time, None), None);
-    assert_eq!(line(TriggerKind::Slack, Some(json!({ "channel": "ci" }))), None);
+    assert_eq!(line(TriggerKind::Slack, Some(json!({ "channel": "C024BE91L" }))), None);
+    assert_eq!(
+        line(TriggerKind::Slack, Some(json!({ "channel": "eng-alerts" }))),
+        Some(bot_slack::NAME_NEVER),
+        "Slack events carry the channel id, never its name"
+    );
 }
 
 #[test]
@@ -54,14 +66,14 @@ fn a_schedule_reads_back_into_the_schedule_it_saves() {
         schedule: Some(schedule.clone()),
         ..trigger("t", TriggerKind::Time, None)
     };
-    let draft = draft_of(std::slice::from_ref(&saved), &[]).expect("opens");
+    let draft = draft_of(std::slice::from_ref(&saved), Known::default()).expect("opens");
     let [request] = &draft.requests(&[]).expect("checks out")[..] else {
         panic!("one request");
     };
     assert_eq!(request.schedule, Some(schedule));
     assert_eq!(request.prompt, "Look");
     let no_schedule = trigger("t", TriggerKind::Time, None);
-    assert_eq!(draft_of(&[no_schedule], &[]), None);
+    assert_eq!(draft_of(&[no_schedule], Known::default()), None);
 }
 
 #[test]
@@ -69,39 +81,65 @@ fn a_github_row_reads_back_its_repositories_and_every_repository_reads_as_none_p
     let row = [github("a", "acme/web"), github("b", "acme/api")];
     let Some(TriggerDraft::Github {
         event, branch, repos, ..
-    }) = draft_of(&row, &names(&["acme/other"]))
+    }) = draft_of(&row, every(&names(&["acme/other"])))
     else {
         panic!("a GitHub form");
     };
     assert_eq!((event, branch.as_str()), (GithubEvent::Push, "main"));
     assert_eq!(repos, names(&["acme/web", "acme/api"]));
-    let Some(TriggerDraft::Github { repos, .. }) = draft_of(&row, &names(&["acme/api", "acme/web"])) else {
+    let both = names(&["acme/api", "acme/web"]);
+    let Some(TriggerDraft::Github { repos, .. }) = draft_of(&row, every(&both)) else {
         panic!("a GitHub form");
     };
     assert!(repos.is_empty(), "every repository it works in");
     let other = trigger("c", TriggerKind::Github, Some(json!({ "kind": "deploy" })));
-    assert_eq!(draft_of(&[other], &[]), None, "a filter this app never writes");
+    assert_eq!(
+        draft_of(&[other], Known::default()),
+        None,
+        "a filter this app never writes"
+    );
 }
 
 #[test]
-fn a_slack_row_reads_its_channel_and_other_kinds_do_not_open() {
-    let slack = trigger("s", TriggerKind::Slack, Some(json!({ "channel": "ci" })));
+fn a_slack_row_reads_its_channel_id_and_mode_and_an_old_name_opens_with_none_picked() {
+    let channels = [SlackChannel {
+        id: "C1".into(),
+        name: "eng".into(),
+        ..Default::default()
+    }];
+    let known = Known {
+        channels: &channels,
+        ..Default::default()
+    };
+    let slack = |filter| trigger("s", TriggerKind::Slack, Some(filter));
     assert_eq!(
-        draft_of(&[slack], &[]),
+        draft_of(&[slack(json!({ "channel": "C1", "kind": "mention" }))], known),
         Some(TriggerDraft::Slack {
-            channel: "ci".into(),
+            channel: "C1".into(),
+            name: "eng".into(),
+            mentions: true,
             prompt: "Look".into()
         })
     );
-    let more = trigger("s", TriggerKind::Slack, Some(json!({ "channel": "ci", "user": "U1" })));
-    assert_eq!(draft_of(&[more], &[]), None, "the form would drop the user");
+    assert_eq!(
+        draft_of(&[slack(json!({ "channel": "eng-alerts" }))], known),
+        Some(TriggerDraft::Slack {
+            channel: String::new(),
+            name: String::new(),
+            mentions: false,
+            prompt: "Look".into()
+        }),
+        "a name never matched: pick the channel again"
+    );
+    let more = slack(json!({ "channel": "C1", "user": "U1" }));
+    assert_eq!(draft_of(&[more], known), None, "the form would drop the user");
     for kind in [
         TriggerKind::Webhook,
         TriggerKind::Manual,
         TriggerKind::Mention,
         TriggerKind::Linear,
     ] {
-        assert_eq!(draft_of(&[trigger("t", kind, None)], &[]), None, "{kind:?}");
+        assert_eq!(draft_of(&[trigger("t", kind, None)], known), None, "{kind:?}");
     }
 }
 

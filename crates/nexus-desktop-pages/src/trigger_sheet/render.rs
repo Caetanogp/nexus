@@ -5,6 +5,8 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_models::bot_slack::channel_label;
+use nexus_desktop_models::bots::Load;
 use nexus_desktop_models::bots_triggers::{AddKind, GithubEvent};
 
 use super::add_menu::kind_icon;
@@ -16,6 +18,13 @@ use crate::{palette, tokens, ui};
 
 /// The Repositories select's first row, and its label while no repository is picked.
 const EVERY_REPO: &str = "Every repository it works in";
+/// The Channel select's label while no channel is picked.
+const PICK_CHANNEL: &str = "Pick a channel";
+/// In place of the Channel select when the Slack connector sees no channel.
+const NO_CHANNELS: &str = "No channels are visible to Nexus's Slack connector.";
+/// The Slack trigger's "On" chips.
+const ANY_MESSAGE: &str = "Any message";
+const ONLY_MENTIONS: &str = "Only @-mentions of it";
 
 impl TriggerSheet {
     fn id(&self, part: &str) -> SharedString {
@@ -51,8 +60,63 @@ impl TriggerSheet {
                     body.child(ui::field("Branch", input(&self.branch), palette))
                 })
                 .child(ui::field("Repositories", self.render_repos(palette, cx), palette)),
-            AddKind::Slack => v_flex().child(ui::field("Channel", input(&self.channel), palette)),
+            AddKind::Slack => v_flex()
+                .gap(px(10.))
+                .child(ui::field("Channel", self.render_channel(palette, cx), palette))
+                .child(ui::field(
+                    "On",
+                    h_flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children([(ANY_MESSAGE, false), (ONLY_MENTIONS, true)].map(|(label, mentions)| {
+                            let id = self.id(&format!("on-{label}"));
+                            let selector = id.clone();
+                            ui::chip(id, label, self.mentions == mentions, palette)
+                                .debug_selector(move || selector.to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.mentions = mentions;
+                                    cx.notify();
+                                }))
+                        })),
+                    palette,
+                )),
         }
+    }
+
+    /// The Slack trigger's Channel: a select of the channels Nexus's Slack connector sees, each `#name`, a private one
+    /// marked. While they are read, or when the read failed or found none, a line says so in its place.
+    fn render_channel(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let channels = match self.bots.read(cx).slack_channels() {
+            Load::Idle | Load::Loading => {
+                return ui::footnote("Reading the Slack channels…", palette).into_any_element();
+            }
+            Load::Failed(line) => return ui::error_line(line.clone(), palette).into_any_element(),
+            Load::Ready(channels) if channels.is_empty() => {
+                return ui::footnote(NO_CHANNELS, palette).into_any_element();
+            }
+            Load::Ready(channels) => channels.clone(),
+        };
+        let label = if self.channel.is_empty() {
+            PICK_CHANNEL.to_string()
+        } else if self.channel_name.is_empty() {
+            channel_label(&self.channel, &channels)
+        } else {
+            format!("#{}", self.channel_name)
+        };
+        let choices = channels
+            .into_iter()
+            .map(|channel| Choice {
+                label: format!("#{}", channel.name).into(),
+                hint: (channel.is_private == Some(true)).then(|| "Private".into()),
+                picked: channel.id == self.channel,
+                pick: Box::new(move |this: &mut Self, _| {
+                    this.channel = channel.id.clone();
+                    this.channel_name = channel.name.clone();
+                }),
+            })
+            .collect();
+        self.render_select(SheetSelect::Channel, label, choices, false, palette, cx)
+            .into_any_element()
     }
 
     /// The GitHub trigger's Repositories: "Every repository it works in", then each repository its owner offers, with
