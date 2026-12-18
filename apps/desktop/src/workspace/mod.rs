@@ -1743,7 +1743,7 @@ impl Workspace {
                 }
                 self.org_scope.entity.update(cx, |scope, cx| scope.enter(account, cx));
                 if let (Some(runner), Some(scope)) = (&self.runner, &self.code_scope) {
-                    self.set_mcp_setup_target(runner, scope, cx);
+                    self.set_session_setup_target(runner, scope, cx);
                 }
 
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
@@ -2289,10 +2289,13 @@ impl Workspace {
         }
         let (gateway, events) = self.gateway.choose_gateway(&url, restore);
         // The other windows move to it too (`windows.rs`).
-        crate::windows::gateway_switched(cx, window.window_handle().window_id(), gateway.clone(), restore);
-        if let Some(runner) = &self.runner {
-            runner.set_gateway(&url, gateway.session_client());
-        }
+        crate::windows::gateway_switched(
+            cx,
+            window.window_handle().window_id(),
+            gateway.clone(),
+            restore,
+            self.runner.as_deref(),
+        );
         self.follow_gateway(gateway, events, window, cx, restore);
         Ok(())
     }

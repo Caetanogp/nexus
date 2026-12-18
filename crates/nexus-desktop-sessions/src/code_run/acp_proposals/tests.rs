@@ -140,6 +140,22 @@ fn remount_preserves_draft_decisions_and_private_receipts_but_invalidates_clicks
 }
 
 #[test]
+fn knowing_the_origin_does_not_expose_the_outcome_to_another_session() {
+    let f = Fixture::new();
+    let origin = fixture_run("first", "run", |_| true);
+    let other = fixture_run("other", "run", |_| true);
+    assert!(matches!(f.submit(origin.clone(), proposal("First")), Outcome::Pending));
+    assert_eq!(
+        f.adapter.pending_origin(f.surface()).unwrap().unwrap().session_id,
+        "first"
+    );
+    assert!(matches!(f.status(&other), Outcome::Unavailable));
+    f.decline(f.surface(), &f.review()).unwrap();
+    assert!(matches!(f.status(&origin), Outcome::Declined));
+    assert!(matches!(f.status(&other), Outcome::Unavailable));
+}
+
+#[test]
 fn an_ended_run_cannot_discard_a_replacement() {
     let f = Fixture::new();
     let ended = Arc::new(AtomicBool::new(false));
