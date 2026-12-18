@@ -237,6 +237,7 @@ impl Inner {
     fn claim_body(&self, owner: Owner) -> Result<Value, String> {
         let computer =
             ensure_install_id(&self.env.data_dir()).ok_or_else(|| "Could not save this computer's id.".to_string())?;
+        // No bot is pinned under "": this is the account a bot with no pin takes, the login new sessions start on.
         let default = self.bot_account(owner, "");
         let mut body = json!({
             "computerId": computer,

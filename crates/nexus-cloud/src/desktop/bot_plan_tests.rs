@@ -156,6 +156,35 @@ async fn a_claim_says_which_agents_have_a_plan_and_when_it_is_used_up() {
     assert_eq!(said.last(), Some(&(&none, &Value::Null)));
 }
 
+/// With switching off, a bot with no pin runs on the login new sessions start on: the claim waits while that one is
+/// used up, whatever the agent's own login has left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_switching_the_claim_counts_the_login_new_sessions_start_on() {
+    let rig = Rig::start().await;
+    let work = rig.approve_work();
+    rig.gateway.wait_for_plan(&["bot_1"]);
+    let later = now_ms() + 60_000;
+    rig.cloud
+        .set_plan_logins(logins("a_2", false, (90., None), (0., Some(later))));
+    assert_eq!(rig.cloud.claim_bot_runs().await, Ok(0), "a_2 is used up");
+    rig.cloud
+        .set_plan_logins(logins("a_2", false, (0., Some(later)), (40., None)));
+    assert_eq!(rig.cloud.claim_bot_runs().await, Ok(1), "a_2 has some left");
+    let said: Vec<Value> = rig
+        .claims()
+        .iter()
+        .map(|claim| claim["usedUpUntilMs"].clone())
+        .collect();
+    // The second ask claims one run, then asks again with the same body and finds none.
+    assert_eq!(said, [json!(later), Value::Null, Value::Null]);
+    let sign_ins = rig.sign_ins().await;
+    assert_eq!(
+        sign_ins,
+        [(Some(work), env(&work_token()))],
+        "the login new sessions start on"
+    );
+}
+
 /// With switching on, a run can take any ready login: the claim waits only while every one is used up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_switching_the_claim_counts_every_ready_login() {
