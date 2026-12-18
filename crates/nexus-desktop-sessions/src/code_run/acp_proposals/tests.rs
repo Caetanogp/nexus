@@ -353,3 +353,24 @@ fn busy_control_refuses_acceptance_before_running_the_decision() {
         .accept(&authority, surface, &run, || panic!("busy control accepted a decision"));
     assert!(matches!(result, Err(SaveError::Retryable(_))));
 }
+
+#[test]
+fn an_unloadable_review_can_discard_its_ticket_without_removing_a_replacement() {
+    let f = Fixture::new();
+    let surface = f.surface();
+    let first = fixture_run("first", "run", |_| true);
+    assert!(matches!(f.submit(first, proposal("First")), Outcome::Pending));
+    let (_, stale) = f.adapter.pending_decline(surface).unwrap().unwrap();
+    f.decline(surface, &f.review()).unwrap();
+
+    let second = fixture_run("second", "run", |_| true);
+    assert!(matches!(f.submit(second.clone(), proposal("Second")), Outcome::Pending));
+    f.adapter.decline_pending(surface, stale).unwrap();
+    assert!(matches!(f.status(&second), Outcome::Pending));
+
+    let (origin, current) = f.adapter.pending_decline(surface).unwrap().unwrap();
+    assert_eq!(origin.session_id, "second");
+    f.adapter.decline_pending(surface, current).unwrap();
+    assert!(f.adapter.pending_decline(surface).unwrap().is_none());
+    assert!(matches!(f.submit(second, proposal("Replacement")), Outcome::Pending));
+}

@@ -166,3 +166,6 @@ impl Surface for AcpProposalSurface {
         AcpProposalSurface::decline_pending(self, pending).await.is_ok()
     }
 }
+
+#[cfg(test)]
+mod tests;

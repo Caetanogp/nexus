@@ -305,3 +305,18 @@ pub(crate) fn answer(id: Uuid, entity: EntityId, window: WindowId, decision: Dec
     matches_presentation((*current, shown.window, shown.entity.entity_id()), (id, window, entity))
         && host.answers.unbounded_send(Message::Answer(id, decision)).is_ok()
 }
+
+#[test]
+fn stale_or_misdirected_answers_cannot_reach_the_pending_proposal() {
+    let old = Uuid::new_v4();
+    let current = Uuid::new_v4();
+    assert!(matches_presentation((current, 1, 2), (current, 1, 2)));
+    for wrong in [(old, 1, 2), (current, 3, 2), (current, 1, 3)] {
+        assert!(!matches_presentation((current, 1, 2), wrong));
+    }
+    assert!(Message::Answer(old, Decision::Approve).answer_for(current).is_none());
+    assert!(matches!(
+        Message::Answer(current, Decision::Decline).answer_for(current),
+        Some(Decision::Decline)
+    ));
+}
