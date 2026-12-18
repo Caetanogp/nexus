@@ -328,6 +328,8 @@ pub struct Account {
     pub permissions: Vec<String>,
     /// Gateway serves bots to this sign-in (`features.bots`, [`nexus_client::bots::served`]).
     pub bots_served: bool,
+    /// Optional Board endpoint for this account. Validate the workspace before attaching credentials.
+    pub board_url: Option<String>,
 }
 
 impl Account {
@@ -372,6 +374,7 @@ impl Account {
                 .map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect())
                 .unwrap_or_default(),
             bots_served: nexus_client::bots::served(me),
+            board_url: field(me.get("features"), "boardUrl"),
             org_id: field(Some(tenant), "id"),
             org,
         })
@@ -3569,10 +3572,13 @@ mod tests {
         assert_eq!(account.org_name, "Nexus");
         assert_eq!(account.user_id, None);
         assert_eq!(account.organization_kind, None);
+        assert_eq!(account.board_url, None);
         let mut identified = me;
+        identified["features"] = json!({"boardUrl":"https://board.example/w/t1"});
         identified["user"]["id"] = json!("u-ana");
         identified["tenant"]["kind"] = json!("company");
         let identified = Account::from_json(&identified).expect("an identified account");
+        assert_eq!(identified.board_url.as_deref(), Some("https://board.example/w/t1"));
         assert_eq!(identified.user_id.as_deref(), Some("u-ana"));
         assert_eq!(identified.organization_kind.as_deref(), Some("company"));
         assert_eq!(Account::from_json(&json!({})), None);

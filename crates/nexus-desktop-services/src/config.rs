@@ -442,7 +442,7 @@ pub fn local_acp_enabled() -> bool {
 
 // Addresses and launch
 
-/// Full board URL, including its workspace path. No default until a deployment is configured.
+/// Optional local override for the Board URL supplied by Gateway.
 pub fn board_url() -> Option<String> {
     std::env::var(BOARD_URL).ok().filter(|s| !s.trim().is_empty())
 }

@@ -105,6 +105,9 @@ fn workspace_matches(url: &str, org: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| {
         let path = u.path().strip_suffix('/').unwrap_or(u.path());
         !org.is_empty()
+            && org
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
             && path.strip_prefix("/w/") == Some(org)
             && u.username().is_empty()
             && u.password().is_none()
@@ -115,9 +118,14 @@ fn workspace_matches(url: &str, org: &str) -> bool {
     })
 }
 
+fn resolve_board(configured: Option<String>, discovered: Option<&str>, org: &str) -> Option<String> {
+    // Only a local override can opt into HTTP on loopback. Invalid overrides fail closed.
+    let url = configured.or_else(|| discovered.filter(|url| url.starts_with("https://")).map(str::to_owned))?;
+    workspace_matches(&url, org).then_some(url)
+}
+
 impl ChannelsOpen {
     fn target(workspace: &Workspace, cx: &App) -> Option<(AccountGateway, String)> {
-        let url = crate::services::config::board_url()?;
         let account = workspace.org_scope.account(cx)?;
         account.user_id.as_ref()?;
         let gateway = workspace.account_gateway()?;
@@ -126,7 +134,12 @@ impl ChannelsOpen {
         {
             return None;
         }
-        workspace_matches(&url, account.org_id.as_deref()?).then_some((gateway, url))
+        let url = resolve_board(
+            crate::services::config::board_url(),
+            account.board_url.as_deref(),
+            account.org_id.as_deref()?,
+        )?;
+        Some((gateway, url))
     }
 
     pub(super) fn available(workspace: &Workspace, cx: &App) -> bool {
@@ -546,7 +559,7 @@ fn init_test_window(cx: &mut gpui_kit::TestAppContext) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Channels, Destination, workspace_matches};
+    use super::{Channels, Destination, resolve_board, workspace_matches};
     use gpui_kit::TestAppContext;
 
     #[gpui_kit::test]
@@ -600,6 +613,9 @@ mod tests {
         assert!(workspace_matches("http://127.0.0.1:8080/w/test", "test"));
         assert!(workspace_matches("https://board.example/w/acme/", "acme"));
         assert!(!workspace_matches("https://board.example/w/", ""));
+        for org in ["a/b", "..", "a%2Fb", "a?token", "a#part", "a b"] {
+            assert!(!workspace_matches(&format!("https://board.example/w/{org}"), org));
+        }
         for url in [
             "https://board.example/w/another",
             "https://board.example/w/acme/extra",
@@ -612,5 +628,20 @@ mod tests {
         ] {
             assert!(!workspace_matches(url, "acme"), "{url}");
         }
+    }
+
+    #[test]
+    fn discovers_only_the_active_board_and_respects_explicit_configuration() {
+        let board = "https://board.example/w/team";
+        let local = "http://localhost:4000/w/team";
+        assert_eq!(resolve_board(None, Some(board), "team").as_deref(), Some(board));
+        assert_eq!(
+            resolve_board(Some(local.into()), Some(board), "team").as_deref(),
+            Some(local)
+        );
+        assert_eq!(resolve_board(Some("invalid".into()), Some(board), "team"), None);
+        assert_eq!(resolve_board(None, Some(board), "other"), None);
+        assert_eq!(resolve_board(None, Some(local), "team"), None);
+        assert_eq!(resolve_board(None, None, "team"), None);
     }
 }

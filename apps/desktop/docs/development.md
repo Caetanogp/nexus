@@ -36,7 +36,10 @@ If you could not, say so in the PR body.
 
 ## Test Nexus Board
 
-Use a development account and a Board that you trust with that account's Gateway token.
+Sign in and select your organization. Desktop reads its Board address from Gateway.
+When Gateway provides `features.boardUrl` in `GET /v1/tenants/me`, no environment variables are required.
+
+For local testing or older servers, override the address with a Board you trust with your Gateway token.
 Replace both example addresses and the tenant ID with values from the same environment.
 
 ```sh
@@ -50,7 +53,7 @@ Open **Board** in the sidebar.
 If the row is missing, check both addresses and the active organization.
 A managed Gateway setting can override the environment.
 Use HTTPS except for a local server on the loopback interface.
-Leave `NEXUS_BOARD_URL` unset to hide Board.
+Board stays hidden if neither Gateway nor the local environment supplies an address.
 
 Use a test workspace with sync off for writes.
 On an empty board, select **Start #general**. Leave the channel empty.
