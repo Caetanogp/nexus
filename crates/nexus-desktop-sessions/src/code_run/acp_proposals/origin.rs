@@ -10,8 +10,9 @@ pub struct AcpProposalOrigin {
 
 impl AcpProposalSurface {
     /// Read the origin without reserving or preparing a review.
-    pub async fn pending_origin(&self) -> Option<AcpProposalOrigin> {
-        self.work(Adapter::pending_origin).await.ok().flatten()
+    /// This is a display hint. Review and decisions check that the originating run is still live.
+    pub async fn pending_origin(&self) -> Result<Option<AcpProposalOrigin>, String> {
+        self.work(Adapter::pending_origin).await
     }
 }
 

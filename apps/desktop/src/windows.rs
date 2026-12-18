@@ -1027,6 +1027,7 @@ pub fn runner(
             .map(|(runner, _)| Runner::Ready(Rc::new(runner)));
     }
     if let Some(runner) = cx.global::<Shell>().runner.clone() {
+        // gateway_switched updates the shared runner when the Gateway changes.
         acp_review::set_runner_scope(&runner, scope, cx);
         return Ok(Runner::Ready(runner));
     }
@@ -1152,6 +1153,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
         while let Some(event) = events.next().await {
             match retention::identity_event(event) {
                 IdentityEvent::SignedIn => {
+                    // Gateway replaces the credential before it sends SignedIn.
                     cx.update(acp_review::revoke_stale);
                     access.accept_sign_in();
                     let Some(account) = access.account() else { continue };

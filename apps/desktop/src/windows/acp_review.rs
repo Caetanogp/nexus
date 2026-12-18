@@ -1,15 +1,18 @@
 //! The app holds one ACP proposal surface for the accepted account and runner scope.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use futures::channel::mpsc;
 use gpui_kit::{App, Global};
 
 use super::{Shell, retention::Identity};
-use crate::backend::ExecutionAuthority;
+use crate::backend::{Backend, ExecutionAuthority};
 use crate::code_run::{AcpProposalSurface, CodeRunner};
 use crate::gateway::Account;
 use crate::workspace::gateway_access::{AccountGateway, account_for_read};
+
+mod lifecycle;
+use lifecycle::{AccountRead, Change, Event, Owner, transition};
 
 struct ReviewHost {
     runner: Rc<CodeRunner>,
@@ -22,6 +25,40 @@ struct ReviewHost {
 
 impl Global for ReviewHost {}
 
+impl ReviewHost {
+    fn owner(&self) -> Owner<'_> {
+        Owner {
+            identity: &self.identity,
+            scope: &self.scope,
+            current: self.account.current(),
+        }
+    }
+}
+
+pub(crate) fn canonical_account(gateway: &str, execution: &ExecutionAuthority, cx: &App) -> Option<AccountGateway> {
+    let shell = cx.try_global::<Shell>()?;
+    select_account(
+        &shell.gateway,
+        gateway,
+        !shell.windows.is_empty(),
+        shell.quitting,
+        execution,
+    )
+}
+
+fn select_account(
+    backend: &Arc<dyn Backend>,
+    gateway: &str,
+    main_open: bool,
+    quitting: bool,
+    execution: &ExecutionAuthority,
+) -> Option<AccountGateway> {
+    if quitting || !main_open || backend.url() != gateway {
+        return None;
+    }
+    account_for_read(backend, execution)
+}
+
 pub(crate) fn account_read(
     runner: &Rc<CodeRunner>,
     gateway: &str,
@@ -30,26 +67,20 @@ pub(crate) fn account_read(
     execution: &ExecutionAuthority,
     cx: &mut App,
 ) {
-    let Some(shell) = cx
-        .try_global::<Shell>()
-        .filter(|shell| !shell.quitting && !shell.windows.is_empty() && shell.gateway.url() == gateway)
-    else {
-        return;
-    };
-    let Some(sign_in) = account_for_read(&shell.gateway, execution) else {
-        return;
-    };
-    let Some(identity) = Identity::current(shell.gateway.as_ref(), account) else {
-        return;
-    };
-    if cx.try_global::<ReviewHost>().is_some_and(|host| {
-        Rc::ptr_eq(&host.runner, runner)
-            && host.scope == scope
-            && host.identity == identity
-            && host.account.same_sign_in(&sign_in)
-    }) {
+    let accepted = canonical_account(gateway, execution, cx).and_then(|sign_in| {
+        let identity = Identity::at(gateway, sign_in.marker()?, account)?;
+        Some((sign_in, identity))
+    });
+    let host = cx.try_global::<ReviewHost>();
+    let read = accepted.as_ref().map(|(_, identity)| AccountRead {
+        identity,
+        scope,
+        same_runner: host.is_some_and(|host| Rc::ptr_eq(&host.runner, runner)),
+    });
+    if transition(host.map(ReviewHost::owner), Event::AccountRead(read)) != Change::Replace {
         return;
     }
+    let Some((sign_in, identity)) = accepted else { return };
     withdraw(cx);
     let Some((surface, changes)) = runner.install_acp_proposal_review() else {
         return;
@@ -65,39 +96,34 @@ pub(crate) fn account_read(
     });
 }
 
-pub(super) fn withdraw(cx: &mut App) {
-    if cx.has_global::<ReviewHost>() {
+fn apply(event: Event<'_>, cx: &mut App) {
+    if transition(cx.try_global::<ReviewHost>().map(ReviewHost::owner), event) == Change::Withdraw {
         drop(cx.remove_global::<ReviewHost>());
     }
 }
 
+pub(super) fn withdraw(cx: &mut App) {
+    apply(Event::Teardown, cx);
+}
+
 pub(super) fn revoke_stale(cx: &mut App) {
-    if cx
-        .try_global::<ReviewHost>()
-        .is_some_and(|host| !host.account.current())
-    {
-        withdraw(cx);
-    }
+    apply(Event::CredentialsChanged, cx);
 }
 
 pub(super) fn identity_changed(identity: Option<&Identity>, cx: &mut App) {
-    if cx
-        .try_global::<ReviewHost>()
-        .is_some_and(|host| !host.account.current() || Some(&host.identity) != identity)
-    {
-        withdraw(cx);
-    }
+    apply(Event::IdentityChanged(identity), cx);
 }
 
 pub(crate) fn set_runner_scope(runner: &CodeRunner, scope: &str, cx: &mut App) {
-    if cx.try_global::<ReviewHost>().is_some_and(|host| host.scope != scope) {
-        withdraw(cx);
-    }
+    apply(Event::ScopeChanged(scope), cx);
     runner.set_scope(scope);
 }
 
 pub(super) fn window_closed(cx: &mut App) {
-    if super::front(cx).is_none() {
-        withdraw(cx);
-    }
+    apply(
+        Event::WindowClosed {
+            main_windows_left: super::front(cx).is_some(),
+        },
+        cx,
+    );
 }
