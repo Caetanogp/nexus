@@ -45,6 +45,16 @@ pub struct MenuRow {
     /// Can't be picked now: drawn at 60%.
     pub dim: bool,
     pub kind: RowKind,
+    /// It landed while the menu was open: it fades in as it rises into place (`motion::arrive`).
+    pub arrived: bool,
+}
+
+/// The line at a menu's foot: what is still being read, with a turning ring and the text shimmer, or a read that
+/// failed, with an alert mark. Nothing shows once every read has answered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuFoot {
+    pub text: SharedString,
+    pub loading: bool,
 }
 
 /// A menu row's glyph: a Lucide icon in the row's text color, a file's type icon in its own colors, or a session's state
@@ -176,6 +186,33 @@ fn footer(keys: &[(&'static str, &'static str)], palette: Palette) -> Div {
         }))
 }
 
+fn foot_line(id: &'static str, foot: MenuFoot, palette: Palette) -> Div {
+    let line = h_flex()
+        .px(px(13.))
+        .pt(px(4.))
+        .pb(px(9.))
+        .gap(px(6.))
+        .text_size(px(12.))
+        .text_color(palette.faint);
+    if foot.loading {
+        line.child(nexus_desktop_ui::motion::loader(
+            SharedString::from(format!("{id}-loader")),
+            px(12.),
+            palette.muted,
+        ))
+        .child(nexus_desktop_ui::motion::shimmer(
+            format!("{id}-reading"),
+            foot.text,
+            palette.faint,
+            palette.foreground,
+        ))
+    } else {
+        line.text_color(palette.muted)
+            .child(Icon::new(Lucide::CircleAlert).size(px(12.)).text_color(palette.icon))
+            .child(foot.text)
+    }
+}
+
 /// A composer menu: `look.width` wide, the menu fill on the floating ground and the pop shadow, the rows (at most
 /// 320px, then they scroll) and the footer. Above the composer, or below a new session's. A press on a pick calls
 /// `pick` with its index. It rises from the composer (or drops toward a new session's box) and leaves the same way, as
@@ -190,6 +227,24 @@ pub fn render_menu<T: 'static>(
     phase: nexus_desktop_ui::motion::Phase,
     palette: Palette,
     look: MenuLook,
+    pick: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) + 'static,
+    cx: &mut Context<T>,
+) -> AnyElement {
+    render_menu_with(id, scroll, rows, active, below, phase, palette, look, None, pick, cx)
+}
+
+/// [`render_menu`] with a line at its foot ([`MenuFoot`]) while its list is still being read.
+#[allow(clippy::too_many_arguments)]
+pub fn render_menu_with<T: 'static>(
+    id: &'static str,
+    scroll: &ScrollHandle,
+    rows: Vec<MenuRow>,
+    active: usize,
+    below: bool,
+    phase: nexus_desktop_ui::motion::Phase,
+    palette: Palette,
+    look: MenuLook,
+    foot: Option<MenuFoot>,
     pick: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) + 'static,
     cx: &mut Context<T>,
 ) -> AnyElement {
@@ -224,6 +279,14 @@ pub fn render_menu<T: 'static>(
                     .text_color(palette.muted)
                     .child(row.name.clone()),
             ),
+            RowKind::Pick if row.arrived => {
+                let key = SharedString::from(format!("{id}-arrived-{}", row.name));
+                list.child(nexus_desktop_ui::motion::arrive(
+                    pick_row(id, ix, ix == active, row, palette, pick.clone(), cx),
+                    key,
+                    4.,
+                ))
+            }
             RowKind::Pick => list.child(pick_row(id, ix, ix == active, row, palette, pick.clone(), cx)),
         };
     }
@@ -236,6 +299,7 @@ pub fn render_menu<T: 'static>(
         .shadow(palette.pop_shadow(palette.border))
         .text_size(px(13.))
         .child(list)
+        .when_some(foot, |menu, foot| menu.child(foot_line(id, foot, palette)))
         .when(!look.footer.is_empty(), |menu| menu.child(footer(look.footer, palette)));
     let layer = deferred(
         anchored()
