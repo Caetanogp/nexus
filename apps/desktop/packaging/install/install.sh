@@ -162,12 +162,14 @@ install_macos() {
     # By path, not by bundle id: Nexus Internal and Nexus Prod share the id, and must not be quit.
     osascript -e "tell application \"$dest/Nexus.app\" to quit" > /dev/null 2>&1 || true
     waited=0
-    while [ "$waited" -lt 10 ] && pgrep -f "$dest/Nexus.app/Contents/MacOS/" > /dev/null 2>&1; do
+    while [ "$waited" -lt 5 ] && pgrep -f "$dest/Nexus.app/Contents/MacOS/" > /dev/null 2>&1; do
       sleep 1
       waited=$((waited + 1))
     done
+    # The background service that keeps agents running is the same binary and outlives the app on purpose, so a process
+    # left under this path is not proof that the app is still open. Warn and go on.
     if pgrep -f "$dest/Nexus.app/Contents/MacOS/" > /dev/null 2>&1; then
-      die "Nexus is still running and did not quit. Quit it from its menu, then run this installer again. Nothing was installed."
+      warn "A Nexus process is still running, perhaps the app or its background service. The new version starts after you quit Nexus from its menu and open it again."
     fi
   fi
   old="$dest/.Nexus.app.old.$$"
@@ -298,20 +300,16 @@ install_linux() {
     say "Start Nexus from your app menu, or run nexus-desktop-gpui"
   elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     say "Opening Nexus"
-    # The app's own output goes to a file for two seconds, so a loader error shows. The status file marks an early exit.
-    launch_log="$TMP/launch.log"
-    launch_status="$TMP/launch.status"
-    if command -v setsid > /dev/null 2>&1; then launcher=setsid; else launcher="nohup"; fi
-    (
-      launch_rc=0
-      "$launcher" "$app/nexus-desktop-gpui" > "$launch_log" 2>&1 < /dev/null || launch_rc=$?
-      echo "$launch_rc" > "$launch_status"
-    ) > /dev/null 2>&1 &
+    if command -v setsid > /dev/null 2>&1; then
+      setsid "$app/nexus-desktop-gpui" > /dev/null 2>&1 < /dev/null &
+    else
+      nohup "$app/nexus-desktop-gpui" > /dev/null 2>&1 < /dev/null &
+    fi
+    launched_pid=$!
     sleep 2
-    if [ -f "$launch_status" ]; then
-      warn "Nexus closed right after it started (exit status $(cat "$launch_status")). Its first message:"
-      head -n 5 "$launch_log" >&2
-      warn "Run \"$app/nexus-desktop-gpui\" in a terminal to see more."
+    # A finished child that is not yet reaped still answers kill -0, so a zombie counts as gone.
+    if ! kill -0 "$launched_pid" 2> /dev/null || [ "$(ps -o stat= -p "$launched_pid" 2> /dev/null | cut -c1)" = Z ]; then
+      warn "Nexus closed right after it started. Run \"$app/nexus-desktop-gpui\" in a terminal to see why."
     fi
   else
     say "No display found. Start Nexus from your app menu, or run nexus-desktop-gpui"

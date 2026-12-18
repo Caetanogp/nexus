@@ -127,7 +127,7 @@ function fixture(t) {
 function tarball(dir, name = "nexus-desktop-9.9.9-linux-x86_64") {
   const root = join(dir, "pack", name);
   mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, "nexus-desktop-gpui"), `#!/bin/sh\n[ -z "\${FAKE_APP_FAIL:-}" ] || { echo "$FAKE_APP_FAIL" >&2; exit 127; }\nprintf launched > "$HOME/launched"\n`, { mode: 0o755 });
+  writeFileSync(join(root, "nexus-desktop-gpui"), `#!/bin/sh\n[ -z "\${FAKE_APP_FAIL:-}" ] || { echo "$FAKE_APP_FAIL" >&2; exit 127; }\nprintf launched > "$HOME/launched"\n[ -z "\${FAKE_APP_STAY:-}" ] || exec /bin/sleep 4\n`, { mode: 0o755 });
   writeFileSync(join(root, "install.sh"), readFileSync(registrationScript), { mode: 0o755 });
   writeFileSync(join(root, "nexus-desktop-gpui.desktop"), "[Desktop Entry]\nExec=nexus-desktop-gpui\n");
   const file = join(dir, "files", `${name}.tar.xz`);
@@ -499,13 +499,12 @@ test("Linux: arm64 is refused", (t) => {
   assert.doesNotMatch(r.calls, /^curl /m);
 });
 
-test("macOS: Nexus that does not quit stops the install and leaves the old app", (t) => {
+test("macOS: a Nexus process that stays (the background service does) is warned about, and the install goes on", (t) => {
   const { dir, apps } = macFixture(t);
   const r = run(dir, { env: { FAKE_PGREP: "always" } });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /still running.*Quit it.*Nothing was installed/);
-  assert.equal(marker(apps), "old app");
-  assert.deepEqual(readdirSync(apps), ["Nexus.app"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /still running.*background service.*quit Nexus/);
+  assert.equal(marker(apps), "new app");
   assert.deepEqual(r.leftovers, []);
 });
 
@@ -525,12 +524,19 @@ test("Linux: another architecture is told what is supported and where to look", 
   assert.doesNotMatch(r.calls, /^curl /m);
 });
 
-test("Linux: a loader error at launch is shown, not discarded", (t) => {
+test("Linux: an app that exits at launch is reported with the command that shows why", (t) => {
   const dir = linuxFixture(t);
   const r = run(dir, { env: { FAKE_OS: "Linux", FAKE_ARCH: "x86_64", DISPLAY: ":99", FAKE_REAL_SLEEP: "1", FAKE_APP_FAIL: "error while loading shared libraries: libfoo.so.1" } });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /closed right after it started \(exit status 127\)/);
-  assert.match(r.stderr, /error while loading shared libraries: libfoo\.so\.1/);
+  assert.match(r.stderr, /closed right after it started\. Run ".*nexus-desktop-gpui" in a terminal to see why/);
+  assert.deepEqual(r.leftovers, [], "no launch log is kept");
+});
+
+test("Linux: an app that keeps running is not reported", (t) => {
+  const dir = linuxFixture(t);
+  const r = run(dir, { env: { FAKE_OS: "Linux", FAKE_ARCH: "x86_64", DISPLAY: ":99", FAKE_REAL_SLEEP: "1", FAKE_APP_STAY: "1" } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /closed right after/);
 });
 
 test("macOS: an unexpected Gatekeeper source points to a fresh disk image", (t) => {
