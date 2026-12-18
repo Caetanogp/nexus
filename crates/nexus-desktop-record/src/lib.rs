@@ -31,6 +31,9 @@ mod transcript;
 #[cfg(target_os = "macos")]
 #[allow(clippy::disallowed_methods, reason = "macOS only: no console window to hide")]
 mod media;
+/// Whether this process was opened as Nexus.app: only then is a privacy answer of macOS Nexus's own, and safe to ask for.
+#[cfg(target_os = "macos")]
+pub use media::opened_as_app;
 #[cfg(target_os = "macos")]
 mod overlay;
 #[cfg(target_os = "macos")]

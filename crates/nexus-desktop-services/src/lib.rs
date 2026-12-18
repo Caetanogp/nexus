@@ -58,6 +58,7 @@ pub mod managed;
 pub mod mcp;
 pub mod mcp_setup;
 pub mod measure;
+pub mod microphone_access;
 pub mod microphones;
 pub mod model;
 pub mod notify;

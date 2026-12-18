@@ -281,6 +281,11 @@ pub fn capture(
     running: Arc<AtomicBool>,
     emit: Arc<dyn Fn(DictationEvent) + Send + Sync>,
 ) {
+    // macOS gives silence, not an error, to an app the person refused the microphone: ask and read the answer first.
+    if !crate::microphone_access::allowed() {
+        let _ = opened.send(Err(Problem::Denied));
+        return;
+    }
     let level = {
         let emit = emit.clone();
         move |rms| emit(DictationEvent::Level(rms))

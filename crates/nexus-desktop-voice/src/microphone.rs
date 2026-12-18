@@ -50,6 +50,11 @@ pub fn capture(
     running: Arc<AtomicBool>,
     emit: Arc<dyn Fn(DictationEvent) + Send + Sync>,
 ) {
+    // Voice processing, too, hears silence when the person refused the microphone (`microphone_access.rs`).
+    if !nexus_desktop_services::microphone_access::allowed() {
+        let _ = opened.send(Err(Problem::Denied));
+        return;
+    }
     #[cfg(target_os = "macos")]
     if path(true, choice.as_ref(), nexus_desktop_services::microphones::list) == Path::VoiceProcessing {
         let level = {

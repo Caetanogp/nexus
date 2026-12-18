@@ -17,7 +17,9 @@ use super::side_chat::SideChat;
 use crate::dictation::{DictationEvent, compose};
 use crate::microphones::Choice;
 use crate::palette::Palette;
-pub(super) use crate::voice::mic::{BARS, Field, Mic, NoteLink, PRIVACY, fell_back_note, problem_link};
+pub(super) use crate::voice::mic::{
+    BARS, Field, Mic, NoteLink, PRIVACY, SILENT, Silence, fell_back_note, problem_link,
+};
 
 /// The window's dictation state, its side chats named.
 pub(super) type MicState = crate::voice::mic::MicState<SideChat>;
@@ -146,6 +148,7 @@ impl Workspace {
         state.last = value.clone();
         state.levels = VecDeque::from(vec![0.; BARS]);
         state.started = None;
+        state.heard = false;
         // Remembered on this device only once the dictation listens (`on_dictation`).
         self.mic_note = state
             .privacy_note_due(crate::paths::dictation_notice_told)
@@ -250,6 +253,18 @@ impl Workspace {
                 let levels = &mut self.dictation.levels;
                 levels.pop_front();
                 levels.push_back(level);
+                // A dictation that listens and hears nothing says so, until the first sound.
+                match self.dictation.hear(level, Instant::now()) {
+                    Silence::Say => {
+                        self.mic_note = Some(SILENT.into());
+                        self.dictation.link = Some(NoteLink::Choose);
+                    }
+                    Silence::Broken if self.mic_note.as_ref().is_some_and(|note| note.as_ref() == SILENT) => {
+                        self.mic_note = None;
+                        self.dictation.link = None;
+                    }
+                    Silence::Broken | Silence::Same => {}
+                }
             }
             DictationEvent::Text(words) => {
                 // Stopped, and the person has typed since: the late words would overwrite them.

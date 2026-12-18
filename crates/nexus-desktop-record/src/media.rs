@@ -152,7 +152,7 @@ fn unavailable(note: &str) -> Transcript {
 /// parent. macOS holds a process started any other way (`cargo run`, a terminal) responsible to
 /// the app that started it, and ends it (SIGABRT, namespace TCC) when it asks for speech recognition and that app's
 /// Info.plist has no `NSSpeechRecognitionUsageDescription`. A debug build opened as a `.app` asks safely.
-fn opened_as_app() -> bool {
+pub fn opened_as_app() -> bool {
     let in_bundle = std::env::current_exe().is_ok_and(|exe| {
         let mut dirs = exe.ancestors().skip(1);
         dirs.next().is_some_and(|dir| dir.ends_with("MacOS"))

@@ -68,6 +68,8 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 block2 = "0.6.1"
 # The Assistant's text cards (`contacts.rs`): this Mac's contacts, read on the Mac, through Contacts.
 objc2-contacts = { version = "0.3.2", default-features = false, features = ["std", "block2", "CNContact", "CNContactFetchRequest", "CNContactStore", "CNFetchRequest", "CNLabeledValue", "CNPhoneNumber"] }
+# Whether Nexus may use the microphone (`microphone_access.rs`): AVFoundation's answer and its prompt.
+objc2-av-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 # Whether the screen is locked (`idle.rs`): the session dictionary CoreGraphics answers.
 core-foundation = "=0.10.1"
 

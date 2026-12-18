@@ -3,7 +3,7 @@
 //! [`crate::mic_view`].
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
@@ -14,6 +14,23 @@ use nexus_desktop_services::microphones::{Choice, Microphones};
 pub const BARS: usize = 22;
 /// Said once per device, the first time the person dictates, so they know where their voice goes.
 pub const PRIVACY: &str = "While you dictate, your voice goes to our speech-to-text provider. It keeps no audio.";
+
+/// The note when dictation listens and the microphone gives only silence: a muted or wrong input, most often.
+pub const SILENT: &str = "No sound is coming from this microphone.";
+
+/// How long dictation listens to silence before it says so.
+pub const SILENT_AFTER: Duration = Duration::from_secs(4);
+
+/// What a level that arrived means for the note about a silent microphone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Silence {
+    /// Nothing changes.
+    Same,
+    /// Nothing but silence since dictation began to listen, for [`SILENT_AFTER`]: say so.
+    Say,
+    /// The first sound of this dictation: a note about silence goes away.
+    Broken,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mic {
@@ -41,6 +58,8 @@ pub struct MicState<S: 'static> {
     pub handle: Option<nexus_desktop_services::dictation::Dictation>,
     pub levels: VecDeque<f32>,
     pub started: Option<Instant>,
+    /// Whether this dictation's microphone has given any sound yet.
+    pub heard: bool,
     /// The composer's text on either side of the caret when dictation began.
     pub before: String,
     pub after: String,
@@ -116,6 +135,7 @@ impl<S: 'static> MicState<S> {
             handle: None,
             levels: VecDeque::from(vec![0.; BARS]),
             started: None,
+            heard: false,
             before: String::new(),
             after: String::new(),
             last: String::new(),
@@ -157,6 +177,24 @@ impl<S: 'static> MicState<S> {
         self.side_menu.as_ref().is_some_and(|menu| menu.entity_id() == chat)
     }
 
+    /// A level arrived at `now`. A silent chunk is all zeros: a microphone that works gives some noise even in a quiet
+    /// room, and one that is muted, or not the one the person talks into, gives none.
+    pub fn hear(&mut self, level: f32, now: Instant) -> Silence {
+        if level > 0. {
+            let first = !self.heard;
+            self.heard = true;
+            return if first { Silence::Broken } else { Silence::Same };
+        }
+        let long = self
+            .started
+            .is_some_and(|started| now.saturating_duration_since(started) >= SILENT_AFTER);
+        if self.mic == Mic::Listening && !self.heard && long {
+            Silence::Say
+        } else {
+            Silence::Same
+        }
+    }
+
     /// Whether this dictation shows the privacy note: it has not yet been shown with a dictation that started, in this
     /// run or on this device (`told_on_device`, read once).
     pub fn privacy_note_due(&mut self, told_on_device: impl FnOnce() -> bool) -> bool {
@@ -182,6 +220,48 @@ mod tests {
     type MicState = super::MicState<()>;
     // `gpui_kit::*` brings GPUI's own `test` attribute, which expands to `#[test]` again.
     use core::prelude::v1::test;
+
+    fn listening_since(started: Instant) -> MicState {
+        let mut state = MicState::new();
+        state.mic = Mic::Listening;
+        state.started = Some(started);
+        state
+    }
+
+    #[test]
+    fn a_microphone_that_gives_only_silence_is_named_after_a_while() {
+        let start = Instant::now();
+        let mut state = listening_since(start);
+        assert_eq!(
+            state.hear(0., start + SILENT_AFTER - Duration::from_millis(1)),
+            Silence::Same
+        );
+        assert_eq!(state.hear(0., start + SILENT_AFTER), Silence::Say);
+        // Still silent: the note stays.
+        assert_eq!(state.hear(0., start + SILENT_AFTER * 2), Silence::Say);
+    }
+
+    #[test]
+    fn the_first_sound_takes_the_silent_note_away_and_it_does_not_come_back() {
+        let start = Instant::now();
+        let mut state = listening_since(start);
+        assert_eq!(state.hear(0., start + SILENT_AFTER), Silence::Say);
+        assert_eq!(state.hear(0.02, start + SILENT_AFTER), Silence::Broken);
+        assert_eq!(state.hear(0.02, start + SILENT_AFTER), Silence::Same);
+        // A pause between words is not a silent microphone.
+        assert_eq!(state.hear(0., start + SILENT_AFTER * 3), Silence::Same);
+    }
+
+    #[test]
+    fn silence_before_listening_or_after_a_stop_says_nothing() {
+        let start = Instant::now();
+        let mut state = MicState::new();
+        state.mic = Mic::Starting;
+        assert_eq!(state.hear(0., start + SILENT_AFTER), Silence::Same);
+        let mut state = listening_since(start);
+        state.mic = Mic::Idle;
+        assert_eq!(state.hear(0., start + SILENT_AFTER), Silence::Same);
+    }
 
     #[test]
     fn a_dictation_that_fails_before_listening_still_owes_the_privacy_note() {
