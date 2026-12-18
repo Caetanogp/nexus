@@ -1778,6 +1778,9 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
             .map_err(sql)?;
+        // Its inbox: messages and notes addressed to it. A later session with its id (a keyed child) starts empty.
+        tx.execute("delete from inbox where thread_id = ?1", [id])
+            .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;
         startup_memory::delete(&tx, id)?;

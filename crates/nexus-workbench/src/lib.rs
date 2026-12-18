@@ -4296,6 +4296,10 @@ impl Workbench {
         // Drain uploads only after the filesystem checks succeed. The tombstone then follows every upload.
         let sync = self.session_sync_lock(thread_id);
         let _sync = sync.lock().await;
+        // Under its message gate no new message lands: each waiting one bounces, then its rows go with the session.
+        let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
+        let _gate = gate.lock().await;
+        self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
         self.store().delete_thread(thread_id)?;
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
@@ -9431,7 +9435,8 @@ impl Workbench {
 
     fn on_archived(&self, summary: &ThreadSummary) {
         // Messages waiting for it never go out: they expire, and their senders are told (`linked::inbox`).
-        self.expire_inbox_of(&summary.id);
+        self.expire_inbox_of(&summary.id, linked::inbox::frame::Expiry::Archived);
+        self.forget_held_end(&summary.id);
         self.drop_checkpoints(summary);
         self.forget_transcripts(&summary.id);
         self.fire_hooks(hooks::Fire::archived(summary));

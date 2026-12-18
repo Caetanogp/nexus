@@ -60,19 +60,23 @@ impl Workbench {
         }
     }
 
-    /// Every message whose time ran out expires, and bounces.
+    /// Every message whose time ran out expires, and bounces. Rows that ended longer than the time to live ago go.
     pub(crate) fn expire_inbox(&self) {
-        match self.reader().inbox_expired(now_ms()) {
+        let now = now_ms();
+        match self.reader().inbox_expired(now) {
             Ok(rows) => rows.iter().for_each(|row| self.inbox_expire(row, Expiry::Ttl)),
             Err(error) => eprintln!("nexus-workbench: inbox: {error}"),
         }
+        if let Err(error) = self.store().inbox_prune(now - super::TTL_MS) {
+            eprintln!("nexus-workbench: inbox: {error}");
+        }
     }
 
-    /// Session `thread_id` was archived: every message waiting for it expires, and bounces.
-    pub(crate) fn expire_inbox_of(&self, thread_id: &str) {
+    /// Session `thread_id` was archived or is being deleted: every message waiting for it expires, and bounces.
+    pub(crate) fn expire_inbox_of(&self, thread_id: &str, expiry: Expiry) {
         let rows = self.store().inbox_pending(thread_id, usize::MAX);
         match rows {
-            Ok(rows) => rows.iter().for_each(|row| self.inbox_expire(row, Expiry::Archived)),
+            Ok(rows) => rows.iter().for_each(|row| self.inbox_expire(row, expiry)),
             Err(error) => eprintln!("nexus-workbench: {thread_id}: {error}"),
         }
     }

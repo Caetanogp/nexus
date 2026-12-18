@@ -2040,6 +2040,7 @@ impl Workbench {
         let mut links = self.links();
         links.carried.retain(|(child, _), _| child != thread_id);
         links.blocked.remove(thread_id);
+        links.held_ends.remove(thread_id);
     }
 
     /// The session has children at work or results it has not read: the reaper gives it the background-work time.
