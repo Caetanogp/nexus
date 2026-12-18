@@ -81,7 +81,57 @@ fn a_row_of_another_agent_picks_the_agent_and_its_model(cx: &mut TestAppContext)
     form.read_with(cx, |form, cx| {
         let draft = form.draft(cx);
         assert_eq!((draft.agent.as_str(), draft.model.as_deref()), ("codex", Some("gpt-6")));
-        assert!(!form.panel_open(), "a pick closes the panel");
+        assert!(form.panel_open(), "a click keeps the panel open on the row's settings");
+        assert_eq!(form.models.cursor, 1, "the pane shows the row in use");
+    });
+}
+
+/// The panel's state machine on the form: hovering lightens a row and moves nothing, Down previews a row without
+/// using it, Escape goes back to the form's model, and Enter uses the shown row and closes.
+#[gpui_kit::test]
+fn hover_moves_nothing_and_enter_uses_the_shown_row(cx: &mut TestAppContext) {
+    let (form, cx) = open(cx);
+    click(cx, "new-bot-model-chip");
+    // Opus 5.5 in use, so Escape has a model to go back to.
+    click(cx, "launch-row-0");
+    let codex = cx.debug_bounds("launch-row-1").expect("Codex's row").center();
+    cx.simulate_mouse_move(codex, None, gpui_kit::Modifiers::none());
+    draw(cx);
+    form.read_with(cx, |form, _| assert_eq!(form.models.cursor, 0, "hover keeps the pane"));
+    cx.simulate_keystrokes("down");
+    draw(cx);
+    form.read_with(cx, |form, cx| {
+        assert_eq!(form.models.cursor, 1, "Down previews Codex");
+        assert_eq!(form.draft(cx).agent, "claude", "and uses nothing");
+    });
+    assert!(cx.debug_bounds("launch-detail-use").is_some(), "the pane offers Use");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    form.read_with(cx, |form, _| {
+        assert_eq!(form.models.cursor, 0, "Escape goes back to the model in use");
+        assert!(form.panel_open(), "and keeps the panel open");
+    });
+    cx.simulate_keystrokes("down enter");
+    draw(cx);
+    form.read_with(cx, |form, cx| {
+        assert_eq!(form.draft(cx).agent, "codex", "Enter uses the shown row");
+        assert!(!form.panel_open(), "and closes");
+    });
+}
+
+/// The window's Escape (`close_panel`) runs the machine too: back to the form's model first, then closed.
+#[gpui_kit::test]
+fn the_windows_escape_goes_back_to_the_model_in_use_first(cx: &mut TestAppContext) {
+    let (form, cx) = open(cx);
+    click(cx, "new-bot-model-chip");
+    click(cx, "launch-row-0");
+    cx.simulate_keystrokes("down");
+    form.update(cx, |form, cx| {
+        assert!(form.close_panel(cx));
+        assert_eq!(form.models.cursor, 0, "back to the model in use");
+        assert!(form.panel_open(), "still open");
+        assert!(form.close_panel(cx));
+        assert!(!form.panel_open(), "the second Escape closes");
     });
 }
 

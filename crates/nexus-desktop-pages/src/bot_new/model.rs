@@ -15,6 +15,7 @@ use nexus_desktop_new_session::menus::model_panel_width;
 use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, render_model_detail};
 use nexus_desktop_new_session::model_panel::{PanelParts, enter_hint, panel_keys, render_model_panel};
 use nexus_desktop_new_session::model_row::{ModelRowLook, render_model_row};
+use nexus_desktop_new_session::panel_state::{PanelEffect, PanelEvent};
 use nexus_desktop_ui::menu::MenuTrigger as _;
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{Effort, SessionAgent, Via};
@@ -22,7 +23,7 @@ use nexus_workbench::event::{Effort, SessionAgent, Via};
 pub(super) use crate::bots::model_words::agent_key;
 
 use super::{DIALOG_PRIORITY, NewBotForm};
-use crate::bots::model_panel::with_note;
+use crate::bots::model_panel::{step_rows, with_note};
 use crate::bots::model_words::{self, agent_label};
 use crate::palette::Palette;
 
@@ -84,34 +85,27 @@ impl NewBotForm {
             .clone();
         search.update(cx, |search, cx| search.set_value("", window, cx));
         search.focus_handle(cx).focus(window, cx);
-        self.models._search = Some(cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.models.cursor = 0;
-                cx.notify();
-            }
-        }));
-        self.models.cursor = self
-            .panel_rows(cx)
-            .iter()
-            .position(|(row, _)| self.is_picked(row))
-            .unwrap_or(0);
-        cx.notify();
+        self.models._search =
+            Some(
+                cx.subscribe_in(&search, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.panel_event(PanelEvent::Searched, window, cx);
+                    }
+                }),
+            );
+        self.panel_event(PanelEvent::Opened, window, cx);
     }
 
-    /// A key in the open panel: Up and Down move the highlight, Enter picks it, Escape closes.
+    /// A key in the open panel, through the panel's state machine (`panel_state.rs`): Up and Down move what the pane
+    /// shows, Enter uses it and closes, Escape goes back to the form's model, then closes.
     fn panel_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let rows = self.panel_rows(cx);
-        match key {
-            "up" => self.models.cursor = self.models.cursor.saturating_sub(1),
-            "down" => self.models.cursor = (self.models.cursor + 1).min(rows.len().saturating_sub(1)),
-            "enter" => match rows.into_iter().nth(self.models.cursor) {
-                Some((row, _)) => self.pick_panel_model(row, window, cx),
-                None => return false,
-            },
-            "escape" => self.dismiss_model_panel(window, cx),
+        let event = match key {
+            "up" | "down" => PanelEvent::Step { down: key == "down" },
+            "enter" => PanelEvent::Enter,
+            "escape" => PanelEvent::Escape,
             _ => return false,
-        }
-        cx.notify();
+        };
+        self.panel_event(event, window, cx);
         true
     }
 
@@ -169,7 +163,7 @@ impl NewBotForm {
                 div()
                     .w_full()
                     .pb(px(1.))
-                    .child(render_model_row(self, ix, row.clone(), look, palette, cx))
+                    .child(render_model_row(self, ix, look, palette, cx))
                     .into_any_element()
             })
             .collect();
@@ -212,6 +206,10 @@ impl NewBotForm {
         let model = row.model.as_deref();
         let picked = self.is_picked(&row);
         let has_fast = nexus_desktop_models::effort::has_fast(row.agent, self.via(), &catalog, model);
+        let using = (!picked).then(|| {
+            let agent = self.picked.agent;
+            model_words::model_name(agent, &self.catalog(agent, cx), self.model.as_deref())
+        });
         let look = DetailLook {
             mark: maker_mark(agent_maker(row.agent), 16., palette),
             name,
@@ -229,12 +227,34 @@ impl NewBotForm {
             modes: Vec::new(),
             mode_words: ("", ""),
             in_session: true,
+            in_use: picked,
+            using,
         };
         with_note(
             render_model_detail(row, look, palette, cx),
             "Picks the coding agent too. You can change the model later from the bot's chat.",
             palette,
         )
+    }
+
+    /// The panel's state machine (`panel_state.rs`): using a row sets the form's agent and model. It needs no window,
+    /// so the window's Escape (`close_panel`) runs it too.
+    pub(super) fn step_panel(&mut self, event: PanelEvent, cx: &mut Context<Self>) {
+        let rows = self.panel_rows(cx);
+        let in_use = rows.iter().position(|(row, _)| self.is_picked(row));
+        let (cursor, effect) = step_rows(self.models.cursor, event, rows.len(), in_use);
+        self.models.cursor = cursor;
+        let used = match effect {
+            Some(PanelEffect::Use(ix) | PanelEffect::UseAndClose(ix)) => rows.into_iter().nth(ix),
+            _ => None,
+        };
+        if let Some((row, _)) = used {
+            self.take_row(row);
+        }
+        if matches!(effect, Some(PanelEffect::UseAndClose(_) | PanelEffect::Close)) {
+            self.models.open = false;
+        }
+        cx.notify();
     }
 
     /// Move the new bot to `row`: its agent and model, at the agent's default level and speed.
@@ -289,16 +309,8 @@ impl ModelPanelHost for NewBotForm {
         self.models.cursor
     }
 
-    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.models.cursor != ix {
-            self.models.cursor = ix;
-            cx.notify();
-        }
-    }
-
-    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
-        self.take_row(row);
-        self.dismiss_model_panel(window, cx);
+    fn panel_event(&mut self, event: PanelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_panel(event, cx);
     }
 
     /// Reasoning and Speed belong to a model: on another row, the pick moves the new bot there first.
