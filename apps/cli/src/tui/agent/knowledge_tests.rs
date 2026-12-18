@@ -108,6 +108,28 @@ fn knowledge_json_is_fresh() {
     );
 }
 
+/// The agent knows the phone app and what Nexus charges for: "phone" and "pricing" reach the topics that say it.
+#[test]
+fn the_topics_cover_the_phone_app_and_pricing() {
+    let (shown, overview) = read("phone", &offline);
+    assert_eq!(shown, "overview");
+    for phrase in ["| Nexus for iPhone and Android |", "## The phone app", "TestFlight"] {
+        assert!(overview.contains(phrase), "overview.md lacks: {phrase}");
+    }
+    assert!(!overview.contains("is not released yet"), "{overview}");
+    let (shown, about) = read("pricing", &offline);
+    assert_eq!(shown, "about-nexus");
+    for phrase in [
+        "## Pricing",
+        "no fee for Claude Code or Codex on the person's own Claude or ChatGPT plan",
+        "own provider keys are free",
+        "`nexus billing show`",
+        "<https://nexus.inc/pricing>",
+    ] {
+        assert!(about.contains(phrase), "about-nexus.md lacks: {phrase}");
+    }
+}
+
 fn topic_text(name: &str) -> String {
     topics()
         .into_iter()

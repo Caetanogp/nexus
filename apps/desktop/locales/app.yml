@@ -167,9 +167,12 @@ _version: 2
 "Couldn't load your sessions. Try again":
   es: "No se pudieron cargar tus sesiones. Reintentar"
   pt-BR: "Não foi possível carregar suas sessões. Tentar de novo"
-"No sessions yet. + starts one here.":
-  es: "Todavía no hay sesiones. + abre una aquí."
-  pt-BR: "Ainda não há sessões. + inicia uma aqui."
+"No sessions yet. Point at this folder and click + to start one.":
+  es: "Todavía no hay sesiones. Apunta a esta carpeta y pulsa + para abrir una."
+  pt-BR: "Ainda não há sessões. Aponte para esta pasta e clique em + para iniciar uma."
+"No sessions yet. Use New session at the top to start one.":
+  es: "Todavía no hay sesiones. Usa Nueva sesión, arriba, para abrir una."
+  pt-BR: "Ainda não há sessões. Use Nova sessão, no topo, para iniciar uma."
 "Move sessions here from their ⋯ menu, or drag them.":
   es: "Mueve sesiones aquí desde su menú ⋯, o arrástralas."
   pt-BR: "Mova sessões para cá pelo menu ⋯ delas, ou arraste-as."
@@ -1128,6 +1131,9 @@ _version: 2
 "Edit":
   es: "Editar"
   pt-BR: "Editar"
+"Not sent":
+  es: "No enviado"
+  pt-BR: "Não enviado"
 "Take back":
   es: "Retirar"
   pt-BR: "Retirar"
@@ -1384,3 +1390,72 @@ _version: 2
 "The machine is asleep. Wake it to open a terminal.":
   es: "La máquina está dormida. Despiértala para abrir una terminal."
   pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."
+"Mark a found setting":
+  es: "Marcar un ajuste encontrado"
+  pt-BR: "Marcar um ajuste encontrado"
+"How a setting you pick in Search settings shows where it is, after the page moves to it.":
+  es: "Cómo un ajuste que eliges en Buscar ajustes muestra dónde está, después de que la página se mueve hasta él."
+  pt-BR: "Como um ajuste que você escolhe em Buscar ajustes mostra onde está, depois que a página vai até ele."
+"Trace":
+  es: "Trazo"
+  pt-BR: "Traço"
+"Edge":
+  es: "Borde"
+  pt-BR: "Borda"
+"Fill":
+  es: "Relleno"
+  pt-BR: "Preenchimento"
+"Step back":
+  es: "Atenuar el resto"
+  pt-BR: "Atenuar o resto"
+"Name rises":
+  es: "El nombre sube"
+  pt-BR: "O nome sobe"
+"A line runs once around it, then fades.":
+  es: "Una línea lo rodea una vez y luego se desvanece."
+  pt-BR: "Uma linha o contorna uma vez e depois some."
+"Its edge lights up, then fades.":
+  es: "Su borde se ilumina y luego se desvanece."
+  pt-BR: "A borda se acende e depois some."
+"It fills as if pointed at, then fades.":
+  es: "Se rellena como al pasar el puntero y luego se desvanece."
+  pt-BR: "Ele se preenche como ao passar o ponteiro e depois some."
+"The rest of the page fades for a moment.":
+  es: "El resto de la página se atenúa un momento."
+  pt-BR: "O resto da página fica mais fraco por um momento."
+"Its name rises into place over a fill.":
+  es: "Su nombre sube a su lugar sobre un relleno."
+  pt-BR: "O nome sobe para o lugar sobre um preenchimento."
+"No mark. The page still moves to it.":
+  es: "Sin marca. La página igual se mueve hasta él."
+  pt-BR: "Sem marca. A página ainda vai até ele."
+"Draw":
+  es: "Trazo"
+  pt-BR: "Traço"
+"In":
+  es: "Entrada"
+  pt-BR: "Entrada"
+"Hold":
+  es: "Pausa"
+  pt-BR: "Pausa"
+"Fade":
+  es: "Salida"
+  pt-BR: "Saída"
+"Quick":
+  es: "Rápido"
+  pt-BR: "Rápido"
+"Calm":
+  es: "Calmo"
+  pt-BR: "Calmo"
+"{name}: draws in {draw} ms, holds {hold} ms, fades over {fade} ms.":
+  es: "{name}: se traza en {draw} ms, se mantiene {hold} ms y se desvanece en {fade} ms."
+  pt-BR: "{name}: é traçado em {draw} ms, fica {hold} ms e some em {fade} ms."
+"{name}: in {draw} ms, holds {hold} ms, fades over {fade} ms.":
+  es: "{name}: entra en {draw} ms, se mantiene {hold} ms y se desvanece en {fade} ms."
+  pt-BR: "{name}: entra em {draw} ms, fica {hold} ms e some em {fade} ms."
+"Reset to Quick":
+  es: "Volver a Rápido"
+  pt-BR: "Voltar para Rápido"
+"Reduce motion is on, so the mark shows still for the hold, then goes.":
+  es: "Reducir movimiento está activado: la marca se muestra quieta durante la pausa y luego desaparece."
+  pt-BR: "Reduzir movimento está ativado: a marca aparece parada durante a pausa e depois some."

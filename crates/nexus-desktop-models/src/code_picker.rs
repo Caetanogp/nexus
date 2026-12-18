@@ -68,6 +68,17 @@ pub fn default_label(runs: Option<&str>) -> String {
     }
 }
 
+/// The Default row's name when a listed model has the same one. An agent that reports no default entry (Codex) names
+/// its Default row after its first model, so two rows read "GPT-6.3-Astra": the agent's own pick and that model.
+/// "GPT-6.3-Astra · Default" tells them apart.
+pub fn distinguish_default(name: String, models: &[Model]) -> String {
+    if models.iter().any(|model| model.name == name) {
+        format!("{name} \u{b7} Default")
+    } else {
+        name
+    }
+}
+
 /// Claude Code's own "Default (recommended)" entry: the picker's "Default" row already stands for it.
 pub fn is_default_entry(model: &nexus_workbench::agent_models::Model) -> bool {
     model.id == "default"
@@ -471,6 +482,19 @@ mod tests {
             }],
         })
         .collect()
+    }
+
+    #[test]
+    fn a_default_row_named_like_a_listed_model_says_it_is_the_default() {
+        let models = vec![Model {
+            id: "gpt-6.3-astra".into(),
+            name: "GPT-6.3-Astra".into(),
+        }];
+        assert_eq!(
+            distinguish_default("GPT-6.3-Astra".into(), &models),
+            "GPT-6.3-Astra \u{b7} Default"
+        );
+        assert_eq!(distinguish_default("Opus 5.5".into(), &models), "Opus 5.5");
     }
 
     #[test]

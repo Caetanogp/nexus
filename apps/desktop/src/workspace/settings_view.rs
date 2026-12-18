@@ -101,6 +101,8 @@ pub(super) struct SettingsState {
     pub shell: Shell,
     /// Transparency's Fine-tune: open or not, and its sliders (`transparency_tune.rs`).
     pub tune: transparency_tune::Tune,
+    /// "Mark a found setting"'s Fine-tune: open or not, and its sliders (`found_mark_setting.rs`).
+    pub found_tune: super::found_mark_setting::FoundTune,
     /// Language's picker: its menu, and "Back to …" after a change (`language_picker.rs`).
     pub language: super::language_picker::Picker,
     _subscription: Subscription,
@@ -137,6 +139,7 @@ impl SettingsState {
             shortcuts: cx.new(|cx| super::shortcuts_page::ShortcutsPage::new(window, cx)),
             shell,
             tune: Default::default(),
+            found_tune: Default::default(),
             language: Default::default(),
             _subscription: subscription,
         }
@@ -511,6 +514,13 @@ impl Workspace {
                     .fields
                     .field("reduce-motion", self.render_reduce_motion(palette, cx), None, cx),
             )
+            .child({
+                let row = super::found_mark_setting::FoundTune::render(self, palette, cx);
+                self.settings
+                    .shell
+                    .fields
+                    .field(super::found_mark_setting::ANCHOR, row, None, cx)
+            })
             .child(self.settings.shell.fields.field(
                 "assistant-sounds",
                 self.render_assistant_sounds(palette, cx),

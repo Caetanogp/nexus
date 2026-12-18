@@ -36,13 +36,23 @@ export function sessionServerLiveHeaders(input: ProofInput): Promise<Record<stri
   return sessionServerHeaders("live", input);
 }
 
-/** One of the person's computers, and whether its `serve` socket is up. `since`: when that last changed (ms). */
+/**
+ * One of the person's computers, and whether its `serve` socket is up. `since`: when that last changed (ms). `kind`:
+ * absent for a computer; `cloud` for a cloud machine (`cm_…`), online while it runs. Any other word is a newer kind.
+ */
 export interface ServerComputer {
   computerId: string;
   name: string;
   online: boolean;
   since?: number;
+  kind?: string;
 }
+
+/** The `kind` of a cloud machine: Gateway runs its sessions, and no device link reaches it. */
+export const CLOUD_COMPUTER = "cloud";
+
+/** Whether Gateway names this computer a cloud machine. */
+export const isCloudComputer = (computer: Pick<ServerComputer, "kind"> | undefined): boolean => computer?.kind === CLOUD_COMPUTER;
 
 export interface ServerHello {
   /** Gateway's clock when it sent the hello, in ms. */
@@ -149,7 +159,8 @@ export function readServerComputer(value: unknown): ServerComputer | undefined {
   const computerId = text(entry.computerId, 128);
   if (!computerId || typeof entry.online !== "boolean") return undefined;
   const since = timeOf(entry.since);
-  return { computerId, name: text(entry.name, 160) ?? "", online: entry.online, ...(since !== undefined ? { since } : {}) };
+  const kind = text(entry.kind, 64);
+  return { computerId, name: text(entry.name, 160) ?? "", online: entry.online, ...(since !== undefined ? { since } : {}), ...(kind ? { kind } : {}) };
 }
 
 export function readServerHello(value: Record<string, unknown>): ServerHello {
@@ -159,12 +170,16 @@ export function readServerHello(value: Record<string, unknown>): ServerHello {
   return { features, computers, ...(serverTime !== undefined ? { serverTime } : {}) };
 }
 
-/** A `computer` message: the online state, and the name when it changed. `name` is absent when Gateway left it out. */
-export function readComputerChange(value: Record<string, unknown>): { computerId: string; online: boolean; name?: string } | undefined {
+/**
+ * A `computer` message: the online state, and the name when it changed. `name` and `kind` are absent when Gateway left
+ * them out.
+ */
+export function readComputerChange(value: Record<string, unknown>): { computerId: string; online: boolean; name?: string; kind?: string } | undefined {
   const computerId = text(value.computerId, 128);
   if (!computerId || typeof value.online !== "boolean") return undefined;
   const name = text(value.name, 160);
-  return { computerId, online: value.online, ...(name !== undefined ? { name } : {}) };
+  const kind = text(value.kind, 64);
+  return { computerId, online: value.online, ...(name !== undefined ? { name } : {}), ...(kind ? { kind } : {}) };
 }
 
 export function readServerThread(value: Record<string, unknown>): ServerThread | undefined {

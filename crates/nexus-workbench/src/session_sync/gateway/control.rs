@@ -12,10 +12,6 @@ const MAX_COMMAND_LIFE_MS: i64 = 60_000;
 const CLOCK_SKEW_MS: i64 = 30_000;
 /// How long a lease lasts. Gateway keeps one for at most a minute, by its own clock.
 const LEASE_MS: i64 = 45_000;
-/// How long an ended run's last lease lasts past Gateway's clock, beyond the trip there.
-const END_LEASE_MS: i64 = 1_000;
-/// The same, when Gateway's clock is not known, or Gateway found the first end already past.
-const END_LEASE_UNSURE_MS: i64 = 5_000;
 /// The furthest this computer follows Gateway's clock to judge leases and commands. A larger offset is reported on the
 /// Devices page, not followed: a Gateway that set its clock back could otherwise revive a command that expired long ago.
 const MAX_OFFSET_MS: i64 = 10 * 60_000;
@@ -25,8 +21,6 @@ const MAX_OFFSET_MS: i64 = 10 * 60_000;
 struct Reading {
     /// Gateway's clock minus this computer's, at the middle of the trip.
     offset: i64,
-    /// How long the answer took to come back.
-    trip: i64,
 }
 
 impl Reading {
@@ -37,15 +31,13 @@ impl Reading {
         let trip = received.saturating_sub(sent).max(0);
         Some(Reading {
             offset: server.saturating_sub(sent.saturating_add(trip / 2)),
-            trip,
         })
     }
 }
 
 /// Gateway's clock, from the `serverTime` of its control answers, as the kit's `recordClockOffset` keeps it on the
 /// phone. Lease, presence and command expiry are judged by it (within [`MAX_OFFSET_MS`]), so a computer whose clock is
-/// off still looks online and still takes commands. An ended run's last lease uses the whole reading ([`Clock::end`]).
-/// An older Gateway sends no `serverTime`: this computer's clock is used.
+/// off still looks online and still takes commands. An older Gateway sends no `serverTime`: this computer's clock is used.
 #[derive(Default)]
 pub(super) struct Clock {
     /// The last answer that said.
@@ -77,19 +69,6 @@ impl Clock {
             *self.reading.lock().unwrap_or_else(|p| p.into_inner()) = Some(reading);
         }
         self.current.store(true, Ordering::SeqCst);
-    }
-
-    /// When an ended run's last lease lapses, by Gateway's clock, for a lease sent `now` by this computer's: a second
-    /// after it reaches Gateway. Without a reading, a little later by this computer's clock. It turns nothing on, so it
-    /// may follow any offset.
-    fn end(&self, now: i64) -> i64 {
-        match self.reading() {
-            Some(reading) => now
-                .saturating_add(reading.offset)
-                .saturating_add(reading.trip)
-                .saturating_add(END_LEASE_MS),
-            None => now.saturating_add(END_LEASE_UNSURE_MS),
-        }
     }
 }
 
@@ -312,19 +291,6 @@ impl GatewayBackend {
             .map_err(|error| lease_refusal(&error))
     }
 
-    /// An ended run's last lease: disabled, and it lapses a second after it reaches Gateway, so the phone reads the
-    /// session offline at once instead of "Remote control off". Gateway refuses an expiry it finds already past: a
-    /// slow trip gets one more try, a few seconds later.
-    pub(super) async fn end_control(&self, thread: &str) -> Result<()> {
-        match self.put_lease(thread, false, |clock, now| clock.end(now)).await? {
-            Err(ClientError::Core(core)) if core.status == 400 => self
-                .put_lease(thread, false, |clock, now| clock.end(now) + END_LEASE_UNSURE_MS)
-                .await?
-                .map_err(|error| lease_refusal(&error)),
-            done => done.map_err(|error| lease_refusal(&error)),
-        }
-    }
-
     /// Signs and sends one lease, its expiry from `expires(clock, now)` just before it is sent, and keeps Gateway's
     /// clock from the answer. The outer error is this computer's; the inner one is Gateway's answer.
     ///
@@ -475,12 +441,10 @@ impl GatewayBackend {
         }
     }
 
-    /// Follows `GET /v1/computers/stream`. Notifies `wakes.commands` when a command is queued for this computer, and
-    /// `wakes.sessions` when a local session has an input for it ([`Live`]). Both once when the stream opens: what was
-    /// queued while it was closed is not announced again. The event says only that a queue changed: the loops read and
-    /// verify it as before.
+    /// Follows `GET /v1/computers/stream`. Notifies `wakes.sessions` when a local session has an input for this
+    /// computer ([`session_event`]), and once when the stream opens: what was queued while it was closed is not
+    /// announced again. The event says only that a queue changed: the pass reads and verifies it as before.
     pub(super) async fn watch_control(&self, wakes: &Wakes) -> Result<()> {
-        let trusted = self.directory().await?;
         let accept = [("accept".to_string(), "text/event-stream".to_string())];
         let (status, headers, body) = self
             .client
@@ -495,7 +459,6 @@ impl GatewayBackend {
                 "phone control: Gateway refused the live command stream ({status})"
             ));
         }
-        wakes.commands.notify_one();
         wakes.sessions.notify_one();
         let mut body = std::pin::pin!(body);
         let mut buffer = Vec::new();
@@ -503,10 +466,8 @@ impl GatewayBackend {
             buffer.extend_from_slice(&chunk.map_err(|error| refusal(&error))?);
             while let Some(at) = buffer.windows(2).position(|pair| pair == b"\n\n") {
                 let block: Vec<u8> = buffer.drain(..at + 2).collect();
-                match event_for(&String::from_utf8_lossy(&block), &trusted.me.id) {
-                    Some(Live::Command) => wakes.commands.notify_one(),
-                    Some(Live::Session) => wakes.sessions.notify_one(),
-                    None => {}
+                if session_event(&String::from_utf8_lossy(&block)) {
+                    wakes.sessions.notify_one();
                 }
             }
             // Gateway's events are a few hundred bytes: a longer one is not Gateway's.
@@ -529,18 +490,10 @@ fn held_by(answer: &Value, runner: &str) -> bool {
 /// The longest server-sent event the live command stream may hold.
 const MAX_EVENT_BYTES: usize = 16 * 1024;
 
-/// What one server-sent event of `GET /v1/computers/stream` says for this computer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Live {
-    /// A command was queued for it.
-    Command,
-    /// A local session of the person has an input that waits (`session`, `{computerId, sessionId}`). Its computer id
-    /// is not the device id, so the local-children pass reads its own queue on each one.
-    Session,
-}
-
-/// What one server-sent event says for computer `runner`; None for an event that is not for it.
-fn event_for(block: &str, runner: &str) -> Option<Live> {
+/// Whether one server-sent event of `GET /v1/computers/stream` says a local session of the person has an input that
+/// waits (`session`, `{computerId, sessionId}`). Its computer id is not the device id, so the local-children pass
+/// reads its own queue on each one.
+fn session_event(block: &str) -> bool {
     let mut kind = None;
     let mut data = String::new();
     for line in block.lines() {
@@ -550,12 +503,7 @@ fn event_for(block: &str, runner: &str) -> Option<Live> {
             data.push_str(value.trim_start());
         }
     }
-    let event = serde_json::from_str::<Value>(&data).ok()?;
-    match kind? {
-        "command" if event["runnerDeviceId"] == runner && event["state"] == "queued" => Some(Live::Command),
-        "session" if event["computerId"].is_string() => Some(Live::Session),
-        _ => None,
-    }
+    kind == Some("session") && serde_json::from_str::<Value>(&data).is_ok_and(|event| event["computerId"].is_string())
 }
 
 #[cfg(test)]
@@ -595,32 +543,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_command_queued_for_this_computer_wakes_the_loop() {
-        let event = |kind: &str, runner: &str, state: &str| {
-            format!(
-                "event: {kind}\ndata: {}\n\n",
-                json!({"threadId":"t","id":"c","runnerDeviceId":runner,"state":state})
-            )
-        };
-        assert_eq!(
-            event_for(&event("command", "dev_me", "queued"), "dev_me"),
-            Some(Live::Command)
-        );
-        assert_eq!(event_for(&event("command", "dev_other", "queued"), "dev_me"), None);
-        assert_eq!(event_for(&event("command", "dev_me", "claimed"), "dev_me"), None);
-        assert_eq!(event_for(&event("request", "dev_me", "queued"), "dev_me"), None);
-        assert_eq!(event_for(": keep-alive\n\n", "dev_me"), None);
-        assert_eq!(event_for("event: command\ndata: not json\n\n", "dev_me"), None);
-    }
-
-    #[test]
-    fn a_local_session_event_wakes_the_local_children_pass() {
+    fn only_a_local_session_event_wakes_the_local_children_pass() {
         let session = format!(
             "event: session\ndata: {}\n\n",
             json!({"computerId": "6f2c0e1a-0000-4000-8000-000000000001", "sessionId": "cs_1"})
         );
-        assert_eq!(event_for(&session, "dev_me"), Some(Live::Session));
-        assert_eq!(event_for("event: session\ndata: {}\n\n", "dev_me"), None);
+        assert!(session_event(&session));
+        assert!(!session_event("event: session\ndata: {}\n\n"));
+        let command = format!(
+            "event: command\ndata: {}\n\n",
+            json!({"threadId":"t","id":"c","runnerDeviceId":"dev_me","state":"queued"})
+        );
+        assert!(!session_event(&command));
+        assert!(!session_event(": keep-alive\n\n"));
+        assert!(!session_event("event: session\ndata: not json\n\n"));
     }
 
     #[test]
@@ -1001,49 +937,9 @@ mod tests {
         );
     }
 
-    /// Gateway takes a lease that expires after its own now, and at most 90 seconds ahead.
-    fn gateway_takes(expires_at: i64, gateway_now: i64) -> bool {
-        expires_at > gateway_now && expires_at <= gateway_now + 90_000
-    }
-
-    #[test]
-    fn an_ended_run_s_last_lease_lapses_a_second_after_it_reaches_gateway_by_gateway_s_clock() {
-        // This computer's clock runs 40 seconds behind Gateway's, and a trip takes 300 ms.
-        let (behind, trip) = (40_000, 300);
-        let sent = 1_000_000;
-        let clock = Clock::default();
-        clock.record(&json!({"serverTime": sent + behind + trip / 2}), sent, sent + trip);
-        assert_eq!(clock.reading(), Some(Reading { offset: behind, trip }));
-        let now = sent + 10_000;
-        let end = clock.end(now);
-        let arrives = now + behind + trip / 2;
-        assert!(gateway_takes(end, arrives), "Gateway takes it");
-        assert!(end - arrives <= END_LEASE_MS + trip, "and it lapses within a moment");
-        // By this computer's clock alone, the lease would already be past for Gateway.
-        assert!(!gateway_takes(Clock::default().end(now), arrives));
-
-        // A clock that runs ahead: the lease is still in Gateway's future, and short.
-        let ahead = Clock::default();
-        ahead.record(&json!({"serverTime": sent - 25_000}), sent, sent);
-        let end = ahead.end(now);
-        assert!(gateway_takes(end, now - 25_000));
-        assert!(end - (now - 25_000) <= END_LEASE_MS);
-    }
-
-    /// An ended run's last lease turns nothing on, so it follows an offset past the cap; leases and commands do not.
-    #[test]
-    fn the_end_lease_follows_any_offset_and_command_time_stays_capped() {
-        let sent = crate::now_ms();
-        let clock = Clock::default();
-        clock.record(&json!({"serverTime": sent + 60 * 60_000}), sent, sent);
-        assert_eq!(clock.end(sent), sent + 60 * 60_000 + END_LEASE_MS);
-        assert!((clock.now() - crate::now_ms()).abs() < 1_000);
-    }
-
     #[test]
     fn an_answer_without_gateway_s_clock_tells_none() {
         assert_eq!(Reading::of(&json!({"enabled": false}), 1, 2), None);
         assert_eq!(Reading::of(&json!({"serverTime": "soon"}), 1, 2), None);
-        assert_eq!(Clock::default().end(1_000), 1_000 + END_LEASE_UNSURE_MS);
     }
 }

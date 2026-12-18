@@ -112,7 +112,7 @@ fn a_github_event_saves_one_trigger_per_repository_and_says_where() {
 }
 
 #[test]
-fn slack_needs_a_channel_webhook_needs_nothing_and_every_kind_needs_a_prompt() {
+fn slack_needs_a_channel_and_every_kind_needs_a_prompt() {
     let slack = TriggerDraft::Slack {
         channel: "#ci".into(),
         prompt: "Answer".into(),
@@ -124,11 +124,6 @@ fn slack_needs_a_channel_webhook_needs_nothing_and_every_kind_needs_a_prompt() {
         prompt: "Answer".into(),
     };
     assert_eq!(request(&no_channel), Err(TriggerError::NoChannel));
-
-    let hook = TriggerDraft::Webhook {
-        prompt: "Deploy".into(),
-    };
-    assert_eq!(wire(&hook), json!({ "kind": "webhook", "prompt": "Deploy" }));
 
     for kind in AddKind::ALL {
         assert_eq!(request(&TriggerDraft::empty(kind)), Err(TriggerError::NoPrompt));

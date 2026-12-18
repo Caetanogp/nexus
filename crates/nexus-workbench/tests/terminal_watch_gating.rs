@@ -30,6 +30,38 @@ async fn tools_list_offers_watch_on_terminal_run_only() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[tokio::test]
+async fn an_agent_without_live_steering_can_stage_an_unwatched_command() {
+    let s = setup_terminal("watch-request-user-unsupported");
+    let thread = session_of(&s, SessionAgent::Nexus).await;
+    let wb = &s.workbench;
+    let at = first_endpoint(&s).await;
+    let (staged, failed) = mcp_call(
+        &at,
+        1,
+        "terminal_request_user",
+        json!({"command": "exit 0", "request_id": "staged", "reason": "Run the check"}),
+    )
+    .await;
+    assert!(!failed, "{staged}");
+    assert_eq!(staged["status"], "awaitingUser");
+    assert!(staged.get("watchNote").is_none(), "{staged}");
+
+    let id = staged["id"].as_str().expect("command id");
+    wb.terminal(&thread.id, "execute", json!({"id": id}), true)
+        .await
+        .expect("run the staged command");
+    assert_eq!(person_read_to_end(wb, &thread.id, id).await["terminal"]["exitCode"], 0);
+    let other = idle_session(&s).await;
+    marker(wb, &other.id, "after-unwatched-handoff").await;
+    let events = wb.events(&thread.id, 0).expect("events");
+    assert!(watch_notices(&events).is_empty());
+    assert!(undelivered(&events).is_empty());
+
+    wb.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// Unwatched commands and `terminal_open` shells never send notices; `terminal_open` refuses `watch: true`.
 #[tokio::test]
 async fn unwatched_exit_and_terminal_open_send_no_notice() {

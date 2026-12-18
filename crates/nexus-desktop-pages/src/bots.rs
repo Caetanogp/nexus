@@ -67,6 +67,9 @@ pub struct BotPage {
     pay: pay_strip::PayState,
     /// Overview's When it runs, made on its first draw (`bots_overview.rs`).
     schedules: Option<Entity<overview::BotSchedules>>,
+    /// The organization's projects, as the window read them: a GitHub trigger lists the repositories of those the bot
+    /// works in.
+    projects: Vec<crate::bot_new::ProjectChoice>,
     _watch: Subscription,
 }
 
@@ -107,6 +110,7 @@ impl BotPage {
             plan_asks: plan_claim::Asks::default(),
             pay: pay_strip::PayState::default(),
             schedules: None,
+            projects: Vec::new(),
             _watch: watch,
         }
     }
@@ -114,6 +118,15 @@ impl BotPage {
     /// The bot shown.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The organization's projects (the window's, as New bot gets them), for the Overview's GitHub triggers.
+    pub fn set_projects(&mut self, projects: Vec<crate::bot_new::ProjectChoice>, cx: &mut Context<Self>) {
+        if let Some(schedules) = &self.schedules {
+            let projects = projects.clone();
+            schedules.update(cx, |schedules, cx| schedules.set_projects(projects, cx));
+        }
+        self.projects = projects;
     }
 
     pub fn tab(&self) -> Tab {

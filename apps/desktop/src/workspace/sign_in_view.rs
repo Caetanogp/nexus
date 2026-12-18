@@ -350,6 +350,28 @@ impl Render for SignIn {
     }
 }
 
+/// The line under the heading. The browser step is also how a new person makes an account: nexus.inc's sign-in page
+/// says "New to Nexus? Signing in creates your personal organization."
+fn lede(key_mode: bool) -> &'static str {
+    if key_mode {
+        "Paste a personal API key. It stays in this computer's keychain."
+    } else {
+        "Sign in with your browser. New to Nexus? Signing in there creates your account. Your token stays in this \
+         computer's keychain."
+    }
+}
+
+#[cfg(test)]
+mod lede_tests {
+    use super::lede;
+
+    #[test]
+    fn the_browser_step_says_it_also_creates_an_account_and_the_key_step_does_not() {
+        assert!(lede(false).contains("creates your account"));
+        assert!(!lede(true).contains("account"));
+    }
+}
+
 impl SignIn {
     /// At rest: the heading and its line or error, the Gateway field when open, the key or the browser button.
     fn render_rest(
@@ -374,11 +396,7 @@ impl SignIn {
             "heading",
             0,
         )];
-        let lede = if key_mode {
-            "Paste a personal API key. It stays in this computer's keychain."
-        } else {
-            "Sign in with your browser. Your token stays in this computer's keychain."
-        };
+        let lede = lede(key_mode);
         column.push(match error {
             Some(error) => parts::error_line(error, palette),
             None => rise(parts::lede(lede, palette), "lede", 1),

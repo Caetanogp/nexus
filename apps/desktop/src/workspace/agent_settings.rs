@@ -139,6 +139,23 @@ const SETTINGS: &[Setting] = &[
         locked: never,
     },
     Setting {
+        id: super::found_mark_setting::ANCHOR,
+        get: |_, cx| json!(nexus_desktop_ui::found_mark::current(cx).style.key()),
+        set: |workspace, value, _, cx| {
+            let style = value
+                .as_str()
+                .and_then(nexus_desktop_ui::found_mark::Style::parse)
+                .ok_or("It takes trace, edge, fill, step-back, rise or off.")?;
+            let mark = nexus_desktop_ui::found_mark::FoundMark {
+                style,
+                ..nexus_desktop_ui::found_mark::current(cx)
+            };
+            super::found_mark_setting::FoundTune::choose(workspace, mark, cx);
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
         id: "agent-logos",
         get: |_, _| json!(crate::paths::agent_logos()),
         set: |_, value, _, cx| {

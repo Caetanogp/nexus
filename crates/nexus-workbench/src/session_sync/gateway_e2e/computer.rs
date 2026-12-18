@@ -1,13 +1,10 @@
-//! Zero-session computer RPC through the actual Gateway, crypto, Api and native agent lifecycle.
+//! Phone and desktop pairing through the actual Gateway, crypto and Api. Requests and commands go over the device
+//! link, which its own tests drive.
 use super::*;
 use crate::api::{AgentInfo, Api, Machine};
 use crate::computer::{self as c, Transport};
 use crate::event::SessionAgent;
 use sha2::Digest as _;
-// Its test runs a fake agent written by the unix-only `write_fake_script`.
-#[cfg(unix)]
-#[path = "computer/settings.rs"]
-mod settings;
 
 pub(super) struct AgentMachine(pub(super) std::path::PathBuf, pub(super) std::path::PathBuf);
 impl Machine for AgentMachine {
@@ -32,8 +29,6 @@ impl Machine for AgentMachine {
 }
 struct ClaimFault {
     inner: Arc<GatewayBackend>,
-    lose: AtomicBool,
-    lose_reply: AtomicBool,
     lose_decision: AtomicBool,
     pair_gate: AtomicBool,
     pair_entered: tokio::sync::Notify,
@@ -90,20 +85,6 @@ impl c::ClientTransport for ClaimFault {
     fn remove_from_list(&self, computer: String) -> BoxFuture<'_, Result<c::ListRemoval>> {
         c::ClientTransport::remove_from_list(self.inner.as_ref(), computer)
     }
-    fn seal_request(
-        &self,
-        computer: String,
-        id: String,
-        operation: c::Operation,
-    ) -> BoxFuture<'_, Result<c::Outbound>> {
-        c::ClientTransport::seal_request(self.inner.as_ref(), computer, id, operation)
-    }
-    fn send_request(&self, outbound: c::Outbound) -> BoxFuture<'_, Result<c::CallResult>> {
-        c::ClientTransport::send_request(self.inner.as_ref(), outbound)
-    }
-    fn get_request(&self, outbound: c::Outbound) -> BoxFuture<'_, Result<c::CallResult>> {
-        c::ClientTransport::get_request(self.inner.as_ref(), outbound)
-    }
     fn synced_page(
         &self,
         thread: String,
@@ -112,20 +93,6 @@ impl c::ClientTransport for ClaimFault {
         limit: usize,
     ) -> BoxFuture<'_, Result<Value>> {
         c::ClientTransport::synced_page(self.inner.as_ref(), thread, before, after, limit)
-    }
-    fn seal_command(
-        &self,
-        thread: String,
-        id: String,
-        action: crate::session_sync::control::Action,
-    ) -> BoxFuture<'_, Result<c::Outbound>> {
-        c::ClientTransport::seal_command(self.inner.as_ref(), thread, id, action)
-    }
-    fn send_command(&self, outbound: c::Outbound) -> BoxFuture<'_, Result<Value>> {
-        c::ClientTransport::send_command(self.inner.as_ref(), outbound)
-    }
-    fn get_command(&self, thread: String, id: String) -> BoxFuture<'_, Result<Value>> {
-        c::ClientTransport::get_command(self.inner.as_ref(), thread, id)
     }
 }
 impl Transport for ClaimFault {
@@ -146,28 +113,6 @@ impl Transport for ClaimFault {
     }
     fn presence(&self, i: c::Info, e: bool) -> BoxFuture<'_, Result<()>> {
         self.inner.presence(i, e)
-    }
-    fn requests<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Vec<c::Request>>> {
-        self.inner.requests(id)
-    }
-    fn claim(&self, r: c::RequestTarget) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(async move {
-            let claimed = self.inner.claim(r).await?;
-            if self.lose.swap(false, Ordering::SeqCst) {
-                Err("lost claim response".into())
-            } else {
-                Ok(claimed)
-            }
-        })
-    }
-    fn seal_reply(&self, r: c::RequestTarget, o: c::Outcome) -> BoxFuture<'_, Result<c::Reply>> {
-        if self.lose_reply.swap(false, Ordering::SeqCst) {
-            return Box::pin(async { Err("process stopped before persisting reply".into()) });
-        }
-        self.inner.seal_reply(r, o)
-    }
-    fn deliver(&self, r: c::Reply) -> BoxFuture<'_, Result<()>> {
-        self.inner.deliver(r)
     }
     fn invitation(&self, i: c::Info, signed_decisions: bool) -> BoxFuture<'_, Result<c::Invitation>> {
         self.inner.invitation(i, signed_decisions)
@@ -201,64 +146,6 @@ fn frame(domain: &str, scope: &c::Scope, parts: &[String]) -> String {
     }
     text
 }
-fn request(info: &c::Info, phone: (&str, &DeviceKey), runner: (&str, &DeviceKey), operation: Value) -> Value {
-    let id = uuid::Uuid::new_v4().to_string();
-    let scope = info.scope.as_ref().expect("scope");
-    let now = crate::now_ms();
-    let expiry = now
-        + if operation["kind"] == "startSession" {
-            15_000
-        } else {
-            30_000
-        };
-    let payload = json!({"version":1,"kind":"computerRequest","scope":scope,"computerId":info.computer_id,"id":id,"senderDeviceId":phone.0,"runnerDeviceId":runner.0,"generation":info.generation,"issuedAt":now,"expiresAt":expiry,"operation":operation});
-    let key = e2e::ContentKey::generate(0);
-    let locked = e2e::b64u(&key.lock_for(&id, runner.0, &runner.1.encryption_key()).expect("wrap"));
-    let sealed = e2e::b64u(
-        &key.seal_event(&id, 0, &serde_json::to_vec(&payload).expect("encode"))
-            .expect("seal"),
-    );
-    let m = frame(
-        "nexus-computer-request-v1",
-        scope,
-        &[
-            info.computer_id.clone(),
-            id.clone(),
-            phone.0.into(),
-            runner.0.into(),
-            info.generation.to_string(),
-            now.to_string(),
-            expiry.to_string(),
-            locked.clone(),
-            sealed.clone(),
-        ],
-    );
-    json!({"version":1,"scope":scope,"computerId":info.computer_id,"id":id,"senderDeviceId":phone.0,"runnerDeviceId":runner.0,"generation":info.generation,"issuedAt":now,"expiresAt":expiry,"lockedKey":locked,"sealed":sealed,"signature":e2e::b64u(&phone.1.sign(&m))})
-}
-async fn result(client: &Client, info: &c::Info, id: &str, phone: (&str, &DeviceKey)) -> Value {
-    let row = client
-        .get(&format!("/v1/computers/{}/requests/{id}", info.computer_id))
-        .await
-        .expect("request");
-    assert_eq!(row["state"], "replied", "runner persisted a verifiable reply");
-    let r = &row["reply"];
-    let key = phone
-        .1
-        .unlock_content_key(id, 0, phone.0, &b64u(r["lockedKey"].as_str().expect("wrapped")))
-        .expect("unwrap result");
-    let opened = key
-        .open_event(id, 0, &b64u(r["sealed"].as_str().expect("sealed")))
-        .expect("open result");
-    serde_json::from_slice::<Value>(&opened).expect("reply payload")["result"].clone()
-}
-async fn submit(client: &Client, info: &c::Info, envelope: Value) -> String {
-    let id = envelope["id"].as_str().expect("id").to_string();
-    client
-        .post(&format!("/v1/computers/{}/requests", info.computer_id), envelope)
-        .await
-        .expect("enqueue");
-    id
-}
 fn pairing(i: &c::Invitation, phone: (&str, &DeviceKey)) -> Value {
     let id = uuid::Uuid::new_v4().to_string();
     let expiry = i.expires_at;
@@ -289,7 +176,7 @@ fn pairing(i: &c::Invitation, phone: (&str, &DeviceKey)) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_reopen() {
+async fn phones_and_desktops_pair_through_gateway_and_a_new_generation_refuses_an_old_admission() {
     let Some(mut gateway) = boot().await else { return };
     let root = std::env::temp_dir().join(format!("nexus-computer-e2e-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(root.join("repo")).expect("repo");
@@ -325,8 +212,6 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
     );
     let fault = Arc::new(ClaimFault {
         inner: backend,
-        lose: AtomicBool::new(false),
-        lose_reply: AtomicBool::new(false),
         lose_decision: AtomicBool::new(false),
         pair_gate: AtomicBool::new(false),
         pair_entered: tokio::sync::Notify::new(),
@@ -455,96 +340,6 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             .len(),
         1
     );
-    let describe = submit(
-        &client,
-        &info,
-        request(
-            &info,
-            (&phone, &phone_key),
-            (&desktop, &desktop_key),
-            json!({"kind":"describeProjects"}),
-        ),
-    )
-    .await;
-    api.computer_pass().await;
-    let projects = result(&client, &info, &describe, (&phone, &phone_key)).await;
-    assert_eq!(projects["kind"], "projects");
-    let choice = &projects["projects"][0];
-    assert_eq!(choice["id"], project.id);
-    let start=submit(&client,&info,request(&info,(&phone,&phone_key),(&desktop,&desktop_key),json!({"kind":"startSession","projectId":project.id,"revision":choice["revision"],"text":"Phone-created first prompt"}))).await;
-    api.computer_pass().await;
-    let made = result(&client, &info, &start, (&phone, &phone_key)).await;
-    assert_eq!(made["kind"], "created");
-    let local = crate::creation_thread_id(&start).expect("local id");
-    super::control::control_wait(&wb, &local, |events| {
-        events.iter().any(|e| matches!(e.event, WbEvent::TurnEnd { .. }))
-    })
-    .await;
-    assert_eq!(wb.sync_sessions_once().await.failures.len(), 0);
-    let opened = read_as(
-        &client,
-        made["threadId"].as_str().expect("sync id"),
-        (&phone, &phone_key),
-    )
-    .await;
-    assert!(opened.iter().any(
-        |(e, _)| serde_json::from_str::<Value>(&e.event_json).expect("event")["text"] == "Phone-created first prompt"
-    ));
-    api.computer_pass().await;
-    assert_eq!(
-        wb.events(&local, 0)
-            .expect("events")
-            .iter()
-            .filter(|e| matches!(e.event, WbEvent::User { .. }))
-            .count(),
-        1
-    );
-    let recover=submit(&client,&info,request(&info,(&phone,&phone_key),(&desktop,&desktop_key),json!({"kind":"startSession","projectId":project.id,"revision":choice["revision"],"text":"Creation exists after interrupted reply persistence"}))).await;
-    fault.lose_reply.store(true, Ordering::SeqCst);
-    api.computer_pass().await;
-    let recover_local = crate::creation_thread_id(&recover).expect("local id");
-    super::control::control_wait(&wb, &recover_local, |events| {
-        events.iter().any(|e| matches!(e.event, WbEvent::TurnEnd { .. }))
-    })
-    .await;
-    api.computer_pass().await;
-    assert_eq!(
-        result(&client, &info, &recover, (&phone, &phone_key)).await["kind"],
-        "created",
-        "a matching first-prompt digest proves a real creation after a crash"
-    );
-    assert_eq!(
-        wb.events(&recover_local, 0)
-            .expect("events")
-            .iter()
-            .filter(|e| matches!(e.event, WbEvent::User { .. }))
-            .count(),
-        1
-    );
-    let lost=submit(&client,&info,request(&info,(&phone,&phone_key),(&desktop,&desktop_key),json!({"kind":"startSession","projectId":project.id,"revision":choice["revision"],"text":"Must never start after a lost claim acknowledgement"}))).await;
-    fault.lose.store(true, Ordering::SeqCst);
-    api.computer_pass().await;
-    assert!(!wb.has_thread(&crate::creation_thread_id(&lost).expect("local id")));
-    api.computer_pass().await;
-    assert_eq!(
-        result(&client, &info, &lost, (&phone, &phone_key)).await["kind"],
-        "uncertain"
-    );
-    let reopened = Workbench::new(
-        Store::open(&path).expect("reopen"),
-        host.clone(),
-        Config {
-            scope: scope.clone(),
-            remote_pairing_preview: true,
-            shell: crate::process::Shell::sh(),
-            ..Config::default()
-        },
-    )
-    .expect("workbench");
-    let restarted = Api::new(reopened.clone(), machine.clone());
-    restarted.computer_pass().await;
-    assert!(!reopened.has_thread(&crate::creation_thread_id(&lost).expect("local id")));
-    assert_eq!(reopened.threads().expect("threads").len(), 2);
     // The actual shared creator waits on its gate while the real receiving desktop toggles its grant.
     for reenable in [false, true] {
         wb.set_code_control(true).expect("grant on");
@@ -809,36 +604,11 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             .iter()
             .any(|d| d["id"] == phone && d["encryptionKey"] == e2e::b64u(&phone_key.encryption_key()))
     );
-    // Scoped to its granted devices (as `nexus devices serve` does under approvals), the second desktop lets in the
-    // phone it approved, and no unlinked desktop.
+    // Scoped to its granted devices, as `nexus devices serve` does under approvals.
     other_wb
         .store()
         .set_granted_control(other_backend.identity(), other_backend.device_trust(), true)
         .expect("scoped on purpose");
-    let other_project = other_wb
-        .add_project(&root.join("repo"))
-        .expect("second desktop project");
-    let other_info = other_api.computer_info().await.expect("second desktop info");
-    assert!(other_info.enabled);
-    other_backend
-        .presence(other_info.clone(), true)
-        .await
-        .expect("second desktop presence");
-    let unauthorized = uuid::Uuid::new_v4().to_string();
-    api.computer_request(
-        other_info.computer_id.clone(),
-        unauthorized.clone(),
-        c::Operation::DescribeProjects,
-    )
-    .await
-    .expect("queue request from another trusted device");
-    other_api.computer_pass().await;
-    let answer = api
-        .computer_request_get(other_info.computer_id.clone(), unauthorized)
-        .await
-        .expect("signed rejection for an unlinked device");
-    assert!(matches!(answer.result, Some(c::Outcome::Refused { code, .. }) if code == "device_not_connected"));
-
     let link = |invite: &c::Invitation| {
         format!(
             "xyz.nexus.app://connect#invite={}",
@@ -855,12 +625,12 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
     assert!(api.phone_invitation_cancel(cancelled.invite_id.clone()).await.is_err());
     // A resend that fails shows on the Devices page until one goes out.
     fault.lose_decision.store(true, Ordering::SeqCst);
-    api.computer_pass().await;
+    api.publish_pairings().await;
     assert_eq!(
         wb.code_control().expect("settings").pairing.as_deref(),
         Some("Couldn't send the cancellation to your phone: Pairing relay unavailable. It will retry.")
     );
-    api.computer_pass().await;
+    api.publish_pairings().await;
     assert_eq!(wb.code_control().expect("settings").pairing, None);
     assert_eq!(
         other_api
@@ -917,158 +687,6 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             .control_allows(other_backend.identity(), &desktop)
             .expect("reverse grant exists")
     );
-    let reverse_request = uuid::Uuid::new_v4().to_string();
-    api.computer_request(
-        other_info.computer_id.clone(),
-        reverse_request.clone(),
-        c::Operation::DescribeProjects,
-    )
-    .await
-    .expect("request work on the second desktop");
-    other_api.computer_pass().await;
-    let answer = api
-        .computer_request_get(other_info.computer_id.clone(), reverse_request)
-        .await
-        .expect("second desktop replies");
-    let Some(c::Outcome::Projects { projects, .. }) = answer.result else {
-        panic!(
-            "second desktop projects: {}",
-            serde_json::to_string(&answer).expect("format response")
-        )
-    };
-    let remote = projects
-        .iter()
-        .find(|p| p.id == other_project.id)
-        .expect("saved project on second desktop");
-    let start_reverse = uuid::Uuid::new_v4().to_string();
-    api.computer_request(
-        other_info.computer_id.clone(),
-        start_reverse.clone(),
-        c::Operation::StartSession {
-            base_branch: None,
-            handoff: None,
-            project_id: remote.id.clone(),
-            revision: remote.revision.clone(),
-            text: "Start work from the first desktop".into(),
-            selection: None,
-        },
-    )
-    .await
-    .expect("send prompt to the second desktop");
-    other_api.computer_pass().await;
-    let answer = api
-        .computer_request_get(other_info.computer_id.clone(), start_reverse)
-        .await
-        .expect("second desktop accepts prompt");
-    assert!(matches!(answer.result, Some(c::Outcome::Created { .. })));
-    assert_eq!(other_wb.threads().expect("second desktop runs local work").len(), 1);
-    let native_request = uuid::Uuid::new_v4().to_string();
-    let queued = other_api
-        .computer_request(
-            info.computer_id.clone(),
-            native_request.clone(),
-            c::Operation::DescribeProjects,
-        )
-        .await
-        .expect("native encrypted sender");
-    assert_eq!(queued.state, "queued");
-    api.computer_pass().await;
-    let answer = other_api
-        .computer_request_get(info.computer_id.clone(), native_request.clone())
-        .await
-        .expect("native verified reply");
-    assert_eq!(answer.state, "replied");
-    let Some(c::Outcome::Projects { projects, .. }) = answer.result else {
-        panic!("first desktop projects")
-    };
-    let remote = projects
-        .iter()
-        .find(|p| p.id == project.id)
-        .expect("saved project on first desktop");
-    let start = uuid::Uuid::new_v4().to_string();
-    other_api
-        .computer_request(
-            info.computer_id.clone(),
-            start.clone(),
-            c::Operation::StartSession {
-                base_branch: None,
-                handoff: None,
-                project_id: remote.id.clone(),
-                revision: remote.revision.clone(),
-                text: "Start work from the second desktop".into(),
-                selection: None,
-            },
-        )
-        .await
-        .expect("send prompt to the first desktop");
-    api.computer_pass().await;
-    let answer = other_api
-        .computer_request_get(info.computer_id.clone(), start)
-        .await
-        .expect("first desktop accepts prompt");
-    assert!(matches!(answer.result, Some(c::Outcome::Created { .. })));
-    assert!(
-        other_api
-            .computer_request(
-                info.computer_id.clone(),
-                native_request,
-                c::Operation::StartSession {
-                    base_branch: None,
-                    handoff: None,
-                    selection: None,
-                    project_id: project.id.clone(),
-                    revision: choice["revision"].as_str().expect("revision").into(),
-                    text: "A changed request must not be sent".into()
-                }
-            )
-            .await
-            .is_err()
-    );
-    rusqlite::Connection::open(&path)
-        .expect("clock")
-        .execute("update session_sync_threads set last_attempt=0", [])
-        .expect("idle refresh due");
-    wb.inner.session_sync.lock().await.next_keys = None;
-    assert!(wb.sync_sessions_once().await.failures.is_empty());
-    let synced = made["threadId"].as_str().expect("sync id").to_string();
-    let read = other_api
-        .synced_thread_page(synced.clone(), None, Some(-1), Some(100))
-        .await
-        .expect("native decrypted reader");
-    assert!(
-        read["events"]
-            .as_array()
-            .expect("events")
-            .iter()
-            .any(|e| e["state"] == "open" && e["event"]["text"] == "Phone-created first prompt")
-    );
-    wb.control_sessions_once().await;
-    let command = uuid::Uuid::new_v4().to_string();
-    other_api
-        .synced_command(
-            synced.clone(),
-            command.clone(),
-            crate::session_sync::control::Action::Send {
-                text: "Continue through the native remote renderer".into(),
-            },
-            None,
-        )
-        .await
-        .expect("native encrypted command");
-    wb.control_sessions_once().await;
-    assert_eq!(
-        other_api
-            .synced_command_get(synced, command)
-            .await
-            .expect("native receipt")["state"],
-        "completed"
-    );
-    super::control::control_wait(&wb, &local, |events| {
-        events
-            .iter()
-            .any(|e| matches!(&e.event,WbEvent::User{text,..}if text=="Continue through the native remote renderer"))
-    })
-    .await;
     let fresh_backend = Arc::new(
         GatewayBackend::connect(
             client.clone(),
@@ -1150,7 +768,6 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             .any(|w| w == invite.secret.as_bytes()),
         "invitation secret is never stored in native SQLite"
     );
-    reopened.shutdown().await;
     wb.shutdown().await;
     gateway.stop().await;
     let _ = std::fs::remove_dir_all(root);

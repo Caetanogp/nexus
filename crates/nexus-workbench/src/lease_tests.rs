@@ -178,6 +178,64 @@ fn a_reservation_keeps_new_work_out_until_it_runs_out() {
     assert!(wb.reserve(Reserve::Sleep).is_ok());
 }
 
+/// A cloud machine slept a minute before a scheduled run, so the run waited for a wake. A run holds the machine from
+/// [`SCHEDULE_AHEAD`] before its time to [`SCHEDULE_LATE`] past it, and nothing outside that window.
+#[test]
+fn a_run_due_soon_holds_the_machine_only_within_its_window() {
+    let at = 1_000_000_000;
+    let (ahead, late) = (SCHEDULE_AHEAD.as_millis() as i64, SCHEDULE_LATE.as_millis() as i64);
+    assert_eq!(
+        schedule_claim(at, at - ahead - 1),
+        None,
+        "Gateway wakes it for a run further off"
+    );
+    let first = schedule_claim(at, at - ahead).expect("the window opens");
+    assert_eq!((first.work, first.until), (Work::Schedule, Some(at + late)));
+    assert!(
+        schedule_claim(at, at + late - 1).is_some(),
+        "the tick has not started it yet"
+    );
+    assert_eq!(
+        schedule_claim(at, at + late),
+        None,
+        "a run that never started lets the machine go"
+    );
+}
+
+/// A run due soon refuses a sleep, but not a host's replacement: nothing runs yet, and the new host starts it. Only a
+/// cloud machine's lease has it: a computer's own sleep is the app's keep-awake setting.
+#[test]
+fn a_run_due_soon_holds_a_cloud_machine_against_a_sleep_only() {
+    use crate::schedules::{ScheduleInput, When};
+    let (wb, _live) = fixture();
+    let project = wb.projects().expect("projects").remove(0).id;
+    let input = ScheduleInput {
+        project_id: project,
+        title: None,
+        prompt: "Triage the new issues".into(),
+        agent: crate::event::SessionAgent::Claude,
+        model: None,
+        permission_mode: crate::event::PermissionMode::AcceptEdits,
+        effort: None,
+        via: crate::event::Via::Subscription,
+        worktree: true,
+        when: When::Interval {
+            minutes: crate::schedules::when::MIN_INTERVAL_MINUTES,
+        },
+        enabled: true,
+        max_runs_per_day: None,
+        catch_up: true,
+    };
+    wb.save_schedule(None, input, None).expect("saved");
+    assert!(!wb.lease().held(), "a computer's run holds nothing");
+    let dir = tempfile::tempdir().expect("a folder");
+    let awake = crate::machine_awake::MachineAwake::load(&dir.path().join("keep-awake.json"));
+    wb.set_machine_awake(Arc::new(awake));
+    assert_eq!(works(&wb.lease()), vec![Work::Schedule]);
+    assert!(wb.reserve(Reserve::Sleep).is_err());
+    assert!(wb.reserve(Reserve::Update).is_ok());
+}
+
 /// The machine's setup holds it and refuses a stop. `host_status` leaves it out: the app reads the setup on its own
 /// (`wb_cloud_setup`), and replaces the host as soon as the setup ends.
 #[test]

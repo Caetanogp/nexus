@@ -12,6 +12,12 @@ pub(super) struct Origin {
     run: String,
 }
 
+impl Origin {
+    pub(super) fn session_id(&self) -> &str {
+        &self.session
+    }
+}
+
 enum Grant {
     Live(Owner),
     #[cfg(test)]

@@ -136,6 +136,7 @@ mod warm_chat;
 pub(crate) use backdrop::prewarm as prewarm_backdrop;
 pub(crate) use code_dock::MenuTrigger;
 pub(crate) use code_dock::menu_item_hover;
+pub(crate) use found_mark_setting::start as start_found_mark;
 pub(crate) use show_replies::start as start_show_replies;
 mod auto_preview;
 mod auto_route_preview;
@@ -372,6 +373,7 @@ mod session_start;
 use nexus_desktop_sidebar::session_tree;
 mod session_voice;
 use nexus_desktop_sidebar::sessions_list;
+mod found_mark_setting;
 mod settings_access;
 mod settings_assistant;
 mod settings_registry;
@@ -399,6 +401,7 @@ mod sidebar_host;
 mod sidebar_machines;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
+mod session_hints;
 mod sidebar_resize;
 mod sidebar_sections;
 mod sidebar_select;
@@ -1743,7 +1746,7 @@ impl Workspace {
                 }
                 self.org_scope.entity.update(cx, |scope, cx| scope.enter(account, cx));
                 if let (Some(runner), Some(scope)) = (&self.runner, &self.code_scope) {
-                    self.set_mcp_setup_target(runner, scope, cx);
+                    self.set_session_setup_target(runner, scope, cx);
                 }
 
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
@@ -2289,10 +2292,13 @@ impl Workspace {
         }
         let (gateway, events) = self.gateway.choose_gateway(&url, restore);
         // The other windows move to it too (`windows.rs`).
-        crate::windows::gateway_switched(cx, window.window_handle().window_id(), gateway.clone(), restore);
-        if let Some(runner) = &self.runner {
-            runner.set_gateway(&url, gateway.session_client());
-        }
+        crate::windows::gateway_switched(
+            cx,
+            window.window_handle().window_id(),
+            gateway.clone(),
+            restore,
+            self.runner.as_deref(),
+        );
         self.follow_gateway(gateway, events, window, cx, restore);
         Ok(())
     }

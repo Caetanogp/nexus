@@ -21,9 +21,13 @@ pub(crate) fn restart_notice(info: &Info) -> String {
         "" => info.id.clone(),
         name => format!("\"{name}\" ({})", info.id),
     };
+    let retry = if info.user_handoff {
+        "If you still need its result, ask the person to run it again with terminal_request_user."
+    } else {
+        "Run it again if you still need its result."
+    };
     format!(
-        "The watched command {command} ended when Nexus restarted, so no exit notice came and its output is gone. Run \
-         it again if you still need its result."
+        "The watched command {command} ended when Nexus restarted, so no exit notice came and its output is gone. {retry}"
     )
 }
 

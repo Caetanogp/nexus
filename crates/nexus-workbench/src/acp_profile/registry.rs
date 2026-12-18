@@ -6,6 +6,8 @@ use uuid::Uuid;
 mod new_profile;
 pub(super) use new_profile::NewReview;
 mod storage;
+#[cfg(target_os = "linux")]
+pub(crate) use storage::RunApproval;
 use storage::{Storage, fingerprint};
 
 const STALE_REVIEW: &str = "Review this profile again for the current user and installation.";

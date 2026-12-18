@@ -71,6 +71,11 @@ impl Run {
     pub fn id(&self) -> &str {
         &self.id
     }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn project_id(&self, store: &Store) -> Result<String> {
+        Ok(store.custom_thread(&self.scope, self.id())?.project_id)
+    }
 }
 
 impl Workbench {
@@ -433,7 +438,7 @@ impl History<'_> {
         &self,
         request: super::StartLocal<'_>,
         profiles: &mut Profiles,
-        start_process: impl FnOnce(&Start<'_>, Run) -> Result<super::LocalProcess>,
+        start_process: impl FnOnce(&Start<'_>, Run, &Store) -> Result<super::LocalProcess>,
     ) -> Result<super::LocalProcess> {
         let expected = match &request {
             super::StartLocal::Fresh { selection, .. } => Some(selection.scope.clone()),
@@ -457,7 +462,7 @@ impl History<'_> {
                     super::StartLocal::Resume { id } => Self::resume_claim(self.0, store, owner, scope, id, profiles)?,
                 };
                 let (id, scope, token) = (run.id.clone(), run.scope.clone(), run.token);
-                match start_process(&start, run) {
+                match start_process(&start, run, store) {
                     Ok(process) => Ok(process),
                     Err(error) => {
                         store.end_custom_run(&scope, &id, token, RunEnd::FailedStart)?;

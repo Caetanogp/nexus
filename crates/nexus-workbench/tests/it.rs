@@ -13,7 +13,6 @@ mod checkpoint_revert;
 mod claude_session;
 mod claude_trust;
 mod claude_wake;
-mod cli_control;
 mod code_control;
 mod codex_session;
 #[cfg(unix)]

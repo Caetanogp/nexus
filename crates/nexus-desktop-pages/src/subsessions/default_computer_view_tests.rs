@@ -37,6 +37,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<DefaultComputer>, Arc<BackendFixt
                 restart_for_service: Rc::new(|_| Ok(())),
                 code: Rc::new(|_| crate::CodeAccess::default()),
                 new_code_session: Rc::new(|_, _| {}),
+                device_fixer: None,
             },
             gateway: crate::gateway::account::AccountGateway::fixture(gateway.clone()),
             org: "example".into(),

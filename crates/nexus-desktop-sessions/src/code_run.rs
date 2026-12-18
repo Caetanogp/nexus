@@ -60,21 +60,23 @@ use serde_json::{Map, Value, json};
 
 mod acp_proposals;
 pub use acp_proposals::{
-    AcpProposalReview, AcpProposalSave, AcpProposalSaveError, AcpProposalSavePreview, AcpProposalSurface,
+    AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError, AcpProposalSavePreview,
+    AcpProposalSurface,
 };
 
 use crate::app_socket::AppSocket;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
 use crate::secret_request::GpuiSecrets;
-use crate::stream::DraftSource;
-
 use nexus_remote::engine::Engine;
 use nexus_workbench::agent_launch::{LocalLaunch, admit_local_launch};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
 
 mod draft_admission;
+use draft_admission::{LocalDraftSource, ServiceDraftGeneration};
+mod draft_recovery;
+use draft_recovery::LocalRunner;
 
 /// How often idle agents are stopped, sessions waiting for a plan's reset are continued and due schedules start.
 const TICK: Duration = Duration::from_secs(60);
@@ -669,19 +671,27 @@ fn source_guard(host: &Arc<GpuiHost>) -> crate::services::browser_calls::Guard {
 
 /// The background service, while it runs the sessions, takes `host`'s sign-in now, with this computer's device key
 /// as the keychain holds it. Signed out, nothing is sent: the service keeps the last one until it stops.
-fn hand_sign_in(api: &Engine, host: &Arc<GpuiHost>, runtime: &tokio::runtime::Handle) {
+fn hand_sign_in(api: &Engine, host: &Arc<GpuiHost>, runtime: &tokio::runtime::Handle) -> bool {
     let (Some(remote), Some(sign_in)) = (api.remote().cloned(), host.sign_in()) else {
-        return;
+        return false;
     };
+    let scope_generation = host.draft_scope_generation();
     let authority = source_guard(host);
+    let generation = host.service_draft_generation();
     let host = host.clone();
     let marker = sign_in["token"].as_str().map(nexus_desktop_core::secrets::marker);
+    let service_runtime = runtime.clone();
     runtime.spawn(async move {
         let current = || authority() && host.token().as_deref().map(nexus_desktop_core::secrets::marker) == marker;
-        if remote.call_if_current("host_sign_in", sign_in, &current).await.is_err() && current() {
-            remote.reconnect();
+        match remote.call_if_current("host_sign_in", sign_in, &current).await {
+            Ok(_) if authority() => {
+                LocalRunner::Service { remote, generation }.seed(&host, &service_runtime, scope_generation)
+            }
+            Err(_) if current() => remote.reconnect(),
+            Ok(_) | Err(_) => {}
         }
     });
+    true
 }
 
 impl CodeRunner {
@@ -1080,7 +1090,7 @@ impl CodeRunner {
                 healthy: Duration::from_secs(60),
             };
             let remote = nexus_remote::machine::Remote::start(Arc::new(local.clone()), sink.clone(), backoff);
-            let _ = sink.remote.set(remote.clone());
+            sink.attach(remote.clone());
             runtime.spawn(nexus_remote::local::update_when_idle(remote.clone()));
             remote
         };
@@ -1285,12 +1295,6 @@ impl CodeRunner {
         });
     }
 
-    /// The service takes the sign-in now. Signed out,
-    /// nothing is sent: the service keeps the last one until it stops.
-    fn hand_sign_in(&self) {
-        hand_sign_in(&self.api, &self.host, &self.runtime);
-    }
-
     /// Settings changed the worktree folders or the branch prefix: new sessions use them. Sessions already made keep
     /// theirs.
     pub fn apply_settings(&self, settings: &nexus_desktop_core::settings::Settings) {
@@ -1397,9 +1401,10 @@ impl CodeRunner {
         self.apply_scope(scope);
         #[cfg(unix)]
         self.resume_service_after_sign_out();
-        self.hand_sign_in();
-        // `leave_org` dropped the live fields, also on a sign-in again to the same organization: read them again.
-        self.seed_live_fields();
+        // For a service, read the live fields after it takes the scope.
+        if !hand_sign_in(&self.api, &self.host, &self.runtime) {
+            self.seed_live_fields();
+        }
     }
 
     fn apply_scope(&self, scope: &str) {
@@ -1414,14 +1419,14 @@ impl CodeRunner {
     /// Reads every session from its owner, this build's workbench or the background service, and keeps their live
     /// fields (`live_fields.rs`).
     fn seed_live_fields(&self) {
-        match self.api.remote().cloned() {
-            Some(remote) => seed_live_fields(service_threads(remote), &self.host, &self.runtime),
-            None => {
-                let workbench = self.api.workbench().clone();
-                let read = async move { workbench.threads().map_err(|error| error.to_string()) };
-                seed_live_fields(read, &self.host, &self.runtime);
-            }
-        }
+        let runner = match self.api.remote().cloned() {
+            Some(remote) => LocalRunner::Service {
+                remote,
+                generation: self.host.service_draft_generation(),
+            },
+            None => LocalRunner::InProcess(self.api.workbench().clone()),
+        };
+        runner.seed(&self.host, &self.runtime, self.host.draft_scope_generation());
     }
 
     /// Read the agents and their models again (cached for five minutes by the workbench). Each agent's models are sent
@@ -3091,7 +3096,7 @@ impl Host for GpuiHost {
     }
 
     fn emit(&self, emit: Emit) {
-        self.emit_from(emit, &DraftSource::InProcess);
+        self.emit_from(emit, LocalDraftSource::InProcess);
     }
 }
 
@@ -3102,7 +3107,7 @@ impl GpuiHost {
         }
     }
 
-    fn emit_from(&self, emit: Emit, source: &DraftSource) {
+    fn emit_from(&self, emit: Emit, source: LocalDraftSource) {
         if let Emit::Delta(delta) = &emit {
             if self.admit_draft(source, delta) {
                 self.stream_changed();
@@ -3167,45 +3172,6 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         sync: Arc::default(),
         acp_proposals: None,
     }
-}
-
-/// The background service's sessions with their live fields (`wb_threads`). Not `wb_overview`: that one also checks
-/// every agent's version and asks Gateway, which a reconnect must not set off. A service older than this answers an
-/// error, which is logged, and its pushes fill the fields in.
-// The return type says `Send + 'static`, which an `async fn` would not.
-#[allow(clippy::manual_async_fn)]
-fn service_threads(
-    remote: nexus_remote::machine::Remote,
-) -> impl std::future::Future<Output = Result<Vec<nexus_workbench::event::ThreadSummary>, String>> + Send + 'static {
-    async move {
-        let threads = remote
-            .call("wb_threads", serde_json::json!({}))
-            .await
-            .map_err(|error| error.to_string())?;
-        serde_json::from_value(threads).map_err(|error| format!("The background service's threads: {error}"))
-    }
-}
-
-/// Keeps the live fields of every session `read` returns (`live_fields::seed`), then the windows read again. A push
-/// that lands while it reads wins over what it read.
-fn seed_live_fields(
-    read: impl std::future::Future<Output = Result<Vec<nexus_workbench::event::ThreadSummary>, String>> + Send + 'static,
-    host: &Arc<GpuiHost>,
-    runtime: &tokio::runtime::Handle,
-) {
-    let mark = crate::live_fields::mark();
-    let host = Arc::downgrade(host);
-    runtime.spawn(async move {
-        match read.await {
-            Ok(threads) => {
-                crate::live_fields::seed(mark, threads);
-                if let Some(host) = host.upgrade() {
-                    let _ = host.events().unbounded_send(CodeEvent::Changed);
-                }
-            }
-            Err(error) => eprintln!("nexus-desktop-gpui: the sessions' live fields: {error}"),
-        }
-    });
 }
 
 /// What the background service pushes, as this build's own workbench emits it: notifications, streamed text, and the
@@ -3341,6 +3307,35 @@ impl ServiceSink {
 
 #[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
+    fn attach(&self, remote: nexus_remote::machine::Remote) {
+        let (status, generation) = {
+            let shown = self.status.lock().unwrap_or_else(|error| error.into_inner());
+            self.remote
+                .set(remote.clone())
+                .unwrap_or_else(|_| unreachable!("service attached twice"));
+            (shown.clone(), self.host.service_draft_generation())
+        };
+        if let nexus_remote::machine::Status::Connected { host, .. } = status {
+            self.connected(remote, &host, generation);
+        }
+    }
+
+    fn connected(
+        &self,
+        remote: nexus_remote::machine::Remote,
+        host: &nexus_workbench::api::HostInfo,
+        generation: ServiceDraftGeneration,
+    ) {
+        if host
+            .features
+            .iter()
+            .any(|f| f == nexus_workbench::orchestra::LIMITS_FEATURE)
+        {
+            reload_linked_limits(&self.runtime, remote.clone());
+        }
+        LocalRunner::Service { remote, generation }.seed(&self.host, &self.runtime, self.host.draft_scope_generation());
+    }
+
     fn notify_changed(&self) {
         if let Err(error) = self.host.events().unbounded_send(CodeEvent::Changed) {
             eprintln!("nexus-desktop-gpui: could not report a background service change: {error}");
@@ -3383,7 +3378,18 @@ impl nexus_remote::machine::Sink for ServiceSink {
             _ => None,
         };
         match emit {
-            Some(emit) => self.host.emit_from(emit, &DraftSource::BackgroundService),
+            Some(emit) => {
+                let source = {
+                    let shown = self.status.lock().unwrap_or_else(|error| error.into_inner());
+                    if matches!(emit, Emit::Delta(_))
+                        && !matches!(*shown, nexus_remote::machine::Status::Connected { .. })
+                    {
+                        return;
+                    }
+                    LocalDraftSource::Service(self.host.service_draft_generation())
+                };
+                self.host.emit_from(emit, source);
+            }
             None => self.notify_changed(),
         }
     }
@@ -3393,33 +3399,28 @@ impl nexus_remote::machine::Sink for ServiceSink {
         if !matches!(status, Status::Connected { .. }) {
             self.host.result_revisions.disconnected("");
         }
-        let changed = {
+        let (remote, generation) = {
             let mut shown = self.status.lock().unwrap_or_else(|error| error.into_inner());
-            update_presented_service_status(&mut shown, status)
+            if matches!(*shown, Status::Connected { .. }) && !matches!(status, Status::Connected { .. }) {
+                self.host.disconnect_service_drafts();
+            }
+            if !update_presented_service_status(&mut shown, status) {
+                return;
+            }
+            (self.remote.get().cloned(), self.host.service_draft_generation())
         };
-        if !changed {
-            return;
-        }
         match status {
             // Connected (again): what the service did meanwhile is in the store, but the live fields only in the
             // service: read them.
             Status::Connected { host, .. } => {
-                if host
-                    .features
-                    .iter()
-                    .any(|f| f == nexus_workbench::orchestra::LIMITS_FEATURE)
-                    && let Some(remote) = self.remote.get().cloned()
-                {
-                    reload_linked_limits(&self.runtime, remote);
-                }
-                if let Some(remote) = self.remote.get().cloned() {
-                    seed_live_fields(service_threads(remote), &self.host, &self.runtime);
+                if let Some(remote) = remote {
+                    self.connected(remote, host, generation);
                 }
             }
             Status::NeedsUpdate { error, .. } | Status::Unreachable { error, .. } => {
                 log::warn!("background service: {error}");
             }
-            _ => {}
+            Status::Connecting { .. } | Status::Updating | Status::Closed => {}
         }
         self.notify_changed();
     }
@@ -3943,6 +3944,7 @@ pub mod tests {
 
     #[test]
     fn shutdown_revokes_a_held_attached_command_before_any_move() {
+        let _drafts = draft_admission::LOCAL_DRAFT_TEST.blocking_lock();
         let data = std::env::temp_dir().join(format!("nexus-gpui-command-shutdown-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&data).expect("fixture data directory");
         let (runner, _events) = test_runner(data.clone(), "scope");

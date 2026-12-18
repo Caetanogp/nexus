@@ -1040,11 +1040,8 @@ impl Workspace {
                 }
             });
             let ready = if gateway { None } else { ready };
-            let action_width = if ready.is_some() || gateway_plus.is_some() {
-                46.
-            } else {
-                22.
-            };
+            let has_plus = ready.is_some() || gateway_plus.is_some();
+            let action_width = if has_plus { 46. } else { 22. };
             let actions = h_flex()
                 .w(px(action_width))
                 .h(px(ROW))
@@ -1360,7 +1357,7 @@ impl Workspace {
                     column.child(
                         div()
                             .pl(px(SESSION_INDENT - 8.))
-                            .child(note(tr("No sessions yet. + starts one here."), palette.faint)),
+                            .child(note(super::session_hints::empty_project_hint(has_plus), palette.faint)),
                     )
                 });
             let foot = self.drop_zone(
