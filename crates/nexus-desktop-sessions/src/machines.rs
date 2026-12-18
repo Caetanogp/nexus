@@ -25,6 +25,7 @@ pub use nexus_desktop_core::machine_label::{CLOUD, Room, machine_label};
 use nexus_desktop_core::notify::AgentNames;
 use nexus_desktop_core::servers::ServerCheck;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
+pub use nexus_remote::CallError;
 use nexus_remote::client::Pushed;
 use nexus_remote::install::{Installer, Source};
 use nexus_remote::login::Logins;
@@ -113,8 +114,16 @@ fn not_connected_yet() -> String {
     nexus_desktop_ui::i18n::tr("Not connected to this machine yet.").into()
 }
 
-/// An upload's call that got no answer: the link dropped. It names the machine, not the server: clouds upload too.
+/// A call whose answer never came back to this app: the link dropped. It names the machine, not the server.
 const ANSWER_LOST: &str = "The machine's answer was lost.";
+
+/// The answer of a [`Machines::call_typed`]. A call whose task ended with no answer may have been done:
+/// [`CallError::MaybeApplied`].
+pub async fn answer(answered: oneshot::Receiver<Result<Value, CallError>>) -> Result<Value, CallError> {
+    answered
+        .await
+        .unwrap_or_else(|_| Err(CallError::MaybeApplied(ANSWER_LOST.into())))
+}
 
 /// An upload's answer this app could not read.
 pub const UPLOAD_UNREAD: &str =
@@ -179,11 +188,11 @@ enum Caller {
 }
 
 impl Caller {
-    async fn call(&self, call: &str, args: Value) -> Result<Value, String> {
+    async fn call(&self, call: &str, args: Value) -> Result<Value, CallError> {
         match self {
             Caller::Remote(remote) => remote.call(call, args).await,
             Caller::Cloud(cloud, id) => cloud.call(id, call, args).await,
-            Caller::Away => Err(NOT_HERE.into()),
+            Caller::Away => Err(CallError::NotSent(NOT_HERE.into())),
         }
     }
 }
@@ -1045,22 +1054,21 @@ impl Machines {
 
     /// Clones `source` (a URL or GitHub's `owner/repo`) into `<parent>/<its name>` on server `machine`
     /// (`wb_project_clone`), as the Nexus app's `cloneProject` does. Answers the project's id; the project joins the
-    /// server's list at once ([`Machines::call`]). Where it stands is [`Machines::clone_progress`] of `request`.
+    /// server's list at once ([`Machines::call`]). Where it stands is [`Machines::clone_progress`] of `request`. A
+    /// [`CallError::MaybeApplied`] leaves the clone's outcome unknown: git may still run there.
     pub async fn clone_project(
         &self,
         machine: &str,
         source: &str,
         parent: &str,
         request: &str,
-    ) -> Result<String, String> {
+    ) -> Result<String, CallError> {
         let args = json!({ "source": source, "parent": parent, "requestId": request });
-        let project = self
-            .call(machine, "wb_project_clone", args)
-            .await
-            .map_err(|_| "The server's answer was lost.".to_string())??;
+        let project = answer(self.call_typed(machine, "wb_project_clone", args)).await?;
         serde_json::from_value::<Project>(project)
             .map(|project| project.id)
-            .map_err(|_| "The server answered something else.".to_string())
+            // It answered, so the clone ran: what it made is unknown.
+            .map_err(|_| CallError::MaybeApplied("The server answered something else.".into()))
     }
 
     /// Git's progress on clone `request` on server `machine` (`wb_project_clone_progress`): its stage and percentage.
@@ -1110,14 +1118,34 @@ impl Machines {
     }
 
     /// A `wb_*` call on server `machine`, with the arguments this computer's workbench takes. What it answers about a
-    /// session (a new one, a change) is kept at once; the server's own push follows.
+    /// session (a new one, a change) is kept at once; the server's own push follows. Its error is for the person to
+    /// read: a caller that decides whether to send the call again uses [`Machines::call_typed`].
     pub fn call(&self, machine: &str, call: &str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
+        self.call_as(machine, call, args, String::from)
+    }
+
+    /// [`Machines::call`], failing with what the failure means for the call ([`CallError`]). [`answer`] reads the
+    /// receiver as one result.
+    pub fn call_typed(&self, machine: &str, call: &str, args: Value) -> oneshot::Receiver<Result<Value, CallError>> {
+        self.call_as(machine, call, args, |error| error)
+    }
+
+    fn call_as<E: Send + 'static>(
+        &self,
+        machine: &str,
+        call: &str,
+        args: Value,
+        error: fn(CallError) -> E,
+    ) -> oneshot::Receiver<Result<Value, E>> {
         let (answer, answered) = oneshot::channel();
         // A sleeping cloud machine wakes for a call the person makes, not for a read (`Cloud::call`).
         let remote = relayable(call).and_then(|()| self.caller(machine));
-        let Ok(remote) = remote else {
-            let _ = answer.send(remote.map(|_| Value::Null));
-            return answered;
+        let remote = match remote {
+            Ok(remote) => remote,
+            Err(refusal) => {
+                let _ = answer.send(Err(error(CallError::NotSent(refusal))));
+                return answered;
+            }
         };
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
         self.runtime.spawn(async move {
@@ -1126,7 +1154,7 @@ impl Machines {
             if let (Ok(value), Some(machines)) = (&result, me.upgrade()) {
                 machines.answered(&machine, &call, thread.as_deref(), value);
             }
-            let _ = answer.send(result);
+            let _ = answer.send(result.map_err(error));
         });
         answered
     }
@@ -1161,7 +1189,8 @@ impl Machines {
         };
         let call = json!({ "threadId": thread, "op": op, "args": args });
         self.runtime.spawn(async move {
-            let _ = answer.send(remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await);
+            let answered = remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await;
+            let _ = answer.send(answered.map_err(String::from));
         });
         answered
     }

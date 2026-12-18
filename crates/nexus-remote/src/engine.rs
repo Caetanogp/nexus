@@ -342,7 +342,7 @@ impl Engine {
         let answer = remote
             .call_if_current(call, args, || !revoked())
             .await
-            .map_err(|error| error.replace("this machine", "the background service"))?;
+            .map_err(|error| error.message().replace("this machine", "the background service"))?;
         serde_json::from_value(answer).map_err(|error| format!("The background service's answer to {call}: {error}"))
     }
 

@@ -865,7 +865,9 @@ async fn a_repository_cloned_there_is_one_of_its_projects_at_once() {
     let failed = machines.clone_project("m1", "owner/missing", "/srv", "r3").await;
     assert_eq!(
         failed,
-        Err("Couldn't find the repository owner/missing on GitHub.".to_string())
+        Err(CallError::Refused(
+            "Couldn't find the repository owner/missing on GitHub.".to_string()
+        ))
     );
     machines.shutdown();
 }

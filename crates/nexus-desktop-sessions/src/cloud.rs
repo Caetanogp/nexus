@@ -290,7 +290,7 @@ async fn send(machines: &Machines, machine: &str, id: &str, message: &Message) -
     let files = machines
         .upload(machine, id, &message.attachments)
         .await
-        .map_err(crate::send_once::Failed::refused)?;
+        .map_err(crate::send_once::Failed::not_sent)?;
     let images = crate::attachments::session_images(&message.attachments);
     let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
     let mut args = json!({ "threadId": id, "text": message.text, "images": images, "files": files });
@@ -303,18 +303,10 @@ async fn send(machines: &Machines, machine: &str, id: &str, message: &Message) -
     }
     let keeps_ids = machines.offers(machine, nexus_workbench::send_once::FEATURE);
     crate::send_once::send(keeps_ids, &crate::send_once::RETRY_AFTER, || {
-        answer(machines, machine, call, args.clone())
+        crate::machines::answer(machines.call_typed(machine, call, args.clone()))
     })
     .await
     .map(drop)
-}
-
-/// A call on machine `machine`, awaited.
-async fn answer(machines: &Machines, machine: &str, call: &str, args: Value) -> Result<Value, String> {
-    machines
-        .call(machine, call, args)
-        .await
-        .map_err(|_| crate::send_once::ANSWER_LOST.to_string())?
 }
 
 /// Sends `start`'s machine the read-only copy of this computer's notes (`host_memory`), once it is connected and before
