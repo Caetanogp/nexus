@@ -445,30 +445,11 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     let there = matches!(runs, super::runs::Runs::There(_));
-                    // On a cloud machine, behind a message on its way, it stays here, where it can still be
-                    // rewritten, and goes once nothing is ahead of it (`outgoing.rs`). Files in pieces go at
-                    // once, as does any message to a server, which answers at once.
-                    let mut send = Some((prompt, draft));
-                    if there
-                        && self.cloud_delivering(&id)
-                        && send.as_ref().is_some_and(|(_, draft)| !draft.sends_in_pieces())
-                        && self.cloud_ui.outgoing.holds_back(&id)
-                        && let Some((text, attachments)) = send.take()
-                    {
-                        let message = crate::cloud::waiting::Message {
-                            id: 0,
-                            text,
-                            attachments,
-                            queued,
-                            ..Default::default()
-                        };
-                        // A full queue: this one goes now, behind the others on their way.
-                        if let crate::cloud::waiting::Push::Full(message) | crate::cloud::waiting::Push::Late(message) =
-                            self.cloud_ui.outgoing.hold_back(&id, message)
-                        {
-                            send = Some((message.text, message.attachments));
-                        }
-                    }
+                    let send = if there {
+                        self.hold_behind(&id, prompt, draft, queued)
+                    } else {
+                        Some((prompt, draft))
+                    };
                     if let Some((prompt, mut draft)) = send {
                         self.begin_upload(&mut draft, &prompt, window, cx);
                         // The message shows at once: in the transcript, with the now line under it, until the session
@@ -2520,6 +2501,34 @@ impl Workspace {
         );
         for (ix, text) in outgoing.into_iter().enumerate() {
             tail.push(self.render_outgoing_message(&view.id, ix, text, waiting, palette, cx));
+        }
+        // A message its machine refused: the bubble stays, with "Not sent", why, Try again and Edit.
+        for (ix, refused) in self.cloud_ui.outgoing.refused(&view.id).iter().enumerate() {
+            let line = super::cloud_outgoing::refused_line(
+                ix,
+                &refused.error,
+                palette,
+                cx.listener(move |this, _, _, cx| this.retry_refused(ix, cx)),
+                cx.listener(move |this, _, window, cx| this.edit_refused(ix, window, cx)),
+            );
+            tail.push(
+                v_flex()
+                    .w_full()
+                    .items_end()
+                    .gap(px(4.))
+                    .pt(px(10.))
+                    .debug_selector(move || format!("refused-message-{ix}"))
+                    .child(user_prompt(
+                        refused.text.clone(),
+                        Vec::new(),
+                        None,
+                        palette,
+                        Some(self.artifact_actions(cx)),
+                        Some(self.sent_file_opener(cx)),
+                    ))
+                    .child(line)
+                    .into_any_element(),
+            );
         }
         // Cloud startup has its own status line.
         if !cloud {

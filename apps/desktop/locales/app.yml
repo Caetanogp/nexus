@@ -1131,6 +1131,9 @@ _version: 2
 "Edit":
   es: "Editar"
   pt-BR: "Editar"
+"Not sent":
+  es: "No enviado"
+  pt-BR: "Não enviado"
 "Take back":
   es: "Retirar"
   pt-BR: "Retirar"

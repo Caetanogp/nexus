@@ -344,6 +344,38 @@ impl Workspace {
         self.sync_working();
     }
 
+    /// A message to `session` on a server or cloud machine: on a cloud machine, behind a message on its way, it stays
+    /// here, where it can still be rewritten, and goes once nothing is ahead of it (`outgoing.rs`). Files in pieces go
+    /// at once, as does any message to a server, which answers at once. Returns the message when it goes now.
+    pub(super) fn hold_behind(
+        &mut self,
+        session: &str,
+        text: String,
+        attachments: crate::attachments::Draft,
+        queued: bool,
+    ) -> Option<(String, crate::attachments::Draft)> {
+        if !self.cloud_delivering(session)
+            || attachments.sends_in_pieces()
+            || !self.cloud_ui.outgoing.holds_back(session)
+        {
+            return Some((text, attachments));
+        }
+        let message = crate::cloud::waiting::Message {
+            id: 0,
+            text,
+            attachments,
+            queued,
+            ..Default::default()
+        };
+        match self.cloud_ui.outgoing.hold_back(session, message) {
+            crate::cloud::waiting::Push::Queued => None,
+            // A full queue: this one goes now, behind the others on their way.
+            crate::cloud::waiting::Push::Full(message) | crate::cloud::waiting::Push::Late(message) => {
+                Some((message.text, message.attachments))
+            }
+        }
+    }
+
     /// Once nothing is on its way to `session`'s machine, the next message held here behind it goes, on the queue as it
     /// showed (`outgoing.rs`).
     pub(super) fn flush_held_outgoing(&mut self, session: &str, cx: &mut Context<Self>) {
@@ -480,12 +512,20 @@ impl Workspace {
                     attachments,
                     error,
                 } => {
+                    // A refusal of a message in the outbox stays in the transcript (`cloud_outgoing.rs`).
+                    let outbox = message_id
+                        .as_deref()
+                        .is_some_and(|id| self.cloud_ui.outgoing.on_its_way(&thread_id, id));
                     if let Some(message_id) = &message_id {
                         self.cloud_ui.outgoing.answered(&thread_id, message_id);
                     }
                     self.code_state.voice.unsent(&thread_id, cx);
                     self.cloud_event(crate::session_model::Event::Refused(thread_id.clone()), cx);
-                    self.unsent(&thread_id, text, attachments, error, window, cx);
+                    if outbox {
+                        self.cloud_unsent(&thread_id, text, attachments, error, window, cx);
+                    } else {
+                        self.unsent(&thread_id, text, attachments, error, window, cx);
+                    }
                     // Those held behind it go on, as they would have had they gone with it.
                     self.flush_held_outgoing(&thread_id, cx);
                 }
