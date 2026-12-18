@@ -337,7 +337,7 @@ impl Workbench {
     }
 
     /// Continue to the agent of session `thread_id`, in Nexus's name: `row` stands for it in the log.
-    pub(crate) async fn continue_by_nexus(&self, thread_id: &str, row: ByNexus) -> crate::Result<()> {
+    pub(crate) async fn continue_by_nexus(&self, thread_id: &str, row: ByNexus) -> crate::turn_error::TurnResult<()> {
         let context = SendContext {
             by_nexus: Some(row),
             ..SendContext::default()
@@ -383,7 +383,7 @@ impl Workbench {
                 this.continue_by_nexus(&id, ByNexus::Logged(notice)).await
             };
             let sent = match sent {
-                Err(error) if error == crate::linked::inbox::BUSY => Ok(()),
+                Err(crate::turn_error::TurnError::Busy) => Ok(()),
                 sent => sent,
             };
             if sent.is_ok() && halted(&this) {

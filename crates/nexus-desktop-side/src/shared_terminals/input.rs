@@ -5,10 +5,10 @@ use super::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+use nexus_workbench::terminal::Refusal;
+
 /// The most one write carries: the host's own limit for `input` (`nexus_workbench::terminal`).
 pub(super) const MAX_WRITE: usize = 16 * 1024;
-/// What the host answers while the command reads nothing: it did not take the write.
-const BUSY: &str = "terminal_input_busy";
 /// How long a write the host was too busy to take waits before it goes again, and how often it does.
 const BUSY_PAUSE: Duration = Duration::from_millis(100);
 const BUSY_TRIES: usize = 100;
@@ -161,8 +161,10 @@ impl Writer {
             let result = answer
                 .await
                 .unwrap_or_else(|_| Err("The session runner stopped.".into()));
+            // The host did not take the write while the command read nothing.
+            let busy = |error: &str| Refusal::of(error) == Some(Refusal::InputBusy);
             match &result {
-                Err(error) if error.starts_with(BUSY) && tries < BUSY_TRIES => tries += 1,
+                Err(error) if busy(error) && tries < BUSY_TRIES => tries += 1,
                 _ => break result,
             }
             self.background.timer(BUSY_PAUSE).await;

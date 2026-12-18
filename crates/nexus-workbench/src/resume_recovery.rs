@@ -93,19 +93,20 @@ impl Workbench {
             let idle_result = turn.kind == crate::StartKind::IdleResult;
             let started = match this.record(&thread_id) {
                 Ok(record) => this.start(record, say, seq, turn, retry_unread, None).await,
-                Err(error) => Err(error),
+                Err(error) => Err(error.into()),
             };
             if idle_result && !matches!(started, Ok(true)) {
                 this.cancel_result_resume(&thread_id, seq);
             }
             let took_prompt = matches!(started, Ok(true));
-            if let Err(text) = started {
+            if let Err(error) = started {
                 if let Err(error) = this.unread(&thread_id, retry_unread, "The agent stopped before it read") {
                     eprintln!("nexus-workbench: {thread_id}: {error}");
                 }
-                if text == crate::linked::inbox::QUIT {
+                if error == crate::turn_error::TurnError::Quit {
                     return false;
                 }
+                let text = String::from(error);
                 eprintln!("nexus-workbench: {thread_id}: {text}");
                 let shown = this.append(&thread_id, WbEvent::Error { text, detail: None });
                 let status = this.change(&thread_id, |record| record.summary.status = ThreadStatus::Error);

@@ -1,5 +1,6 @@
-use super::{InboxId, STALE};
+use super::InboxId;
 use crate::event::{InboxStatus, StoredEvent, WbEvent};
+use crate::turn_error::TurnError;
 use crate::{Workbench, now_ms};
 
 impl Workbench {
@@ -8,7 +9,7 @@ impl Workbench {
         self.append_atomic(|store| {
             let row = store.append(thread_id, now_ms(), &user)?;
             if !store.inbox_claim_steer(id.0, row.seq)? {
-                return Err(STALE.into());
+                return Err(TurnError::Stale.to_string());
             }
             Ok((row.clone(), vec![row]))
         })

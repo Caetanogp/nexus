@@ -136,8 +136,8 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, args: 
             (value, false)
         }
         Err(error) => {
-            let (code, message) = error.split_once(':').unwrap_or((&error, &error));
-            (json!({"code":code,"message":message.trim()}), true)
+            let (code, message) = super::refusal::split(&error);
+            (json!({"code":code,"message":message}), true)
         }
     };
     Some(json!({"content":[{"type":"text","text":value.to_string()}],"isError":failed}))

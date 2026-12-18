@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 use crate::driver::Say;
 use crate::event::{Sender, ThreadStatus, WbEvent};
 use crate::store::ThreadRecord;
+use crate::turn_error::{TurnError, TurnResult};
 use crate::{Live, LiveState, SteerSource, Workbench};
 
 /// Refusal text when `message_child` targets an archived child session.
@@ -132,7 +133,7 @@ impl Workbench {
         text: String,
         turn: String,
         timing: MessageTiming,
-    ) -> crate::Result<Option<oneshot::Receiver<bool>>> {
+    ) -> TurnResult<Option<oneshot::Receiver<bool>>> {
         let SteerCarrier { seq, inbox } = carrier;
         let setup_authority = inbox.and_then(|id| {
             self.setup_provenance()
@@ -223,7 +224,7 @@ impl Workbench {
         timing: MessageTiming,
         inbox_id: InboxId,
         turn: String,
-    ) -> crate::Result<Option<oneshot::Receiver<bool>>> {
+    ) -> TurnResult<Option<oneshot::Receiver<bool>>> {
         let Some(live) = self.live(child_id) else {
             return Ok(None);
         };
@@ -274,19 +275,19 @@ impl Workbench {
         root: String,
         pauses: bool,
         id: InboxId,
-        started: crate::Result<Option<oneshot::Receiver<bool>>>,
+        started: TurnResult<Option<oneshot::Receiver<bool>>>,
     ) -> Result<SentMessage, OrchError> {
         let (this, child_id) = (self.clone(), child_id.to_owned());
         let settle = tokio::spawn(async move {
             let taken = match started {
                 Ok(Some(answer)) => answer.await.unwrap_or(false),
-                Err(error) if super::halts::is_refusal(&error) => {
+                Err(error @ TurnError::Halted(_)) => {
                     this.settle_inbox_steer(&child_id, id, false)?;
                     if let Ok(Some(row)) = this.reader().inbox_row(id.0) {
                         this.inbox_withdraw(&row);
                     }
                     this.give_back_turn(&root);
-                    return refuse(OrchCode::Halted, error);
+                    return refuse(OrchCode::Halted, error.to_string());
                 }
                 Ok(None) | Err(_) => false,
             };

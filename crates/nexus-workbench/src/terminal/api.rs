@@ -333,7 +333,7 @@ impl Workbench {
                     .as_ref()
                     .ok_or("terminal_not_running")?
                     .try_send(data.into_bytes())
-                    .map_err(|_| "terminal_input_busy")?;
+                    .map_err(|_| super::Refusal::InputBusy.code())?;
             }
             "resize" if human => {
                 let cols = args["cols"].as_u64().unwrap_or(80).clamp(2, 500) as u16;

@@ -199,6 +199,7 @@ pub mod tied_spawn;
 mod title;
 mod tool_images;
 pub mod tool_rows;
+mod turn_error;
 pub mod turn_files;
 mod turn_stop;
 pub mod update_restart;
@@ -241,6 +242,7 @@ use crate::plans::PlanUsage;
 use crate::process::Spawn;
 use crate::rotate::Accounts;
 use crate::store::{Reader, Store, ThreadRecord};
+use crate::turn_error::{TurnError, TurnResult};
 pub use crate::terminal::WatchNoticeLimit;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -5211,7 +5213,7 @@ impl Workbench {
         from: Option<Sender>,
         person: bool,
         context: SendContext<'_>,
-    ) -> Result<()> {
+    ) -> TurnResult<()> {
         self.send_logged(thread_id, text, images, from, person, context)
             .await
             .map(|_| ())
@@ -5227,7 +5229,7 @@ impl Workbench {
         from: Option<Sender>,
         person: bool,
         context: SendContext<'_>,
-    ) -> Result<Option<i64>> {
+    ) -> TurnResult<Option<i64>> {
         let SendContext {
             lead,
             mentions: context,
@@ -5266,7 +5268,8 @@ impl Workbench {
             {
                 turn.setup_authority = None;
             }
-            return self.send_native_command(thread_id, name, text, images).map(|()| None);
+            self.send_native_command(thread_id, name, text, images)?;
+            return Ok(None);
         }
         // Until `start` has handed the message over, a revert is refused. A message waits for a revert or a first start
         // under way, then goes.
@@ -5449,7 +5452,7 @@ impl Workbench {
             })?;
         if let Some(admission) = &mut inbox_delivery {
             if !started {
-                return Err(linked::inbox::BUSY.into());
+                return Err(TurnError::Busy);
             }
             admission.keep();
         }
@@ -5650,14 +5653,14 @@ impl Workbench {
         message: Option<(Say, i64)>,
         person: bool,
         cause: steered_notices::TurnCause<'_>,
-    ) -> Result<bool> {
+    ) -> TurnResult<bool> {
         let (say, seq) = message.unzip();
         self.begin_turn_if(thread_id, live, user, say, seq, person, |_| true, cause)
     }
 
     /// [`Workbench::begin_turn`] for a message that never waits behind another (a linked session's results): false,
     /// recording nothing, unless the run is idle (`LiveState::idle`), checked in the same hold that records the turn.
-    fn begin_idle_turn(&self, thread_id: &str, live: &Live, say: Say, seq: i64, turn: &StartTurn) -> Result<bool> {
+    fn begin_idle_turn(&self, thread_id: &str, live: &Live, say: Say, seq: i64, turn: &StartTurn) -> TurnResult<bool> {
         self.begin_turn_if(
             thread_id,
             live,
@@ -5686,7 +5689,7 @@ impl Workbench {
         person: bool,
         admit: impl FnOnce(&LiveState) -> bool,
         cause: steered_notices::TurnCause<'_>,
-    ) -> Result<bool> {
+    ) -> TurnResult<bool> {
         use steered_notices::TurnCause;
         let turn_id = format!("turn_{}", short_id());
         let setup_authority = match cause {
@@ -5736,7 +5739,7 @@ impl Workbench {
                 return Ok(false);
             }
             if self.shutting_down() && user {
-                return Err(linked::inbox::QUIT.into());
+                return Err(TurnError::Quit);
             }
             // The first turn of a launch still needs a log row if Stop wins before the process starts.
             if state.done || (user && !state.can_send_input()) || (state.reaped && say.is_some()) || !admit(&state) {
@@ -5750,9 +5753,9 @@ impl Workbench {
             if user
                 && !person
                 && say.is_some()
-                && let Some(refusal) = self.message_refusal(thread_id)
+                && let Some(halt) = self.message_refusal(thread_id)
             {
-                return Err(refusal.into());
+                return Err(TurnError::Halted(halt));
             }
             if !person && matches!(say, Some(Say::Steer { .. })) && state.blocks_linked_steer() {
                 return Ok(false);
@@ -6284,13 +6287,13 @@ impl Workbench {
         turn: StartTurn,
         retry_unread: usize,
         admitted_execution: Option<&AdmittedExecution>,
-    ) -> Result<bool> {
+    ) -> TurnResult<bool> {
         let person = turn.kind == StartKind::Person;
         let idle_result = turn.kind == StartKind::IdleResult;
         self.check_saved_provider_record(&record)?;
         let thread_id = record.summary.id.clone();
         if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
-            return Err(linked::inbox::QUIT.into());
+            return Err(TurnError::Quit);
         }
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
         // A linked session's message or a result to a halted one is refused there, and its row taken back.
@@ -6317,7 +6320,7 @@ impl Workbench {
                 return Ok(true);
             }
             if linked && existing.state().can_send_input() {
-                return Err(linked::inbox::BUSY.into());
+                return Err(TurnError::Busy);
             }
             self.settle(&thread_id).await?;
             record = self.record(&thread_id)?;
@@ -6335,7 +6338,8 @@ impl Workbench {
             return Err(format!(
                 "{} uses its own permission settings. Start a session with this agent directly.",
                 driver::label(record.summary.agent),
-            ));
+            )
+            .into());
         }
         let project = self
             .store()
@@ -6602,7 +6606,7 @@ impl Workbench {
                     return Err(refusal.into());
                 }
                 if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
-                    return Err(linked::inbox::QUIT.into());
+                    return Err(TurnError::Quit);
                 }
                 let existing = lives.get(&thread_id).cloned();
                 if existing.is_none() {
@@ -6642,7 +6646,7 @@ impl Workbench {
                 return Ok(true);
             }
             if turn.linked() && existing.state().can_send_input() {
-                return Err(linked::inbox::BUSY.into());
+                return Err(TurnError::Busy);
             }
             self.settle(&thread_id).await?;
         }
@@ -6668,7 +6672,7 @@ impl Workbench {
         };
         // The launch failed: the run ends here. Like `finish`, it leaves `live` only after its last write, so a message
         // sent meanwhile waits for it rather than start a run this would then mark failed.
-        let fail = |this: &Workbench, text: String, detail: Option<String>| -> Result<bool> {
+        let fail = |this: &Workbench, text: String, detail: Option<String>| -> TurnResult<bool> {
             let (turns, changes, steered, stopped) = {
                 let _turn_order = live.turn_order();
                 let mut state = live.state();
@@ -6740,7 +6744,7 @@ impl Workbench {
             }
             this.run_ended(&thread_id, &live, None, false);
             let _ = exited_tx.send(true);
-            written.map(|()| false)
+            Ok(written.map(|()| false)?)
         };
 
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
@@ -6760,10 +6764,11 @@ impl Workbench {
         match opened {
             Ok(true) => {}
             Ok(false) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
-            Err(error) if error == linked::inbox::QUIT || (idle_result && linked::is_halt_refusal(&error)) => {
+            Err(TurnError::Quit) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
+            Err(TurnError::Halted(_)) if idle_result => {
                 return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
             }
-            Err(error) => return fail(self, UNSAVED.into(), Some(error)),
+            Err(error) => return fail(self, UNSAVED.into(), Some(error.into())),
         }
         start_timing::mark("prepare");
 
@@ -7333,7 +7338,7 @@ impl Workbench {
         live: &Arc<Live>,
         nexus_session: Option<String>,
         exited: &watch::Sender<bool>,
-    ) -> Result<bool> {
+    ) -> TurnResult<bool> {
         live.state().nexus_session = nexus_session;
         self.finish(thread_id, live, (0, None), Instant::now()).await;
         let _ = exited.send(true);

@@ -52,7 +52,8 @@ async fn a_stale_inbox_carrier_cannot_restore_a_message_already_read() {
 
 #[tokio::test]
 async fn shutdown_waits_for_an_inbox_carrier_without_a_registered_run() {
-    use crate::linked::inbox::{InboxAdmission, QUIT};
+    use crate::linked::inbox::InboxAdmission;
+    use crate::turn_error::TurnError;
 
     let (workbench, live) = fixture();
     workbench.finish("t", &live, (0, None), Instant::now()).await;
@@ -74,7 +75,7 @@ async fn shutdown_waits_for_an_inbox_carrier_without_a_registered_run() {
             )
             .await
             .expect_err("shutdown must refuse a new launch"),
-        QUIT
+        TurnError::Quit
     );
     drop(admission);
     shutdown.await;
@@ -487,6 +488,6 @@ async fn a_cancelled_update_cannot_launch_an_expired_inbox_carrier() {
             )
             .await
             .expect_err("refuse expired carrier"),
-        crate::linked::inbox::QUIT,
+        crate::turn_error::TurnError::Quit,
     );
 }

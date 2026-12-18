@@ -583,8 +583,8 @@ impl Workbench {
                 for root in roots {
                     self.give_back_turn(root);
                 }
-                if super::halts::is_refusal(&error) {
-                    return refuse(OrchCode::Halted, error);
+                if matches!(error, crate::turn_error::TurnError::Halted(_)) {
+                    return refuse(OrchCode::Halted, error.to_string());
                 }
                 return Err(error.into());
             }

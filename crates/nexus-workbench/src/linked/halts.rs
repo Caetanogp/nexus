@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::event::{ThreadStatus, TurnStatus, WbEvent};
 use crate::store::ThreadRecord;
+use crate::turn_error::TurnError;
 use crate::{Emit, StopReason, Workbench, now_ms, process, short_id};
 
 /// Why a linked session's message or a result did not reach a halted session, or a halted linked session did not
@@ -22,11 +23,6 @@ pub(crate) fn refusal(halt: Halt) -> &'static str {
         Halt::Parent => HALTED_ABOVE,
         Halt::Person | Halt::Fault => HALTED_BY_PERSON,
     }
-}
-
-/// Whether `start`'s error is a halt's refusal.
-pub(crate) fn is_refusal(error: &str) -> bool {
-    error == HALTED_BY_PERSON || error == HALTED_ABOVE
 }
 
 /// `start_session`'s refusal under a halt above the parent.
@@ -273,29 +269,29 @@ impl Workbench {
 
     /// A start [`Workbench::halted_link`] refused: its message ends as a stopped turn, which its parent gets as a
     /// result. What `start` answers.
-    pub(crate) fn refuse_halted(&self, thread_id: &str, halt: Halt) -> String {
+    pub(crate) fn refuse_halted(&self, thread_id: &str, halt: Halt) -> TurnError {
         match self.end_unstarted(thread_id) {
             Ok(true) => self.child_moved(thread_id),
             Ok(false) => {}
             Err(error) => eprintln!("nexus-workbench: {thread_id}: {error}"),
         }
-        refusal(halt).into()
+        TurnError::Halted(halt)
     }
 
     /// `begin_turn`'s check for a linked session's message or a result to a running agent, under its run's state lock
     /// (where Interrupt writes its halt): why the halted session takes no such message. A halt that can't be read
     /// counts as the person's.
-    pub(crate) fn message_refusal(&self, thread_id: &str) -> Option<&'static str> {
+    pub(crate) fn message_refusal(&self, thread_id: &str) -> Option<Halt> {
         match self.reader().thread(thread_id) {
-            Ok(record) => record.as_ref().and_then(Halt::of).map(refusal),
-            Err(_) => Some(refusal(Halt::Fault)),
+            Ok(record) => record.as_ref().and_then(Halt::of),
+            Err(_) => Some(Halt::Fault),
         }
     }
 
     /// A message `start` gave no turn: when a halt refused it, its row is taken back (`QueueCancel`), so it reads as
     /// not sent, and a revert never counts it as read. Returns the error.
-    pub(crate) fn not_taken(&self, thread_id: &str, seq: i64, error: String) -> String {
-        if is_refusal(&error)
+    pub(crate) fn not_taken(&self, thread_id: &str, seq: i64, error: TurnError) -> TurnError {
+        if matches!(error, TurnError::Halted(_))
             && let Err(failed) = self.append(thread_id, WbEvent::QueueCancel { seq })
         {
             eprintln!("nexus-workbench: {thread_id}: {failed}");

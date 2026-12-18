@@ -10,7 +10,6 @@ pub(crate) mod child_interrupt;
 pub mod cloud;
 pub mod cross_project;
 pub mod halts;
-pub(crate) use halts::is_refusal as is_halt_refusal;
 pub mod handoff;
 pub mod inbox;
 mod list_projects;

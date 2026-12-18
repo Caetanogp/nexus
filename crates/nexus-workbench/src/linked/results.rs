@@ -1540,7 +1540,7 @@ impl Workbench {
                 let say = batch.log()?;
                 let turn = crate::StartTurn::LINKED.with_setup(batch.setup_authority.take());
                 batch.begun = match self.begin_idle_turn(id, &live, say, batch.row, &turn) {
-                    Err(error) if super::halts::is_refusal(&error) => false,
+                    Err(crate::turn_error::TurnError::Halted(_)) => false,
                     begun => begun?,
                 };
             }

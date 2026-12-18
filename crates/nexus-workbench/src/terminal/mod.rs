@@ -10,6 +10,7 @@ pub(crate) mod output_wait;
 #[cfg(all(test, unix))]
 pub(crate) mod pager_tests;
 pub(crate) mod process;
+mod refusal;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
@@ -36,6 +37,7 @@ use crate::event::PermissionMode;
 
 pub use crate::event::{WatchEnd, WatchNotice};
 pub use leftover::{LeftoverCommand, LeftoverNotice, leftover_notice};
+pub use refusal::Refusal;
 pub(crate) use tools::{DeferredReview, EXECUTION_TOOLS, NAMES, defer_review, definitions};
 pub use watch::silence::{SilentNotice, silent_notice};
 pub const FEATURE: &str = "shared-terminal";

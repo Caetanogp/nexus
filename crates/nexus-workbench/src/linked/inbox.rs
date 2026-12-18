@@ -26,6 +26,7 @@ use super::{Halt, OrchCode, OrchError, refuse};
 use crate::app_actions::setup_rights::{self, Authority, Evidence};
 use crate::event::{InboxRelation, InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::{InboxNote, InboxRow, NewInbox, ThreadRecord};
+use crate::turn_error::{TurnError, TurnResult};
 use crate::{SendContext, Workbench, now_ms};
 
 /// How long a message waits before it expires: 24 hours.
@@ -37,9 +38,6 @@ pub const MAX_PER_TARGET: usize = 100;
 /// The most messages one delivery carries.
 pub const BATCH: usize = 10;
 
-/// `start`'s answer when the run is at work: the message stays in the inbox.
-pub(crate) const BUSY: &str = "That session is at work: the message waits in its inbox.";
-pub(crate) const QUIT: &str = "Nexus is shutting down.";
 /// `begin_turn`'s refusal of another session's message that would wait in the person's queue.
 pub(crate) const NOT_QUEUED: &str = "Another session's message waits in its inbox, not in the person's queue.";
 /// Rolls back the exact carrier unless a run takes responsibility for it.
@@ -50,9 +48,9 @@ pub(crate) struct InboxAdmission<'a> {
 }
 
 impl<'a> InboxAdmission<'a> {
-    pub(crate) fn begin(workbench: &'a Workbench, thread_id: &'a str) -> crate::Result<Self> {
+    pub(crate) fn begin(workbench: &'a Workbench, thread_id: &'a str) -> TurnResult<Self> {
         if workbench.shutting_down() {
-            return Err(QUIT.into());
+            return Err(TurnError::Quit);
         }
         Ok(Self {
             workbench,
@@ -61,12 +59,12 @@ impl<'a> InboxAdmission<'a> {
         })
     }
 
-    pub(crate) fn log(&mut self, user: WbEvent) -> crate::Result<StoredEvent> {
+    pub(crate) fn log(&mut self, user: WbEvent) -> TurnResult<StoredEvent> {
         self.workbench
             .log_inbox_delivery(self.thread_id, user, |seq| self.track(seq))
     }
 
-    pub(crate) fn track(&mut self, seq: i64) -> crate::Result<()> {
+    pub(crate) fn track(&mut self, seq: i64) -> TurnResult<()> {
         let admitted = self.workbench.inner.inbox_admissions.send_if_modified(|carriers| {
             if self.workbench.shutting_down() {
                 return false;
@@ -75,7 +73,7 @@ impl<'a> InboxAdmission<'a> {
             true
         });
         if !admitted {
-            return Err(QUIT.into());
+            return Err(TurnError::Quit);
         }
         self.seq = Some(seq);
         Ok(())
@@ -113,8 +111,6 @@ impl Drop for InboxAdmission<'_> {
 /// inbox addresses sessions.
 pub(crate) const SIDE_CHAT_TARGET: &str =
     "That is a side chat, not a session: it has no inbox. Message the session it was opened from.";
-/// The delivery found a message of its batch no longer waiting: the pump reads the inbox again.
-const STALE: &str = "An inbox message changed while it was being delivered.";
 
 /// An inbox message's id: the `inbox` table's row id, the `message_id` its sender holds. Never an event's seq.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -412,13 +408,9 @@ impl Workbench {
                     }
                     return Ok(ids);
                 }
-                Err(error) if error == STALE => continue,
-                Err(error) => {
-                    if matches!(error.as_str(), BUSY | QUIT) || super::halts::is_refusal(&error) {
-                        return Ok(Vec::new());
-                    }
-                    return Err(error);
-                }
+                Err(TurnError::Stale) => continue,
+                Err(TurnError::Busy | TurnError::Quit | TurnError::Halted(_)) => return Ok(Vec::new()),
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(Vec::new())
@@ -479,11 +471,18 @@ impl Workbench {
         &self,
         thread_id: &str,
         user: WbEvent,
-        track: impl FnOnce(i64) -> crate::Result<()>,
-    ) -> crate::Result<StoredEvent> {
+        track: impl FnOnce(i64) -> TurnResult<()>,
+    ) -> TurnResult<StoredEvent> {
         let ids = match &user {
             WbEvent::User { inbox_ids, .. } => inbox_ids.clone(),
             _ => Vec::new(),
+        };
+        // The transaction's error is text: the kind that rolled it back, if any, is kept here.
+        let refused = std::cell::Cell::new(None);
+        let refuse = |kind: TurnError| {
+            let text = kind.to_string();
+            refused.set(Some(kind));
+            text
         };
         self.append_atomic(|store| {
             let at = now_ms();
@@ -491,7 +490,7 @@ impl Workbench {
             let mut events = vec![row.clone()];
             for id in ids {
                 if !store.inbox_set_state(id, InboxStatus::Pending, InboxStatus::Delivered, None, Some(row.seq))? {
-                    return Err(STALE.into());
+                    return Err(refuse(TurnError::Stale));
                 }
                 events.push(store.append(
                     thread_id,
@@ -505,9 +504,10 @@ impl Workbench {
                 )?);
             }
             // The registry lock in append_atomic orders this registration with shutdown.
-            track(row.seq)?;
+            track(row.seq).map_err(&refuse)?;
             Ok((row, events))
         })
+        .map_err(|text| refused.take().unwrap_or(TurnError::Other(text)))
     }
 
     /// Restores an inbox batch whose turn ended before it could send its opening prompt.

@@ -291,8 +291,8 @@ fn a_keys_echo_comes_back_in_one_round_trip(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_busy_host_gets_the_write_again_and_a_failed_one_drops_what_followed(cx: &mut TestAppContext) {
     let mut typist = Typist::new(20, cx);
-    typist.line.lock().unwrap().refuse =
-        VecDeque::from(["terminal_input_busy".to_string(), "terminal_input_busy".into()]);
+    let busy = nexus_workbench::terminal::Refusal::InputBusy.code();
+    typist.line.lock().unwrap().refuse = VecDeque::from([busy.to_string(), busy.into()]);
     typist.key("one ");
     typist.key("two ");
     typist.run_until("both arrive", |typist| typist.received() == "one two ");
