@@ -38,7 +38,7 @@ jobs:
     outputs:
       run: ${{ steps.paths.outputs.run }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
           fetch-depth: 2
@@ -60,7 +60,7 @@ jobs:
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
@@ -73,7 +73,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build pkg-config \
             libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
             libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev
-      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.146,cargo-deny@0.20.2
       # CEF's distribution goes outside target/, as in desktop.yml: since nexus-desktop-web is a crate here, this job
@@ -82,7 +82,7 @@ jobs:
       - name: CEF outside target
         run: echo "CEF_PATH=${{ runner.temp }}/cef" >> "$GITHUB_ENV"
       # Caches ~/.cargo and target/. Saves on main only, so pull requests from forks only read it.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo fmt
