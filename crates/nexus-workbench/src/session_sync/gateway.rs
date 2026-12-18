@@ -37,6 +37,8 @@ mod inbox_tests;
 mod link;
 #[cfg(test)]
 mod load_tests;
+#[cfg(test)]
+mod machine_device_tests;
 mod org;
 mod team;
 mod team_policy;
@@ -953,6 +955,15 @@ impl Backend for GatewayBackend {
 
     fn delete_served_session<'a>(&'a self, computer_id: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(self.delete_served(computer_id, session_id))
+    }
+
+    fn vouch_machine_device<'a>(
+        &'a self,
+        computer_id: &'a str,
+        device_id: &'a str,
+        proof: &'a super::MachineProof,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.vouch_machine(computer_id, device_id, proof))
     }
 
     fn link_phone<'a>(&'a self, device: &'a str, source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {

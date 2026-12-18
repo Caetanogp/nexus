@@ -37,7 +37,7 @@ pub(crate) fn tagged(identity: &Identity, word: &str) -> String {
 }
 
 /// The word kept for `identity`'s account in `value`, if `value` is that account's.
-fn untagged<'a>(identity: &Identity, value: &'a str) -> Option<&'a str> {
+pub(super) fn untagged<'a>(identity: &Identity, value: &'a str) -> Option<&'a str> {
     value
         .strip_prefix(identity.scope.as_str())?
         .strip_prefix('\n')?
@@ -150,12 +150,21 @@ impl crate::Workbench {
 pub(super) async fn delete_old_copies(host: Arc<Host>) {
     loop {
         if let Some(state) = host.state() {
-            host.computer
-                .workbench()
-                .delete_old_server_copies(state.backend.as_ref(), &state.info.computer_id)
-                .await;
+            delete_old_copies_once(host.computer.as_ref(), &state).await;
         }
         tokio::time::sleep(ASK_AGAIN).await;
+    }
+}
+
+/// One pass of [`delete_old_copies`]. Only a computer whose store keeps its own copies deletes them: a CLI run that
+/// hosts the desktop app's computer does not, because its store lists the CLI computer's old copies, and a delete
+/// under the desktop's id could take a copy the desktop app serves.
+pub(super) async fn delete_old_copies_once(computer: &dyn super::host::Computer, state: &super::host::State) {
+    if computer.keeps_old_copies() {
+        computer
+            .workbench()
+            .delete_old_server_copies(state.backend.as_ref(), &state.info.computer_id)
+            .await;
     }
 }
 

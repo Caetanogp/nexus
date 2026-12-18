@@ -27,6 +27,7 @@ use crate::Workbench;
 pub mod consent;
 pub mod consent_answer;
 mod host;
+mod machine;
 mod peer;
 mod run;
 pub(crate) mod serve;

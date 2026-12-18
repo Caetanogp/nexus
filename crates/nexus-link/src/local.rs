@@ -19,6 +19,15 @@
 //! `{"type":"serveUp","message":{…}}`: its sessions' rows, events, controls and command states, which the host sends
 //! on as its own. `{"type":"serveEnded"}` says the socket closed. While the socket is open, the link folder's
 //! [`SERVING_FILE`] names the account, so a run of another computer on the same machine finds the host ([`carries`]).
+//!
+//! A host that is its computer's runner device (the desktop app) also offers its computer to the runs it carries:
+//! `{"type":"vouchOffer","computer":{"computerId":"…","runnerDeviceId":"…","name":"…","generation":1}}`, after
+//! `serveOpen`. A run of the host's account answers once with its own device's half of the vouch
+//! (`auth::same_machine_proof`):
+//! `{"type":"vouch","proof":{"deviceId":"…","issuedAt":"…","deviceSignature":"…"}}`. The host signs as the runner, sends
+//! both to Gateway, and tells the run `{"type":"vouched","computerId":"…"}` or
+//! `{"type":"vouchRefused","computerId":"…","code":"…"}` (Gateway's error code). A vouched run may host the link under
+//! that computer while no host runs there ([`Offer`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -154,6 +163,63 @@ enum Line {
     },
     /// The host's `serve` socket closed.
     ServeEnded,
+    /// The host's computer, for a run of its account to be vouched for on it.
+    VouchOffer {
+        computer: Offer,
+    },
+    /// A run's device's half of the vouch.
+    Vouch {
+        proof: Vouch,
+    },
+    /// Gateway took the vouch: the run's device may host the link under `computer_id`.
+    Vouched {
+        #[serde(rename = "computerId")]
+        computer_id: String,
+    },
+    /// Gateway refused the vouch, with its error code.
+    VouchRefused {
+        #[serde(rename = "computerId")]
+        computer_id: String,
+        code: String,
+    },
+}
+
+/// A host's computer, offered to the runs of its account: its runner device vouches for theirs on it
+/// (`PUT /v1/computers/{computerId}/machine-devices/{deviceId}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offer {
+    pub computer_id: String,
+    pub runner_device_id: String,
+    pub name: String,
+    pub generation: i64,
+}
+
+impl Offer {
+    /// Whether the ids can go in a Gateway path.
+    pub fn valid(&self) -> bool {
+        crate::gateway::valid_segment(&self.computer_id) && crate::gateway::valid_segment(&self.runner_device_id)
+    }
+}
+
+/// A run's device's half of a vouch: its standard base64 Ed25519 signature over [`crate::auth::same_machine_proof`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Vouch {
+    pub device_id: String,
+    pub issued_at: String,
+    pub device_signature: String,
+}
+
+impl Vouch {
+    /// Whether the host may send it to Gateway: a device id that can go in a path, a short time, and a signature of 64
+    /// bytes.
+    pub fn valid(&self) -> bool {
+        crate::gateway::valid_segment(&self.device_id)
+            && !self.issued_at.is_empty()
+            && self.issued_at.len() <= 64
+            && crate::auth::unb64(&self.device_signature).is_some_and(|signature| signature.len() == 64)
+    }
 }
 
 /// What the host's `serve` socket gets from the attached runs ([`Hub::carry`]).
@@ -163,6 +229,8 @@ pub enum Carried {
     Up { run: u64, message: Box<Up> },
     /// Run `run` went: its sessions have no one to answer for them.
     Detached { run: u64 },
+    /// Run `run`'s device's half of a vouch on the offered computer ([`Hub::offer`]). Answer with [`Hub::vouched`].
+    Vouch { run: u64, proof: Vouch },
 }
 
 /// What a run gets from the host's `serve` socket ([`Attachment::serving`]).
@@ -174,6 +242,13 @@ pub enum Serving {
     Down(Box<Down>),
     /// The socket closed.
     Ended,
+    /// The host's computer, for this run's device to be vouched for on it.
+    Offer(Offer),
+    /// Gateway's answer to this run's vouch on `computer_id`: None when it took it, else its error code.
+    Vouched {
+        computer_id: String,
+        refused: Option<String>,
+    },
 }
 
 /// The host's `serve` socket while it carries the runs' sessions.
@@ -208,18 +283,24 @@ pub struct Hub {
     carrying: Mutex<Option<Carrying>>,
     /// The link folder it serves, for [`SERVING_FILE`].
     dir: Mutex<Option<PathBuf>>,
+    /// The host's computer, offered to the runs it carries ([`Self::offer`]).
+    offer: Mutex<Option<Offer>>,
 }
 
 /// The lines that open the host's `serve` socket for a run.
-fn opening(carrying: &Carrying) -> [Line; 2] {
-    [
-        Line::ServeOpen {
-            account: carrying.account.clone(),
-        },
-        Line::ServeDown {
-            message: carrying.hello.clone(),
-        },
-    ]
+fn opening(carrying: &Carrying, offer: Option<&Offer>) -> Vec<Line> {
+    let mut lines = vec![Line::ServeOpen {
+        account: carrying.account.clone(),
+    }];
+    if let Some(offer) = offer {
+        lines.push(Line::VouchOffer {
+            computer: offer.clone(),
+        });
+    }
+    lines.push(Line::ServeDown {
+        message: carrying.hello.clone(),
+    });
+    lines
 }
 
 impl Hub {
@@ -233,6 +314,30 @@ impl Hub {
 
     fn dir(&self) -> Option<PathBuf> {
         self.dir.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    fn offered(&self) -> Option<Offer> {
+        self.offer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Offers the host's computer to each run its `serve` socket carries from the next [`Self::carry`] on: only a host
+    /// that is the computer's runner device can vouch for a run's device. None offers nothing.
+    pub fn offer(&self, offer: Option<Offer>) {
+        *self.offer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = offer;
+    }
+
+    /// Tells run `run` Gateway's answer to its vouch on `computer_id`: None when Gateway took it, else its error code.
+    pub fn vouched(&self, run: u64, computer_id: String, refused: Option<String>) {
+        let line = match refused {
+            None => Line::Vouched { computer_id },
+            Some(code) => Line::VouchRefused { computer_id, code },
+        };
+        if let Some(run) = self.runs().get(&run) {
+            let _ = run.lines.try_send(line);
+        }
     }
 
     /// The host's `serve` socket opened for `account` (`scope\nuser`) and Gateway said `hello`: each attached run, and
@@ -249,8 +354,9 @@ impl Hub {
             hello,
             carried,
         };
+        let offer = self.offered();
         for run in self.runs().values() {
-            for line in opening(&now) {
+            for line in opening(&now, offer.as_ref()) {
                 let _ = run.lines.try_send(line);
             }
         }
@@ -357,7 +463,11 @@ impl Hub {
         *self.dir.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(dir.to_path_buf());
         let listener = tokio::net::UnixListener::bind(&path)?;
         let me = nix::unistd::getuid().as_raw();
+        // The attached runs' tasks end with this host: when it stops or hands over, each run's socket closes and the
+        // run looks for the next host.
+        let mut runs = tokio::task::JoinSet::new();
         loop {
+            while runs.try_join_next().is_some() {}
             let accepted = tokio::select! {
                 accepted = listener.accept() => accepted,
                 () = crate::stopped(&stop) => break,
@@ -371,7 +481,7 @@ impl Hub {
                 *next += 1;
                 *next
             };
-            tokio::spawn(self.clone().run(id, stream, reply.clone()));
+            runs.spawn(self.clone().run(id, stream, reply.clone()));
         }
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(dir.join(SERVING_FILE));
@@ -386,7 +496,7 @@ impl Hub {
         {
             let carrying = self.carrying();
             if let Some(carrying) = carrying.as_ref() {
-                for line in opening(carrying) {
+                for line in opening(carrying, self.offered().as_ref()) {
                     let _ = lines.try_send(line);
                 }
             }
@@ -409,7 +519,14 @@ impl Hub {
                 }
             }
         });
+        let _attached = Attached {
+            hub: self.clone(),
+            id,
+            writer: Some(writer.abort_handle()),
+        };
         let mut reader = tokio::io::BufReader::new(read);
+        // A run's vouch goes to Gateway once.
+        let mut vouched = false;
         while let Some(line) = read_line(&mut reader).await {
             match line {
                 Line::Attach { threads } => {
@@ -430,21 +547,64 @@ impl Hub {
                         });
                     }
                 }
+                // Only to an offered computer, while the run is carried, and once a run.
+                Line::Vouch { proof } => {
+                    if !vouched
+                        && proof.valid()
+                        && self.offered().is_some()
+                        && let Some(carrying) = self.carrying().as_ref()
+                    {
+                        vouched = carrying.carried.send(Carried::Vouch { run: id, proof }).is_ok();
+                    }
+                }
                 Line::Deliver { .. }
                 | Line::Gone { .. }
                 | Line::ServeOpen { .. }
                 | Line::ServeDown { .. }
-                | Line::ServeEnded => {}
+                | Line::ServeEnded
+                | Line::VouchOffer { .. }
+                | Line::Vouched { .. }
+                | Line::VouchRefused { .. } => {}
             }
         }
+    }
+}
+
+/// How long a run's socket stays open after its run goes off the hub, for the lines already queued for it (such as
+/// Gateway's answer to its vouch) to reach it.
+#[cfg(unix)]
+const DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// An attached run on the hub. Its going, also when the host's task ends first, takes it off and closes its socket
+/// once the lines queued for it are written, or after [`DRAIN`].
+#[cfg(unix)]
+struct Attached {
+    hub: Arc<Hub>,
+    id: u64,
+    writer: Option<tokio::task::AbortHandle>,
+}
+
+#[cfg(unix)]
+impl Drop for Attached {
+    fn drop(&mut self) {
         {
-            let carrying = self.carrying();
-            self.runs().remove(&id);
+            let carrying = self.hub.carrying();
+            // The run's queue closes with its sender: the writer ends when it has written what is queued.
+            self.hub.runs().remove(&self.id);
             if let Some(carrying) = carrying.as_ref() {
-                let _ = carrying.carried.send(Carried::Detached { run: id });
+                let _ = carrying.carried.send(Carried::Detached { run: self.id });
             }
         }
-        writer.abort();
+        let Some(writer) = self.writer.take() else { return };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    tokio::time::sleep(DRAIN).await;
+                    writer.abort();
+                });
+            }
+            Err(_) => writer.abort(),
+        }
     }
 }
 
@@ -507,6 +667,11 @@ impl Replier {
     /// Sends `message` to the session server on the host's `serve` socket. False once the host is gone.
     pub async fn serve_up(&self, message: Up) -> bool {
         self.0.send(Line::ServeUp { message }).await.is_ok()
+    }
+
+    /// Sends this run's device's half of a vouch on the host's offered computer. False once the host is gone.
+    pub async fn vouch(&self, proof: Vouch) -> bool {
+        self.0.send(Line::Vouch { proof }).await.is_ok()
     }
 }
 
@@ -578,7 +743,35 @@ pub async fn attach(dir: &Path, threads: Vec<String>) -> io::Result<Attachment> 
                         break;
                     }
                 }
-                Line::Attach { .. } | Line::Send { .. } | Line::Sleep | Line::Yield | Line::ServeUp { .. } => {}
+                Line::VouchOffer { computer } => {
+                    if computer.valid() && served.send(Serving::Offer(computer)).await.is_err() {
+                        break;
+                    }
+                }
+                Line::Vouched { computer_id } => {
+                    let answer = Serving::Vouched {
+                        computer_id,
+                        refused: None,
+                    };
+                    if served.send(answer).await.is_err() {
+                        break;
+                    }
+                }
+                Line::VouchRefused { computer_id, code } => {
+                    let answer = Serving::Vouched {
+                        computer_id,
+                        refused: Some(code),
+                    };
+                    if served.send(answer).await.is_err() {
+                        break;
+                    }
+                }
+                Line::Attach { .. }
+                | Line::Send { .. }
+                | Line::Sleep
+                | Line::Yield
+                | Line::ServeUp { .. }
+                | Line::Vouch { .. } => {}
             }
         }
     });
@@ -795,6 +988,193 @@ mod tests {
         .await
         .expect("in time");
         assert_eq!(got, id);
+        let _ = stop_tx.send(true);
+        let _ = serving.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A host that stops, or hands over, ends its runs' attachments: they look for the next host instead of waiting on
+    /// one that serves no more.
+    #[tokio::test]
+    async fn a_host_that_stops_ends_its_runs_attachments() {
+        let dir = dir();
+        let hub = Arc::new(Hub::default());
+        let (stop_tx, stop) = watch::channel(false);
+        let reply: Reply = Arc::new(|_, _| Box::pin(async {}));
+        let serving = tokio::spawn({
+            let (hub, dir) = (hub.clone(), dir.clone());
+            async move { hub.serve(&dir, reply, stop).await }
+        });
+        let mut run = loop {
+            if let Ok(run) = attach(&dir, vec!["t1".into()]).await {
+                break run;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        while !hub.owns("t1") {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let _ = stop_tx.send(true);
+        let _ = serving.await;
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), run.deliveries.recv())
+            .await
+            .expect("the attachment ends");
+        assert_eq!(ended, None);
+        assert!(!hub.owns("t1"), "the run is off the hub");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_a_vouch_gateway_could_take_goes_on() {
+        let good = Vouch {
+            device_id: "dev_cli-1.a".into(),
+            issued_at: "2026-12-04T10:00:00.000Z".into(),
+            device_signature: crate::auth::b64(&[7; 64]),
+        };
+        assert!(good.valid());
+        let bad = [
+            Vouch {
+                device_id: "../dev".into(),
+                ..good.clone()
+            },
+            Vouch {
+                issued_at: String::new(),
+                ..good.clone()
+            },
+            Vouch {
+                device_signature: crate::auth::b64(&[7; 63]),
+                ..good.clone()
+            },
+            Vouch {
+                device_signature: "not base64".into(),
+                ..good.clone()
+            },
+        ];
+        for vouch in bad {
+            assert!(!vouch.valid(), "{vouch:?}");
+        }
+        let offer = Offer {
+            computer_id: "c1".into(),
+            runner_device_id: "dev_desk".into(),
+            name: "Mac".into(),
+            generation: 1,
+        };
+        assert!(offer.valid());
+        assert!(
+            !Offer {
+                computer_id: "c/1".into(),
+                ..offer
+            }
+            .valid()
+        );
+    }
+
+    /// A host that offers its computer: a carried run gets the offer after `serveOpen`, its vouch reaches the host once
+    /// however often it sends it, and Gateway's answer reaches the run. A host that offers nothing passes no vouch on.
+    #[tokio::test]
+    async fn a_runs_vouch_reaches_the_offering_host_once_and_the_answer_comes_back() {
+        let dir = dir();
+        let _lock = try_lock(&dir).expect("lock").expect("the host's");
+        let hub = Arc::new(Hub::default());
+        let (stop_tx, stop) = watch::channel(false);
+        let reply: Reply = Arc::new(|_, _| Box::pin(async {}));
+        let serving = tokio::spawn({
+            let (hub, dir) = (hub.clone(), dir.clone());
+            async move { hub.serve(&dir, reply, stop).await }
+        });
+        let mut run = loop {
+            if let Ok(run) = attach(&dir, vec!["t1".into()]).await {
+                break run;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        while hub.run_of("t1").is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let id = hub.run_of("t1").expect("attached");
+        let wait = std::time::Duration::from_secs(5);
+        async fn next(serving: &mut mpsc::Receiver<Serving>) -> Option<Serving> {
+            tokio::time::timeout(std::time::Duration::from_secs(5), serving.recv())
+                .await
+                .expect("in time")
+        }
+        let proof = Vouch {
+            device_id: "dev_cli".into(),
+            issued_at: "2026-12-04T10:00:00.000Z".into(),
+            device_signature: crate::auth::b64(&[7; 64]),
+        };
+        let hello = Down::Viewers { ready: true };
+
+        // No offer: the run hears none, and its vouch goes nowhere.
+        let mut carried = hub.carry("gw|org\nperson-a".into(), hello.clone());
+        assert!(matches!(next(&mut run.serving).await, Some(Serving::Open { .. })));
+        assert_eq!(
+            next(&mut run.serving).await,
+            Some(Serving::Down(Box::new(hello.clone())))
+        );
+        assert!(run.replier().vouch(proof.clone()).await);
+        assert!(
+            run.replier()
+                .serve_up(Up::Delete {
+                    session_id: "s0".into()
+                })
+                .await
+        );
+        let got = tokio::time::timeout(wait, carried.recv()).await.expect("in time");
+        assert!(matches!(got, Some(Carried::Up { .. })), "not a vouch: {got:?}");
+        hub.uncarry();
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Ended));
+
+        let offer = Offer {
+            computer_id: "c_desk".into(),
+            runner_device_id: "dev_desk".into(),
+            name: "Mac".into(),
+            generation: 3,
+        };
+        hub.offer(Some(offer.clone()));
+        let mut carried = hub.carry("gw|org\nperson-a".into(), hello.clone());
+        assert!(matches!(next(&mut run.serving).await, Some(Serving::Open { .. })));
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Offer(offer)));
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Down(Box::new(hello))));
+        let forged = Vouch {
+            device_signature: "short".into(),
+            ..proof.clone()
+        };
+        assert!(run.replier().vouch(forged).await);
+        assert!(run.replier().vouch(proof.clone()).await);
+        assert!(run.replier().vouch(proof.clone()).await);
+        assert!(
+            run.replier()
+                .serve_up(Up::Delete {
+                    session_id: "s1".into()
+                })
+                .await
+        );
+        let mut vouches = Vec::new();
+        loop {
+            match tokio::time::timeout(wait, carried.recv()).await.expect("in time") {
+                Some(Carried::Vouch { run, proof }) => vouches.push((run, proof)),
+                Some(Carried::Up { .. }) => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(vouches, vec![(id, proof)], "the valid one, once");
+        hub.vouched(id, "c_desk".into(), None);
+        assert_eq!(
+            next(&mut run.serving).await,
+            Some(Serving::Vouched {
+                computer_id: "c_desk".into(),
+                refused: None
+            })
+        );
+        hub.vouched(id, "c_desk".into(), Some("device_not_trusted".into()));
+        assert_eq!(
+            next(&mut run.serving).await,
+            Some(Serving::Vouched {
+                computer_id: "c_desk".into(),
+                refused: Some("device_not_trusted".into())
+            })
+        );
         let _ = stop_tx.send(true);
         let _ = serving.await;
         let _ = std::fs::remove_dir_all(dir);

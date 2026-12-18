@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+use nexus_link::local::Offer;
 #[cfg(unix)]
 use nexus_link::local::Serving;
 #[cfg(unix)]
@@ -76,6 +77,10 @@ impl Computer for Answering {
     fn drain(&self) -> BoxFuture<'_, ()> {
         Box::pin(self.0.workbench().control_desktop_commands_once())
     }
+
+    fn vouches(&self) -> bool {
+        true
+    }
 }
 
 impl Api {
@@ -134,6 +139,11 @@ pub(super) struct ThreadRun {
     pub(super) sync_id: String,
     /// The computer's store (`nexus devices serve`'s), for its id and name.
     pub(super) computer: PathBuf,
+    /// The desktop app's computer this run hosts the link under, its device vouched for there (`machine.rs`). None:
+    /// the CLI's own computer.
+    pub(super) machine: Option<Offer>,
+    /// Gateway refused this device the desktop's computer: the run stops hosting it.
+    pub(super) void: tokio::sync::Notify,
 }
 
 impl ThreadRun {
@@ -154,6 +164,17 @@ impl Computer for ThreadRun {
     fn info(&self) -> BoxFuture<'_, Option<Info>> {
         Box::pin(async move {
             let backend = self.backend()?;
+            if let Some(machine) = &self.machine {
+                return Some(Info {
+                    available: false,
+                    computer_id: machine.computer_id.clone(),
+                    name: machine.name.clone(),
+                    enabled: false,
+                    scope: None,
+                    runner_device_id: Some(machine.runner_device_id.clone()),
+                    generation: machine.generation,
+                });
+            }
             let identity = backend.identity();
             let store = crate::store::Store::open(&self.computer).ok()?;
             store.computer_info(&identity.scope, &identity.user).ok()
@@ -203,9 +224,23 @@ impl Computer for ThreadRun {
         })
     }
 
-    /// The computer's signed record, once: Gateway's host route needs the computer listed.
+    fn refused(&self) {
+        if self.machine.is_some() {
+            self.void.notify_one();
+        }
+    }
+
+    fn keeps_old_copies(&self) -> bool {
+        self.machine.is_none()
+    }
+
+    /// The computer's signed record, once: Gateway's host route needs the computer listed. The desktop's computer is
+    /// listed by its runner device.
     fn started(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            if self.machine.is_some() {
+                return;
+            }
             let Some(backend) = self.backend() else { return };
             let Some(info) = self.info().await else { return };
             let (identity, trust) = (backend.identity(), backend.device_trust());
@@ -256,6 +291,23 @@ impl Places {
         let desktop = self.desktop.as_deref()?;
         (nexus_link::local::carries(desktop).as_deref() == Some(account)).then_some(desktop)
     }
+
+    /// The desktop's link folder, when a run of `account` attaches there: its host carries the account, or, for a run
+    /// vouched for on the desktop's computer, a host runs there and carries no other account yet.
+    #[cfg(unix)]
+    fn desktop_to_attach(&self, account: &str, vouched: bool) -> Option<&std::path::Path> {
+        let desktop = self.desktop.as_deref()?;
+        match nexus_link::local::carries(desktop) {
+            Some(carried) => (carried == account).then_some(desktop),
+            None => (vouched && nexus_link::local::held(desktop)).then_some(desktop),
+        }
+    }
+
+    /// The desktop's computer that `identity`'s device may host the link under, while the desktop app does not run.
+    fn machine(&self, identity: &crate::session_sync::Identity) -> Option<Offer> {
+        self.desktop.as_ref()?;
+        super::machine::kept(&self.computer, identity)
+    }
 }
 
 impl Workbench {
@@ -266,6 +318,10 @@ impl Workbench {
     /// `desktop` is the desktop app's link folder on this machine. While the desktop's host carries this run's account
     /// on its `serve` socket (`nexus_link::local::carries`), the run attaches there instead: its session goes up as
     /// the desktop computer's, and the phone sees one computer. A run that hosts the CLI's link hands it over then.
+    ///
+    /// There the desktop vouches for the run's device on its computer (`machine.rs`). While the desktop app does not
+    /// run, a vouched run hosts the link under the desktop's computer, in the desktop's link folder, and hands it over
+    /// when the desktop app asks for the lock.
     pub async fn run_thread_link(
         &self,
         local: String,
@@ -321,15 +377,21 @@ impl Workbench {
             return Tried::Waited;
         }
         let account = super::serve::account(backend.identity());
-        let run = Arc::new(ThreadRun {
-            wb: self.clone(),
-            performer: performer.clone(),
-            local: local.to_string(),
-            sync_id: target.sync_id.clone(),
-            computer: places.computer.clone(),
-        });
+        let machine = places.machine(backend.identity());
+        let thread_run = |machine: Option<Offer>| {
+            Arc::new(ThreadRun {
+                wb: self.clone(),
+                performer: performer.clone(),
+                local: local.to_string(),
+                sync_id: target.sync_id.clone(),
+                computer: places.computer.clone(),
+                machine,
+                void: tokio::sync::Notify::new(),
+            })
+        };
+        let run = thread_run(None);
         #[cfg(unix)]
-        if let Some(desktop) = places.desktop_for(&account)
+        if let Some(desktop) = places.desktop_to_attach(&account, machine.is_some())
             && let Ok(attachment) = nexus_link::local::attach(desktop, vec![target.sync_id.clone()]).await
         {
             // Back to the CLI's own link once the desktop's socket closes: no one would carry the session then.
@@ -347,6 +409,24 @@ impl Workbench {
         }
         if !may_host {
             return Tried::Waited;
+        }
+        // Vouched for on the desktop's computer, and the desktop app does not run: the run hosts that computer, in the
+        // desktop's link folder. The lock there keeps one host per computer: the desktop app asks for it when it starts.
+        if let Some(machine) = machine
+            && let Some(desktop) = places.desktop.as_deref()
+            && let Some(lock) = nexus_link::local::try_lock(desktop).ok().flatten()
+        {
+            let computer_id = machine.computer_id.clone();
+            let tried = self.host_desktop(thread_run(Some(machine)), desktop, stop).await;
+            drop(lock);
+            return match tried {
+                Some(tried) => tried,
+                None => {
+                    // Gateway refused this device the desktop's computer: on to the CLI's own at once.
+                    super::machine::forget(&places.computer, backend.identity(), &computer_id);
+                    Tried::Moved
+                }
+            };
         }
         let Some(lock) = nexus_link::local::try_lock(&places.dir).ok().flatten() else {
             return Tried::Waited;
@@ -383,6 +463,28 @@ impl Workbench {
         tried
     }
 
+    /// Hosts the desktop's computer in its link folder `desktop` until `stop`, or until the desktop app asks for the
+    /// lock (the run yields, as to `nexus devices serve`). None when Gateway refused this device that computer.
+    async fn host_desktop(
+        &self,
+        run: Arc<ThreadRun>,
+        desktop: &std::path::Path,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Option<Tried> {
+        let (stepped_down, hosting) = watch::channel(false);
+        let hosted = Host::new(run.clone()).run(desktop.to_path_buf(), hosting);
+        tokio::pin!(hosted);
+        let refused = tokio::select! {
+            ended = &mut hosted => return Some(Tried::from(ended)),
+            () = run.void.notified() => true,
+            () = nexus_link::stopped(stop) => false,
+        };
+        // The host sees `stepped_down` and says goodbye to its phones.
+        let _ = stepped_down.send(true);
+        let ended = hosted.await;
+        (!refused).then_some(Tried::from(ended))
+    }
+
     /// Answers what the host hands this run, until the host goes, `leave` says so, or `stop`. While the host's `serve`
     /// socket is open for this run's account, the run's session goes up on it ([`Carried`]).
     #[cfg(unix)]
@@ -397,16 +499,18 @@ impl Workbench {
         let (local, thread, performer) = (run.local.as_str(), run.sync_id.as_str(), &run.performer);
         let replier = attachment.replier();
         let mut watches: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
-        let mut carried = Carried::default();
+        // Only the desktop app's host offers a computer to vouch on: the CLI's own host is this device's computer.
+        let mut carried = Carried {
+            vouches: matches!(leave, Leave::Unserved),
+            ..Carried::default()
+        };
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + AGAIN, AGAIN);
+        // The serving receiver owns EOF. The socket can close both other channels with a vouch reply still queued.
         loop {
             let delivery = tokio::select! {
-                delivery = attachment.deliveries.recv() => match delivery {
-                    Some(delivery) => delivery,
-                    None => break,
-                },
-                gone = attachment.gone.recv() => {
-                    if let Some(task) = gone.and_then(|peer| watches.remove(&peer)) {
+                Some(delivery) = attachment.deliveries.recv() => delivery,
+                Some(peer) = attachment.gone.recv() => {
+                    if let Some(task) = watches.remove(&peer) {
                         task.abort();
                     }
                     continue;
@@ -509,6 +613,10 @@ struct Carried {
     ours: bool,
     /// Gateway's messages for the run's session, and the tasks that serve it.
     serving: Option<(mpsc::UnboundedSender<Down>, [tokio::task::AbortHandle; 2])>,
+    /// The run answers the host's offer of its computer (`machine.rs`): the host is the desktop app's.
+    vouches: bool,
+    /// The computer the host offered and the run asked to be vouched for on.
+    offered: Option<Offer>,
 }
 
 #[cfg(unix)]
@@ -539,6 +647,26 @@ impl Carried {
                 self.end();
                 self.ours = false;
             }
+            // Only a host of this run's account: another person's desktop never vouches for this device.
+            Serving::Offer(offer) => {
+                if self.vouches && self.ours && self.offered.is_none() {
+                    self.offered = Some(offer.clone());
+                    tokio::spawn(answer_offer(run.clone(), backend.clone(), replier.clone(), offer));
+                }
+            }
+            Serving::Vouched { computer_id, refused } => {
+                let Some(offer) = self.offered.as_ref().filter(|offer| offer.computer_id == computer_id) else {
+                    return;
+                };
+                let identity = backend.identity();
+                match refused {
+                    None => super::machine::keep(&run.computer, identity, offer),
+                    Some(code) => {
+                        eprintln!("nexus-workbench: device link: Gateway did not vouch for this device ({code})");
+                        super::machine::forget(&run.computer, identity, &computer_id);
+                    }
+                }
+            }
         }
     }
 
@@ -567,5 +695,23 @@ impl Carried {
                 task.abort();
             }
         }
+    }
+}
+
+/// The run's answer to the desktop host's offer of its computer: its device's half of the vouch, or, when its device is
+/// the computer's runner device, the computer kept at once.
+#[cfg(unix)]
+async fn answer_offer(
+    run: Arc<ThreadRun>,
+    backend: Arc<dyn Backend>,
+    replier: nexus_link::local::Replier,
+    offer: Offer,
+) {
+    match super::machine::proof(backend.as_ref(), &offer).await {
+        Some(super::machine::Answer::Runner) => super::machine::keep(&run.computer, backend.identity(), &offer),
+        Some(super::machine::Answer::Proof(proof)) => {
+            replier.vouch(proof).await;
+        }
+        None => {}
     }
 }

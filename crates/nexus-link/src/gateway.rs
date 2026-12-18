@@ -54,6 +54,14 @@ pub trait Host: Send + Sync + 'static {
     fn relay(&self, relay: Relay);
     /// A phone's stream, opened. The computer runs the link's handshake on it.
     fn stream(&self, socket: Socket, device: Option<String>);
+    /// Gateway refused the host connection for this computer and device: a dial's 403, 404 or 409, or a close with
+    /// 1008. A device that hosts another device's computer ([`crate::auth::same_machine_proof`]) stops doing so then.
+    fn refused(&self) {}
+}
+
+/// Whether a dial's `status` says Gateway refuses this device the computer's host route ([`Host::refused`]).
+pub fn refuses_host(status: Option<u16>) -> bool {
+    matches!(status, Some(403 | 404 | 409))
 }
 
 /// Where the host connection stands (LINK.md, Reliability: the link host's state).
@@ -229,6 +237,7 @@ pub async fn run(host: Arc<dyn Host>, mut stop: watch::Receiver<bool>, waits: Wa
                     }
                     Ended::Refused => {
                         host.relay(Relay::Down("revoked"));
+                        host.refused();
                         eprintln!("nexus-link: Gateway ended the host connection's access; trying again later");
                         waits.refused
                     }
@@ -240,6 +249,9 @@ pub async fn run(host: Arc<dyn Host>, mut stop: watch::Receiver<bool>, waits: Wa
             }
             Err(error) => {
                 host.relay(Relay::Down(dial_reason(&error)));
+                if refuses_host(error.status) {
+                    host.refused();
+                }
                 match (error.status, error.retry_after) {
                     (Some(429 | 503), Some(retry)) => after(retry),
                     (Some(401 | 403 | 404 | 426), _) => {
@@ -407,5 +419,8 @@ mod tests {
         assert_eq!(close_reason(1008), "revoked");
         assert_eq!(close_reason(1012), "gateway_restart");
         assert_eq!(close_reason(1013), "network");
+        // Only a refusal of this device for this computer: not a sign-out, and not a Gateway that is down.
+        assert!(refuses_host(Some(403)) && refuses_host(Some(404)) && refuses_host(Some(409)));
+        assert!(!refuses_host(Some(401)) && !refuses_host(Some(503)) && !refuses_host(None));
     }
 }

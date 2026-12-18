@@ -31,8 +31,35 @@ impl GatewayBackend {
             return self.device.sign_link_auth(message);
         }
         let text = std::str::from_utf8(message).ok()?;
-        (text.starts_with("nexus-link-gateway-v1\n") || text.starts_with("nexus-session-server-v1\n"))
-            .then(|| self.device.sign(text))
+        (text.starts_with("nexus-link-gateway-v1\n")
+            || text.starts_with("nexus-session-server-v1\n")
+            || text.starts_with("nexus-computer-same-machine-v1\n"))
+        .then(|| self.device.sign(text))
+    }
+
+    /// As `computer_id`'s runner device, vouches for `device_id` on the same machine:
+    /// `PUT /v1/computers/{computerId}/machine-devices/{deviceId}` with the person's token. A second PUT replaces the row.
+    pub(super) async fn vouch_machine(
+        &self,
+        computer_id: &str,
+        device_id: &str,
+        proof: &crate::session_sync::MachineProof,
+    ) -> std::result::Result<(), String> {
+        let body = serde_json::to_vec(proof).map_err(|error| error.to_string())?;
+        let answer = self
+            .client
+            .exchange(
+                nexus_client::Method::PUT,
+                &machine_device_path(computer_id, device_id),
+                &[],
+                Some(bytes::Bytes::from(body)),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        match answer.status {
+            200..=299 => Ok(()),
+            status => Err(nexus_link::dial::error_code(&answer.body).unwrap_or_else(|| format!("http_{status}"))),
+        }
     }
 
     /// Records the person's answer to "Enable Remote control on this computer?" with Gateway:
@@ -105,6 +132,11 @@ impl GatewayBackend {
 
 /// Where Gateway keeps whether this device agreed to Remote control.
 const CONSENT_PATH: &str = "/v1/computers/consent";
+
+/// Where Gateway keeps that `device_id` is on the same machine as `computer_id`'s runner device.
+fn machine_device_path(computer_id: &str, device_id: &str) -> String {
+    format!("/v1/computers/{computer_id}/machine-devices/{device_id}")
+}
 
 /// The device's proof and the `serve` contract ([`nexus_link::serve::CONTRACT_HEADER`]) for one proved call. Without
 /// the contract, Gateway answers as for an end-to-end organization.

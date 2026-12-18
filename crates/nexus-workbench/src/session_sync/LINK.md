@@ -349,6 +349,37 @@ The host speaks to its runs over the socket with these lines:
 - `{"type":"serveDown","message":{…}}`: one of Gateway's messages for the run's sessions, starting with `hello`.
 - `{"type":"serveUp","message":{…}}`: from the run, its sessions' rows, events, controls and command states.
 - `{"type":"serveEnded"}`: the socket closed. A session that the run showed as running shows as interrupted.
+
+One computer for each machine also holds while the desktop app does not run.
+The desktop app's host is the runner device of its computer.
+It vouches for the device of each run that it carries, so that the run can later host the link under the desktop's
+computer id.
+Gateway takes the vouch at `PUT /v1/computers/{computerId}/machine-devices/{deviceId}`, with both signatures over the
+text of `nexus_link::auth::same_machine_proof`.
+The vouch needs both devices on the machine at the same time, so it uses the same socket:
+
+- `{"type":"vouchOffer","computer":{"computerId":"…","runnerDeviceId":"…","name":"…","generation":1}}`: from the
+  desktop app's host, after `serveOpen`. A host that is not the runner device sends no offer.
+- `{"type":"vouch","proof":{"deviceId":"…","issuedAt":"…","deviceSignature":"…"}}`: from a run of the host's account,
+  once for each attachment. The signature is the run's device's standard base64 Ed25519 signature. The host sends one
+  vouch for each run to Gateway, and drops a vouch that is not valid.
+- `{"type":"vouched","computerId":"…"}`: Gateway took the vouch. The run keeps the offered computer in the CLI
+  computer store's `link_settings` (`desktop_computer`), for its own account only.
+- `{"type":"vouchRefused","computerId":"…","code":"…"}`: Gateway refused the vouch, with its error code. The run forgets
+  that computer.
+
+A run whose device is the runner device itself keeps the computer with no vouch.
+A run never answers an offer from a host of another account.
+When no host runs in the desktop's link folder, a run that keeps the desktop's computer for its account takes the lock
+in that folder and hosts the link under the desktop's computer id.
+There is one lock for each computer, so two hosts of one computer never dial Gateway at the same time.
+When the desktop app starts, it asks for the lock (`yield`), and the run hands the lock over before the desktop app
+dials Gateway.
+The run then attaches to the desktop app's host, and does not host again for 30 s.
+When the desktop app quits, the run hosts the computer again, 5 s later at the earliest.
+When Gateway refuses this device the desktop's host route (a 403, 404 or 409 on the dial, or a close with 1008), the
+run forgets that computer and hosts the CLI's own computer at once.
+
 A `request` runs through the mailbox's request code (`computer/link_request.rs`), a `command` through
 `Workbench::control_direct`, and a `watch` reads the local store (`device_link/watch.rs`).
 
