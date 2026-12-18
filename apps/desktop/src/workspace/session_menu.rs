@@ -1034,7 +1034,7 @@ impl Workspace {
                         item("branch", None, "Copy branch name".into())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                cx.write_to_clipboard(ClipboardItem::new_string(branch.clone()));
+                                crate::ui::clipboard::write(branch.clone(), cx);
                                 this.overlay.close_session_menu();
                                 this.restore_session_anchor(window, cx);
                                 cx.notify();
@@ -1047,7 +1047,7 @@ impl Workspace {
                         item("copy-id", None, tr("Copy session ID"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                                crate::ui::clipboard::write(copied.clone(), cx);
                                 this.overlay.close_session_menu();
                                 this.restore_session_anchor(window, cx);
                                 cx.notify();

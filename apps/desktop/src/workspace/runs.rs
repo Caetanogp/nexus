@@ -308,6 +308,7 @@ impl Workspace {
         self.update_code_blocker();
         self.refresh_code_overview(cx);
         self.read_code_transcript(cx);
+        super::session_result_body::discard_revoked(self, cx);
         if self.stream_changed(cx) {
             cx.notify();
         }

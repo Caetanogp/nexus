@@ -1,6 +1,9 @@
 //! Where each subsession's card is, and the results that update it, read from a parent's transcript; and the card
 //! drawn in place of the results fold (headless: the fixture of `session_message_tests.rs`).
 
+#[path = "subsession_card_tests/paging.rs"]
+mod paging;
+
 use core::prelude::v1::test;
 use std::sync::Arc;
 
