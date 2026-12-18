@@ -8,6 +8,7 @@ mod message;
 mod navigation;
 mod nexus;
 mod parts;
+mod profile;
 mod resize;
 
 use super::conversations::Mode;
@@ -89,14 +90,7 @@ impl Channels {
                             .text_color(p.primary_foreground)
                             .hover(|s| s.opacity(0.86))
                             .on_click(cx.listener(|this, _, w, cx| {
-                                this.directory.channels.push(nexus_board_client::Channel {
-                                    path: "general".into(),
-                                    messages: None,
-                                    threads: None,
-                                });
-                                this.destination.path = Some("general".into());
-                                this.restore_draft(Pane::Channel, w, cx);
-                                this.focus_current(w, cx);
+                                this.start_general(w, cx);
                             })),
                     )
             })
@@ -167,6 +161,9 @@ impl Channels {
             .line_height(px(20.));
         if self.link.expanded {
             return body.child(self.slack_settings(p, cx));
+        }
+        if let Some(message) = &self.conversations.profile {
+            return body.child(self.member_profile(message, p, cx));
         }
         if self.conversations.mode.is_some() {
             return body.child(self.conversation_panel(p, cx));

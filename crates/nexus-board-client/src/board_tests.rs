@@ -260,3 +260,24 @@ fn a_bad_url_is_an_error_and_debug_hides_the_token() {
     let board = Board::new("https://example.com/api/board", "t0k").expect("board");
     assert!(!format!("{board:?}").contains("t0k"));
 }
+
+#[tokio::test]
+async fn creates_an_empty_channel_and_recognizes_retries_without_posting() {
+    let (server, board) = board(vec![
+        Answer::json(201, json!({"channel":{"path":"design"},"created":true})),
+        Answer::json(200, json!({"channel":{"path":"design"},"created":false})),
+    ])
+    .await;
+    for expected in [true, false] {
+        let (channel, created) = board.create_channel("design").await.expect("channel");
+        assert_eq!(channel.path, "design");
+        assert_eq!(created, expected);
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.target, "/api/board/channels");
+        assert_eq!(request.json(), json!({"path":"design"}));
+    }
+}

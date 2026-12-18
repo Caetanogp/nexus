@@ -12,7 +12,26 @@ use crate::*;
 async fn round_trip_against_a_board() {
     let url = std::env::var("BOARD_URL").expect("BOARD_URL");
     let board = Board::new(&url, std::env::var("BOARD_TOKEN").expect("BOARD_TOKEN")).expect("board");
-    let channel = format!("client-test-{}", std::process::id());
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let channel = format!("client-test-{nonce}");
+    let (empty, created) = board.create_channel(&channel).await.expect("create channel");
+    assert!(created);
+    assert_eq!(empty.path, channel);
+    assert_eq!(
+        board.channels(Some(&channel), None).await.expect("directory").channels[0].path,
+        channel
+    );
+    assert!(
+        board
+            .threads(&channel, None, None)
+            .await
+            .expect("empty channel")
+            .threads
+            .is_empty()
+    );
     // The feed from the board's present: a read's cursor.
     let cursor = board.threads(&channel, None, None).await.expect("threads").cursor;
     let mut feed = Box::pin(board.events(Some(&channel), Some(cursor)));

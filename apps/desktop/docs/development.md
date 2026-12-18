@@ -53,7 +53,17 @@ Use HTTPS except for a local server on the loopback interface.
 Leave `NEXUS_BOARD_URL` unset to hide Board.
 
 Use a test workspace with sync off for writes.
-On an empty board, start **#general** with a public message.
+On an empty board, select **Start #general**. Leave the channel empty.
+Select **+** beside **Channels** and create a public channel named `design-reviews`.
+Refresh the directory on another client. Check that both channels exist without messages.
+Try the same name again. Check that the list contains one entry for that name.
+
+Send a test message from the second client.
+Click the author's name or avatar in the channel and in a thread.
+Compare the profile status with the Team sidebar when multiplayer presence is available.
+Check the email and shared direct messages when available.
+Press Escape and verify that your draft remains.
+
 Check live updates from a second client, then reply, react, and save a small attachment.
 Refresh while drafting a reply and check that the same thread and draft return.
 Reply to an older post and verify that it keeps its place in the channel.

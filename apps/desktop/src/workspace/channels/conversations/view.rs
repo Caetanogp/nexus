@@ -11,9 +11,12 @@ impl Channels {
     pub(in crate::workspace::channels) fn conversation_panel(&self, p: Palette, cx: &Context<Self>) -> Div {
         let panel = &self.conversations;
         let people = panel.mode == Some(Mode::People);
+        let creating = panel.mode == Some(Mode::Channel);
         let busy = panel.running.is_some();
         let label = if busy {
             "Working…"
+        } else if creating {
+            "Create channel"
         } else if people {
             "Open conversation"
         } else {
@@ -26,6 +29,13 @@ impl Channels {
             .min_h_0()
             .p_4()
             .gap_3()
+            .when(creating, |v| {
+                v.child(title("Channel name", p)).child(
+                    div()
+                        .text_color(p.muted)
+                        .child("Everyone in this workspace can join. Try a name like design-reviews."),
+                )
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -46,7 +56,9 @@ impl Channels {
                     .clone()
                     .map(|text| div().text_color(p.status_failed).child(text)),
             )
-            .child(if people {
+            .child(if creating {
+                div()
+            } else if people {
                 self.people_list(p, cx)
             } else {
                 self.search_results(p, cx)

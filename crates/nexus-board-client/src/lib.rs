@@ -83,6 +83,17 @@ impl Board {
             .await
     }
 
+    /// Ensure a channel exists without posting. The flag is false for an existing path.
+    pub async fn create_channel(&self, path: &str) -> Result<(Channel, bool)> {
+        #[derive(serde::Deserialize)]
+        struct Created {
+            channel: Channel,
+            created: bool,
+        }
+        let result: Created = self.send(&["channels"], &serde_json::json!({ "path": path })).await?;
+        Ok((result.channel, result.created))
+    }
+
     /// A page of a channel's threads, latest activity last: the latest `limit` (50 by default), or with `before`
     /// (a page's `older`), the ones before that page.
     pub async fn threads(&self, channel: &str, before: Option<&str>, limit: Option<u32>) -> Result<ThreadPage> {

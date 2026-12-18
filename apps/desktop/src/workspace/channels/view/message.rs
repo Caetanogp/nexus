@@ -448,7 +448,9 @@ impl Channels {
                     .text_size(px(13.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.strong)
-                    .child(name.to_string()),
+                    .child(name.to_string())
+                    .id("author-name")
+                    .when(!bot, |el| self.profile_trigger(el, m, cx).hover(|s| s.underline())),
             )
             .when(bot && !receipt, |h| {
                 h.child(tag("bot", p)).when(width >= 510., |h| {
@@ -554,7 +556,11 @@ impl Channels {
             .gap(px(if width < 420. { 8. } else { 12. }))
             .hover(move |s| s.bg(p.hover))
             .when(!compact && !receipt, |r| {
-                r.child(avatar(name, &m.by.actor, bot, face, p))
+                r.child(
+                    avatar(name, &m.by.actor, bot, face, p)
+                        .id("author-avatar")
+                        .when(!bot, |el| self.profile_trigger(el, m, cx)),
+                )
             })
             .when(!compact && receipt, |r| {
                 r.child(

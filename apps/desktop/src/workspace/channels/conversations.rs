@@ -1,4 +1,4 @@
-//! A search or a new private conversation belongs to the open Board, never the whole application.
+//! Search, profiles, and new conversations belong to the open Board.
 mod view;
 
 use super::{
@@ -13,20 +13,43 @@ use nexus_board_client::{DirectMessage, SearchResults};
 pub(super) enum Mode {
     Search,
     People,
+    Channel,
+    Profile,
+}
+
+#[derive(Clone)]
+pub(super) struct Profile {
+    pub actor: String,
+    pub name: String,
+    pub handle: Option<String>,
+    pub avatar: Option<String>,
 }
 
 pub(super) struct Panel {
     pub mode: Option<Mode>,
     pub input: Entity<InputState>,
     _typing: Subscription,
+    pub profile: Option<Profile>,
     selected: Vec<String>,
     pub results: Option<SearchResults>,
     submitted: Option<String>,
-    running: Option<Task<()>>,
-    error: Option<String>,
+    pub running: Option<Task<()>>,
+    pub error: Option<String>,
+}
+
+fn channel_name(input: &str) -> Option<String> {
+    let name = input.trim();
+    let name = name.strip_prefix('#').unwrap_or(name).to_ascii_lowercase();
+    (name.len() <= 2048
+        && name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+    .then_some(name)
 }
 
 enum Answer {
+    Channel(nexus_board_client::Channel),
     Hits(SearchResults),
     Room(DirectMessage),
 }
@@ -56,6 +79,7 @@ impl Panel {
             mode: None,
             input,
             _typing: typing,
+            profile: None,
             selected: vec![],
             results: None,
             submitted: None,
@@ -160,6 +184,7 @@ impl Channels {
             return;
         }
         panel.mode = mode;
+        panel.profile = None;
         if mode.is_some() {
             self.link.expanded = false;
             self.nexus.open = false;
@@ -173,8 +198,17 @@ impl Channels {
         panel.selected.clear();
         panel.error = None;
         panel.input.update(cx, |input, cx| {
+            input.set_placeholder(
+                if mode == Some(Mode::Channel) {
+                    "Channel name"
+                } else {
+                    "Search"
+                },
+                window,
+                cx,
+            );
             input.set_value("", window, cx);
-            if mode.is_some() {
+            if matches!(mode, Some(Mode::Search | Mode::People | Mode::Channel)) {
                 input.focus(window, cx);
             }
         });
@@ -184,6 +218,21 @@ impl Channels {
         cx.notify();
     }
 
+    pub(super) fn message_member(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversations.selected = vec![id];
+        self.submit_panel(window, cx);
+    }
+
+    pub(super) fn start_general(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_panel(Some(Mode::Channel), window, cx);
+        if self.conversations.mode == Some(Mode::Channel) {
+            self.conversations
+                .input
+                .update(cx, |input, cx| input.set_value("general", window, cx));
+            self.submit_panel(window, cx);
+        }
+    }
+
     fn submit_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(board) = self.board() else { return };
         let panel = &mut self.conversations;
@@ -191,14 +240,28 @@ impl Channels {
         if panel.running.is_some() || self.writing.is_some() {
             return;
         }
-        let query = panel.input.read(cx).value().trim().to_owned();
+        let mut query = panel.input.read(cx).value().trim().to_owned();
+        if mode == Mode::Channel {
+            let Some(name) = channel_name(&query) else {
+                panel.error =
+                    Some("Start with a letter or number. Use letters A–Z, numbers, hyphens or underscores.".into());
+                cx.notify();
+                return;
+            };
+            if self.directory.channels.iter().any(|channel| channel.path == name) {
+                panel.error = Some(format!("#{name} already exists. Choose another name."));
+                cx.notify();
+                return;
+            }
+            query = name;
+        }
         let selected = panel.selected.clone();
         if mode == Mode::Search && (query.is_empty() || query.encode_utf16().count() > 256) {
             panel.error = Some("Use 1 to 256 characters.".into());
             cx.notify();
             return;
         }
-        if mode == Mode::People && !(1..=2).contains(&selected.len()) {
+        if matches!(mode, Mode::People | Mode::Profile) && !(1..=2).contains(&selected.len()) {
             panel.error = Some("Choose one or two teammates.".into());
             cx.notify();
             return;
@@ -208,8 +271,12 @@ impl Channels {
         panel.submitted = (mode == Mode::Search).then(|| query.clone());
         let job = runtime().spawn(async move {
             match mode {
+                Mode::Channel => board
+                    .create_channel(&query)
+                    .await
+                    .map(|(channel, _)| Answer::Channel(channel)),
                 Mode::Search => board.search(&query).await.map(Answer::Hits),
-                Mode::People => board.open_direct_message(&selected).await.map(Answer::Room),
+                Mode::People | Mode::Profile => board.open_direct_message(&selected).await.map(Answer::Room),
             }
         });
         panel.running = Some(cx.spawn_in(window, async move |this, cx| {
@@ -221,6 +288,22 @@ impl Channels {
                         return;
                     }
                     match result {
+                        Ok(Ok(Answer::Channel(channel))) => {
+                            let path = channel.path.clone();
+                            if !this.directory.channels.iter().any(|item| item.path == path) {
+                                this.directory.channels.push(channel);
+                                this.directory.channels.sort_by(|a, b| a.path.cmp(&b.path));
+                            }
+                            this.folded.remove("Channels");
+                            this.navigate(
+                                Destination {
+                                    path: Some(path),
+                                    root: None,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
                         Ok(Ok(Answer::Room(room))) if room.path.starts_with("dm/") => {
                             let to = Destination {
                                 path: Some(room.path.clone()),
@@ -236,9 +319,10 @@ impl Channels {
                         _ => {
                             this.conversations.error = Some(
                                 match mode {
-                                    Mode::People => {
+                                    Mode::People | Mode::Profile => {
                                         "Could not open this conversation. Check your access and try again."
                                     }
+                                    Mode::Channel => "Could not create this channel. Check your access and try again.",
                                     Mode::Search => "Could not search this workspace. Try again.",
                                 }
                                 .into(),
@@ -253,5 +337,27 @@ impl Channels {
             }
         }));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::channel_name;
+
+    #[test]
+    fn creates_only_top_level_channel_names() {
+        assert_eq!(channel_name(" #Design-2_a ").as_deref(), Some("design-2_a"));
+        for invalid in [
+            "",
+            "#",
+            "##name",
+            "dm/private",
+            "two words",
+            "-name",
+            "_name",
+            &"a".repeat(2049),
+        ] {
+            assert!(channel_name(invalid).is_none());
+        }
     }
 }

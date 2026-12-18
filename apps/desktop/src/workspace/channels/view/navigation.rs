@@ -113,6 +113,14 @@ impl Channels {
                     })
                     .when(section_name == "Channels", |r| {
                         r.child(
+                            tool("new-channel", Lucide::Plus, "Create channel", p)
+                                .debug_selector(|| "board-new-channel".into())
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    cx.emit(Leave::Show);
+                                    this.change_panel(Some(Mode::Channel), w, cx)
+                                })),
+                        )
+                        .child(
                             tool("new-channel-group", Lucide::FolderPlus, tr("New channel group"), p)
                                 .debug_selector(|| "board-new-group".into())
                                 .on_click(cx.listener(|this, _, w, cx| this.edit_group(None, None, w, cx))),

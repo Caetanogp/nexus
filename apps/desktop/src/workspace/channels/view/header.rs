@@ -41,6 +41,10 @@ impl Channels {
                 "Connections"
             } else if self.conversations.mode == Some(Mode::People) {
                 "New direct message"
+            } else if self.conversations.mode == Some(Mode::Channel) {
+                "Create channel"
+            } else if self.conversations.mode == Some(Mode::Profile) {
+                "Profile"
             } else {
                 "Search messages"
             };
