@@ -36,6 +36,8 @@ fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut Tes
         "the session's panel opens"
     );
     assert!(cx.debug_bounds("launch-mode-default").is_none(), "no permission modes");
+    // The panel leaves at once, rather than over its exit animation.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     click(cx, "launch-row-0");
     assert_eq!(patches(&gateway), [json!({ "model": "claude-opus-5-5" })]);
     let model = page.read_with(cx, |page, cx| {
