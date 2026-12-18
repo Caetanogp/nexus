@@ -59,6 +59,7 @@ fn logins(active: &str, switching: bool, own: (f64, Option<i64>), work: (f64, Op
 async fn each_bots_run_gets_the_login_pinned_for_it() {
     let rig = Rig::start().await;
     let work = rig.approve_work();
+    rig.cloud.set_plan_logins(logins("a_2", true, (90., None), (10., None)));
     rig.cloud.set_bot_login("bot_picked", Some("a_2")).expect("pinned");
     rig.gateway.wait_for_plan(&["bot_picked", "bot_other"]);
 

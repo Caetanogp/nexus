@@ -202,9 +202,9 @@ impl Inner {
     }
 
     /// The cloud account bot `bot`'s next run takes. Its login is the one pinned for it, else the one new sessions
-    /// start on. With switching on, it is the ready login with the most left instead, while one has some. A login with
-    /// no cloud approval falls back to the token every machine gets, else the first account saved. None with no
-    /// account at all.
+    /// start on. With switching on, a bot with no pin takes the ready login with the most left, while one has some.
+    /// A login with no cloud approval falls back to the token every machine gets, else the first account saved.
+    /// None with no account at all.
     fn bot_account(&self, owner: Owner, bot: &str) -> Option<String> {
         let secrets = self.secrets(owner).ok()?;
         let known = self
@@ -213,10 +213,10 @@ impl Inner {
             .lock()
             .map(|known| known.clone())
             .unwrap_or_default();
-        let login = pinned_login(&secrets.account, bot).unwrap_or_else(|| known.active.clone());
+        let pinned = pinned_login(&secrets.account, bot);
+        let login = pinned.as_deref().unwrap_or(&known.active);
         let now = now_ms();
-        let most_left = known
-            .switching
+        let most_left = (pinned.is_none() && known.switching)
             .then(|| {
                 let ready = self.ready_logins(&secrets, &known).into_iter();
                 ready
@@ -227,7 +227,7 @@ impl Inner {
             .flatten();
         let extras = self.claude_accounts(&secrets.account);
         most_left
-            .or_else(|| self.cloud_of(&secrets, &login))
+            .or_else(|| self.cloud_of(&secrets, login))
             .or_else(|| secrets.claude.is_some().then(String::new))
             .or_else(|| extras.first().map(|extra| extra.id.clone()))
     }
