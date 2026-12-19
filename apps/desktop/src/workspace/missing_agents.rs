@@ -219,7 +219,7 @@ impl Workspace {
         element.into_any_element()
     }
 
-    /// The way to Settings › Coding agents, after the rows under the models.
+    /// The way to Settings › Agents and plans, after the rows under the models.
     pub(super) fn render_missing_settings(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("missing-agents-settings")
@@ -230,7 +230,7 @@ impl Workspace {
             .text_color(palette.muted)
             .cursor_pointer()
             .hover(|style| style.text_color(palette.foreground))
-            .child("Coding agents settings")
+            .child(crate::setup::agent::SETTINGS_PAGE)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
             }))

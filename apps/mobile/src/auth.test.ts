@@ -86,6 +86,17 @@ it("does not exchange or save a callback from another sign-in", async () => {
   expect(native.save).not.toHaveBeenCalled();
 });
 
+it("says Nexus refused the sign-in, not to check the connection, when Gateway refuses the code", async () => {
+  native.open.mockImplementation(async (url: string, redirect: string) =>
+    ({ type: "success", url: `${redirect}?code=nxa_used&state=${new URL(url).searchParams.get("state")}` }));
+  wire.mockResolvedValue(Response.json({ error: { message: "authorization code expired", code: "invalid_grant" } }, { status: 400 }));
+  const refused = await auth.signIn("google").then(() => "", (error: Error) => error.message);
+  expect(refused).toBe("Nexus refused this sign-in. Sign in again.");
+  wire.mockRejectedValue(new TypeError("Network request failed"));
+  await expect(auth.signIn("google")).rejects.toThrow("Couldn't complete sign-in. Check your connection and try again.");
+  expect(native.save).not.toHaveBeenCalled();
+});
+
 it.each(["cancel", "dismiss"])("lets a person retry after leaving the browser (%s)", async (type) => {
   native.open.mockResolvedValue({ type });
   await expect(auth.signIn("google")).resolves.toBeUndefined();

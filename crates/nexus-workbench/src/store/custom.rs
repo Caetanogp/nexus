@@ -102,7 +102,7 @@ impl HistoryScope {
         &self.workbench
     }
 
-    fn params<'a>(&'a self, id: &'a str) -> impl rusqlite::Params + 'a {
+    fn params<'a>(&'a self, id: &'a str) -> (&'a str, &'a [u8; 16], &'a [u8; 16], &'a str) {
         (
             self.workbench.as_str(),
             self.installation.as_bytes(),
@@ -111,6 +111,10 @@ impl HistoryScope {
         )
     }
 }
+
+const CUSTOM_THREAD_BY_ID: &str =
+    "select id,profile,revision,native_id,project_id,title,status,run_token is not null from custom_threads
+     where scope=?1 and installation=?2 and owner=?3 and id=?4";
 
 #[derive(Debug)]
 pub struct CustomThread {
@@ -280,12 +284,24 @@ impl Store {
 
     pub(crate) fn custom_thread(&self, scope: &HistoryScope, id: &str) -> Result<CustomThread> {
         self.db
-            .query_row(
-                "select id,profile,revision,native_id,project_id,title,status,run_token is not null from custom_threads
-             where scope=?1 and installation=?2 and owner=?3 and id=?4",
-                scope.params(id),
-                thread,
-            )
+            .query_row(CUSTOM_THREAD_BY_ID, scope.params(id), thread)
+            .optional()
+            .map_err(sql)?
+            .ok_or_else(|| "Unknown custom session.".into())
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    pub(crate) fn custom_thread_matching_run(
+        &self,
+        scope: &HistoryScope,
+        id: &str,
+        token: Uuid,
+    ) -> Result<CustomThread> {
+        let (workbench, installation, owner, id) = scope.params(id);
+        self.db
+            .prepare_cached(&format!("{CUSTOM_THREAD_BY_ID} and run_token=?5"))
+            .map_err(sql)?
+            .query_row((workbench, installation, owner, id, token.as_bytes()), thread)
             .optional()
             .map_err(sql)?
             .ok_or_else(|| "Unknown custom session.".into())

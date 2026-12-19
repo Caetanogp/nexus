@@ -19,6 +19,8 @@ pub(crate) fn kind_icon(kind: AddKind) -> Lucide {
         AddKind::Schedule => Lucide::Clock,
         AddKind::Github => Lucide::GitPullRequest,
         AddKind::Slack => Lucide::Hash,
+        // No Linear mark in the icon set: the same fallback a Linear row shows.
+        AddKind::Linear => Lucide::Zap,
     }
 }
 

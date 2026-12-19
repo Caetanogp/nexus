@@ -5868,7 +5868,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-desktop-gpui"
-version = "0.15.2"
+version = "0.15.3"
 dependencies = [
  "alsa",
  "anyhow",
@@ -6016,6 +6016,7 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-providers",
  "nexus-workbench",
@@ -6340,6 +6341,7 @@ dependencies = [
  "log",
  "nexus-desktop-core",
  "nexus-remote",
+ "nexus-theme-rules",
  "nexus-workbench",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -6573,6 +6575,14 @@ dependencies = [
  "nix 0.31.3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nexus-theme-rules"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "url",
 ]
 
 [[package]]

@@ -349,6 +349,10 @@ pub struct Worktree {
     /// An older session or host has only `pull_request`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<String>,
+    /// Those of `pull_requests` its agent's `gh pr create` opened (created_pulls.rs), not attached or found later: the
+    /// session owns them. Absent: none, or an older host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_pull_requests: Vec<String>,
     /// The pull request this session reviews. Forks retain it because they copy the review's files.
     /// The app neither pushes the worktree nor opens a pull request from it.
     #[serde(default)]
@@ -397,6 +401,7 @@ impl Worktree {
             self.pull_requests.push(older);
         }
         self.pull_requests.retain(|known| known != url);
+        self.created_pull_requests.retain(|known| known != url);
         self.pull_request = self.pull_requests.last().cloned();
         true
     }
@@ -454,8 +459,28 @@ impl ThreadSummary {
             None => {
                 let before = self.pull_requests.len();
                 self.pull_requests.retain(|known| known != url);
+                self.created_pull_requests.retain(|known| known != url);
                 self.pull_requests.len() < before
             }
+        }
+    }
+
+    /// The pull requests the session's agent opened (`created_pull_requests`): its worktree's, or its own.
+    pub fn created_pulls(&self) -> &[String] {
+        match &self.worktree {
+            Some(worktree) => &worktree.created_pull_requests,
+            None => &self.created_pull_requests,
+        }
+    }
+
+    /// Marks `url` as one the session's agent opened, once: on its worktree, else on the session.
+    pub fn mark_created(&mut self, url: &str) {
+        let created = match self.worktree.as_mut() {
+            Some(worktree) => &mut worktree.created_pull_requests,
+            None => &mut self.created_pull_requests,
+        };
+        if !created.iter().any(|known| known == url) {
+            created.push(url.to_string());
         }
     }
 }
@@ -524,6 +549,9 @@ pub struct ThreadSummary {
     /// them (created_pulls.rs). A session in a worktree keeps them on its worktree. Absent: none, or an older host.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<String>,
+    /// Those of `pull_requests` its agent's `gh pr create` opened: the session owns them. Absent: none, or an older host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_pull_requests: Vec<String>,
     /// Changes the running agent has not answered yet; None when there are none. Never stored: only a live agent has
     /// them.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -171,7 +171,8 @@ An older Gateway sends no `serverTime`, and the runner uses its own clock.
 The offset counts half the round trip as the way there.
 The runner follows an offset of at most 10 minutes: a Gateway that set its clock back could otherwise revive an expired command.
 A larger offset is only reported.
-Every lease goes through one path (`put_lease`).
+An ended run's last lease follows any offset: it is disabled and turns nothing on.
+Every lease goes through one path (`put_lease`), for an ordinary lease and an ended run's last one alike.
 
 A command addressed to this computer that does not open is refused, with a reason (`control::Refusal`).
 Both reads refuse alike: the device inbox and one thread's inbox, each checked against the directory verified with it.
@@ -242,7 +243,15 @@ Under approvals and under Gateway's trust alike, it is off until the person runs
 The CLI keeps that switch in its own store, as the desktop keeps its own.
 A run takes its commands over the device link (`run_thread_link`).
 Its drain takes only its own thread's commands from the thread's inbox, through `control_loop.rs`.
-The drain publishes the thread's lease first. The lease lapses on its own 45 seconds later.
+The drain publishes the thread's lease first.
+When the run stops, it ends that lease. A run stops when its agent exits, also after Ctrl+C or SIGTERM.
+The last lease is disabled and lapses about a second later by Gateway's clock (`end_control`).
+So the phone reads the ended session as offline at once, not as Remote control turned off.
+A run that crashes sends no end: its lease lapses on its own 45 seconds after the drain published it.
+Gateway keeps one lease for each computer, so only the computer's last live run ends it.
+A run that stops while another run lives leaves the lease on, and that run's session still reads online.
+Each live run locks its own file in the CLI's link folder (`leasing/`), and the system unlocks it if the run dies.
+A run that published a lease leaves `leasing/leased`, so the last run ends the lease even if it published none itself.
 The desktop's drain uses the same run-once loop for every thread.
 Events a run logs wake the upload loop at once.
 `nexus codex` runs Codex's TUI as a client of a CLI-owned `codex app-server` on a private Unix socket.

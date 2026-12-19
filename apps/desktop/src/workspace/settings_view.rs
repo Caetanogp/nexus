@@ -551,6 +551,12 @@ impl Workspace {
                     .fields
                     .field("new-design", self.render_new_design(palette, cx), None, cx),
             )
+            .child(self.settings.shell.fields.field(
+                "new-session-section",
+                self.render_new_session_section(palette, cx),
+                None,
+                cx,
+            ))
             .when(!personal, |page| {
                 page.child(
                     self.settings
@@ -987,6 +993,44 @@ impl Workspace {
             );
         v_flex().child(row).children(
             self.row_failure("new-design")
+                .map(|why| error_line(why, palette).mt(px(6.))),
+        )
+    }
+
+    /// Section in New session: New session's where line shows a section chip after the project's
+    /// (`section_chip.rs`). Off until turned on; a section's "+" files the session in it either way. Kept on this
+    /// computer. Every window draws again, so an open New session shows or drops the chip at once.
+    fn render_new_session_section(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = crate::paths::new_session_section();
+        let row = h_flex()
+            .pt(px(14.))
+            .gap(px(16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(tr("Section in New session")))
+                    .child(note(
+                        tr("Pick the section a new session goes in, beside its project."),
+                        palette,
+                    )),
+            )
+            .children(self.row_status_tag("new-session-section", palette))
+            .child(
+                ui::switch("settings-new-session-section", on, false, palette).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let status = match crate::paths::save_new_session_section(!on) {
+                            Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                            Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                        };
+                        this.set_row_status("new-session-section", status, cx);
+                        cx.refresh_windows();
+                    },
+                )),
+            );
+        v_flex().child(row).children(
+            self.row_failure("new-session-section")
                 .map(|why| error_line(why, palette).mt(px(6.))),
         )
     }

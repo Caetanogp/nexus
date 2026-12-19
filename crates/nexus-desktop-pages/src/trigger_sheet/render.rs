@@ -27,7 +27,7 @@ const ANY_MESSAGE: &str = "Any message";
 const ONLY_MENTIONS: &str = "Only @-mentions of it";
 
 impl TriggerSheet {
-    fn id(&self, part: &str) -> SharedString {
+    pub(super) fn id(&self, part: &str) -> SharedString {
         format!("{}-{part}", self.prefix).into()
     }
 
@@ -80,6 +80,7 @@ impl TriggerSheet {
                         })),
                     palette,
                 )),
+            AddKind::Linear => self.render_linear(palette, cx),
         }
     }
 

@@ -32,6 +32,7 @@ mod run_blocks;
 mod transcript;
 mod who_pays;
 use composer::BotComposer;
+pub use composer::{BotMic, ComposerLinks};
 pub use pay_strip::{OpenPage, PayLinks};
 use transcript::BotChat;
 pub use who_pays::{BudgetWords, PayFacts, PlanWords};
@@ -65,6 +66,8 @@ pub struct BotPage {
     plan_asks: plan_claim::Asks,
     /// Who pays: the strip under the message box (`pay_strip.rs`).
     pay: pay_strip::PayState,
+    /// The window's dictation, for the message box (`composer.rs`).
+    composer_links: Option<composer::ComposerLinks>,
     /// Overview's When it runs, made on its first draw (`bots_overview.rs`).
     schedules: Option<Entity<overview::BotSchedules>>,
     /// The organization's projects, as the window read them: a GitHub trigger lists the repositories of those the bot
@@ -109,6 +112,7 @@ impl BotPage {
             queue_hovered: None,
             plan_asks: plan_claim::Asks::default(),
             pay: pay_strip::PayState::default(),
+            composer_links: None,
             schedules: None,
             projects: Vec::new(),
             _watch: watch,

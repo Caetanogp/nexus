@@ -1390,6 +1390,12 @@ _version: 2
 "The machine is asleep. Wake it to open a terminal.":
   es: "La máquina está dormida. Despiértala para abrir una terminal."
   pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."
+"Section in New session":
+  es: "Sección en Nueva sesión"
+  pt-BR: "Seção em Nova sessão"
+"Pick the section a new session goes in, beside its project.":
+  es: "Elige la sección a la que va una nueva sesión, junto a su proyecto."
+  pt-BR: "Escolha a seção para onde vai uma nova sessão, ao lado do projeto."
 "New design":
   es: "Nuevo diseño"
   pt-BR: "Novo design"

@@ -190,6 +190,7 @@ impl Workspace {
             _ => None,
         };
         self.view = next;
+        crate::windows::acp_review::route_changed(cx);
         if let Some(session) = held {
             self.flush_held_outgoing(&session, cx);
         }

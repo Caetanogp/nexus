@@ -636,8 +636,8 @@ impl Render for NewBotForm {
             })
             .child(foot);
         // The column holds the height the dialog may take (a definite height, so the dialog's `max_h_full` resolves and
-        // its body scrolls).
-        let column = v_flex().h(relative(0.9)).items_center().child(dialog);
+        // its body scrolls), and centers a shorter dialog in it; the overlay centers the column in the window.
+        let column = v_flex().h(relative(0.9)).items_center().justify_center().child(dialog);
         div()
             .id("new-bot-overlay")
             .absolute()
@@ -647,9 +647,8 @@ impl Render for NewBotForm {
             .occlude()
             .bg(palette.scrim)
             .flex()
-            .items_start()
+            .items_center()
             .justify_center()
-            .pt(px(56.))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close(cx)))
             .child(column)
     }

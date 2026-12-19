@@ -234,6 +234,8 @@ impl SideChat {
         chat.problem = data.problem;
         chat.note = data.note;
         chat.settings = data.settings;
+        // A model menu open again puts its cursor on the model in use, as when it opened.
+        chat.model_list_changed();
         chat.working_since = data.working_since;
         chat.dock_height = crate::ui::floating_dock::DockHeight::from_room(data.dock);
         chat.follow_request(window, cx);

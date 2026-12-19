@@ -5,10 +5,15 @@ Read this before you start, stop, archive or hand off a Code session of Nexus fo
 
 ## Reach a session
 
-- To reach another session, run `nexus sessions list`, then `nexus sessions send <name> "<message>"`.
+- Your id is `$NEXUS_SESSION_ID`. `nexus sessions list --json` shows each session's id, branch, `parentId`,
+  pull requests and `reach`: `ok`, or why your message would be refused.
+  It owns its `createdPullRequests`.
+- `nexus sessions list --pr <url>` (or `owner/repo#N`) lists who holds a pull request, the owner first:
+  its creator, or the live session a handoff gave it to.
+- Address a session by its id: `nexus sessions send <id> "<message>"`.
   `nexus sessions` also starts, shows, names, waits for and stops them.
-  A session is its id (`t_…`), name (any case) or title. A name wins over a title,
-  which must be unique in the newest 200.
+  A session is also its name (any case), exact title, or a pull request it owns.
+  A name wins over a title, which must be unique in the newest 200.
   `nexus sessions name` or the app's `/name` sets a unique name for Claude Code's SendMessage.
 - Run inside a session, `nexus sessions send` sends as that session, not as the person.
   The message waits in the target's inbox, framed as your request.

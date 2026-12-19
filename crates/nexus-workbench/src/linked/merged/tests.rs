@@ -16,6 +16,7 @@ fn child() -> ThreadSummary {
         removed: false,
         pull_request: None,
         pull_requests: vec![],
+        created_pull_requests: Vec::new(),
         review: None,
         changes: Some(changes(2)),
     });

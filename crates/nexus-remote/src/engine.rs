@@ -427,6 +427,25 @@ impl Engine {
         }
     }
 
+    /// Whether `nexus sessions send` from session `from`'s agent, with its run's send `token`, would reach each of
+    /// `thread_ids`: each id with `ok` or the refusal (`Api::session_reach`). A service too old to know the call
+    /// refuses it.
+    pub async fn session_reach(&self, from: &str, token: &str, thread_ids: &[String]) -> Result<Value, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "from": from, "token": token, "threadIds": thread_ids });
+                Self::relay(remote, "wb_session_reach", args).await
+            }
+            None => Ok(Value::Object(self.api.session_reach(
+                nexus_workbench::api::SessionReachArgs {
+                    from: from.into(),
+                    token: token.into(),
+                    thread_ids: thread_ids.to_vec(),
+                },
+            ))),
+        }
+    }
+
     pub async fn attachment_chunk(&self, chunk: Chunk) -> Result<Progress, String> {
         match &self.service {
             Some(remote) => Self::relay(remote, "wb_attachment_chunk", Self::args(chunk)).await,

@@ -65,6 +65,9 @@ impl Backend for ClaimFault {
     fn control_lease(&self, t: &str, e: bool) -> BoxFuture<'_, Result<()>> {
         self.inner.control_lease(t, e)
     }
+    fn control_lease_end<'a>(&'a self, t: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.inner.control_lease_end(t)
+    }
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<crate::session_sync::control::Command>>> {
         self.inner.control_commands()
     }

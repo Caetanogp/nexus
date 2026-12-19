@@ -143,9 +143,13 @@ pub struct Link {
     pub desktop: Option<std::path::PathBuf>,
 }
 
+/// How long a stopped run waits for its link to end: the host says goodbye to its phones, and the run ends its lease.
+const LINK_END: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Runs phone control over the device link (`run_thread_link`) until `stop`, once the run's thread is known: the run
-/// attaches to its computer's link host, or hosts it. A command dropped at the run's end is safe: a command is reserved
-/// before it runs, and is never run twice.
+/// attaches to its computer's link host, or hosts it. On `stop` (the agent exited, also after Ctrl+C or SIGTERM), the
+/// link ends the run's lease, so the phone reads the session offline at once. A command dropped at the run's end is
+/// safe: a command is reserved before it runs, and is never run twice.
 pub async fn run(
     workbench: Workbench,
     mut thread: watch::Receiver<Option<String>>,
@@ -162,9 +166,11 @@ pub async fn run(
         },
     };
     let linked = workbench.run_thread_link(local, performer, link.dir, link.computer, link.desktop, stop.clone());
+    tokio::pin!(linked);
     tokio::select! {
         biased;
         _ = stop.wait_for(|stopped| *stopped) => {}
-        () = linked => {}
+        () = &mut linked => return,
     }
+    let _ = tokio::time::timeout(LINK_END, linked).await;
 }

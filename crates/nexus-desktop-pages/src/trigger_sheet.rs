@@ -7,9 +7,11 @@
 //! [`TriggerSheet::set_busy`] while it does). The GitHub repositories it lists come from its owner
 //! ([`TriggerSheet::set_offer`]). A Slack trigger picks its channel from the ones Nexus's Slack connector sees
 //! ([`Bots::slack_channels`]), read when a Slack form opens, and saves the channel's id: Gateway matches the id the
-//! event carries, never the name.
+//! event carries, never the name. A Linear trigger picks its event and, for an issue, its team from the ones Nexus's
+//! Linear connector sees ([`Bots::linear_teams`]), read when a Linear form opens.
 
 pub(crate) mod add_menu;
+mod linear;
 mod render;
 pub mod repos;
 
@@ -17,7 +19,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use nexus_desktop_models::bot_schedule::{RUNS_PER_HOUR, ScheduleDraft};
 use nexus_desktop_models::bots::{Bots, BotsEvent};
-use nexus_desktop_models::bots_triggers::{AddKind, GithubEvent, TriggerDraft};
+use nexus_desktop_models::bots_triggers::{AddKind, GithubEvent, LinearEvent, TriggerDraft};
 
 use self::repos::RepoOffer;
 use crate::bot_new::select::Selects;
@@ -40,12 +42,14 @@ pub(crate) enum SheetSelect {
     Repos,
     /// A Slack trigger's channel.
     Channel,
+    /// A Linear trigger's team.
+    Team,
 }
 
 pub struct TriggerSheet {
     /// Its element ids start with this, such as `new-bot`.
     prefix: &'static str,
-    /// Where the Slack channels are read.
+    /// Where the Slack channels and Linear teams are read.
     bots: Entity<Bots>,
     kind: AddKind,
     /// It changes a trigger: its button says Save.
@@ -68,6 +72,10 @@ pub struct TriggerSheet {
     channel_name: String,
     /// The Slack trigger wakes only on @-mentions of the bot.
     mentions: bool,
+    linear_event: LinearEvent,
+    /// The Linear team picked: its id, empty for every team, and its name.
+    team: String,
+    team_name: String,
     error: Option<&'static str>,
     open: Option<SheetSelect>,
     _watch: Subscription,
@@ -75,7 +83,7 @@ pub struct TriggerSheet {
 
 impl TriggerSheet {
     /// A closed form whose element ids start with `prefix`, whose new schedules start in `timezone`, that reads the
-    /// Slack channels through `bots`.
+    /// Slack channels and Linear teams through `bots`.
     pub fn new(
         prefix: &'static str,
         timezone: &str,
@@ -108,6 +116,9 @@ impl TriggerSheet {
             channel: String::new(),
             channel_name: String::new(),
             mentions: false,
+            linear_event: LinearEvent::default(),
+            team: String::new(),
+            team_name: String::new(),
             error: None,
             open: None,
             _watch: watch,
@@ -174,6 +185,14 @@ impl TriggerSheet {
                 self.mentions = *mentions;
                 self.bots.update(cx, |bots, cx| bots.load_slack_channels(cx));
             }
+            TriggerDraft::Linear {
+                event, team, team_name, ..
+            } => {
+                self.linear_event = *event;
+                self.team = team.clone();
+                self.team_name = team_name.clone();
+                self.bots.update(cx, |bots, cx| bots.load_linear_teams(cx));
+            }
         }
         if !matches!(draft, TriggerDraft::Github { .. }) {
             self.event = GithubEvent::default();
@@ -183,6 +202,11 @@ impl TriggerSheet {
             self.channel.clear();
             self.channel_name.clear();
             self.mentions = false;
+        }
+        if !matches!(draft, TriggerDraft::Linear { .. }) {
+            self.linear_event = LinearEvent::default();
+            self.team.clear();
+            self.team_name.clear();
         }
         set(&self.prompt, draft.prompt(), window, cx);
         self.kind = draft.kind();
@@ -213,6 +237,12 @@ impl TriggerSheet {
                 channel: self.channel.clone(),
                 name: self.channel_name.clone(),
                 mentions: self.mentions,
+                prompt,
+            },
+            AddKind::Linear => TriggerDraft::Linear {
+                event: self.linear_event,
+                team: self.team.clone(),
+                team_name: self.team_name.clone(),
                 prompt,
             },
         }
@@ -265,6 +295,7 @@ impl Selects for TriggerSheet {
         match which {
             SheetSelect::Repos => "repos",
             SheetSelect::Channel => "channel",
+            SheetSelect::Team => "team",
         }
     }
 

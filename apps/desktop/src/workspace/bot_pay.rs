@@ -1,6 +1,7 @@
 //! What a bot page's who-pays strip reads from the window (`pages::bots::pay_strip`): whether the organization lets
 //! work run on a person's plan, the person's own budget as the usage popover says it, this computer's Claude plan
 //! usage as the session's gauge shows it, and a way to open Settings.
+//! Its message box reads the window's dictation too ([`composer_links`]).
 //! The page reads these when it draws, so the workspace does not push them.
 
 use std::rc::Rc;
@@ -9,9 +10,28 @@ use gpui_kit::*;
 
 use nexus_workbench::event::SessionAgent;
 
+use super::mic::Field;
+use super::overlay::OverlaySlot as _;
 use super::usage_meter::PlanRead;
-use super::{SettingsSection, Workspace, new_code, nexus_budget};
-use crate::pages::bots::{BudgetWords, PayFacts, PayLinks, PlanWords};
+use super::{SettingsSection, Workspace, mic_actions, new_code, nexus_budget};
+use crate::pages::bots::{BotMic, BudgetWords, ComposerLinks, PayFacts, PayLinks, PlanWords};
+
+/// The dictation a bot page's message box in `workspace`'s window shows: the session editor's, writing into the box.
+/// The bot page takes the session's place, so the two never show at once.
+pub(super) fn composer_links(workspace: WeakEntity<Workspace>) -> ComposerLinks {
+    ComposerLinks {
+        mic: Rc::new(move |input, cx: &App| {
+            let this = workspace.upgrade()?;
+            let this = this.read(cx);
+            if let Some(reason) = this.account_control_reason() {
+                return Some(BotMic::Off(reason));
+            }
+            let look = this.dictation.look(None, Field::Editor, this.overlay.mic_menu());
+            let actions = mic_actions::edit_actions(workspace.clone(), input.clone());
+            Some(BotMic::On(look, actions))
+        }),
+    }
+}
 
 /// The links a bot page in `workspace`'s window reads.
 pub(super) fn links(workspace: WeakEntity<Workspace>) -> PayLinks {

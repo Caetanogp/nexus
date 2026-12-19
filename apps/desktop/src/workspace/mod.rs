@@ -321,6 +321,7 @@ mod first_connection;
 mod handoff_card;
 mod held_send;
 mod pull_rollup;
+mod refused_enter;
 mod run_place;
 mod runs;
 mod search;
@@ -341,6 +342,7 @@ mod offline_strip;
 mod onboarding;
 mod queue_drag;
 use nexus_desktop_sessions::queue_hold;
+pub(crate) mod acp_review;
 mod action_card;
 mod card_input;
 mod chat_voice;
@@ -3018,7 +3020,7 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }
-            "escape" if self.esc_stops_turn() => {
+            "escape" if self.esc_stops_turn() && !acp_review::protects_turn(self, cx) => {
                 self.stop(window, cx);
                 cx.stop_propagation();
             }
@@ -3465,6 +3467,7 @@ impl Render for Workspace {
             .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
             .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
+            .children(acp_review::window_card(self, cx).map(|card| self.dock_column().child(card)))
             .when(
                 self.overlay.person_menu() || self.overlay.attach_menu() || self.overlay.mic_menu(),
                 |root| {

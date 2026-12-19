@@ -104,6 +104,7 @@ mod tests {
             removed,
             pull_request: None,
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         }

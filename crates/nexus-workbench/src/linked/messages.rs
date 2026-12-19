@@ -183,31 +183,7 @@ impl Workbench {
         if let Some(row) = self.inbox_repeat(caller_id, target_id, key)? {
             return Ok(SentMessage::repeat(&row));
         }
-        let mut chain = vec![caller.clone()];
-        chain.extend(self.ancestors(&caller)?);
-        if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
-            return refuse(
-                OrchCode::PlanMode,
-                "A session in Plan only can't message other sessions.",
-            );
-        }
-        if let Some(halt) = Halt::of(&caller) {
-            return refuse(OrchCode::Halted, super::halts::refusal(halt));
-        }
-        let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(&caller));
-        let recipient_mode = self.mode_in_force(&target);
-        if recipient_mode.lower(mode) != recipient_mode {
-            return refuse(
-                OrchCode::BadInput,
-                "That session can take actions above this session's permission level.",
-            );
-        }
-        if self.start_refusal(target_id)?.is_some() {
-            return refuse(
-                OrchCode::Halted,
-                "The person stopped that session. Only they can start it again.",
-            );
-        }
+        self.peer_reach(&caller, &target)?;
         let text = text.trim();
         if text.is_empty() || text.chars().count() > MAX_PROMPT {
             return refuse(
@@ -223,6 +199,50 @@ impl Workbench {
         let accepted = self.inbox_send(&caller, &target, text, &roots, key).await?;
         self.show_pauses(&roots);
         Ok(SentMessage::of(accepted))
+    }
+
+    /// Whether `caller_id` may message `target_id` now: every check a send makes before it reads the text, the same
+    /// code [`Workbench::send_to_session`] runs, so `list_sessions`' reach and a send cannot disagree. A retry with a
+    /// used key and a tree's turn limit are left out: they depend on the message.
+    pub fn reach(&self, caller_id: &str, target_id: &str) -> Result<(), OrchError> {
+        if self.direct_child(caller_id, target_id).is_ok() {
+            let (parent, child) = self.child_pair(caller_id, target_id)?;
+            return self.child_reach(&parent, &child);
+        }
+        let caller = self.orchestrating_parent(caller_id)?;
+        let target = self.other_session(&caller, target_id)?;
+        self.peer_reach(&caller, &target)
+    }
+
+    /// A send's checks on a caller and a peer that [`Workbench::other_session`] admitted: Plan only, a halt, a
+    /// permission level above the caller's, and a target the person stopped.
+    fn peer_reach(&self, caller: &ThreadRecord, target: &ThreadRecord) -> Result<(), OrchError> {
+        let mut chain = vec![caller.clone()];
+        chain.extend(self.ancestors(caller)?);
+        if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
+            return refuse(
+                OrchCode::PlanMode,
+                "A session in Plan only can't message other sessions.",
+            );
+        }
+        if let Some(halt) = Halt::of(caller) {
+            return refuse(OrchCode::Halted, super::halts::refusal(halt));
+        }
+        let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(caller));
+        let recipient_mode = self.mode_in_force(target);
+        if recipient_mode.lower(mode) != recipient_mode {
+            return refuse(
+                OrchCode::BadInput,
+                "That session can take actions above this session's permission level.",
+            );
+        }
+        if self.start_refusal(&target.summary.id)?.is_some() {
+            return refuse(
+                OrchCode::Halted,
+                "The person stopped that session. Only they can start it again.",
+            );
+        }
+        Ok(())
     }
 
     /// The trees in `roots` that a message just paused show the pause.

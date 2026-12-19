@@ -101,9 +101,12 @@ fn worktree_json(summary: &ThreadSummary) -> Option<String> {
 
 /// A folder session's pull requests (`ThreadSummary::pull_requests`), as JSON; null when it has none.
 fn pull_requests_json(summary: &ThreadSummary) -> Option<String> {
-    (!summary.pull_requests.is_empty())
-        .then(|| serde_json::to_string(&summary.pull_requests).ok())
-        .flatten()
+    urls_json(&summary.pull_requests)
+}
+
+/// Links as a JSON list; null when there are none.
+fn urls_json(urls: &[String]) -> Option<String> {
+    (!urls.is_empty()).then(|| serde_json::to_string(urls).ok()).flatten()
 }
 
 fn handoff_json(summary: &ThreadSummary) -> Option<String> {
@@ -195,6 +198,7 @@ create table if not exists threads (
   -- Durable permission to resume a non-live parent for child results.
   idle_reaped integer not null default 0,
   merged_head text,
+  created_pull_requests text,
   -- The account of the last signed-in run (`store::reach`).
   owner_identity text
 );
@@ -932,6 +936,8 @@ impl Store {
             ("threads", "idle_reaped", "integer not null default 0"),
             // merged_head: no merge into its parent archived it.
             ("threads", "merged_head", "text"),
+            // created_pull_requests: its folder's agent created none of its pull requests.
+            ("threads", "created_pull_requests", "text"),
             // owner_identity: no signed-in run recorded, so a session that is not running stays unreachable.
             ("threads", "owner_identity", "text"),
             ("projects", "orchestration", "integer not null default 0"),
@@ -1535,10 +1541,10 @@ impl Store {
                    archived, effort, worktree, account, fork_from, seed, automatic_title, parent_thread_id, spawned_by,
                    group_id, depth, delivered_seq, orchestration, halt, listed_at, pinned, source_thread_id, limit_stop,
                    snoozed_until, settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from,
-                   cross_project, merged_head, account_pinned)
+                   cross_project, merged_head, account_pinned, created_pull_requests)
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21,
                    ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41,
-                   ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49)",
+                   ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50)",
                 params![
                     s.id,
                     s.project_id,
@@ -1590,6 +1596,7 @@ impl Store {
                     s.cross_project,
                     s.aside.merged_head,
                     account_pinned,
+                    urls_json(&s.created_pull_requests),
                 ],
             )
             .map_err(name_clash)?;
@@ -1691,7 +1698,7 @@ impl Store {
                    settled_at = ?32, settled_by = ?33, keep_listed = ?34, side_chat = ?35, name = ?36, agent = ?37,
                    pull_requests = ?38, fast = ?39,
                    acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42,
-                   merged_head = ?43,
+                   merged_head = ?43, created_pull_requests = ?44,
                    account_pinned = case when account is not ?17 or agent != ?37 or via != ?5 or provider is not ?41
                        then 0 else account_pinned end,
                    idle_reaped = case when ?13 or ?26 is not null then 2 else idle_reaped end
@@ -1742,6 +1749,7 @@ impl Store {
                 s.provider.as_ref().map(nexus_providers::InstanceId::as_str),
                 handoff_json(s),
                 s.aside.merged_head,
+                urls_json(&s.created_pull_requests),
             ])
             .map_err(name_clash)?;
         if changed == 0 {
@@ -1799,7 +1807,7 @@ impl Store {
         archived, effort, worktree, account, fork_from, seed, automatic_title, parent_thread_id, spawned_by, group_id,
         depth, delivered_seq, orchestration, halt, listed_at, pinned, source_thread_id, limit_stop, snoozed_until,
         settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from,
-        cross_project, merged_head";
+        cross_project, merged_head, created_pull_requests";
 
     fn read_thread(row: &rusqlite::Row) -> rusqlite::Result<ThreadRecord> {
         let sessions: String = row.get(12)?;
@@ -1836,6 +1844,10 @@ impl Store {
                     .and_then(|json| serde_json::from_str(&json).ok()),
                 pull_requests: row
                     .get::<_, Option<String>>(41)?
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .unwrap_or_default(),
+                created_pull_requests: row
+                    .get::<_, Option<String>>(48)?
                     .and_then(|json| serde_json::from_str(&json).ok())
                     .unwrap_or_default(),
                 account: row.get(20)?,
@@ -2459,7 +2471,7 @@ mod tests {
             .replace("  account_pinned integer not null default 0,\n", "")
             .replace(
                 "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  -- Durable permission to resume a non-live parent for child results.
-  idle_reaped integer not null default 0,\n  merged_head text,\n  -- The account of the last signed-in run (`store::reach`).\n  owner_identity text\n",
+  idle_reaped integer not null default 0,\n  merged_head text,\n  created_pull_requests text,\n  -- The account of the last signed-in run (`store::reach`).\n  owner_identity text\n",
                 "  archived integer not null default 0\n",
             )
             .replace(
@@ -2481,6 +2493,7 @@ mod tests {
                 && !old_schema.contains("cross_project")
                 && !old_schema.contains("idle_reaped")
                 && !old_schema.contains("merged_head")
+                && !old_schema.contains("created_pull_requests")
                 && !old_schema.contains("owner_identity"),
             "the test strips the newer columns"
         );
@@ -2532,6 +2545,7 @@ mod tests {
         assert_eq!(old.summary.name, None);
         // Nor did its agent open a pull request in the project's folder.
         assert!(old.summary.pull_requests.is_empty());
+        assert!(old.summary.created_pull_requests.is_empty());
         let project = store
             .project("p")
             .unwrap_or_else(|e| panic!("{e}"))
@@ -2565,6 +2579,7 @@ mod tests {
             removed: false,
             pull_request: Some("https://github.com/o/r/pull/1".into()),
             pull_requests: Vec::new(),
+            created_pull_requests: vec!["https://github.com/o/r/pull/1".into()],
             review: None,
             changes: None,
         });
@@ -2572,6 +2587,7 @@ mod tests {
         old.summary.source_thread_id = Some("t_source".into());
         old.summary.side_chat = true;
         old.summary.pull_requests = vec!["https://github.com/o/r/pull/2".into()];
+        old.summary.created_pull_requests = vec!["https://github.com/o/r/pull/2".into()];
         old.summary.limited = Some(LimitStop {
             resets_at: Some(1_792_605_600_000),
             scheduled: true,
@@ -2646,6 +2662,7 @@ mod tests {
                 pinned: false,
                 worktree: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,

@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 
 use super::host::{Computer, Ended, Host};
+use super::leasing::Leasing;
 use crate::Workbench;
 use crate::api::Api;
 use crate::computer::Info;
@@ -31,6 +32,8 @@ use crate::session_sync::{Backend, Identity};
 
 /// How long a process that is not the host waits before it tries again.
 const AGAIN: Duration = Duration::from_secs(5);
+/// The longest a stopped run waits for Gateway to take its last lease. Past it, the lease lapses on its own.
+const END_LEASE: Duration = Duration::from_secs(5);
 /// After handing the host over, a run only attaches for this long, so the process that wanted the lock gets it.
 const HANDED_OVER: Duration = Duration::from_secs(30);
 /// How long a process that answers requests keeps trying for the lock after it asked a run to hand it over.
@@ -145,6 +148,9 @@ pub(super) struct ThreadRun {
     pub(super) machine: Option<Offer>,
     /// Gateway refused this device the desktop's computer: the run stops hosting it.
     pub(super) void: tokio::sync::Notify,
+    /// The run's part in its computer's lease, which it ends when it stops as the computer's last live run. Shared by
+    /// the run's tries.
+    pub(super) leasing: Arc<Leasing>,
 }
 
 impl ThreadRun {
@@ -220,10 +226,13 @@ impl Computer for ThreadRun {
             let switch = self.wb.store().control_enabled_in(identity, trust).unwrap_or(false);
             let on = switch && self.performer.ready() && self.wb.control_policy_allows(backend.as_ref()).await;
             // Gateway lists and hands out a waiting command only while the computer's lease is on: publish it first.
-            if on && backend.control_lease(&target.sync_id, true).await.is_err() {
-                eprintln!(
-                    "nexus-workbench: device link: the control lease was not published; the drain may find nothing"
-                );
+            if on {
+                match backend.control_lease(&target.sync_id, true).await {
+                    Ok(()) => self.leasing.leased(),
+                    Err(_) => eprintln!(
+                        "nexus-workbench: device link: the control lease was not published; the drain may find nothing"
+                    ),
+                }
             }
             self.wb
                 .control_commands_once(backend.as_ref(), on, Some(&target.sync_id), self.performer.as_ref())
@@ -329,6 +338,10 @@ impl Workbench {
     /// There the desktop vouches for the run's device on its computer (`machine.rs`). While the desktop app does not
     /// run, a vouched run hosts the link under the desktop's computer, in the desktop's link folder, and hands it over
     /// when the desktop app asks for the lock.
+    ///
+    /// When `stop` comes, the last live run of this computer ends the computer's lease ([`Workbench::end_thread_lease`]),
+    /// so the phone reads the session offline at once and not 45 seconds later. While another run still lives, the
+    /// lease stays on, so that run's session does not read offline (`leasing.rs`).
     pub async fn run_thread_link(
         &self,
         local: String,
@@ -338,7 +351,45 @@ impl Workbench {
         desktop: Option<PathBuf>,
         mut stop: watch::Receiver<bool>,
     ) {
+        let leasing = Arc::new(Leasing::start(&dir));
         let places = Places { dir, computer, desktop };
+        self.thread_link_until_stopped(&local, &performer, &places, &leasing, &mut stop)
+            .await;
+        self.end_thread_lease(&local, &leasing).await;
+    }
+
+    /// Ends the computer's lease through the run's thread `local`, once, when no other run of this computer still lives
+    /// and a run published the lease: Gateway keeps one lease for each computer. The last lease is disabled, so no command is taken, and
+    /// it lapses about a second later ([`Backend::control_lease_end`]). Without it the lease lapses 45 seconds after
+    /// the last drain published it, which stays the fallback when the run crashes.
+    async fn end_thread_lease(&self, local: &str, leasing: &Leasing) {
+        if !leasing.last() {
+            return;
+        }
+        let Some(backend) = self.inner.host.session_sync() else {
+            return;
+        };
+        if !self.sync_current(backend.as_ref()) {
+            return;
+        }
+        let Ok(Some(target)) = self.store().sync_target(local) else {
+            return;
+        };
+        let ended = tokio::time::timeout(END_LEASE, backend.control_lease_end(&target.sync_id)).await;
+        if !matches!(ended, Ok(Ok(()))) {
+            eprintln!("nexus-workbench: device link: the run's last lease was not published; it lapses on its own");
+        }
+    }
+
+    /// Attaches to the link host, or hosts the link, until `stop`.
+    async fn thread_link_until_stopped(
+        &self,
+        local: &str,
+        performer: &Arc<dyn Performer>,
+        places: &Places,
+        leasing: &Arc<Leasing>,
+        stop: &mut watch::Receiver<bool>,
+    ) {
         let mut handed_over: Option<tokio::time::Instant> = None;
         loop {
             if *stop.borrow() {
@@ -346,7 +397,7 @@ impl Workbench {
             }
             let may_host = handed_over.is_none_or(|at| at.elapsed() >= HANDED_OVER);
             match self
-                .thread_link_once(&local, &performer, &places, may_host, &mut stop)
+                .thread_link_once(local, performer, places, leasing, may_host, stop)
                 .await
             {
                 Tried::Yielded => {
@@ -360,7 +411,7 @@ impl Workbench {
             }
             tokio::select! {
                 _ = tokio::time::sleep(AGAIN) => {}
-                () = nexus_link::stopped(&stop) => return,
+                () = nexus_link::stopped(stop) => return,
             }
         }
     }
@@ -371,6 +422,7 @@ impl Workbench {
         local: &str,
         performer: &Arc<dyn Performer>,
         places: &Places,
+        leasing: &Arc<Leasing>,
         may_host: bool,
         stop: &mut watch::Receiver<bool>,
     ) -> Tried {
@@ -394,6 +446,7 @@ impl Workbench {
                 computer: places.computer.clone(),
                 machine,
                 void: tokio::sync::Notify::new(),
+                leasing: leasing.clone(),
             })
         };
         let run = thread_run(None);

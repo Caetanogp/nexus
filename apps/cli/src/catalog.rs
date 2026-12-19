@@ -1910,6 +1910,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("sessions --archived", "Archived sessions too"),
     ("sessions --limit", "At most this many sessions (1 to 200, default 50)"),
+    (
+        "sessions --pr",
+        "Only the sessions that hold this pull request (its link or owner/repo#N), its owner first",
+    ),
     ("sessions --turns", "How many of the latest turns (1 to 20, default 3)"),
     ("sessions --timeout", "Wait up to this many seconds (default 1800)"),
     ("sessions --model", "The model; default: the project's"),

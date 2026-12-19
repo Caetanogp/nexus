@@ -2511,17 +2511,12 @@ impl Workbench {
             .await
     }
 
-    /// [`Workbench::message_child`] with the sender's optional `key` (`inbox_send`): a key already used for this
-    /// child answers with that message, sending and counting nothing ([`SentMessage::repeat`]).
-    pub(crate) async fn message_child_keyed(
+    /// The parent and its direct child a message goes between: the parent in this organization, the child its own.
+    pub(super) fn child_pair(
         &self,
         parent_id: &str,
         child_id: &str,
-        text: &str,
-        key: Option<&str>,
-        timing: super::MessageTiming,
-        origin: Option<&crate::app_actions::setup_rights::Origin>,
-    ) -> Result<SentMessage, OrchError> {
+    ) -> Result<(ThreadRecord, ThreadRecord), OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2529,10 +2524,12 @@ impl Workbench {
             );
         };
         let child = self.direct_child(parent_id, child_id)?;
-        // A retry is answered before the checks: the first send passed them.
-        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
-            return Ok(SentMessage::repeat(&row));
-        }
+        Ok((parent, child))
+    }
+
+    /// A message to a direct child's checks before its text: the child in this organization, the parent's
+    /// orchestration on and not in Plan only, and neither halted.
+    pub(super) fn child_reach(&self, parent: &ThreadRecord, child: &ThreadRecord) -> Result<(), OrchError> {
         if !self.in_scope(&child.scope) {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2546,31 +2543,46 @@ impl Workbench {
             );
         }
         let mut chain = vec![parent.clone()];
-        chain.extend(self.ancestors(&parent)?);
+        chain.extend(self.ancestors(parent)?);
         if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
             return refuse(
                 OrchCode::PlanMode,
                 "A session in Plan only can't message other sessions.",
             );
         }
-        if let Some(halt) = Halt::of(&parent) {
+        if let Some(halt) = Halt::of(parent) {
             return refuse(OrchCode::Halted, super::halts::refusal(halt));
         }
-        match Halt::of(&child) {
-            Some(Halt::Parent) => {
-                return refuse(
-                    OrchCode::Halted,
-                    "The person stopped a session above that one. Only they can start it again.",
-                );
-            }
-            Some(Halt::Person | Halt::Fault) => {
-                return refuse(
-                    OrchCode::Halted,
-                    "The person stopped that session. Only they can start it again.",
-                );
-            }
-            None => {}
+        match Halt::of(child) {
+            Some(Halt::Parent) => refuse(
+                OrchCode::Halted,
+                "The person stopped a session above that one. Only they can start it again.",
+            ),
+            Some(Halt::Person | Halt::Fault) => refuse(
+                OrchCode::Halted,
+                "The person stopped that session. Only they can start it again.",
+            ),
+            None => Ok(()),
         }
+    }
+
+    /// [`Workbench::message_child`] with the sender's optional `key` (`inbox_send`): a key already used for this
+    /// child answers with that message, sending and counting nothing ([`SentMessage::repeat`]).
+    pub(crate) async fn message_child_keyed(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        text: &str,
+        key: Option<&str>,
+        timing: super::MessageTiming,
+        origin: Option<&crate::app_actions::setup_rights::Origin>,
+    ) -> Result<SentMessage, OrchError> {
+        let (parent, child) = self.child_pair(parent_id, child_id)?;
+        // A retry is answered before the checks: the first send passed them.
+        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
+        self.child_reach(&parent, &child)?;
         let text = text.trim();
         if text.is_empty() || text.chars().count() > super::MAX_PROMPT {
             return refuse(

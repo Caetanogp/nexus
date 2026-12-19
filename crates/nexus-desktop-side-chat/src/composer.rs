@@ -6,6 +6,7 @@ use crate::models::effort;
 use crate::models::queued_edit::{Before, can_save, changed};
 use crate::palette::Palette;
 use crate::ui::menu::{menu_box, menu_label, menu_row};
+use crate::ui::panel_state::{PanelEvent, row_click};
 use crate::ui::queue_drag::{QueuedDrag, drop_before, grip};
 use crate::ui::queued_edit::{self as queued_edit_look, RESTING_OPACITY};
 use gpui_kit::assets::IconName as Lucide;
@@ -110,6 +111,9 @@ impl SideChat {
             return;
         }
         self.settings = Some(section);
+        if section == Section::Model {
+            self.model_event(PanelEvent::Opened, window, cx);
+        }
         // Focus stays in the side chat, so Esc closes the menu.
         self.input.focus_handle(cx).focus(window, cx);
         // A coding agent reads its own catalog; Nexus's own agent takes Gateway's models (`gateway_models`).
@@ -138,6 +142,7 @@ impl SideChat {
                     Ok(value) => this.models = catalog(&value, this.summary.agent),
                     Err(error) => this.catalog_problem = Some(error),
                 }
+                this.model_list_changed();
                 cx.notify();
             });
         })
@@ -163,6 +168,7 @@ impl SideChat {
                     fast: false,
                 })
                 .collect();
+            self.model_list_changed();
         }
     }
     /// `drag` was dropped on the queued row `target`: the engine moves it there, as in the session (`drop_queued`).
@@ -322,7 +328,7 @@ impl SideChat {
         effort::options(self.summary.agent, &self.models, self.picker_values().model.as_deref())
     }
 
-    fn picker_values(&self) -> Values {
+    pub(super) fn picker_values(&self) -> Values {
         Values::with_pending(
             self.summary.model.as_deref(),
             self.summary.effort,
@@ -331,6 +337,8 @@ impl SideChat {
         )
     }
 
+    /// Use `model` (`None`: Default) in the side thread. The menu stays as it is: the model menu's machine says when it
+    /// closes (`model_menu.rs`).
     pub(super) fn pick_model(&mut self, model: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.picker_values().effort;
         let next = effort::effort_after_model_change(
@@ -349,11 +357,16 @@ impl SideChat {
         ) {
             args["effort"] = json!(next.map_or("", Effort::as_str));
         }
-        self.update_thread(args, window, cx);
+        self.thread_update(args, window, cx);
     }
 
+    /// Change the side thread's settings, and close the open menu.
     fn update_thread(&mut self, args: Value, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
+        self.thread_update(args, window, cx);
+    }
+
+    fn thread_update(&mut self, args: Value, window: &mut Window, cx: &mut Context<Self>) {
         let mut call = json!({"threadId":self.summary.id});
         if let (Some(call), Some(args)) = (call.as_object_mut(), args.as_object()) {
             call.extend(args.clone());
@@ -373,7 +386,8 @@ impl SideChat {
 
     /// The model menu, drawn with the model panel's parts (`model_panel_parts`): Default and the agent's models as its
     /// rows, Gateway's models that can't be picked dim with the reason, then Reasoning: Default and the picked model's
-    /// own levels. A model is picked from its row: the panel has no field for a model's identifier.
+    /// own levels. A model is picked from its row: the panel has no field for a model's identifier. A click on a row goes
+    /// to the panel's machine (`model_menu.rs`); the pointer only lightens the row under it.
     pub(super) fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         use crate::ui::model_panel_parts::{
             RowParts, model_row, reason_line, reasoning_choices, section, segment, track, unavailable_row,
@@ -382,18 +396,40 @@ impl SideChat {
         let selected = values.model.as_deref();
         let agent = self.summary.agent;
         let mark = || Some(maker_mark(agent_maker(agent), 13., p).into_any_element());
-        let row = |id: SharedString, name: String, picked: bool| {
+        let cursor = self.model_cursor;
+        let row = |ix: usize, id: SharedString, name: String, picked: bool| {
             let parts = RowParts {
                 name,
                 runs_by: None,
                 mark: mark(),
                 badge: None,
                 picked,
-                cursor: false,
+                cursor: ix == cursor,
             };
             let selector = id.to_string();
-            model_row(id, parts, p).debug_selector(move || selector.clone())
+            model_row(id, parts, p)
+                .debug_selector(move || selector.clone())
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.model_event(row_click(ix, event), window, cx);
+                }))
         };
+        // Default is place 0, then the agent's models (`model_menu::places`).
+        let rows = std::iter::once(row(
+            0,
+            "side-model-default".into(),
+            "Default".into(),
+            selected.is_none(),
+        ))
+        .chain(self.models.iter().enumerate().map(|(ix, model)| {
+            let picked = selected == Some(model.id.as_str());
+            row(
+                ix + 1,
+                format!("side-model-{}", model.id).into(),
+                model.name.clone(),
+                picked,
+            )
+        }))
+        .collect::<Vec<_>>();
         let efforts = self.efforts();
         let current = values.effort;
         let reasoning = (!efforts.is_empty()).then(|| {
@@ -417,16 +453,7 @@ impl SideChat {
         });
         self.side_menu("side-model-menu", 280., p, cx)
             .child(menu_label("Model", p))
-            .child(
-                row("side-model-default".into(), "Default".into(), selected.is_none())
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
-            )
-            .children(self.models.iter().map(|model| {
-                let id = model.id.clone();
-                let picked = selected == Some(id.as_str());
-                row(format!("side-model-{id}").into(), model.name.clone(), picked)
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))
-            }))
+            .children(rows)
             .children(self.unusable.iter().map(|model| {
                 let reason = reason_line(model.unusable_reason(), p);
                 unavailable_row(

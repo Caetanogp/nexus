@@ -134,6 +134,13 @@ pub const KEYS: &[Key] = &[
         custom: &[],
     },
     Key {
+        id: "new-session-section",
+        summary: "Show a section chip in New session, to pick the section the new session goes in.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
         id: "notifications",
         summary: "Notify on this computer when a session needs the person.",
         scope: Scope::Device,

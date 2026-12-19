@@ -1,8 +1,9 @@
 //! The bot page's message box: the session composer's box, line, buttons and text keys (`composer_parts.rs`,
-//! `text_keys.rs`). It shows only what a bot's message can carry. Gateway takes a text and nothing else, so there is no
-//! attach, no "@" or "/" menu, and no model, effort or mode chip: those are the bot's own settings.
+//! `text_keys.rs`). It has the session's mic, Stop and Send; while a run works, Send queues, as a session's does
+//! while a turn runs. Gateway takes a text and nothing else, so there is no "+", "@" or "/" menu.
 
-use gpui_kit::assets::IconName as Lucide;
+use std::rc::Rc;
+
 use gpui_kit::component::input::{Enter, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
@@ -14,14 +15,38 @@ use nexus_desktop_models::bots::runs::can_stop;
 use nexus_desktop_models::bots::{Load, WriteState};
 use nexus_desktop_models::prompt_history::Walk;
 use nexus_desktop_ui::composer_parts::{
-    ComposerBody, composer_body, composer_frame, composer_note_line, composer_shell, queue_pill, send_circle,
-    stop_ring, toolbar_slot,
+    ComposerBody, composer_body, composer_frame, composer_note_line, composer_shell, send_circle, stop_ring,
+    toolbar_slot,
 };
 use nexus_desktop_ui::tooltip::Tip as _;
+use nexus_desktop_voice::mic_view::{MicActions, MicLook, disabled_mic, render_mic};
 
 use super::BotPage;
 use crate::motion;
 use crate::palette::Palette;
+
+/// The window's dictation as the bot's box shows it: the session editor's mic, writing into the box.
+pub enum BotMic {
+    /// The account cannot dictate: the mic is crossed out and its hover says why.
+    Off(&'static str),
+    On(MicLook, MicActions),
+}
+
+/// What the message box reads from the window that shows the page.
+#[derive(Clone)]
+pub struct ComposerLinks {
+    /// The dictation into this textarea. None while the window is gone.
+    pub mic: Rc<dyn Fn(&Entity<TextareaState>, &App) -> Option<BotMic>>,
+}
+
+/// The box's placeholder: a run at work or waiting takes the next message after it.
+pub(super) fn placeholder(name: &str, queues: bool) -> String {
+    if queues {
+        "Enter queues for after this run".to_string()
+    } else {
+        format!("Message {name}")
+    }
+}
 
 /// The message box's state, made on the page's first draw (an input needs the window).
 pub(super) struct BotComposer {
@@ -36,15 +61,17 @@ pub(super) struct BotComposer {
     landed: bool,
     /// A waiting message taken back to edit: the next draw puts it in the box.
     again: Option<String>,
+    /// The placeholder the box shows.
+    placeholder: String,
     _events: Subscription,
 }
 
 impl BotComposer {
-    fn new(name: &str, window: &mut Window, cx: &mut Context<BotPage>) -> Self {
-        let placeholder = format!("Message {name}");
+    fn new(placeholder: String, window: &mut Window, cx: &mut Context<BotPage>) -> Self {
+        let shown = placeholder.clone();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(placeholder)
+                .placeholder(shown)
                 .submit_on_enter(true)
                 .auto_grow(1, 10)
         });
@@ -66,12 +93,19 @@ impl BotComposer {
             sent: None,
             landed: false,
             again: None,
+            placeholder,
             _events: events,
         }
     }
 }
 
 impl BotPage {
+    /// Where the message box reads the window's dictation.
+    pub fn set_composer_links(&mut self, links: ComposerLinks, cx: &mut Context<Self>) {
+        self.composer_links = Some(links);
+        cx.notify();
+    }
+
     /// The message box's text.
     pub fn draft(&self, cx: &App) -> String {
         self.composer
@@ -120,14 +154,21 @@ impl BotPage {
 
     /// Make the box on the first draw, with the caret in it, and empty it once a message landed.
     pub(super) fn sync_composer(&mut self, bot: &Bot, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = placeholder(&bot.name, self.composing(cx).queues);
         if self.composer.is_none() {
-            let composer = BotComposer::new(&bot.name, window, cx);
+            let composer = BotComposer::new(wanted.clone(), window, cx);
             composer.input.focus_handle(cx).focus(window, cx);
             self.composer = Some(composer);
         }
         let Some(composer) = self.composer.as_mut() else {
             return;
         };
+        if composer.placeholder != wanted {
+            composer.placeholder = wanted.clone();
+            composer
+                .input
+                .update(cx, |input, cx| input.set_placeholder(wanted, window, cx));
+        }
         if composer.landed {
             composer.landed = false;
             let sent = composer.sent.take();
@@ -221,36 +262,43 @@ impl BotPage {
         };
         let stop = self.stoppable(cx);
 
+        // While a run is queued or at work, Send queues, as a session's does while a turn runs.
         let send = send_circle("bot-chat-send", enabled, palette)
             .debug_selector(|| "bot-chat-send".into())
-            .aria_label("Send")
+            .aria_label(if state.queues { "Queue" } else { "Send" })
             .when_some(state.blocked, |send, why| send.tip_disabled(why))
             .on_click(cx.listener(|this, _, _, cx| this.send(cx)));
-        // While a run is queued or at work the primary becomes Queue, which Enter presses, as a chat's.
-        let queue = queue_pill("bot-chat-queue", Lucide::ListOrdered, "Queue".into(), palette)
-            .debug_selector(|| "bot-chat-queue".into())
-            .on_click(cx.listener(|this, _, _, cx| this.send(cx)));
         let send_shown = if minimal {
-            strip::send_shown(has_text, state.queues, false, enabled, false)
+            strip::send_shown(has_text, state.queues, true, enabled, false)
         } else {
-            !state.queues
+            !state.queues || enabled
         };
+        let mic = self
+            .composer_links
+            .as_ref()
+            .and_then(|links| (links.mic)(&input, cx))
+            .map(|mic| match mic {
+                BotMic::Off(reason) => disabled_mic(reason, palette),
+                BotMic::On(look, actions) => render_mic(&look, &actions, palette, cx),
+            });
         let body = ComposerBody {
             textarea: Textarea::new(&input).appearance(false).bordered(false),
             empty: !has_text,
             stacked: composer.stacked.clone(),
             attach: None,
             chips: None,
-            tools: vec![
-                toolbar_slot(
-                    "bot-stop-slot",
-                    stop.is_some(),
-                    self.render_stop(stop.is_some_and(|(_, stopping)| stopping), palette, cx),
-                )
-                .into_any_element(),
-                toolbar_slot("bot-queue-slot", state.queues && enabled, queue).into_any_element(),
-                toolbar_slot("bot-send-slot", send_shown, send).into_any_element(),
-            ],
+            tools: mic
+                .into_iter()
+                .chain([
+                    toolbar_slot(
+                        "bot-stop-slot",
+                        stop.is_some(),
+                        self.render_stop(stop.is_some_and(|(_, stopping)| stopping), palette, cx),
+                    )
+                    .into_any_element(),
+                    toolbar_slot("bot-send-slot", send_shown, send).into_any_element(),
+                ])
+                .collect(),
         };
         let shell = composer_shell(false, palette)
             .debug_selector(|| "bot-chat-box".into())

@@ -27,3 +27,23 @@ fn a_page_of_slack_channels_reads_leniently_and_direct_messages_are_no_channels(
     assert_eq!(page.next.as_deref(), Some("cursor-2"));
     assert_eq!(page.missing_scopes, ["groups:read"]);
 }
+
+#[test]
+fn a_page_of_linear_teams_reads_leniently() {
+    let page = read_linear_teams(&json!({
+        "teams": [
+            { "id": "team_1", "key": "ENG", "name": "Engineering", "states": [{ "id": "s1", "name": "Todo" }] },
+            { "id": "team_2", "key": 7, "name": "Ops" },
+            "not an object"
+        ],
+        "next": null,
+        "truncated": true
+    }));
+    let names: Vec<(&str, &str)> = page
+        .teams
+        .iter()
+        .map(|team| (team.id.as_str(), team.key.as_str()))
+        .collect();
+    assert_eq!(names, [("team_1", "ENG"), ("team_2", "")]);
+    assert_eq!((page.next, page.truncated), (None, Some(true)));
+}

@@ -6,9 +6,10 @@
 //! A GitHub row is one trigger per repository: its Save adds, replaces and deletes them in one batch
 //! ([`bot_trigger_edit::writes`]). A row that can never run (a webhook, a manual or mention trigger, an old GitHub
 //! shape) says why on its meta line, after a red ✕ ([`bot_trigger_edit::never_line`]), and does not open, but for a
-//! Slack trigger saved with a channel's name: it opens to pick the channel again. A Slack row names its channel from the channels Nexus's
-//! Slack connector sees, read when the bot has a Slack trigger. Under the list, what happens to missed runs. The times
-//! come from Gateway's `nextRunAt` when it sends one ([`bot_trigger_rows::when`]).
+//! Slack trigger saved with a channel's name: it opens to pick the channel again. A Slack row names its channel, and a
+//! Linear row its team, from what the connectors see, read when the bot has such a trigger. A Linear filter in a shape
+//! the form never writes shows its kind and does not open. Under the list, what happens to missed runs. The times come
+//! from Gateway's `nextRunAt` when it sends one ([`bot_trigger_rows::when`]).
 //!
 //! [`bot_trigger_edit::writes`]: nexus_desktop_models::bot_trigger_edit::writes
 //! [`bot_trigger_edit::never_line`]: nexus_desktop_models::bot_trigger_edit::never_line
@@ -85,7 +86,7 @@ impl BotSchedules {
                     this.sheet.update(cx, |sheet, cx| sheet.set_busy(false, cx));
                 }
                 let id = id.clone();
-                bots.update(cx, |bots, cx| read_channel_names(bots, &id, cx));
+                bots.update(cx, |bots, cx| read_names(bots, &id, cx));
                 cx.notify();
             }
             BotsEvent::Connectors | BotsEvent::Reset => cx.notify(),
@@ -103,7 +104,7 @@ impl BotSchedules {
         );
         bots.update(cx, |bots, cx| {
             bots.load_triggers(&id, cx);
-            read_channel_names(bots, &id, cx);
+            read_names(bots, &id, cx);
         });
         Self {
             bots,
@@ -244,7 +245,7 @@ impl BotSchedules {
                     .text_size(px(14.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(title_ink)
-                    .child(title(&trigger, known.channels)),
+                    .child(title(&trigger, known)),
             )
             .child(more)
             .child(div().pl(px(4.)).child(switch));
@@ -536,14 +537,19 @@ impl AddsTriggers for BotSchedules {
     }
 }
 
-/// Read the Slack channels when bot `id` has a Slack trigger, so its row names the channel.
-fn read_channel_names(bots: &mut Bots, id: &str, cx: &mut Context<Bots>) {
-    let slack = bots
-        .triggers(id)
-        .ready()
-        .is_some_and(|triggers| triggers.iter().any(|trigger| trigger.kind == TriggerKind::Slack));
-    if slack {
+/// Read the Slack channels when bot `id` has a Slack trigger, and the Linear teams when it has a Linear one, so its
+/// rows name them.
+fn read_names(bots: &mut Bots, id: &str, cx: &mut Context<Bots>) {
+    let has = |bots: &Bots, kind: TriggerKind| {
+        bots.triggers(id)
+            .ready()
+            .is_some_and(|triggers| triggers.iter().any(|trigger| trigger.kind == kind))
+    };
+    if has(bots, TriggerKind::Slack) {
         bots.load_slack_channels(cx);
+    }
+    if has(bots, TriggerKind::Linear) {
+        bots.load_linear_teams(cx);
     }
 }
 
@@ -566,9 +572,11 @@ impl Render for BotSchedules {
         let list = bots.triggers(&self.id).clone();
         let write = bots.trigger_write(&self.id).clone();
         let channels = bots.slack_channels().ready().cloned().unwrap_or_default();
+        let teams = bots.linear_teams().ready().cloned().unwrap_or_default();
         let known = Known {
             every: &every,
             channels: &channels,
+            teams: &teams,
         };
         let head = h_flex()
             .child(div().flex_1().child(ui::label("When it runs", palette)))

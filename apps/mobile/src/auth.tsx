@@ -1,4 +1,4 @@
-import { createAgentClient, createArtifactsClient, createCoreClient, type AgentClient } from "@nexus/kit";
+import { CoreError, createAgentClient, createArtifactsClient, createCoreClient, type AgentClient } from "@nexus/kit";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
@@ -317,7 +317,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const code = readCallback(result.url, state, redirect);
     setSignInStatus({ kind: "finishing", provider });
     return await withDeadline(
-      connect(gateway).exchangeAppCode(code, verifier, redirect).catch(() => {
+      connect(gateway).exchangeAppCode(code, verifier, redirect).catch((error: unknown) => {
+        // Gateway answered and refused the code (expired, used once already, or another sign-in's): the connection is fine.
+        if (error instanceof CoreError && error.status >= 400 && error.status < 500) {
+          throw new Error("Nexus refused this sign-in. Sign in again.");
+        }
         throw new Error("Couldn't complete sign-in. Check your connection and try again.");
       }),
       SIGN_IN_STEP_MS,

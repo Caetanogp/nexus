@@ -929,7 +929,7 @@ impl AgentsPage {
                 cx,
             ));
         }
-        // Every agent's section is a place a setup line opens ("Coding agents ›"). Claude's and Codex's anchors are
+        // Every agent's section is a place a setup line opens ("Agents and plans ›"). Claude's and Codex's anchors are
         // `CLAUDE_ROUTING` and `CODEX_ROUTING`.
         let anchor = SessionAgent::parse(&entry.agent).map(crate::setup::agent::anchor);
         match anchor {

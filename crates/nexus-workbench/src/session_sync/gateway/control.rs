@@ -12,6 +12,10 @@ const MAX_COMMAND_LIFE_MS: i64 = 60_000;
 const CLOCK_SKEW_MS: i64 = 30_000;
 /// How long a lease lasts. Gateway keeps one for at most a minute, by its own clock.
 const LEASE_MS: i64 = 45_000;
+/// How long an ended run's last lease lasts past Gateway's clock, beyond the trip there.
+const END_LEASE_MS: i64 = 1_000;
+/// The same, when Gateway's clock is not known, or Gateway found the first end already past.
+const END_LEASE_UNSURE_MS: i64 = 5_000;
 /// The furthest this computer follows Gateway's clock to judge leases and commands. A larger offset is reported on the
 /// Devices page, not followed: a Gateway that set its clock back could otherwise revive a command that expired long ago.
 const MAX_OFFSET_MS: i64 = 10 * 60_000;
@@ -21,6 +25,8 @@ const MAX_OFFSET_MS: i64 = 10 * 60_000;
 struct Reading {
     /// Gateway's clock minus this computer's, at the middle of the trip.
     offset: i64,
+    /// How long the answer took to come back.
+    trip: i64,
 }
 
 impl Reading {
@@ -31,13 +37,15 @@ impl Reading {
         let trip = received.saturating_sub(sent).max(0);
         Some(Reading {
             offset: server.saturating_sub(sent.saturating_add(trip / 2)),
+            trip,
         })
     }
 }
 
 /// Gateway's clock, from the `serverTime` of its control answers, as the kit's `recordClockOffset` keeps it on the
 /// phone. Lease, presence and command expiry are judged by it (within [`MAX_OFFSET_MS`]), so a computer whose clock is
-/// off still looks online and still takes commands. An older Gateway sends no `serverTime`: this computer's clock is used.
+/// off still looks online and still takes commands. An ended run's last lease uses the whole reading ([`Clock::end`]).
+/// An older Gateway sends no `serverTime`: this computer's clock is used.
 #[derive(Default)]
 pub(super) struct Clock {
     /// The last answer that said.
@@ -69,6 +77,19 @@ impl Clock {
             *self.reading.lock().unwrap_or_else(|p| p.into_inner()) = Some(reading);
         }
         self.current.store(true, Ordering::SeqCst);
+    }
+
+    /// When an ended run's last lease lapses, by Gateway's clock, for a lease sent `now` by this computer's: a second
+    /// after it reaches Gateway. Without a reading, a little later by this computer's clock. It turns nothing on, so it
+    /// may follow any offset.
+    fn end(&self, now: i64) -> i64 {
+        match self.reading() {
+            Some(reading) => now
+                .saturating_add(reading.offset)
+                .saturating_add(reading.trip)
+                .saturating_add(END_LEASE_MS),
+            None => now.saturating_add(END_LEASE_UNSURE_MS),
+        }
     }
 }
 
@@ -289,6 +310,19 @@ impl GatewayBackend {
         self.put_lease(thread, enabled, |clock, _| clock.now() + LEASE_MS)
             .await?
             .map_err(|error| lease_refusal(&error))
+    }
+
+    /// An ended run's last lease: disabled, and it lapses a second after it reaches Gateway, so the phone reads the
+    /// session offline at once instead of "Remote control off". Gateway refuses an expiry it finds already past: a
+    /// slow trip gets one more try, a few seconds later.
+    pub(super) async fn end_control(&self, thread: &str) -> Result<()> {
+        match self.put_lease(thread, false, |clock, now| clock.end(now)).await? {
+            Err(ClientError::Core(core)) if core.status == 400 => self
+                .put_lease(thread, false, |clock, now| clock.end(now) + END_LEASE_UNSURE_MS)
+                .await?
+                .map_err(|error| lease_refusal(&error)),
+            done => done.map_err(|error| lease_refusal(&error)),
+        }
     }
 
     /// Signs and sends one lease, its expiry from `expires(clock, now)` just before it is sent, and keeps Gateway's
@@ -937,9 +971,49 @@ mod tests {
         );
     }
 
+    /// Gateway takes a lease that expires after its own now, and at most 90 seconds ahead.
+    fn gateway_takes(expires_at: i64, gateway_now: i64) -> bool {
+        expires_at > gateway_now && expires_at <= gateway_now + 90_000
+    }
+
+    #[test]
+    fn an_ended_run_s_last_lease_lapses_a_second_after_it_reaches_gateway_by_gateway_s_clock() {
+        // This computer's clock runs 40 seconds behind Gateway's, and a trip takes 300 ms.
+        let (behind, trip) = (40_000, 300);
+        let sent = 1_000_000;
+        let clock = Clock::default();
+        clock.record(&json!({"serverTime": sent + behind + trip / 2}), sent, sent + trip);
+        assert_eq!(clock.reading(), Some(Reading { offset: behind, trip }));
+        let now = sent + 10_000;
+        let end = clock.end(now);
+        let arrives = now + behind + trip / 2;
+        assert!(gateway_takes(end, arrives), "Gateway takes it");
+        assert!(end - arrives <= END_LEASE_MS + trip, "and it lapses within a moment");
+        // By this computer's clock alone, the lease would already be past for Gateway.
+        assert!(!gateway_takes(Clock::default().end(now), arrives));
+
+        // A clock that runs ahead: the lease is still in Gateway's future, and short.
+        let ahead = Clock::default();
+        ahead.record(&json!({"serverTime": sent - 25_000}), sent, sent);
+        let end = ahead.end(now);
+        assert!(gateway_takes(end, now - 25_000));
+        assert!(end - (now - 25_000) <= END_LEASE_MS);
+    }
+
+    /// An ended run's last lease turns nothing on, so it follows an offset past the cap; leases and commands do not.
+    #[test]
+    fn the_end_lease_follows_any_offset_and_command_time_stays_capped() {
+        let sent = crate::now_ms();
+        let clock = Clock::default();
+        clock.record(&json!({"serverTime": sent + 60 * 60_000}), sent, sent);
+        assert_eq!(clock.end(sent), sent + 60 * 60_000 + END_LEASE_MS);
+        assert!((clock.now() - crate::now_ms()).abs() < 1_000);
+    }
+
     #[test]
     fn an_answer_without_gateway_s_clock_tells_none() {
         assert_eq!(Reading::of(&json!({"enabled": false}), 1, 2), None);
         assert_eq!(Reading::of(&json!({"serverTime": "soon"}), 1, 2), None);
+        assert_eq!(Clock::default().end(1_000), 1_000 + END_LEASE_UNSURE_MS);
     }
 }

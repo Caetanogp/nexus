@@ -41,10 +41,13 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A session not read yet has no place of its own to save: its row does not lift.
-        if self.row_kind(session) != super::sidebar_machines::RowKind::Listed {
-            return row;
-        }
+        use super::sidebar_machines::RowKind;
+        let reorder_only = match self.row_kind(session) {
+            RowKind::Listed => false,
+            // The project order is local even while a cloud session's host is unread.
+            RowKind::Unread if slot.as_ref().is_some_and(|slot| slot.section.is_none()) => true,
+            _ => return row,
+        };
         let id = session.id.clone();
         let drag = SessionDrag {
             facts: Facts {
@@ -53,6 +56,7 @@ impl Workspace {
                 from: place,
                 pinned: session.pinned,
                 linked: depth > 0,
+                reorder_only,
                 with: Vec::new(),
             },
             title: session.title.clone().into(),
@@ -82,8 +86,10 @@ impl Workspace {
                     this.peek.dismiss();
                     this.end_project_drag(cx);
                     // A picked row carries the other picked sessions.
-                    drag.facts.with = this.carried_with(this.sidebar.state(cx), &drag.facts.id);
-                    drag.count = 1 + drag.facts.with.len();
+                    if !drag.facts.reorder_only {
+                        drag.facts.with = this.carried_with(this.sidebar.state(cx), &drag.facts.id);
+                        drag.count = 1 + drag.facts.with.len();
+                    }
                     let lift = Event::Lift(drag.facts.clone());
                     this.sidebar.edit(cx, |sidebar, cx| sidebar.drag_step(lift, cx));
                 });
@@ -266,6 +272,7 @@ impl Workspace {
                 },
                 pinned: session.pinned,
                 linked: super::session_tree::listed_parent(session).is_some(),
+                reorder_only: false,
                 with: Vec::new(),
             })
             .collect()
@@ -299,8 +306,22 @@ impl Workspace {
             let dragged: Vec<&str> = drag.all().map(|one| one.id.as_str()).collect();
             if let Some(order) = super::session_order::moved_all(&listed, &dragged, &spot.id, spot.after) {
                 let kept = self.groups.groups.session_order(&spot.project).to_vec();
-                // The sessions the list lent to a section keep their place in it.
-                let order = super::session_order::keep_missing(&kept, order);
+                // Keep the place of sessions lent to a section. A Gateway id is already represented
+                // when the row has since learned its thread id.
+                let kept_ids = kept
+                    .iter()
+                    .map(|id| {
+                        if order.contains(id) {
+                            return id.clone();
+                        }
+                        self.cloud_machine_of_session(id)
+                            .and_then(|machine| self.machine_thread(machine))
+                            .filter(|thread| order.iter().any(|row| row == *thread))
+                            .unwrap_or(id)
+                            .to_string()
+                    })
+                    .collect::<Vec<_>>();
+                let order = super::session_order::keep_missing(&kept_ids, order);
                 order_before = Some((spot.project.clone(), kept));
                 self.groups.groups.set_session_order(&spot.project, order);
                 self.save_groups();

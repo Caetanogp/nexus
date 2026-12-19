@@ -144,6 +144,7 @@ impl Workbench {
             removed: false,
             pull_request: None,
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         };
@@ -153,6 +154,7 @@ impl Workbench {
             for url in std::mem::take(&mut record.summary.pull_requests) {
                 moved_to.add_pull(&url);
             }
+            moved_to.created_pull_requests = std::mem::take(&mut record.summary.created_pull_requests);
             record.summary.worktree = Some(moved_to);
         })?;
         let mut text = format!(
@@ -254,6 +256,7 @@ mod tests {
             removed: false,
             pull_request: None,
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         };
