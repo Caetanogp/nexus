@@ -18,6 +18,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bot_sessions::RunCard;
 use nexus_desktop_models::bot_runs::{self, History, Mark, Reading, Tone, WokeIcon};
+use nexus_desktop_models::bot_trigger_edit::Known;
 use nexus_desktop_models::bot_trigger_rows;
 use nexus_desktop_models::bots::history::HistoryWatch;
 use nexus_desktop_models::bots::{Bots, BotsEvent};
@@ -411,7 +412,7 @@ impl Render for BotHistory {
             .map(|triggers| {
                 triggers
                     .iter()
-                    .map(|trigger| (trigger.id.clone(), bot_trigger_rows::title(trigger, &[])))
+                    .map(|trigger| (trigger.id.clone(), bot_trigger_rows::title(trigger, Known::default())))
                     .collect()
             })
             .unwrap_or_default();

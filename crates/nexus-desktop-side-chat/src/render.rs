@@ -1,5 +1,6 @@
 use super::*;
 use crate::palette::Palette;
+use crate::ui::panel_state::{PanelEffect, PanelEvent};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 
@@ -75,6 +76,14 @@ impl Render for SideChat {
                 }
                 if event.keystroke.key.as_str() == "escape" && this.renaming.is_some() {
                     this.end_rename(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                // In the model menu, Esc follows the panel's machine: back to the model in use first, then close.
+                if event.keystroke.key.as_str() == "escape" && this.settings == Some(composer::Section::Model) {
+                    if this.model_event(PanelEvent::Escape, window, cx) == Some(PanelEffect::Close) {
+                        this.input.focus_handle(cx).focus(window, cx);
+                    }
                     cx.stop_propagation();
                     return;
                 }

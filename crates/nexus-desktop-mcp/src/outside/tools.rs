@@ -10,6 +10,7 @@ use nexus_workbench::runs_as::runs_as;
 use serde_json::{Map, Value, json};
 
 use super::grants::Scope;
+use super::pull_owner::{PullKey, Role, holders, pull_key};
 
 pub const LIST: &str = "list_sessions";
 pub const SHOW: &str = "show_session";
@@ -123,10 +124,40 @@ async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> 
             };
             let archived = args.get("archived").and_then(Value::as_bool).unwrap_or(false);
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 200) as usize;
-            let sessions: Vec<Value> = listed(threads.clone(), project.as_deref(), archived, limit)
+            let rows: Vec<(ThreadSummary, Option<Role>)> = match pull_arg(args)? {
+                // Archived holders too: an archived creator still names the pull request's history.
+                Some(key) => holders(&threads, &key)
+                    .into_iter()
+                    .filter(|(thread, _)| project.as_deref().is_none_or(|id| thread.project_id == id))
+                    .take(limit)
+                    .map(|(thread, role)| (thread, Some(role)))
+                    .collect(),
+                None => listed(threads.clone(), project.as_deref(), archived, limit)
+                    .into_iter()
+                    .map(|thread| (thread, None))
+                    .collect(),
+            };
+            let mut sessions: Vec<Value> = rows
                 .iter()
-                .map(|thread| summary(thread, &projects, facts))
+                .map(|(thread, role)| {
+                    let mut shown = summary(thread, &projects, facts);
+                    if let Some(role) = role {
+                        shown["pullRole"] = json!(role.as_str());
+                    }
+                    shown
+                })
                 .collect();
+            if let Some((from, token)) = as_session(args)? {
+                let ids: Vec<String> = rows.iter().map(|(thread, _)| thread.id.clone()).collect();
+                // ponytail: a service too old for wb_session_reach gives its error as every row's reach.
+                let reach = engine.session_reach(&from, &token, &ids).await;
+                for (shown, id) in sessions.iter_mut().zip(&ids) {
+                    shown["reach"] = match &reach {
+                        Ok(reach) => reach.get(id).cloned().unwrap_or(Value::Null),
+                        Err(error) => json!(error),
+                    };
+                }
+            }
             Ok(json!({"sessions": sessions}))
         }
         SHOW => {
@@ -183,8 +214,19 @@ async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> 
     }
 }
 
-/// `send_message`'s `as_session`: the session whose agent runs the command, and its run's send token. None when the
-/// person sends.
+/// `list_sessions`' `pull_request`: the pull request it names. None when not given.
+fn pull_arg(args: &Map<String, Value>) -> Result<Option<PullKey>, String> {
+    match args.get("pull_request") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => pull_key(text)
+            .map(Some)
+            .ok_or_else(|| format!("{text} names no pull request: give its link or owner/repo#N.")),
+        Some(_) => Err("pull_request must be a string.".into()),
+    }
+}
+
+/// `send_message`'s and `list_sessions`' `as_session`: the session whose agent runs the command, and its run's send
+/// token. None when the person sends or lists.
 pub fn as_session(args: &Map<String, Value>) -> Result<Option<(String, String)>, String> {
     let Some(value) = args.get("as_session").filter(|value| !value.is_null()) else {
         return Ok(None);
@@ -262,18 +304,30 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
     let session_id = json!({"type": "string", "description": "A session's id or name, from list_sessions."});
     let name = json!({"type": "string", "description": "A unique name: 1 to 40 letters, digits, dots, dashes or \
                       underscores, not starting with t_. Claude Code's ListAgents and SendMessage reach the session by it."});
+    let as_session_schema = json!({"type": "object",
+        "description": "Set by a command a session's agent runs: NEXUS_SESSION_ID and NEXUS_SESSION_SEND_TOKEN from its environment.",
+        "properties": {"session_id": {"type": "string"}, "token": {"type": "string"}},
+        "required": ["session_id", "token"],
+        "additionalProperties": false});
     let mut tools = vec![
         json!({
             "name": LIST,
             "title": "List sessions",
             "description": "Lists the Code sessions in Nexus for desktop, newest first: id, name, title, project, agent, \
-                            model, status, permission mode and cost.",
+                            model, status, permission mode, cost, parentId, worktree (path, branch, base), \
+                            pullRequests and createdPullRequests (the ones its agent created: it owns them). With \
+                            pull_request, only the sessions that hold it, its owner first: the creator (or the live \
+                            session a handoff gave it to), then the sessions that attached it; live before archived. \
+                            Each then says its pullRole. With as_session, each says its reach: ok, or why a message \
+                            from that session would be refused.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project": {"type": "string", "description": "Only this project: its id, folder, GitHub owner/repo or name."},
-                    "archived": {"type": "boolean", "description": "Include archived sessions. Default false."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}
+                    "archived": {"type": "boolean", "description": "Include archived sessions. Default false. With pull_request, archived holders are always listed, last."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+                    "pull_request": {"type": "string", "description": "A pull request's link, or owner/repo#N."},
+                    "as_session": as_session_schema.clone()
                 },
                 "additionalProperties": false
             },
@@ -361,11 +415,7 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
                     "properties": {
                         "session_id": session_id,
                         "text": {"type": "string", "description": format!("The message, 1 to {MAX_TEXT} characters.")},
-                        "as_session": {"type": "object",
-                            "description": "Set by a command a session's agent runs: NEXUS_SESSION_ID and NEXUS_SESSION_SEND_TOKEN from its environment.",
-                            "properties": {"session_id": {"type": "string"}, "token": {"type": "string"}},
-                            "required": ["session_id", "token"],
-                            "additionalProperties": false}
+                        "as_session": as_session_schema
                     },
                     "required": ["session_id", "text"],
                     "additionalProperties": false
@@ -420,6 +470,8 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
 
 /// A session as `list_sessions`, `show_session` and `start_session` give it. `permissionMode` is the mode asked for;
 /// `runsAs` is the agent's own settings for it on the store owner's runs (`facts`), null when the owner did not say.
+/// `pullRequests` are the links it holds, oldest first; `createdPullRequests` are those its agent created, so it owns
+/// them.
 pub fn summary(thread: &ThreadSummary, projects: &[Project], facts: Option<&RunFacts>) -> Value {
     let project = projects.iter().find(|project| project.id == thread.project_id);
     let runs_as = facts.map(|facts| {
@@ -440,7 +492,10 @@ pub fn summary(thread: &ThreadSummary, projects: &[Project], facts: Option<&RunF
         "runsAs": runs_as,
         "status": thread.status,
         "costUsd": thread.cost_usd,
-        "worktree": thread.worktree.as_ref().map(|worktree| json!({"path": worktree.path, "branch": worktree.branch})),
+        "worktree": thread.worktree.as_ref().map(|worktree| json!({"path": worktree.path, "branch": worktree.branch, "base": worktree.base})),
+        "pullRequests": thread.pulls(),
+        "createdPullRequests": thread.created_pulls(),
+        "parentId": thread.parent_thread_id,
         "archived": thread.archived,
         "updatedAt": thread.updated_at,
     })

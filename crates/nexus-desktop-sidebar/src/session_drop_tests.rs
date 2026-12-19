@@ -10,6 +10,7 @@ fn drag(from: Place) -> Facts {
         from,
         pinned: false,
         linked: false,
+        reorder_only: false,
         with: Vec::new(),
     }
 }
@@ -85,6 +86,42 @@ fn row(id: &str, pinned: bool) -> Target {
 
 fn put(plan: Option<Plan>) -> Option<Put> {
     plan.map(|plan| plan.put)
+}
+
+#[test]
+fn an_unread_session_only_reorders_within_its_project_and_pin_group() {
+    let unread = Facts {
+        project: String::new(),
+        reorder_only: true,
+        ..drag(Place::Project("gw:web".into()))
+    };
+    let same = Spot {
+        project: "gw:web".into(),
+        ..spot("b", &[], false)
+    };
+    let order = plan(&unread, &Target::Row(same.clone())).expect("same project");
+    assert_eq!(order.put, Put::Stay);
+    assert_eq!(order.spot, Some(same.clone()));
+    assert!(order.pin.is_none());
+    assert!(order.file.is_none());
+
+    let pinned = Spot {
+        pinned: true,
+        ..same.clone()
+    };
+    let section = Spot {
+        section: Some("week".into()),
+        ..same
+    };
+    for target in [
+        Target::Row(pinned),
+        Target::Row(section),
+        row("b", false),
+        Target::Section("week".into()),
+        Target::Group(Place::Archived),
+    ] {
+        assert_eq!(plan(&unread, &target), None);
+    }
 }
 
 #[test]

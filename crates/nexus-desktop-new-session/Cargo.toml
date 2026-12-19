@@ -24,6 +24,8 @@ nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
 # The remembered picks per organization and the setup line (`paths`), model choices (`model`).
 nexus-desktop-services = { path = "../nexus-desktop-services" }
+# Sections and their picker rows, and the row text size (`section_chip.rs`).
+nexus-desktop-sidebar = { path = "../nexus-desktop-sidebar" }
 # The digit badge's colours (`form.rs`).
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 # Where this organization's settings live (`form.rs`).

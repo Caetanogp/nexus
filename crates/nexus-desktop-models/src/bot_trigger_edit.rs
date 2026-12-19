@@ -4,13 +4,13 @@
 //! [`crate::bots::Bots::write_triggers`] sends the writes as one batch.
 
 use nexus_client::bot_triggers::{BotTrigger, BotTriggerRequest, TriggerKind};
-use nexus_client::connector_reads::SlackChannel;
+use nexus_client::connector_reads::{LinearTeam, SlackChannel};
 use serde_json::Value;
 
 use crate::bot_github::{Upgrade, read, repos_of, upgrade};
 use crate::bot_schedule::ScheduleDraft;
-use crate::bot_slack;
 use crate::bots_triggers::TriggerDraft;
+use crate::{bot_linear, bot_slack};
 
 /// One write of [`crate::bots::Bots::write_triggers`].
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +37,8 @@ pub struct Known<'a> {
     pub every: &'a [String],
     /// The Slack channels Nexus's Slack connector sees.
     pub channels: &'a [SlackChannel],
+    /// The Linear teams Nexus's Linear connector sees.
+    pub teams: &'a [LinearTeam],
 }
 
 /// Why `trigger` can never run, as the red line under its row; None when it can. Such a row keeps its switch and its
@@ -61,8 +63,8 @@ pub fn never_line(trigger: &BotTrigger) -> Option<&'static str> {
 
 /// The trigger form for one row: `group` is one trigger, or the GitHub triggers that differ only in repository
 /// ([`crate::bot_github::groups`]). A GitHub row on exactly `known.every` reads as "every repository it works in". A
-/// Slack row saved with a channel's name opens with no channel picked. None for a row the form can't show: a kind the
-/// Add menu does not offer, or a filter in another shape.
+/// Slack row saved with a channel's name opens with no channel picked. A Linear row names its team from `known.teams`.
+/// None for a row the form can't show: a kind the Add menu does not offer, or a filter in another shape.
 pub fn draft_of(group: &[BotTrigger], known: Known) -> Option<TriggerDraft> {
     let every = known.every;
     let first = group.first()?;
@@ -102,6 +104,21 @@ pub fn draft_of(group: &[BotTrigger], known: Known) -> Option<TriggerDraft> {
                 channel,
                 name,
                 mentions: watch.mentions,
+                prompt,
+            })
+        }
+        TriggerKind::Linear => {
+            let watch = bot_linear::read(first.filter.as_ref()?)?;
+            let team_name = known
+                .teams
+                .iter()
+                .find(|team| !watch.team.is_empty() && team.id == watch.team)
+                .map(|team| team.name.clone())
+                .unwrap_or_default();
+            Some(TriggerDraft::Linear {
+                event: watch.event,
+                team: watch.team,
+                team_name,
                 prompt,
             })
         }

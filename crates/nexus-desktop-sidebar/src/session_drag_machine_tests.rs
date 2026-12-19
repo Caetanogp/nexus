@@ -11,6 +11,7 @@ fn drag() -> Facts {
         from: Place::Project("repo".into()),
         pinned: false,
         linked: false,
+        reorder_only: false,
         with: Vec::new(),
     }
 }

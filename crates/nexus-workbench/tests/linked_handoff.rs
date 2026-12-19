@@ -113,6 +113,46 @@ async fn codex_hands_back_to_claude() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A session in its project's folder hands its pull requests, and the ones it created, to its successor, which then
+/// owns them. A worktree session's go with the worktree. The archived folder session keeps its copy as history.
+#[tokio::test]
+async fn a_handoff_moves_the_pull_requests_and_their_ownership_to_the_successor() {
+    const CREATED: &str = "https://github.com/acme/app/pull/1";
+    const ATTACHED: &str = "https://github.com/acme/app/pull/2";
+    let s = setup("handoff-pulls", Limits::default());
+    let folder = root(&s, new_root(&s.project, "Ship the fix")).await;
+    let worktree = root(
+        &s,
+        NewThread {
+            worktree: Some(NewWorktree::default()),
+            ..new_root(&s.project, "Ship the other fix")
+        },
+    )
+    .await;
+    for old in [&folder, &worktree] {
+        s.workbench
+            .link_created_pull_request(&old.id, CREATED)
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.workbench
+            .attach_pull_requests(&old.id, &[ATTACHED.to_string()])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let next = s
+            .workbench
+            .hand_off(&old.id, hand_off(SessionAgent::Claude, "Go on with the fix."))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let next = thread(&s.workbench, &next.id);
+        assert_eq!(next.pulls(), [CREATED, ATTACHED], "{}", old.title);
+        assert_eq!(next.created_pulls(), [CREATED], "{}", old.title);
+    }
+    let archived = thread(&s.workbench, &folder.id);
+    assert!(archived.archived);
+    assert_eq!(archived.pulls(), [CREATED, ATTACHED], "the old row keeps its history");
+    assert_eq!(archived.created_pulls(), [CREATED]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn a_worker_that_hands_off_keeps_reporting_to_its_lead_and_a_lead_passes_on_its_workers() {
     // One level above the default depth lets the worker call handoff_session.

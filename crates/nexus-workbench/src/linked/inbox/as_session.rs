@@ -34,4 +34,19 @@ impl Workbench {
         }
         self.send_to_session(sender_id, target_id, text, key).await
     }
+
+    /// Whether `nexus sessions send` from session `sender_id`'s agent, with `token`, would reach each of `target_ids`:
+    /// `ok`, or the refusal a send would give ([`Workbench::reach`]). A token that is not the run's refuses them all.
+    pub fn reach_as_session(&self, sender_id: &str, token: &str, target_ids: &[String]) -> Vec<String> {
+        let ours = self.run_send_token_is(sender_id, token);
+        target_ids
+            .iter()
+            .map(|target| match ours {
+                false => NOT_ITS_RUN.to_string(),
+                true => self
+                    .reach(sender_id, target)
+                    .map_or_else(|refused| refused.message, |()| "ok".into()),
+            })
+            .collect()
+    }
 }

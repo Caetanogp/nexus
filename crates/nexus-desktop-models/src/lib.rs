@@ -11,6 +11,7 @@ pub mod agent_questions;
 pub mod attached_files;
 pub mod bot_cron;
 pub mod bot_github;
+pub mod bot_linear;
 pub mod bot_runs;
 pub mod bot_schedule;
 pub mod bot_slack;

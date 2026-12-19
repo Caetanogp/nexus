@@ -13,6 +13,7 @@ fn look(plain: bool) -> WhereLook {
         plain,
         project: "nexus".into(),
         short_project: false,
+        section: None,
         machine: Some(RunPlace::ThisComputer),
         default_label: None,
         machine_icon_only: false,

@@ -17,6 +17,7 @@ pub mod host;
 mod keys;
 mod menus;
 mod message_composer;
+mod model_menu;
 pub mod operations;
 mod partials;
 mod permission;
@@ -102,6 +103,8 @@ pub struct SideChat {
     /// Gateway's models the Nexus agent can't run now: the model menu lists them dim, with the reason.
     unusable: Vec<crate::model::ModelChoice>,
     models_loading: bool,
+    /// The model menu's cursor: the row it shows as chosen (`model_menu.rs`). Hovering never moves it.
+    model_cursor: usize,
     catalog_problem: Option<String>,
     rewrite: Option<composer::Rewrite>,
     /// The queued message a rewrite just saved: its new words fade in (`motion::fade_in`).
@@ -131,7 +134,7 @@ pub struct SideChat {
     uploading: Option<crate::attachments::Draft>,
     /// Sent messages the history shows before a read brings them (`echo.rs`).
     echo: Vec<echo::Echo>,
-    /// Wakes the read loop at once, as a send lands.
+    /// Wakes the read loop at once: a send landed, or the store moved (`store_changed`).
     wake: Option<futures::channel::mpsc::UnboundedSender<()>>,
     /// Up and Down's walk through what was sent (`keys.rs`).
     recall: Option<crate::models::prompt_history::Walk>,
@@ -230,6 +233,7 @@ impl SideChat {
             models: vec![],
             unusable: vec![],
             models_loading: false,
+            model_cursor: 0,
             catalog_problem: None,
             rewrite: None,
             fresh: None,
@@ -351,13 +355,15 @@ impl SideChat {
                 {
                     break;
                 }
-                // The next read in two seconds, or at once when a send lands (`wake`).
+                // The next read in two seconds, or at once when a send lands or the store moves (`wake`).
                 let mut timer = std::pin::pin!(cx.background_executor().timer(Duration::from_secs(2)));
                 if let futures::future::Either::Right((None, _)) =
                     futures::future::select(timer.as_mut(), futures::StreamExt::next(&mut woken)).await
                 {
                     timer.await;
                 }
+                // A burst of wakes is one read: the read about to go sees everything they announced.
+                while woken.try_recv().is_ok() {}
             }
         }));
     }
@@ -529,6 +535,16 @@ impl SideChat {
             });
         })
         .detach();
+    }
+
+    /// The store moved: a pushed event landed, as the session's view reads it at once. Read now rather than at the
+    /// next two-second read, so tool rows, approvals and the final answer show as soon as the session's do.
+    pub fn store_changed(&self) {
+        if let Some(wake) = &self.wake
+            && let Err(error) = wake.unbounded_send(())
+        {
+            log::debug!("the side chat's read loop has ended: {error}");
+        }
     }
 
     pub fn sync_stream(&mut self, cx: &mut Context<Self>) {

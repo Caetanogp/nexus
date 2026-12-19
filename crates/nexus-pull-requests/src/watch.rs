@@ -1759,6 +1759,7 @@ mod tests {
             removed: false,
             pull_request: None,
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         };
@@ -1865,6 +1866,7 @@ mod tests {
             removed: false,
             pull_request: Some(pull(43, "OPEN", vec![]).url),
             pull_requests: vec![pull(41, "OPEN", vec![]).url, pull(43, "OPEN", vec![]).url],
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         };
@@ -1961,6 +1963,7 @@ mod tests {
             removed: false,
             pull_request: None,
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         };
@@ -1987,6 +1990,7 @@ mod tests {
             removed: false,
             pull_request: Some("https://github.com/example/repo/pull/9".into()),
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         };

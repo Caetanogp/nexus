@@ -186,8 +186,8 @@ GPUI reads it when the pointer enters a control (`TooltipTiming`, `vendor/README
 
 A row of chips, a toolbar or a header loses room when the window narrows or a pane opens.
 Decide what the row gives up, and in which order, before you build it.
-`workspace/where_fit.rs` is the reference: the composer's where line sheds the machine's name, and only then
-truncates the project.
+`workspace/where_fit.rs` is the reference: the composer's where line sheds the machine's name, then the section's,
+and only then truncates the project.
 
 1. Rank the items by how much the person needs them in this place. Write the order in code, as an enum or a step
    type such as `where_fit::Step`, and test it.

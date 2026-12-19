@@ -141,6 +141,31 @@ fn slack_saves_the_channel_id_in_both_modes_and_every_kind_needs_a_prompt() {
 }
 
 #[test]
+fn linear_saves_its_event_and_team_and_names_the_team_in_its_row() {
+    let linear = |event, team: &str, team_name: &str| TriggerDraft::Linear {
+        event,
+        team: team.into(),
+        team_name: team_name.into(),
+        prompt: "Triage".into(),
+    };
+    let created = linear(LinearEvent::IssueCreated, "team_1", "Engineering");
+    assert_eq!(
+        wire(&created),
+        json!({ "kind": "linear", "prompt": "Triage",
+                "filter": { "kind": "issue", "action": "create", "teamId": "team_1" } })
+    );
+    assert_eq!(created.title(), "A new issue in Engineering");
+    assert_eq!(created.detail(), "Linear · Triage");
+    let comment = linear(LinearEvent::Comment, "team_1", "Engineering");
+    assert_eq!(
+        wire(&comment)["filter"],
+        json!({ "kind": "comment", "action": "create" }),
+        "a comment carries no team"
+    );
+    assert_eq!(comment.title(), "A Linear comment");
+}
+
+#[test]
 fn times_read_only_as_hours_and_minutes() {
     assert_eq!(parse_time("09:00"), Some((9, 0)));
     assert_eq!(parse_time(" 7:05 "), Some((7, 5)));

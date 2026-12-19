@@ -148,6 +148,7 @@ impl Workspace {
             from: self.listed_place(session),
             pinned: session.pinned,
             linked: super::session_tree::listed_parent(session).is_some(),
+            reorder_only: false,
             with: Vec::new(),
         };
         let target = match to {
@@ -175,8 +176,9 @@ impl Workspace {
 
     /// The "+" on a section's head: New session, as a project's "+" opens it. A section spans projects, so it opens on the
     /// project of the section's top session when that one answers, else on the one New session opens on; the person
-    /// can pick another there. The session they start goes in the section, on top (`hold_section_start`). New session
-    /// has no section picker: a session started anywhere else goes in no section, and the person moves it later.
+    /// can pick another there. The session they start goes in the section, on top (`hold_section_start`). With
+    /// Settings › Appearance › Section in New session on, New session's section chip shows the pick and can change it;
+    /// off, a session started anywhere else goes in no section, and the person moves it later.
     pub(super) fn new_session_in_section(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_section_menu();
         self.finish_section_rename(false, cx);
@@ -186,6 +188,30 @@ impl Workspace {
         }
         self.groups.section_pending = Some(id.to_string());
         cx.notify();
+    }
+
+    /// A pick on the new session's section chip (`section_pick.rs`): the session goes in section `to` once it is made,
+    /// or, with None, stays in its project.
+    pub(super) fn pick_new_session_section(&mut self, to: Option<String>, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        self.groups.section_pending = to;
+        cx.notify();
+    }
+
+    /// New section on the new session's section chip: a section over the projects, picked for the session, with its
+    /// name to type in its head, as the session menu's New section does (board M2).
+    pub(super) fn new_section_for_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        self.finish_section_rename(false, cx);
+        let id = self
+            .groups
+            .groups
+            .add_section(&tr("New section"), crate::code::now_ms());
+        self.save_groups();
+        self.groups.section_pending = Some(id.clone());
+        self.sidebar
+            .edit(cx, |sidebar, cx| sidebar.reveal(&section_key(&id), cx));
+        self.begin_section_rename(&id, true, window, cx);
     }
 
     /// The project of section `id`'s top session, as the section lists it, when the project is on this computer or on

@@ -1,5 +1,6 @@
 use chrono::FixedOffset;
 use nexus_client::bot_triggers::TriggerSchedule;
+use nexus_client::connector_reads::{LinearTeam, SlackChannel};
 
 use super::*;
 
@@ -25,43 +26,83 @@ fn now() -> DateTime<FixedOffset> {
 
 #[test]
 fn a_schedule_reads_in_plain_words_and_another_trigger_by_its_kind() {
-    assert_eq!(title(&schedule("0 9 * * 1-5", "UTC"), &[]), "Weekdays at 09:00");
+    let none = Known::default();
+    assert_eq!(title(&schedule("0 9 * * 1-5", "UTC"), none), "Weekdays at 09:00");
     let github = BotTrigger {
         kind: TriggerKind::Github,
         ..Default::default()
     };
-    assert_eq!(title(&github, &[]), "A GitHub event");
+    assert_eq!(title(&github, none), "A GitHub event");
     let check = BotTrigger {
         kind: TriggerKind::Github,
         filter: Some(serde_json::json!({ "kind": "ci_failed", "branch": "main", "repo": "acme/web" })),
         ..Default::default()
     };
-    assert_eq!(title(&check, &[]), "A check fails on main");
+    assert_eq!(title(&check, none), "A check fails on main");
     let comment = BotTrigger {
         kind: TriggerKind::Github,
         filter: Some(serde_json::json!({ "kind": "comment" })),
         ..Default::default()
     };
-    assert_eq!(title(&comment, &[]), "A comment");
+    assert_eq!(title(&comment, none), "A comment");
+}
+
+fn with_filter(kind: TriggerKind, filter: serde_json::Value) -> BotTrigger {
+    BotTrigger {
+        kind,
+        filter: Some(filter),
+        ..Default::default()
+    }
 }
 
 #[test]
 fn a_slack_row_names_its_channel_from_the_list_and_else_as_saved() {
-    let slack = |filter| BotTrigger {
-        kind: TriggerKind::Slack,
-        filter: Some(filter),
-        ..Default::default()
-    };
     let channels = [SlackChannel {
         id: "C1".into(),
         name: "eng".into(),
         ..Default::default()
     }];
-    let mention = slack(serde_json::json!({ "channel": "C1", "kind": "mention" }));
-    assert_eq!(title(&mention, &channels), "An @-mention in #eng");
-    assert_eq!(title(&mention, &[]), "An @-mention in #C1", "the list is not in yet");
-    let old = slack(serde_json::json!({ "channel": "eng-alerts" }));
-    assert_eq!(title(&old, &channels), "A message in #eng-alerts");
+    let known = Known {
+        channels: &channels,
+        ..Default::default()
+    };
+    let mention = with_filter(
+        TriggerKind::Slack,
+        serde_json::json!({ "channel": "C1", "kind": "mention" }),
+    );
+    assert_eq!(title(&mention, known), "An @-mention in #eng");
+    assert_eq!(
+        title(&mention, Known::default()),
+        "An @-mention in #C1",
+        "the list is not in yet"
+    );
+    let old = with_filter(TriggerKind::Slack, serde_json::json!({ "channel": "eng-alerts" }));
+    assert_eq!(title(&old, known), "A message in #eng-alerts");
+}
+
+#[test]
+fn a_linear_row_names_its_team_and_an_unknown_shape_shows_its_kind() {
+    let teams = [LinearTeam {
+        id: "team_1".into(),
+        name: "Engineering".into(),
+        ..Default::default()
+    }];
+    let known = Known {
+        teams: &teams,
+        ..Default::default()
+    };
+    let created = with_filter(
+        TriggerKind::Linear,
+        serde_json::json!({ "kind": "issue", "action": "create", "teamId": "team_1" }),
+    );
+    assert_eq!(title(&created, known), "A new issue in Engineering");
+    let comment = with_filter(
+        TriggerKind::Linear,
+        serde_json::json!({ "kind": "comment", "action": "create" }),
+    );
+    assert_eq!(title(&comment, known), "A Linear comment");
+    let other = with_filter(TriggerKind::Linear, serde_json::json!({ "kind": "project" }));
+    assert_eq!(title(&other, known), "A Linear event");
 }
 
 #[test]

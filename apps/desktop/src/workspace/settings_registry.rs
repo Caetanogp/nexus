@@ -771,6 +771,13 @@ impl Dest {
                     &["sidebar", "rail", "tabs", "layout", "redesign", "beta"],
                     S::Appearance,
                 ));
+                fields.push(field(
+                    "Section in New session",
+                    "Pick the section a new session goes in, beside its project.",
+                    "new-session-section",
+                    &["section", "group", "folder", "new session", "composer", "picker"],
+                    S::Appearance,
+                ));
                 if !visibility.personal {
                     fields.push(field(
                         "Show team in sidebar",
@@ -1761,6 +1768,7 @@ mod tests {
         "found-setting",
         "show-team",
         "new-design",
+        "new-session-section",
         "import-setup",
         "browse",
     ];
