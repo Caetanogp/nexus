@@ -20,7 +20,7 @@ describe("why the computer refused a command", () => {
 
 describe("why a session's control is off", () => {
   it("names the computer's reason, and says to turn Remote control on otherwise", () => {
-    expect(controlOffText("not_allowed")).toBe("This computer doesn't take commands from this phone. Allow it in Settings › Devices on the computer.");
+    expect(controlOffText("not_allowed")).toBe("Allow this phone on the computer first: it asks you there now.");
     expect(controlOffText("policy")).toBe("Your organization's session policy doesn't allow Remote control. An org admin can change it.");
     expect(controlOffText("not_ready")).toBe("This session isn't ready for commands yet. Try again in a moment.");
     expect(controlOffText("control_off")).toBe(CONTROL_OFF);

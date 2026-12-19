@@ -22,6 +22,9 @@ mod session_sync;
 #[path = "session_sync/control_storage.rs"]
 pub(crate) mod code_control;
 
+#[path = "session_sync/control_asks.rs"]
+pub(crate) mod control_asks;
+
 #[path = "computer/storage.rs"]
 mod computer;
 
@@ -879,6 +882,8 @@ impl Store {
         code_control::migrate(&db)?;
         db.execute_batch(computer::SCHEMA).map_err(sql)?;
         db.execute_batch(device_link::SCHEMA).map_err(sql)?;
+        db.execute_batch(control_asks::SCHEMA).map_err(sql)?;
+        control_asks::migrate(&db, crate::now_ms())?;
         db.execute_batch(remote_consent::SCHEMA).map_err(sql)?;
         db.execute_batch(session_server::SCHEMA).map_err(sql)?;
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;

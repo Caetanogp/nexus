@@ -223,6 +223,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_code_control_set",
     "wb_same_network_set",
     "wb_remote_control_answer",
+    "wb_controller_answer",
     "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
@@ -1049,6 +1050,16 @@ impl Api {
                 }
                 let answer: Answer = args_of(name, args)?;
                 json(self.answer_remote_control(answer.accept, answer.signed_in_at).await)
+            }
+            "wb_controller_answer" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    device_id: String,
+                    answer: crate::session_sync::control_ask::ControllerAnswer,
+                }
+                let a: A = args_of(name, args)?;
+                json(self.answer_controller(a.device_id, a.answer).await)
             }
             "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
             "wb_control_recent" => {
@@ -2950,6 +2961,17 @@ impl Api {
     ) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.answer_remote_control(accept, signed_in_at)).await
+    }
+
+    /// The person's answer about a device that controls, or asks to control, this computer
+    /// ([`crate::session_sync::control_ask`]).
+    pub async fn answer_controller(
+        &self,
+        device_id: String,
+        answer: crate::session_sync::control_ask::ControllerAnswer,
+    ) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.answer_controller(&device_id, answer)).await
     }
 
     /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes

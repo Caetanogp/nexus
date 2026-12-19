@@ -353,6 +353,13 @@ fn a_phone_request_from_the_session_server_reads_as_a_request() {
     }
 }
 
+/// The person allowed `dev_phone` on this computer: a command from a device without that grant is `not_allowed`.
+fn allow_the_phone(wb: &Workbench, identity: &Identity) {
+    wb.store()
+        .control_grant(identity, crate::session_sync::DeviceTrust::Approvals, "dev_phone")
+        .expect("granted");
+}
+
 fn command(id: &str, session: &str, action: serde_json::Value, issued_at: i64) -> Down {
     Down::Command {
         id: id.into(),
@@ -444,6 +451,7 @@ async fn a_queued_send_runs_when_the_computer_wakes_and_an_old_stop_does_not() {
         .store()
         .set_control_enabled(&identity, true)
         .expect("Remote control on");
+    allow_the_phone(&opened.wb, &identity);
     opened.hello().await;
     let sync_id = opened.sync_id.clone();
     assert_eq!(opened.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
@@ -607,6 +615,7 @@ fn a_run(
     wb.store()
         .set_control_enabled(&identity(), true)
         .expect("Remote control on");
+    allow_the_phone(&wb, &identity());
     let sync_id = wb
         .store()
         .sync_target("local-r")

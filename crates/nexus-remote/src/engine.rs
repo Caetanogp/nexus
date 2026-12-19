@@ -288,6 +288,21 @@ impl Engine {
         }
     }
 
+    /// The person's answer about a device that controls, or asks to control, this computer.
+    pub async fn answer_controller(
+        &self,
+        device_id: String,
+        answer: nexus_workbench::session_sync::control_ask::ControllerAnswer,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"deviceId": device_id, "answer": answer});
+                Self::relay(remote, "wb_controller_answer", args).await
+            }
+            None => self.api.answer_controller(device_id, answer).await,
+        }
+    }
+
     /// Before sign-out: Gateway forgets this computer's Remote control yes, and the next sign-in asks again.
     pub async fn remote_control_sign_out(&self) -> Result<(), String> {
         match &self.service {

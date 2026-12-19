@@ -192,7 +192,15 @@ export type LinkClient = "browser" | "phone";
  * Why the computer closes a link on purpose (`bye`), and the close codes that stand for them when no `bye` came.
  * The phone trusts `bye` over a close code: the relay could forge a code, not a `bye` inside the link.
  */
-export type ByeReason = "replaced" | "revoked" | "remote_control_off" | "policy" | "computer_sleeping" | "shutting_down" | "signed_out";
+export type ByeReason =
+  | "replaced"
+  | "revoked"
+  | "remote_control_off"
+  | "policy"
+  | "computer_sleeping"
+  | "shutting_down"
+  | "signed_out"
+  | "not_allowed";
 export const CLOSE_CODES: Record<number, ByeReason | "protocol"> = {
   4000: "protocol",
   4001: "replaced",
@@ -201,6 +209,7 @@ export const CLOSE_CODES: Record<number, ByeReason | "protocol"> = {
   4004: "policy",
   4005: "computer_sleeping",
   4006: "shutting_down",
+  4007: "not_allowed",
 };
 /** The relay's own close codes. */
 export const RELAY_CLOSE_CODES: Record<number, "host_replaced" | "access_ended" | "gateway_restart" | "host_timeout"> = {

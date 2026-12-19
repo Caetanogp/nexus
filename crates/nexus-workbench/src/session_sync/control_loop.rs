@@ -91,9 +91,18 @@ pub fn revoke_device_grant(store: &crate::store::Store, identity: &super::Identi
     store.control_revoke(identity, device_id)
 }
 
-/// Grants a device control of this computer again and lifts a revoke here, leaving the switch as it is.
+/// The person's yes on this computer: grants a device control here and lifts a revoke here, leaving the switch as it
+/// is.
 pub fn regrant_device(store: &crate::store::Store, identity: &super::Identity, device_id: &str) -> Result<()> {
-    store.control_regrant(identity, device_id)
+    store.control_allow(identity, device_id, crate::now_ms())
+}
+
+/// The devices that asked to control this computer and wait for an answer, the newest first.
+pub fn control_asks(
+    store: &crate::store::Store,
+    identity: &super::Identity,
+) -> Result<Vec<crate::store::control_asks::Ask>> {
+    store.control_asks(identity, crate::now_ms())
 }
 
 /// The devices revoked on this computer ([`revoke_device_grant`]), oldest first.
@@ -297,6 +306,8 @@ impl Workbench {
             .control_allows_in(identity, trust, &command.sender_device_id)
             .unwrap_or(false)
         {
+            drop(store);
+            self.control_asked(backend, &command.sender_device_id, None);
             Some(Rejection::SenderNotAllowed)
         } else if !performer.ready() {
             Some(Rejection::NotReady)
@@ -461,6 +472,7 @@ impl Workbench {
                 }
             }
         };
+        let not_allowed = matches!(run, Err(Some(Rejection::SenderNotAllowed)));
         let completed = match run {
             Ok(()) => {
                 self.note_control_use(identity, phone, Some(&target.local));
@@ -490,6 +502,9 @@ impl Workbench {
         drop(store);
         if completed {
             state("completed", None);
+        } else if not_allowed {
+            // The person has not allowed this device here yet: the computer asks them now.
+            state("rejected", Some("not_allowed"));
         } else {
             state("rejected", Some("refused"));
         }

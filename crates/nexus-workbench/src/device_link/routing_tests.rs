@@ -52,7 +52,8 @@ impl ContentKey for Key {
     }
 }
 
-struct Account(Identity);
+/// The person's account. `.1`: whether the organization lets its people open sessions in a browser.
+struct Account(Identity, bool);
 
 impl Backend for Account {
     fn identity(&self) -> &Identity {
@@ -83,6 +84,10 @@ impl Backend for Account {
     fn supports_control(&self) -> bool {
         true
     }
+    fn web_sessions(&self) -> BoxFuture<'_, Result<bool>> {
+        let allowed = self.1;
+        Box::pin(async move { Ok(allowed) })
+    }
 }
 
 /// The hosting run's agent: it must never be asked to do another run's work.
@@ -110,7 +115,7 @@ fn identity() -> Identity {
 
 fn state() -> State {
     State {
-        backend: Arc::new(Account(identity())),
+        backend: Arc::new(Account(identity(), true)),
         access: LinkAccess {
             gateway: "https://gw.example".into(),
             tenant_id: "org".into(),
@@ -463,4 +468,65 @@ async fn a_gateway_that_does_not_answer_is_not_a_sign_out() {
     assert_eq!(ended(Some(&linked), Err(Absent::Unreachable)), Some(Bye::ShuttingDown));
     assert_eq!(ended(Some(&linked), Err(Absent::SignedOut)), Some(Bye::SignedOut));
     assert_eq!(ended(None, Err(Absent::Unreachable)), None, "no phone was linked");
+}
+
+/// A verified holder controls this computer over the link only with a yes given here. Without one it hears
+/// `not_allowed` and the computer asks the person; a browser also needs the organization's "Open sessions in a browser".
+#[tokio::test]
+async fn the_link_lets_in_only_a_device_allowed_here_and_a_browser_only_while_the_org_allows_browsers() {
+    use nexus_link::message::{BROWSER, Bye};
+    let wb = workbench();
+    let host = Host::new(Arc::new(ThreadRun {
+        wb: wb.clone(),
+        performer: Arc::new(Agent::default()),
+        local: "local-a".into(),
+        sync_id: "thread-a".into(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine: None,
+        void: Default::default(),
+        leasing: Default::default(),
+    }));
+    let me = identity();
+    wb.store().set_control_enabled(&me, true).expect("on");
+    let open = state();
+    let asked = || {
+        wb.store()
+            .control_asks(&me, crate::now_ms())
+            .expect("asks")
+            .into_iter()
+            .map(|ask| (ask.device_id, ask.client))
+            .collect::<Vec<_>>()
+    };
+
+    // No grant: refused, and the computer asks about the browser.
+    assert_eq!(
+        host.admits(&open, "dev_web", Some(BROWSER)).await,
+        Some(Bye::NotAllowed)
+    );
+    assert_eq!(asked(), [("dev_web".to_string(), Some(BROWSER.to_string()))]);
+    // The person allows it here: it may control this computer.
+    wb.store()
+        .control_allow(&me, "dev_web", crate::now_ms())
+        .expect("allowed");
+    assert_eq!(host.admits(&open, "dev_web", Some(BROWSER)).await, None);
+    assert!(asked().is_empty());
+    // The organization keeps sessions out of browsers: refused, even when it stops saying it is one.
+    let closed = State {
+        backend: Arc::new(Account(identity(), false)),
+        ..state()
+    };
+    assert_eq!(host.admits(&closed, "dev_web", Some(BROWSER)).await, Some(Bye::Policy));
+    assert_eq!(host.admits(&closed, "dev_web", None).await, Some(Bye::Policy));
+    // A phone with a grant is not a browser.
+    wb.store()
+        .control_allow(&me, "dev_phone", crate::now_ms())
+        .expect("allowed");
+    assert_eq!(host.admits(&closed, "dev_phone", None).await, None);
+    // Removed here: refused again, and it does not ask.
+    wb.store().control_revoke(&me, "dev_web").expect("removed");
+    assert_eq!(
+        host.admits(&open, "dev_web", Some(BROWSER)).await,
+        Some(Bye::NotAllowed)
+    );
+    assert!(asked().is_empty());
 }

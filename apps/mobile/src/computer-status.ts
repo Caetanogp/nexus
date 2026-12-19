@@ -69,6 +69,7 @@ const LINK_PROBLEM_WORDS: Record<LinkProblem, string> = {
   not_found: "Not in your account",
   auth: "Connect again",
   approval_required: "Needs approval",
+  not_allowed: "Allow on the computer",
 };
 
 /** The sentence for a computer this phone can't use right now, naming what happens next or what fixes it. */
@@ -90,6 +91,7 @@ export function linkStateText(state: LinkState, name: string): string {
       case "not_found": return "This computer is no longer in your account.";
       case "auth": return "This computer didn't recognize this phone. Connect them again.";
       case "approval_required": return DEVICE_APPROVAL_REQUIRED_MESSAGE;
+      case "not_allowed": return `Allow this phone on ${name}: it asks you there now.`;
     }
   }
 }
