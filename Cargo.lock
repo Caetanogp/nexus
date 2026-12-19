@@ -260,6 +260,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "alsa"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c88dbbce13b232b26250e1e2e6ac18b6a891a646b8148285036ebce260ac5c3"
+dependencies = [
+ "alsa-sys",
+ "bitflags 2.13.2",
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "alsa-sys"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1771,7 +1783,7 @@ version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cbd307f43cc2a697e2d1f8bc7a1d824b5269e052209e28883e5bc04d095aaa3f"
 dependencies = [
- "alsa",
+ "alsa 0.9.1",
  "coreaudio-rs",
  "dasp_sample",
  "jni 0.21.1",
@@ -5870,7 +5882,7 @@ dependencies = [
 name = "nexus-desktop-gpui"
 version = "0.15.3"
 dependencies = [
- "alsa",
+ "alsa 0.10.0",
  "anyhow",
  "base64 0.22.1",
  "block2 0.6.2",
@@ -6120,7 +6132,7 @@ dependencies = [
 name = "nexus-desktop-services"
 version = "0.1.0"
 dependencies = [
- "alsa",
+ "alsa 0.10.0",
  "anyhow",
  "auto-launch",
  "base64 0.22.1",

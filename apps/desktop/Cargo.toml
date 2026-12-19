@@ -232,5 +232,5 @@ x11rb = "0.13"
 raw-window-handle = "0.6"
 # Dictation from a chosen microphone (`crates/nexus-desktop-services/src/dictation.rs`): PipeWire's ALSA device opened with the source's name. The
 # ALSA crate cpal already uses on Linux.
-alsa = "0.9"
+alsa = "0.10"
 
