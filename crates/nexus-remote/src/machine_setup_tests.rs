@@ -68,6 +68,8 @@ impl Link for Behind {
 struct Quiet;
 
 impl Sink for Quiet {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, _: &Pushed) {}
     fn status(&self, _: &Status) {}
 }

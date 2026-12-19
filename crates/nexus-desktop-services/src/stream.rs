@@ -85,25 +85,35 @@ impl DraftPrefixRevision {
 
 #[derive(Debug)]
 struct Draft {
-    id: String,
-    parent: Option<String>,
+    identity: DraftIdentity,
     text: String,
     /// Offsets count UTF-16 units. Keep the count so each suffix scans only its own text.
     utf16_len: u64,
 }
 
+/// The lead or child draft within a thread.
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct DraftIdentity {
+    id: String,
+    parent: Option<String>,
+}
+
+impl DraftIdentity {
+    pub fn matches(&self, target: DraftTarget<'_>) -> bool {
+        target.matches(&self.id, self.parent.as_deref())
+    }
+}
+
 impl Draft {
     fn from_delta(delta: &Delta) -> Self {
         Self {
-            id: delta.id.clone(),
-            parent: delta.parent.clone(),
+            identity: DraftIdentity {
+                id: delta.id.clone(),
+                parent: delta.parent.clone(),
+            },
             text: delta.text.clone(),
             utf16_len: utf16_len(&delta.text),
         }
-    }
-
-    fn matches(&self, target: DraftTarget<'_>) -> bool {
-        target.matches(&self.id, self.parent.as_deref())
     }
 }
 
@@ -137,7 +147,7 @@ impl Streams {
             Entry::Vacant(_) => return false,
         };
         let messages = &mut session.messages;
-        let at = messages.iter().position(|draft| draft.matches(target));
+        let at = messages.iter().position(|draft| draft.identity.matches(target));
         match (offset, at) {
             (None, Some(at)) => {
                 messages[at] = Draft::from_delta(delta);
@@ -227,7 +237,8 @@ impl Streams {
         DraftBoundary::of(event).is_some_and(|boundary| self.retire_from(source, thread, boundary.target))
     }
 
-    fn retire_from(&mut self, source: &DraftSource, thread: &str, target: DraftTarget<'_>) -> bool {
+    /// Retire matching drafts from this producer. True when any drafts were removed.
+    pub fn retire_from(&mut self, source: &DraftSource, thread: &str, target: DraftTarget<'_>) -> bool {
         let Some(sessions) = self.0.get_mut(&source.store()) else {
             return false;
         };
@@ -235,7 +246,7 @@ impl Streams {
             return false;
         };
         let before = session.messages.len();
-        session.messages.retain(|draft| !draft.matches(target));
+        session.messages.retain(|draft| !draft.identity.matches(target));
         let changed = session.messages.len() != before;
         if session.messages.is_empty() {
             sessions.remove(thread);
@@ -245,17 +256,19 @@ impl Streams {
 
     /// Drop the drafts this producer can no longer update. True when any drafts were dropped.
     pub fn clear_source(&mut self, source: &DraftSource) -> bool {
+        !self.take_source(source).is_empty()
+    }
+
+    fn take_source(&mut self, source: &DraftSource) -> Vec<(String, SessionDrafts)> {
         let store = source.store();
         let Some(sessions) = self.0.get_mut(&store) else {
-            return false;
+            return Vec::new();
         };
-        let before = sessions.len();
-        sessions.retain(|_, session| &session.source != source);
-        let changed = sessions.len() != before;
+        let threads = sessions.extract_if(|_, session| &session.source == source).collect();
         if sessions.is_empty() {
             self.0.remove(&store);
         }
-        changed
+        threads
     }
 
     /// Remove drafts whose final text appears in a transcript read from their producer's store.
@@ -268,7 +281,7 @@ impl Streams {
         };
         for event in events {
             if let Some(target) = DraftBoundary::of(event).and_then(DraftBoundary::after_history_read) {
-                session.messages.retain(|draft| !draft.matches(target));
+                session.messages.retain(|draft| !draft.identity.matches(target));
                 if session.messages.is_empty() {
                     sessions.remove(thread);
                     break;
@@ -291,7 +304,7 @@ impl Streams {
         let messages = &self.0.get(store)?.get(thread)?.messages;
         let text = messages
             .iter()
-            .filter(|draft| draft.matches(target))
+            .filter(|draft| draft.identity.matches(target))
             .map(|draft| draft.text.as_str())
             .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>()
@@ -330,11 +343,33 @@ pub fn clear_source(source: &DraftSource) -> bool {
     streams().lock().is_ok_and(|mut streams| streams.clear_source(source))
 }
 
+/// Drop this producer's drafts and return their identities by thread.
+pub fn clear_source_drafts(source: &DraftSource) -> Vec<(String, Vec<DraftIdentity>)> {
+    let Ok(mut streams) = streams().lock() else {
+        return Vec::new();
+    };
+    streams
+        .take_source(source)
+        .into_iter()
+        .map(|(thread, session)| {
+            let drafts = session.messages.into_iter().map(|draft| draft.identity).collect();
+            (thread, drafts)
+        })
+        .collect()
+}
+
 /// Drop a store's published drafts.
 pub fn clear_store(store: &DraftStore) -> bool {
     streams()
         .lock()
         .is_ok_and(|mut streams| streams.0.remove(store).is_some_and(|sessions| !sessions.is_empty()))
+}
+
+/// Retire a draft at a boundary from its producer. True when what the session shows changed.
+pub fn retire_from(source: &DraftSource, thread: &str, target: DraftTarget<'_>) -> bool {
+    streams()
+        .lock()
+        .is_ok_and(|mut streams| streams.retire_from(source, thread, target))
 }
 
 /// Remove drafts whose final text appears in a transcript from the same store.

@@ -159,6 +159,8 @@ mod tests {
     }
 
     impl Sink for SlowOpen {
+        fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
         fn push(&self, _: &nexus_remote::client::Pushed) {}
         fn status(&self, _: &Status) {}
     }

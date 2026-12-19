@@ -263,6 +263,7 @@ fn a_service_disconnect_fences_the_old_draft_and_scope_lookup() {
     let source = LocalDraftSource::Service(host.service_draft_generation());
     host.admit_draft(source, &delta("reply", "Recovered draft", None));
     let current = host.next_draft_scope().expect("new service lookup");
+    assert!(!host.retire_draft_from(service, THREAD, DraftTarget::All));
     host.finish_draft_scope(old, Some(SessionScope::from(SCOPE)));
     assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
     host.finish_draft_scope(current, Some(SessionScope::from(SCOPE)));
@@ -293,4 +294,87 @@ fn a_service_disconnect_fences_the_old_draft_and_scope_lookup() {
         "the staged service draft was dropped"
     );
     host.stop_draft_admission();
+}
+
+#[tokio::test]
+async fn a_replayed_service_boundary_retires_a_draft_still_waiting_for_scope() {
+    use std::time::Duration;
+
+    use futures::StreamExt as _;
+    use nexus_remote::machine::{Backoff, Remote, Status};
+    use nexus_workbench::api::PROTOCOL;
+    use serde_json::json;
+
+    use crate::code_run::{CodeEvent, Config, GpuiSecrets, ServiceSink, Store, Workbench};
+    use crate::machines::tests::{Fake, FakeLink, until};
+
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let data = tempfile::tempdir().expect("create a service fixture directory");
+    let mut host = fixture_host(Arc::new(|| None));
+    host.swap_draft_scope(SCOPE);
+    let (events, mut receiver) = futures::channel::mpsc::unbounded();
+    host.events = Mutex::new(events);
+    let host = Arc::new(host);
+    let runtime = tokio::runtime::Handle::current();
+    let store = Store::in_memory().expect("open the service fixture store");
+    let workbench = Workbench::new(store, host.clone(), Config::default()).expect("create the service workbench");
+    let sink = Arc::new(ServiceSink {
+        host: host.clone(),
+        status: Arc::new(Mutex::new(Status::Connecting { attempt: 1 })),
+        secrets: GpuiSecrets::new(workbench, runtime.clone(), data.path().join("secrets"), Arc::new(|| {})),
+        runtime,
+        remote: Default::default(),
+        browser: Arc::new(|_| panic!("unexpected browser call")),
+        ended: Arc::default(),
+    });
+
+    let fake = Fake::new(PROTOCOL);
+    fake.push_event(
+        THREAD,
+        json!({"kind":"text", "id":"reply", "text":"Final", "parent":null}),
+    );
+    let remote = Remote::start(Arc::new(FakeLink(fake.clone())), sink, Backoff::default());
+    until("connected", || matches!(remote.status(), Status::Connected { .. })).await;
+    let page = remote
+        .call("wb_thread_page", json!({"threadId":THREAD, "limit":1}))
+        .await
+        .expect("read the durable boundary first");
+    let boundary = page["events"][0].clone();
+    let seq = boundary["seq"].as_i64().expect("durable boundary sequence");
+    remote.note_transcript_read(THREAD, Some((seq, seq)));
+
+    fake.push("wb:delta", json!(delta("reply", "Waiting for scope", None)));
+    let mut child = delta("child", "Child draft", None);
+    child.parent = Some("call".into());
+    fake.push("wb:delta", json!(child));
+    until("the first draft needs a scope lookup", || {
+        host.next_draft_scope().is_some()
+    })
+    .await;
+    let lookup = host.next_draft_scope().expect("pending lookup");
+    while receiver.try_recv().is_ok() {}
+    fake.push("wb:event", boundary.clone());
+    // An unrelated push reports a change once the preceding boundary has passed the sink.
+    fake.push("test:fence", json!(null));
+    let changed = tokio::time::timeout(Duration::from_secs(5), receiver.next())
+        .await
+        .expect("the relay drains the boundary");
+    assert!(matches!(changed, Some(CodeEvent::Changed)));
+
+    host.finish_draft_scope(lookup, Some(SessionScope::from(SCOPE)));
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+
+    assert_eq!(
+        crate::stream::agent_texts(&DraftStore::Local, THREAD, ["call"]),
+        [(String::from("call"), String::from("Child draft"))]
+    );
+
+    fake.push("wb:delta", json!(delta("reply", "Fresh", None)));
+    fake.push("wb:event", boundary);
+    fake.push("wb:delta", json!(delta("reply", " draft", Some(5))));
+    until("the fresh draft survives the duplicate", || {
+        crate::stream::text(&DraftStore::Local, THREAD).as_deref() == Some("Fresh draft")
+    })
+    .await;
+    remote.close();
 }

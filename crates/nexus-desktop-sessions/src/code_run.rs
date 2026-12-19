@@ -3394,6 +3394,19 @@ impl nexus_remote::machine::Sink for ServiceSink {
         }
     }
 
+    fn retire_draft(&self, thread: &str, target: nexus_workbench::draft_boundary::DraftTarget<'_>) {
+        let source = {
+            let shown = self.status.lock().unwrap_or_else(|error| error.into_inner());
+            if !matches!(*shown, nexus_remote::machine::Status::Connected { .. }) {
+                return;
+            }
+            LocalDraftSource::Service(self.host.service_draft_generation())
+        };
+        if self.host.retire_draft_from(source, thread, target) {
+            self.host.stream_changed();
+        }
+    }
+
     fn status(&self, status: &nexus_remote::machine::Status) {
         use nexus_remote::machine::Status;
         if !matches!(status, Status::Connected { .. }) {

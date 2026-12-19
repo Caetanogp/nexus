@@ -7,6 +7,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+use nexus_workbench::draft_boundary::{DraftBoundary, DraftTarget};
 use nexus_workbench::event::{Delta, StoredEvent};
 use nexus_workbench::session_scope::SessionScope;
 use tokio::sync::Notify;
@@ -161,19 +162,26 @@ impl GpuiHost {
     }
 
     pub(super) fn settle_draft(&self, source: LocalDraftSource, stored: &StoredEvent) {
-        let Ok(_active) = self.scope.read() else { return };
-        if !source.current(self) {
-            return;
+        if let Some(boundary) = DraftBoundary::of(&stored.event) {
+            self.retire_draft_from(source, &stored.thread_id, boundary.target);
         }
-        let source = &source.draft_source();
+    }
+
+    pub(super) fn retire_draft_from(&self, source: LocalDraftSource, thread: &str, target: DraftTarget<'_>) -> bool {
+        let Ok(_active) = self.scope.read() else { return false };
+        if !source.current(self) {
+            return false;
+        }
+        let producer = &source.draft_source();
         let Ok(mut state) = self.draft_admission.state.lock() else {
-            return;
+            return false;
         };
         let AdmissionState::Open(admission) = &mut *state else {
-            return;
+            return false;
         };
-        admission.staged.event_from(source, &stored.thread_id, &stored.event);
-        crate::stream::event_from(source, &stored.thread_id, &stored.event);
+        // Keep settlement ordered with a lookup publishing its staged drafts.
+        admission.staged.retire_from(producer, thread, target);
+        crate::stream::retire_from(producer, thread, target)
     }
 
     pub(super) fn draft_scope_generation(&self) -> u64 {

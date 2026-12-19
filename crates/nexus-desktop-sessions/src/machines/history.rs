@@ -114,15 +114,15 @@ impl Followed {
 pub(super) async fn bridge(machines: &Arc<Machines>, remote: &Caller, machine: &str, thread: &str, first: i64) {
     let mut cursor = first;
     for _ in 0..BRIDGE_PAGES {
-        let Ok((events, more, _)) = remote_page(remote, thread, Some(cursor)).await else {
+        let Ok(page) = remote_page(remote, thread, Some(cursor)).await else {
             break;
         };
-        let lowest = events.first().map(|event| event.0);
+        let lowest = page.events.first().map(|event| event.0);
         let met = machines
             .with_server(machine, |server| {
                 let followed = server.followed.entry(thread.to_string()).or_default();
-                let met = lowest.is_none_or(|lowest| lowest <= followed.gateway_last + 1) || !more;
-                followed.take_page(events, more, false);
+                let met = lowest.is_none_or(|lowest| lowest <= followed.gateway_last + 1) || !page.more;
+                page.apply(thread, followed, false);
                 met
             })
             .unwrap_or(true);

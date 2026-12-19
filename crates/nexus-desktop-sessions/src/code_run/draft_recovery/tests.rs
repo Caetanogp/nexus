@@ -222,7 +222,7 @@ async fn service_reconnect_recovers_active_and_background_drafts_without_reading
         .call("wb_thread_page", json!({ "threadId": ACTIVE, "limit": 1 }))
         .await
         .expect("a normal latest page");
-    assert!(remote.holds(ACTIVE));
+    assert!(!remote.holds(ACTIVE));
     remote.close();
 }
 

@@ -208,6 +208,8 @@ enum Heard {
 struct Channel(mpsc::UnboundedSender<Heard>);
 
 impl Sink for Channel {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, push: &Pushed) {
         let _ = self.0.send(Heard::Push(push.clone()));
     }

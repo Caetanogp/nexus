@@ -13,6 +13,14 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 
+#[cfg(test)]
+#[path = "tests/reply_recovery.rs"]
+mod reply_recovery;
+
+#[cfg(test)]
+#[path = "tests/draft_order.rs"]
+mod draft_order;
+
 /// The stand-in host's sessions: what `wb_overview` and `wb_thread_page` read, and the pushes it sends.
 #[derive(Default)]
 pub struct Host {
@@ -40,10 +48,15 @@ pub struct Host {
     /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
     pub schedules: Vec<Value>,
     events: Vec<Value>,
+    events_reads: Vec<(String, i64)>,
+    /// A durable event logged after catch-up and visible in the next reply refresh page.
+    reply_refresh_event: Option<Value>,
     /// Full drafts sent again when the service reads a latest page.
     pub reply_drafts: HashMap<String, Value>,
     pub reply_refreshes: Vec<String>,
     pub refuse_threads_once: bool,
+    /// Model the host answering a page before its timer sends the rearmed drafts.
+    withhold_reply_drafts: bool,
     pub recovery_holds: Vec<nexus_workbench::awake::Hold>,
     /// The newest connection's push channel: pushes go here, as to the machine the app talks to now.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -65,6 +78,10 @@ pub struct Fake {
     pub hold_sign_in: AtomicBool,
     pub sign_in_held: tokio::sync::Notify,
     pub release: tokio::sync::Notify,
+    /// Hold one catch-up response until the test has queued the live pushes.
+    late_events: AtomicBool,
+    events_held: tokio::sync::Notify,
+    page_sent: tokio::sync::Notify,
     /// How many `wb_overview` calls came.
     overviews: AtomicU32,
     /// What its hello says the host does.
@@ -88,6 +105,9 @@ impl Fake {
             late_overview: AtomicBool::new(false),
             hold_sign_in: AtomicBool::new(false),
             sign_in_held: tokio::sync::Notify::new(),
+            late_events: AtomicBool::new(false),
+            events_held: tokio::sync::Notify::new(),
+            page_sent: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
             overviews: AtomicU32::new(0),
             features: features.iter().map(|feature| feature.to_string()).collect(),
@@ -181,14 +201,29 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             if let Some(thread) = args["threadId"].as_str()
                 && args["beforeSeq"].is_null()
                 && let Some(draft) = host.reply_drafts.get(thread)
+                && !host.withhold_reply_drafts
+                && let Some(client) = &host.client
             {
-                if let Some(client) = &host.client {
-                    let _ = client.send(json!({ "event": "wb:delta", "payload": draft }));
-                }
+                let _ = client.send(json!({ "event": "wb:delta", "payload": draft }));
+            }
+            if args["beforeSeq"].is_null()
+                && let Some(thread) = args["threadId"].as_str()
+                && (args["limit"] == 1 || host.reply_drafts.contains_key(thread))
+            {
                 host.reply_refreshes.push(thread.into());
             }
             let before = args["beforeSeq"].as_i64().unwrap_or(i64::MAX);
             let limit = args["limit"].as_u64().map_or(usize::MAX, |limit| limit as usize);
+            if limit == 1
+                && args["beforeSeq"].is_null()
+                && host
+                    .reply_refresh_event
+                    .as_ref()
+                    .is_some_and(|event| event["threadId"] == args["threadId"])
+            {
+                let event = host.reply_refresh_event.take().expect("event in the latest page");
+                host.events.push(event);
+            }
             let below: Vec<Value> = host
                 .events
                 .iter()
@@ -213,8 +248,18 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                 .collect();
             Ok(json!({ "events": page, "carried": carried, "more": more }))
         }
+        "wb_thread_stream" => {
+            let messages = host
+                .reply_drafts
+                .get(args["threadId"].as_str().unwrap_or_default())
+                .into_iter()
+                .collect::<Vec<_>>();
+            Ok(json!({"more": false, "messages": messages}))
+        }
         "wb_thread_events" => {
             let after = args["afterSeq"].as_i64().unwrap_or(0);
+            let thread = args["threadId"].as_str().unwrap_or_default();
+            host.events_reads.push((thread.into(), after));
             Ok(Value::Array(
                 host.events
                     .iter()
@@ -424,8 +469,16 @@ pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
                     fake.sign_in_held.notify_one();
                     continue;
                 }
+                if call == "wb_thread_events" && fake.late_events.swap(false, Ordering::SeqCst) {
+                    held = Some(reply);
+                    fake.events_held.notify_one();
+                    continue;
+                }
                 if ws.send(Message::text(reply.to_string())).await.is_err() {
                     return;
+                }
+                if call == "wb_thread_page" {
+                    fake.page_sent.notify_one();
                 }
             }
             () = fake.release.notified(), if held.is_some() => {
@@ -914,11 +967,12 @@ fn a_hosts_clone_progress_reads_as_a_stage_and_a_percentage() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_servers_answer_streams_until_its_text_lands() {
+    let machine = "streamed-server-answer";
     let fake = Fake::new(PROTOCOL);
-    let store = crate::stream::DraftStore::Machine("m1".into());
+    let store = crate::stream::DraftStore::Machine(machine.into());
     let machines = machines(&fake);
     let mut changes = machines.subscribe();
-    machines.sync(&settings(&[("m1", "me@box")]));
+    machines.sync(&settings(&[(machine, "me@box")]));
     until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
     fake.push_delta("t-stream", "a1", "Look", None);
     fake.push_delta("t-stream", "a1", "ing at it", Some(4));

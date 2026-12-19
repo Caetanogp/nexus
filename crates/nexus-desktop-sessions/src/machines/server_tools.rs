@@ -141,6 +141,8 @@ impl Machines {
             }
         }
         impl nexus_remote::machine::Sink for Offline {
+            fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
             fn push(&self, _: &nexus_remote::client::Pushed) {}
             fn status(&self, _: &nexus_remote::machine::Status) {}
         }

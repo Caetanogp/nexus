@@ -78,6 +78,8 @@ impl Link for HeldLink {
 #[derive(Default)]
 struct Connected(Notify);
 impl Sink for Connected {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, _: &crate::client::Pushed) {}
     fn status(&self, status: &Status) {
         if matches!(status, Status::Connected { .. }) {
