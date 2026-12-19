@@ -411,6 +411,10 @@ async fn check_feed(
     };
     let client = http::client()?;
     let target = nexus_desktop_updates::manifest::package_target().unwrap_or_default();
+    let cef = thin_updates()
+        .then(|| std::env::current_exe().ok())
+        .flatten()
+        .and_then(|exe| install::installed_cef(&exe));
     let build = nexus_desktop_updates::Channel::of(installed);
     let feeds = channel
         .feeds()
@@ -428,6 +432,7 @@ async fn check_feed(
                     installed: installed.to_string(),
                     pubkey: key.to_string(),
                     mode: MODE,
+                    cef: cef.clone(),
                     cache: Some(nexus_desktop_updates::cache::Cache::new(cache_dir(channel, served))),
                     progress: progress(updates, generation),
                 },
@@ -450,6 +455,14 @@ fn cache_dir(channel: nexus_desktop_updates::Channel, served: nexus_desktop_upda
     }
 }
 
+/// A thin package failed to install in this process: every later check takes the full package.
+static THIN_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Whether checks may take a thin package: the setting is on (`config::thin_updates`) and none has failed to install.
+fn thin_updates() -> bool {
+    crate::config::thin_updates() && !THIN_FAILED.load(Ordering::SeqCst)
+}
+
 /// The download's progress, into the session's snapshot.
 fn progress(updates: &'static Updates, generation: u64) -> http::Progress {
     Box::new(move |version, received, total, verifying| {
@@ -465,6 +478,8 @@ fn progress(updates: &'static Updates, generation: u64) -> http::Progress {
 pub struct Staged {
     version: String,
     bytes: Vec<u8>,
+    /// The package without CEF (`http::Prepared::Verified::thin`).
+    thin: bool,
 }
 
 /// Take the ready release for installation, or say why there is none.
@@ -479,8 +494,8 @@ pub fn take_ready() -> Result<Staged, String> {
         .ready_version
         .clone()
         .ok_or("No verified update is ready.")?;
-    let bytes = match lock(&updates.pending).take() {
-        Some(Prepared::Verified { bytes, .. }) => bytes,
+    let (bytes, thin) = match lock(&updates.pending).take() {
+        Some(Prepared::Verified { bytes, thin, .. }) => (bytes, thin),
         Some(announced @ Prepared::Announced { .. }) => {
             *lock(&updates.pending) = Some(announced);
             return Err("Download the new version in the browser.".into());
@@ -489,24 +504,39 @@ pub fn take_ready() -> Result<Staged, String> {
     };
     coordinator.snapshot.phase = Phase::Installing;
     publish(updates, &mut coordinator);
-    Ok(Staged { version, bytes })
+    Ok(Staged { version, bytes, thin })
 }
 
 /// Install a staged release off the UI thread: what starts the new version once this copy quits.
 pub fn install(staged: &Staged) -> Result<install::Relaunch, String> {
     let exe = std::env::current_exe().map_err(|error| format!("This copy's path is unknown: {error}."))?;
-    install::install(&exe, &staged.bytes, &staged.version)
+    install::install(&exe, &staged.bytes, &staged.version, staged.thin)
 }
 
-/// An installation failed: keep the staged release for another try, and count it toward the manual fallback.
+/// An installation failed: keep the staged release for another try, and count it toward the manual fallback. A thin
+/// package that failed is dropped instead: this process takes the full package from now on, and checks again for it.
 pub fn install_failed(staged: Staged, message: String) {
     let Some(updates) = updates() else {
         return;
     };
     let mut coordinator = lock(&updates.coordinator);
+    if staged.thin {
+        eprintln!(
+            "nexus-updates: the thin package for {} did not install ({message}); downloading the full package",
+            staged.version
+        );
+        THIN_FAILED.store(true, Ordering::SeqCst);
+        *lock(&updates.pending) = None;
+        coordinator.session_changed(now());
+        publish(updates, &mut coordinator);
+        drop(coordinator);
+        request(Trigger::Manual);
+        return;
+    }
     *lock(&updates.pending) = Some(Prepared::Verified {
         bytes: staged.bytes,
         url: String::new(),
+        thin: false,
     });
     coordinator.snapshot.phase = Phase::Ready;
     coordinator.install_failed(Failure::new(
@@ -731,6 +761,7 @@ mod tests {
                 installed: "0.1.2".into(),
                 pubkey: pubkey.clone(),
                 mode,
+                cef: None,
                 cache: None,
                 progress: Box::new(|_, _, _, _| {}),
             };

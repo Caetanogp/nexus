@@ -49,6 +49,7 @@ const SHIFT_TAB_MODES: &str = "NEXUS_DESKTOP_SHIFT_TAB_MODES";
 const SHOW_FEEDBACK: &str = "NEXUS_DESKTOP_SHOW_FEEDBACK";
 const SHOW_PANEL: &str = "NEXUS_DESKTOP_SHOW_PANEL";
 const UI_BOTS: &str = "NEXUS_UI_BOTS";
+const UPDATES_THIN: &str = "NEXUS_UPDATES_THIN";
 const UI_WATCHDOG: &str = "NEXUS_UI_WATCHDOG";
 const URL: &str = "NEXUS_URL";
 const WEB_CHROME_FLAGS: &str = "NEXUS_WEB_CHROME_FLAGS";
@@ -109,6 +110,7 @@ pub const NAMES: &[&str] = &[
     nexus_client::bots::SWITCH,
     UI_BOTS,
     UI_WATCHDOG,
+    UPDATES_THIN,
     URL,
     WEB_CHROME_FLAGS,
     WEB_CONSOLE,
@@ -296,6 +298,12 @@ pub fn record_seconds() -> Option<u64> {
     std::env::var(DESKTOP_RECORD)
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
+}
+
+/// `NEXUS_UPDATES_THIN=on`: updates download the package without CEF when the feed has one for the installed CEF. Off
+/// until thin packages have shipped on the beta.
+pub fn thin_updates() -> bool {
+    is(UPDATES_THIN, "on")
 }
 
 /// `NEXUS_GPUI_UPDATE=ready`: a development build shows an update as ready.

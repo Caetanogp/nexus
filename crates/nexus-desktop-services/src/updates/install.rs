@@ -13,6 +13,8 @@ mod macos;
 
 use std::path::{Path, PathBuf};
 
+use nexus_desktop_updates::cef::Files;
+
 /// What starts the app again once this copy quits.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Relaunch {
@@ -58,9 +60,32 @@ pub fn packaged(exe: &Path) -> bool {
     }
 }
 
+/// Whether this platform installs a thin package (one without CEF) by reusing this copy's CEF. None does yet: each
+/// platform's install path turns it on.
+const REUSES_CEF: bool = false;
+
+/// The id of this copy's CEF (`cef::Files::id`), for a thin update. `None` takes the full package: this platform
+/// can't install a thin one, or this copy has no readable CEF list.
+pub fn installed_cef(exe: &Path) -> Option<String> {
+    if !REUSES_CEF {
+        return None;
+    }
+    match Files::read(exe.parent()?) {
+        Ok(files) => files.map(|files| files.id().to_string()),
+        Err(error) => {
+            eprintln!("nexus-updates: no thin updates: {error}");
+            None
+        }
+    }
+}
+
 /// Install `bytes`, the verified package for `version`, for this copy at `exe`. Linux replaces the folder now; Windows
-/// writes the installer, which runs after this copy quits. macOS replaces the app bundle now.
-pub fn install(exe: &Path, bytes: &[u8], version: &str) -> Result<Relaunch, String> {
+/// writes the installer, which runs after this copy quits. macOS replaces the app bundle now. A `thin` package has no
+/// CEF: it installs only where this copy's CEF is reused, and fails otherwise, so the full package is fetched instead.
+pub fn install(exe: &Path, bytes: &[u8], version: &str, thin: bool) -> Result<Relaunch, String> {
+    if thin && !REUSES_CEF {
+        return Err("This system can't install an update without CEF.".into());
+    }
     if cfg!(target_os = "linux") {
         replace_folder(exe, bytes)
     } else if cfg!(windows) {
@@ -161,6 +186,27 @@ fn unpack(staging: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
+#[cfg(test)]
+mod thin_tests {
+    use super::*;
+
+    /// Where this copy's CEF is not reused, no check asks for a thin package, and one that arrives anyway is refused
+    /// before anything is written, so the full package is fetched instead.
+    #[test]
+    fn a_thin_package_is_refused_where_cef_is_not_reused() {
+        if REUSES_CEF {
+            return;
+        }
+        let exe = std::env::temp_dir().join("nexus-thin-refused").join(BIN);
+        assert_eq!(installed_cef(&exe), None);
+        assert_eq!(
+            install(&exe, b"thin", "9.9.9", true),
+            Err("This system can't install an update without CEF.".into())
+        );
+        assert!(!exe.parent().unwrap().exists());
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -225,7 +271,7 @@ mod tests {
         assert!(packaged(&exe));
         assert!(!packaged(Path::new("/tmp/target/debug/nexus-desktop-gpui")));
 
-        let relaunch = install(&exe, &folder.tarball("new"), "9.9.9").expect("installed");
+        let relaunch = install(&exe, &folder.tarball("new"), "9.9.9", false).expect("installed");
         assert_eq!(
             relaunch,
             Relaunch {
@@ -248,7 +294,7 @@ mod tests {
         let folder = Install::new("broken");
         let dir = folder.package("Nexus", "old");
         let exe = dir.join(BIN);
-        let error = install(&exe, b"not a tarball", "9.9.9").expect_err("refused");
+        let error = install(&exe, b"not a tarball", "9.9.9", false).expect_err("refused");
         assert_eq!(error, "The update could not be unpacked.");
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
         assert!(!folder.root.join(".Nexus.update").exists());

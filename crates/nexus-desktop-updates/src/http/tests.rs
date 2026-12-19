@@ -142,6 +142,7 @@ fn feed(server: &Server, installed: &str, mode: Mode, cache: Option<&Scratch>) -
         installed: installed.into(),
         pubkey: KEY.into(),
         mode,
+        cef: None,
         cache: cache.map(|scratch| Cache::new(scratch.0.clone())),
         progress: Box::new(|_, _, _, _| {}),
     }
@@ -163,9 +164,133 @@ async fn a_newer_signed_release_is_downloaded_and_verified() {
         release.artifact,
         Prepared::Verified {
             bytes: BYTES.to_vec(),
-            url: format!("{}{FILE}", server.address)
+            url: format!("{}{FILE}", server.address),
+            thin: false
         }
     );
+}
+
+const THIN: &str = "/desktop/stable/1.0.0/thin.txt";
+const CEF: &str = "156.0.15+ab";
+
+/// A feed announcing 1.0.0 with a thin package for `cef` at `thin_url` (under the server's address), which serves
+/// `thin`, beside the full package at `FILE`.
+fn thin_release(cef: &str, thin_url: &str, thin: Option<&[u8]>) -> Server {
+    let (cef, thin_url, thin) = (cef.to_string(), thin_url.to_string(), thin.map(<[u8]>::to_vec));
+    serve(move |address| {
+        let body = serde_json::json!({
+            "version": "1.0.0",
+            "platforms": { "test": { "url": format!("{address}{FILE}"), "signature": SIGNATURE.trim() } },
+            "thin": { "test": {
+                "url": thin_url.replace("{a}", address),
+                "signature": SIGNATURE.trim(),
+                "size": BYTES.len(),
+                "cef": cef,
+            } }
+        });
+        let mut routes = vec![
+            (LATEST.into(), 200, body.to_string().into_bytes()),
+            (FILE.into(), 200, BYTES.to_vec()),
+        ];
+        if let Some(thin) = thin {
+            routes.push((THIN.into(), 200, thin));
+        }
+        routes
+    })
+}
+
+fn thin_feed(server: &Server, cef: Option<&str>) -> Feed {
+    Feed {
+        cef: cef.map(str::to_string),
+        ..feed(server, "0.9.0", Mode::Install, None)
+    }
+}
+
+#[tokio::test]
+async fn a_thin_package_for_the_installed_cef_is_downloaded_instead_of_the_full_one() {
+    let server = thin_release(CEF, &format!("{{a}}{THIN}"), Some(BYTES));
+    let release = check(&thin_feed(&server, Some(CEF)))
+        .await
+        .expect("checked")
+        .expect("newer");
+    assert_eq!(
+        release.artifact,
+        Prepared::Verified {
+            bytes: BYTES.to_vec(),
+            url: format!("{}{THIN}", server.address),
+            thin: true
+        }
+    );
+    assert_eq!((server.hits(THIN), server.hits(FILE)), (1, 0));
+}
+
+#[tokio::test]
+async fn thin_updates_off_or_another_cef_take_the_full_package() {
+    for (installed, feed_cef) in [(None, CEF), (Some("156.0.15+cd"), CEF), (Some("157.0.1+ab"), CEF)] {
+        let server = thin_release(feed_cef, &format!("{{a}}{THIN}"), Some(BYTES));
+        let release = check(&thin_feed(&server, installed))
+            .await
+            .expect("checked")
+            .expect("newer");
+        assert!(
+            matches!(release.artifact, Prepared::Verified { thin: false, .. }),
+            "{installed:?}"
+        );
+        assert_eq!((server.hits(THIN), server.hits(FILE)), (0, 1), "{installed:?}");
+    }
+}
+
+/// Whatever goes wrong with the thin package (missing, tampered, outside the feed's folder), the full package is
+/// downloaded and verified instead, in the same check.
+#[tokio::test]
+async fn a_thin_package_that_fails_falls_back_to_the_full_one() {
+    let cases: [(&str, Option<&[u8]>); 3] = [
+        (THIN, None),
+        (THIN, Some(b"tampered thin package")),
+        ("https://evil.test/desktop/stable/1.0.0/thin.txt", Some(BYTES)),
+    ];
+    for (path, thin) in cases {
+        let url = if path.starts_with('/') {
+            format!("{{a}}{path}")
+        } else {
+            path.to_string()
+        };
+        let server = thin_release(CEF, &url, thin);
+        let release = check(&thin_feed(&server, Some(CEF)))
+            .await
+            .expect("checked")
+            .expect("newer");
+        assert_eq!(
+            release.artifact,
+            Prepared::Verified {
+                bytes: BYTES.to_vec(),
+                url: format!("{}{FILE}", server.address),
+                thin: false
+            },
+            "{path} {thin:?}"
+        );
+        assert_eq!(server.hits(FILE), 1);
+    }
+}
+
+/// When the full package fails too, the check fails as it always has.
+#[tokio::test]
+async fn a_thin_and_a_full_package_that_both_fail_fail_the_check() {
+    let server = serve(|address| {
+        let body = serde_json::json!({
+            "version": "1.0.0",
+            "platforms": { "test": { "url": format!("{address}{FILE}"), "signature": SIGNATURE.trim() } },
+            "thin": { "test": { "url": format!("{address}{THIN}"), "signature": SIGNATURE.trim(), "cef": CEF } }
+        });
+        vec![
+            (LATEST.into(), 200, body.to_string().into_bytes()),
+            (FILE.into(), 200, b"tampered".to_vec()),
+            (THIN.into(), 200, b"tampered".to_vec()),
+        ]
+    });
+    let failure = check(&thin_feed(&server, Some(CEF))).await.expect_err("both tampered");
+    assert_eq!(failure.code, "verification_failed");
+    assert_eq!((server.hits(THIN), server.hits(FILE)), (1, 1));
 }
 
 /// The ready toast (`Snapshot::toast_offer`) from a real check: offered once the release is verified and in the

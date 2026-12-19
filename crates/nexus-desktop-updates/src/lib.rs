@@ -6,6 +6,7 @@
 //! installs read `<os>-<arch>-<installer>`, then `<os>-<arch>`. The feed carries neither, so they never install a GPUI
 //! package.
 pub mod cache;
+pub mod cef;
 mod choice;
 #[cfg(feature = "net")]
 pub mod host_download;
