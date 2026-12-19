@@ -250,16 +250,7 @@ fn who_pays(who: WhoPays, palette: Palette) -> Div {
     match who {
         WhoPays::Switch { options, reasons } => div().child(
             section
-                .child(
-                    h_flex()
-                        .id("gauge-pay-switch")
-                        .debug_selector(|| "gauge-pay-switch".into())
-                        .p(px(2.))
-                        .gap(px(2.))
-                        .rounded(px(8.))
-                        .bg(palette.hover)
-                        .children(options.into_iter().map(|option| segment(option, palette))),
-                )
+                .child(pay_switch("gauge-pay-switch", options, palette))
                 .children(reasons),
         ),
         WhoPays::Fact { name, note, reasons } => div().child(
@@ -346,6 +337,19 @@ fn who_pays(who: WhoPays, palette: Palette) -> Div {
             div().child(section.child(select).children(list).children(reasons))
         }
     }
+}
+
+/// The bots' two-option switch on its own, as a bot's Overview shows it beside "Who pays": a track with a segment per
+/// option. The popover draws the same one.
+pub fn pay_switch(id: &'static str, options: Vec<PaySegment>, palette: Palette) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.into())
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(8.))
+        .bg(palette.hover)
+        .children(options.into_iter().map(|option| segment(option, palette)))
 }
 
 /// One segment of the switch: picked, quiet with a hover, or greyed out and still when locked.

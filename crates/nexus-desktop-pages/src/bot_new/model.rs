@@ -264,7 +264,7 @@ impl NewBotForm {
 
 /// The panel over the dialog, its bottom 8px over the chip's top. It draws on the dialog's layer
 /// ([`DIALOG_PRIORITY`]): on the usual menu layer it would sit under the dialog and take no clicks.
-fn over_dialog(panel: AnyElement) -> impl IntoElement {
+pub(super) fn over_dialog(panel: AnyElement) -> impl IntoElement {
     div().absolute().top_0().left_0().child(
         deferred(
             anchored()

@@ -14,9 +14,9 @@ use super::model_words::bot_agent;
 /// client that made it wrote it.
 const CLAUDE: [&str; 2] = ["claude-code", "claude"];
 /// A share of a limit this high or more draws the gauge in the low style.
-pub(super) const LOW_AT: i64 = 80;
+pub(crate) const LOW_AT: i64 = 80;
 
-pub(super) const EVERY_RUN: &str = "For every run of this bot from now on, its schedules too.";
+pub(crate) const EVERY_RUN: &str = "For every run of this bot from now on, its schedules too.";
 
 /// What the window knows that the bot page cannot read itself. The page reads it through its links (`PayLinks`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -76,14 +76,14 @@ pub struct BudgetWords {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Payer {
+pub(crate) enum Payer {
     Plan,
     Budget,
 }
 
 /// Why the bot can't run on a plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Lock {
+pub(crate) enum Lock {
     /// A company bot: the budget only, as a fact.
     Company,
     /// A bot of another agent: Gateway's bots run only Claude Code on a plan.
@@ -94,7 +94,7 @@ pub(super) enum Lock {
 
 /// What the bot's gauge shows.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Strip {
+pub(crate) struct Strip {
     pub payer: Payer,
     /// Why the plan is locked. None: Who pays offers both.
     pub locked: Option<Lock>,
@@ -103,7 +103,7 @@ pub(super) struct Strip {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Gauge {
+pub(crate) enum Gauge {
     /// Nothing read: an empty ring, never a made-up number.
     Empty,
     /// The share used, in percent.
@@ -112,7 +112,7 @@ pub(super) enum Gauge {
 
 /// The gauge for `bot`, or None where the bot runs on the person's own runner and its sign-in pays. `picked` is the
 /// cloud account the bot runs on, when read: `""` is the one every machine gets.
-pub(super) fn strip(bot: &Bot, facts: &PayFacts, picked: Option<&str>) -> Option<Strip> {
+pub(crate) fn strip(bot: &Bot, facts: &PayFacts, picked: Option<&str>) -> Option<Strip> {
     if bot.runs_on != BotRunsOn::Cloud {
         return None;
     }
@@ -149,7 +149,7 @@ pub(super) fn strip(bot: &Bot, facts: &PayFacts, picked: Option<&str>) -> Option
 
 /// The login the bot runs on: the one whose cloud account is `picked` (`""`, or not read yet: the one every machine
 /// gets). None while the logins are unread, or when the picked account came from no login on this computer.
-pub(super) fn bot_login<'a>(facts: &'a PayFacts, picked: Option<&str>) -> Option<&'a BotLogin> {
+pub(crate) fn bot_login<'a>(facts: &'a PayFacts, picked: Option<&str>) -> Option<&'a BotLogin> {
     let picked = picked.unwrap_or_default();
     facts
         .logins
@@ -160,7 +160,7 @@ pub(super) fn bot_login<'a>(facts: &'a PayFacts, picked: Option<&str>) -> Option
 
 /// What a run note's plan button does for the login the bot's run takes (boards N2 and N3).
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum PlanFix {
+pub(crate) enum PlanFix {
     /// The logins are not read yet: the note keeps its old button.
     Unread,
     /// No Claude login on this computer: Sign in, in Settings › Agents.
@@ -175,7 +175,7 @@ pub(super) enum PlanFix {
 
 /// The login a run of the bot takes: the bot's own, or, while that one is not set up on Cloud, the one it stands for
 /// (`""`: the agent's own login) or the one new sessions start on.
-pub(super) fn run_login<'a>(facts: &'a PayFacts, picked: Option<&str>) -> Option<&'a BotLogin> {
+pub(crate) fn run_login<'a>(facts: &'a PayFacts, picked: Option<&str>) -> Option<&'a BotLogin> {
     let logins = facts.logins.as_deref()?;
     bot_login(facts, picked)
         .or_else(|| {
@@ -190,7 +190,7 @@ pub(super) fn run_login<'a>(facts: &'a PayFacts, picked: Option<&str>) -> Option
 }
 
 /// What a run note offers for the bot's plan: Set up in place, Sign in, or the plan when its login is ready.
-pub(super) fn plan_fix(facts: &PayFacts, picked: Option<&str>) -> PlanFix {
+pub(crate) fn plan_fix(facts: &PayFacts, picked: Option<&str>) -> PlanFix {
     let Some(logins) = facts.logins.as_deref() else {
         return PlanFix::Unread;
     };
@@ -212,7 +212,7 @@ pub(super) fn plan_fix(facts: &PayFacts, picked: Option<&str>) -> PlanFix {
 }
 
 /// A plan bot's gauge: the bot's own login's usage, never this computer's default login's.
-pub(super) fn plan_gauge(login: Option<&BotLogin>) -> Gauge {
+pub(crate) fn plan_gauge(login: Option<&BotLogin>) -> Gauge {
     match login.and_then(|login| login.gauge.as_ref()) {
         Some(plan) => Gauge::Used {
             percent: plan.percent,
@@ -238,7 +238,7 @@ impl Gauge {
 }
 
 /// "Claude plan", or the plan of the bot's agent ("ChatGPT plan").
-pub(super) fn plan_name(bot: &Bot) -> String {
+pub(crate) fn plan_name(bot: &Bot) -> String {
     match bot_agent(&bot.agent) {
         Some(agent) => format!("{} plan", crate::subscriptions::vendor(agent)),
         None => "Plan".into(),
@@ -246,7 +246,7 @@ pub(super) fn plan_name(bot: &Bot) -> String {
 }
 
 /// "Acme budget", as New session names the organization's budget.
-pub(super) fn budget_name(org: &str) -> String {
+pub(crate) fn budget_name(org: &str) -> String {
     if org.trim().is_empty() {
         "Team budget".into()
     } else {
@@ -255,7 +255,7 @@ pub(super) fn budget_name(org: &str) -> String {
 }
 
 /// The line under Who pays that says why the plan is locked.
-pub(super) fn lock_reason(lock: Lock, bot: &Bot, org: &str) -> String {
+pub(crate) fn lock_reason(lock: Lock, bot: &Bot, org: &str) -> String {
     let org = org.trim();
     match lock {
         Lock::Company if org.is_empty() => "A company bot runs on the team budget.".into(),

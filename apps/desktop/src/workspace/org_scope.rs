@@ -45,6 +45,7 @@ impl NewBotOpen {
             timezone: "UTC".into(),
             catalog: std::rc::Rc::new(|_, _| Vec::new()),
             first_name: None,
+            pay: None,
         };
         Self {
             entity: cx.new(|cx| NewBotForm::new(bots, setup, window, cx)),
@@ -354,6 +355,7 @@ impl Workspace {
             timezone: crate::pages::bot_new::local_timezone(),
             catalog: super::bot_pay::catalog(cx.entity().downgrade()),
             first_name,
+            pay: Some(super::bot_pay::links(cx.entity().downgrade())),
         };
         let entity = cx.new(|cx| crate::pages::bot_new::NewBotForm::new(bots, setup, window, cx));
         let events = cx.subscribe_in(&entity, window, |this, _, event: &NewBotEvent, _, cx| {
