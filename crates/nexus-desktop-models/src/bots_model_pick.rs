@@ -10,6 +10,7 @@ use nexus_client::bots::{self, Bot, BotEffort};
 use nexus_desktop_services::gateway_call::Verb;
 
 use super::{Bots, BotsEvent, Call, Chat, Load, WriteState};
+use crate::bots_rows::refusal_line;
 
 /// One change of a bot's model settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +105,8 @@ impl Bots {
             effort: after.effort,
             fast: after.fast.unwrap_or(false),
         });
+        // The refusal line names the agent and model this pick asked for.
+        let (agent, model) = (after.agent.clone(), after.model.clone());
         self.put(after);
         let marks = self.model_marks.entry(id.to_string()).or_default();
         let marked = mark.clone();
@@ -116,14 +119,17 @@ impl Bots {
         let call = gateway.write_keyed(Verb::Patch, bots::one(id), body, uuid::Uuid::new_v4().to_string());
         let key = id.to_string();
         self.picking.insert(key.clone(), WriteState::Sending);
-        self.call(Call::Pick(key.clone()), call, cx, move |this, answer, cx| {
+        self.call_detailed(Call::Pick(key.clone()), call, cx, move |this, answer, cx| {
             let state = match answer.map(|value| bots::read_bot(&value)) {
                 Ok(Some(bot)) => {
                     this.put(bot);
                     WriteState::Idle
                 }
                 Ok(None) => this.undo_pick(&key, before, marked, "Nexus answered with no bot. Try again.".into()),
-                Err(error) => this.undo_pick(&key, before, marked, error),
+                Err(error) => {
+                    let line = refusal_line(&error, &agent, model.as_deref());
+                    this.undo_pick(&key, before, marked, line)
+                }
             };
             this.picking.insert(key.clone(), state);
             cx.emit(BotsEvent::Updated(key));

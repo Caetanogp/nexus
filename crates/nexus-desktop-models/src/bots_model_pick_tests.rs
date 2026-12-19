@@ -65,6 +65,46 @@ fn a_refused_pick_puts_the_bot_back_and_says_why(cx: &mut TestAppContext) {
         .read_with(cx, |bots, _| assert_eq!(bots.picking("bot_a"), &WriteState::Idle));
 }
 
+/// A model the bot's agent cannot run: the line says so with the agent's name, not Gateway's raw error. Any other
+/// refusal reads as Gateway said it.
+#[gpui_kit::test]
+fn a_model_the_agent_cannot_run_says_so_plainly(cx: &mut TestAppContext) {
+    let refused = |code: Option<&str>| -> nexus_client::Result<serde_json::Value> {
+        Err(nexus_client::error::CoreError {
+            status: 400,
+            message: "agent claude cannot run model gpt-6".into(),
+            code: code.map(String::from),
+            interval: None,
+            details: None,
+        }
+        .into())
+    };
+    let f = opened(cx, vec![super::chat::card("r1", "done", "fix it")]);
+    let pick = || ModelChange::Model {
+        agent: None,
+        model: Some("gpt-6".into()),
+    };
+    f.bots.update(cx, |bots, cx| bots.pick_model("bot_a", pick(), cx));
+    f.gateway.answer(BOT, refused(Some("agent_model_mismatch")));
+    cx.run_until_parked();
+    f.bots.read_with(cx, |bots, _| {
+        assert_eq!(
+            bots.picking("bot_a"),
+            &WriteState::Failed("Claude Code can't run gpt-6.".into())
+        );
+    });
+
+    f.bots.update(cx, |bots, cx| bots.pick_model("bot_a", pick(), cx));
+    f.gateway.answer(BOT, refused(None));
+    cx.run_until_parked();
+    f.bots.read_with(cx, |bots, _| {
+        assert_eq!(
+            bots.picking("bot_a"),
+            &WriteState::Failed("agent claude cannot run model gpt-6".into())
+        );
+    });
+}
+
 #[gpui_kit::test]
 fn a_move_with_its_reasoning_is_one_patch_and_one_refusal_undoes_both(cx: &mut TestAppContext) {
     let f = opened(cx, vec![super::chat::card("r1", "done", "fix it")]);

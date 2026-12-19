@@ -379,7 +379,8 @@ impl Bots {
         let call = gateway.write_keyed(Verb::Post, bots::BOTS.into(), body, uuid::Uuid::new_v4().to_string());
         self.creating = WriteState::Sending;
         let triggers = draft.triggers.clone();
-        self.call(Call::Create, call, cx, move |this, answer, cx| {
+        let (agent, model) = (request.agent.clone(), request.model.clone());
+        self.call_detailed(Call::Create, call, cx, move |this, answer, cx| {
             match answer.map(|value| bots::read_bot(&value)) {
                 Ok(Some(bot)) => {
                     this.creating = WriteState::Idle;
@@ -389,7 +390,10 @@ impl Bots {
                     cx.emit(BotsEvent::Created(id));
                 }
                 Ok(None) => this.creating = WriteState::Failed("Nexus answered with no bot. Try again.".into()),
-                Err(error) => this.creating = WriteState::Failed(error),
+                Err(error) => {
+                    let line = crate::bots_rows::refusal_line(&error, &agent, model.as_deref());
+                    this.creating = WriteState::Failed(line);
+                }
             }
         });
         cx.notify();
