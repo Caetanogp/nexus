@@ -135,4 +135,94 @@ fn a_webhook_row_says_it_never_runs_and_does_not_open(cx: &mut TestAppContext) {
     let (_, cx) = overview(cx, vec![trigger("trg_1", "webhook", Value::Null)]);
     click(cx, "bot-trigger-0");
     assert!(cx.debug_bounds("bot-sheet").is_none());
+    click(cx, "bot-trigger-more-0");
+    assert!(
+        cx.debug_bounds("bot-trigger-edit-0").is_none(),
+        "a card that does not open offers no Edit"
+    );
+    assert!(cx.debug_bounds("bot-trigger-delete-0").is_some());
+}
+
+/// The DELETE requests sent so far, by path.
+fn deletes(gateway: &Gateway) -> Vec<String> {
+    gateway
+        .sent
+        .borrow()
+        .iter()
+        .filter(|(verb, _, _)| *verb == Verb::Delete)
+        .map(|(_, path, _)| path.clone())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn delete_asks_inside_the_card_and_removes_every_trigger_of_the_row(cx: &mut TestAppContext) {
+    let (gateway, cx) = overview(
+        cx,
+        vec![
+            trigger("trg_1", "github", json!({ "kind": "push", "repo": "acme/web" })),
+            trigger("trg_2", "github", json!({ "kind": "push", "repo": "acme/api" })),
+        ],
+    );
+    assert!(
+        cx.debug_bounds("bot-trigger-confirm-0").is_none(),
+        "no Delete button on the card until asked"
+    );
+    click(cx, "bot-trigger-more-0");
+    click(cx, "bot-trigger-delete-0");
+    assert!(cx.debug_bounds("bot-trigger-confirm-0").is_some(), "the card asks");
+    assert!(cx.debug_bounds("bot-sheet").is_none(), "Delete… does not open the form");
+    assert!(deletes(&gateway).is_empty(), "nothing is deleted before the answer");
+
+    click(cx, "bot-trigger-cancel-0");
+    assert!(
+        cx.debug_bounds("bot-trigger-confirm-0").is_none(),
+        "Cancel puts it away"
+    );
+    assert!(deletes(&gateway).is_empty());
+
+    click(cx, "bot-trigger-more-0");
+    click(cx, "bot-trigger-delete-0");
+    click(cx, "bot-trigger-confirm-delete-0");
+    assert_eq!(
+        deletes(&gateway),
+        vec![format!("{TRIGGERS}/trg_1"), format!("{TRIGGERS}/trg_2")]
+    );
+    assert!(
+        cx.debug_bounds("bot-sheet").is_none(),
+        "the answer does not open the form"
+    );
+}
+
+#[gpui_kit::test]
+fn edit_in_the_menu_opens_the_form(cx: &mut TestAppContext) {
+    let (_, cx) = overview(
+        cx,
+        vec![trigger(
+            "trg_1",
+            "github",
+            json!({ "kind": "push", "repo": "acme/web" }),
+        )],
+    );
+    click(cx, "bot-trigger-more-0");
+    click(cx, "bot-trigger-edit-0");
+    assert!(cx.debug_bounds("bot-sheet").is_some());
+}
+
+#[gpui_kit::test]
+fn a_long_prompt_is_cut_inside_its_card(cx: &mut TestAppContext) {
+    let mut long = trigger("trg_1", "github", json!({ "kind": "push", "repo": "acme/web" }));
+    long["prompt"] = json!("Read the merged pull requests and post what changed. ".repeat(20));
+    let (_, cx) = overview(cx, vec![long]);
+    let (Some(card), Some(does)) = (cx.debug_bounds("bot-trigger-0"), cx.debug_bounds("bot-trigger-does-0")) else {
+        panic!("the card and its prompt are drawn");
+    };
+    assert!(
+        does.bottom() <= card.bottom() && does.right() <= card.right(),
+        "the prompt stays inside the card: {does:?} in {card:?}"
+    );
+    // Two 19 px lines, and a pixel of rounding.
+    assert!(
+        does.size.height <= gpui_kit::px(39.),
+        "the prompt is cut at two lines: {does:?}"
+    );
 }

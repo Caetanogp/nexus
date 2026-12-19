@@ -1,13 +1,15 @@
-//! The bot page's Overview (canvas 04): who the bot is, then "When it runs", its triggers. Each trigger has a switch
-//! and a Delete that asks once more. "+ Add" opens the same menu and trigger form as New bot ([`crate::trigger_sheet`])
-//! under the list; a click on a row opens that form in the row, filled from the saved trigger, and Save replaces it.
+//! The bot page's Overview (canvas 04): who the bot is, then "When it runs", its triggers. Each trigger is a card
+//! (design `pag_ELhe0QRS3f6l`): when it runs, what the bot does, then its repositories, next run or who may wake it,
+//! with a switch and a "…" menu whose Delete… asks inside the card. "+ Add" opens the same menu and trigger form as
+//! New bot ([`crate::trigger_sheet`]) under the list; a click on a card (or Edit) opens that form in its place, filled
+//! from the saved trigger, and Save replaces it.
 //! A GitHub row is one trigger per repository: its Save adds, replaces and deletes them in one batch
 //! ([`bot_trigger_edit::writes`]). A row that can never run (a webhook, a manual or mention trigger, an old GitHub
-//! shape) says why in red under it ([`bot_trigger_edit::never_line`]) and does not open, but for a Slack trigger saved
-//! with a channel's name: it opens to pick the channel again. A Slack row names its channel, and a Linear row its team,
-//! from what the connectors see, read when the bot has such a trigger. A Linear filter in a shape the form never writes
-//! shows its kind and does not open. Under the list, what happens to missed runs. The times come from Gateway's
-//! `nextRunAt` when it sends one ([`bot_trigger_rows::when`]).
+//! shape) says why on its meta line, after a red ✕ ([`bot_trigger_edit::never_line`]), and does not open, but for a
+//! Slack trigger saved with a channel's name: it opens to pick the channel again. A Slack row names its channel, and a
+//! Linear row its team, from what the connectors see, read when the bot has such a trigger. A Linear filter in a shape
+//! the form never writes shows its kind and does not open. Under the list, what happens to missed runs. The times come
+//! from Gateway's `nextRunAt` when it sends one ([`bot_trigger_rows::when`]).
 //!
 //! [`bot_trigger_edit::writes`]: nexus_desktop_models::bot_trigger_edit::writes
 //! [`bot_trigger_edit::never_line`]: nexus_desktop_models::bot_trigger_edit::never_line
@@ -19,16 +21,19 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bot_triggers::{BotTrigger, TriggerKind};
 use nexus_client::bots::Bot;
-use nexus_desktop_models::bot_github::{groups, repos_line, repos_of};
+use nexus_desktop_models::bot_github::{groups, repos_of};
 use nexus_desktop_models::bot_slack;
 use nexus_desktop_models::bot_trigger_edit::{Known, TriggerWrite, draft_of, never_line, writes};
 use nexus_desktop_models::bot_trigger_rows::{MISSED_RUNS, title, when};
 use nexus_desktop_models::bots::{Bots, BotsEvent, Load, WriteState};
 use nexus_desktop_models::bots_triggers::{AddKind, TriggerDraft};
+use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_item_hover};
 
 use super::BotPage;
-use crate::bot_new::{ProjectChoice, field_frame, local_timezone};
+use crate::bot_new::select::DIALOG_PRIORITY;
+use crate::bot_new::{ProjectChoice, local_timezone};
 use crate::palette::Palette;
+use crate::tokens;
 use crate::trigger_sheet::add_menu::{AddsTriggers, add_button};
 use crate::trigger_sheet::repos::RepoOffer;
 use crate::trigger_sheet::{TriggerSheet, TriggerSheetEvent};
@@ -51,7 +56,9 @@ pub struct BotSchedules {
     sheet: Entity<TriggerSheet>,
     form: Option<Form>,
     menu_open: bool,
-    /// The trigger whose Delete was pressed once.
+    /// The row whose "…" menu is open, by its first trigger's id.
+    row_menu: Option<String>,
+    /// The row whose Delete… was picked: it asks inside the card.
     deleting: Option<String>,
     /// Save was pressed: the form closes once the write lands.
     saving: bool,
@@ -107,6 +114,7 @@ impl BotSchedules {
             sheet,
             form: None,
             menu_open: false,
+            row_menu: None,
             deleting: None,
             saving: false,
             _watch: [watch, answers],
@@ -148,6 +156,7 @@ impl BotSchedules {
             sheet.set_offer(offer, cx);
         });
         self.menu_open = false;
+        self.row_menu = None;
         self.deleting = None;
         cx.notify();
     }
@@ -191,8 +200,10 @@ impl BotSchedules {
         self.bots.update(cx, |bots, cx| bots.write_triggers(&id, batch, cx));
     }
 
-    /// One row: `group` is one trigger, or the GitHub triggers that differ only in repository
-    /// ([`nexus_desktop_models::bot_github::groups`]). Its switch and Delete act on all of them.
+    /// One trigger's card (design `pag_ELhe0QRS3f6l`, boards T1 and T2): `group` is one trigger, or the GitHub
+    /// triggers that differ only in repository ([`nexus_desktop_models::bot_github::groups`]). Its kind's tile, then
+    /// when it runs as the title, what the bot does (the prompt), and a meta line: the repositories, the next run, who
+    /// may wake it, or why it never runs. Its switch, "…" menu and Delete act on all of the group.
     fn render_row(
         &self,
         at: usize,
@@ -203,13 +214,6 @@ impl BotSchedules {
     ) -> AnyElement {
         let trigger = group[0].clone();
         let id = trigger.id.clone();
-        let next = when(&trigger, &chrono::Local::now(), &self.local);
-        let repos = repos_line(&repos_of(&group));
-        let detail = [next.as_str(), repos.as_str(), trigger.prompt.as_str()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
         let never = never_line(&trigger);
         // A Slack trigger saved with a channel's name opens to pick the channel again; other rows that never run don't.
         let opens = matches!(never, None | Some(bot_slack::NAME_NEVER));
@@ -224,62 +228,292 @@ impl BotSchedules {
                     .update(cx, |bots, cx| bots.set_triggers_enabled(&id, &group, !enabled, cx));
             }
         }));
-        let asked = self.deleting.as_deref() == Some(id.as_str());
-        let delete = if asked {
-            ui::danger_button(("bot-trigger-delete", at), "Delete", palette)
+        let more = self.render_more(at, &id, &group, draft.clone(), palette, cx);
+        // Off: the words drop to the faint ink, never an opacity, so they keep their contrast.
+        let (title_ink, body_ink) = if enabled {
+            (palette.strong, palette.text_2())
         } else {
-            ui::button(("bot-trigger-delete", at), "Delete", palette)
-        }
-        .on_click(cx.listener({
-            let id = id.clone();
-            let ids: Vec<String> = group.iter().map(|trigger| trigger.id.clone()).collect();
-            move |this, _, _, cx| {
-                cx.stop_propagation();
-                if this.deleting.as_deref() == Some(id.as_str()) {
-                    this.deleting = None;
-                    let bot = this.id.clone();
-                    this.bots.update(cx, |bots, cx| bots.delete_triggers(&bot, &ids, cx));
-                } else {
-                    this.deleting = Some(id.clone());
-                }
-                cx.notify();
-            }
-        }));
-        let row = field_frame(h_flex(), palette)
+            (palette.text_3(), palette.text_3())
+        };
+        let head = h_flex()
+            .min_h(px(TILE))
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(title_ink)
+                    .child(title(&trigger, known)),
+            )
+            .child(more)
+            .child(div().pl(px(4.)).child(switch));
+        let prompt = trigger.prompt.trim().to_string();
+        let does = (!prompt.is_empty()).then(|| {
+            h_flex()
+                .debug_selector(move || format!("bot-trigger-does-{at}"))
+                .items_start()
+                .gap(px(8.))
+                .text_size(px(13.))
+                .line_height(px(LINE))
+                .text_color(body_ink)
+                .child(ui::icon(Lucide::CornerDownRight, palette.text_3()).mt(px(2.5)))
+                .child(div().flex_1().min_w(px(0.)).line_clamp(PROMPT_LINES).child(prompt))
+        });
+        let meta = self.render_meta(&group, enabled, never, palette);
+        let asked = self.deleting.as_deref() == Some(id.as_str());
+        let body = v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(6.))
+            .child(head)
+            .children(does)
+            .children(meta)
+            .when(asked, |body| body.child(self.render_confirm(at, &group, palette, cx)));
+        let tile = div()
+            .flex_none()
+            .size(px(TILE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(tokens::ROW_RADIUS))
+            .bg(ui::inset(palette))
+            .border_1()
+            .border_color(palette.border)
+            .child(ui::icon(kind_icon(trigger.kind), body_ink).size(px(16.)));
+        let card = h_flex()
             .id(("bot-trigger", at))
             .debug_selector(move || format!("bot-trigger-{at}"))
-            .h(px(44.))
-            .px(px(10.))
-            .gap(px(10.))
-            .child(ui::icon(kind_icon(trigger.kind), palette.icon))
-            .child(
-                ui::two_lines(title(&trigger, known), detail, palette)
-                    .flex_1()
-                    .min_w(px(0.)),
-            )
-            .when(asked, |row| {
-                row.child(ui::footnote("Press again to delete it.", palette))
-            })
-            .child(delete)
-            .child(switch);
-        let row = match draft {
-            Some(draft) => row
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.open(&group, &draft, window, cx)))
-                .into_any_element(),
-            None => row.into_any_element(),
-        };
-        match never {
-            // A trigger that can never run: say so under it, where Delete is.
-            Some(line) => v_flex()
-                .gap(px(4.))
-                .child(row)
-                .child(div().pl(px(10.)).child(ui::error_line(line, palette)))
-                .into_any_element(),
-            None => row,
+            .w_full()
+            .items_start()
+            .gap(px(12.))
+            .p(px(14.))
+            .rounded(px(CARD_RADIUS))
+            .bg(palette.raised)
+            .border_1()
+            .border_color(palette.border)
+            .child(tile)
+            .child(body);
+        match draft {
+            Some(draft) => {
+                let lit = lit(palette);
+                card.cursor_pointer()
+                    .hover(move |style| style.bg(lit))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open(&group, &draft, window, cx)))
+                    .into_any_element()
+            }
+            None => card.into_any_element(),
         }
     }
+
+    /// The card's meta line: why it never runs (a red ✕), else Off, else the repositories, the next run and who may
+    /// wake it, as many as apply. None when nothing applies.
+    fn render_meta(
+        &self,
+        group: &[BotTrigger],
+        enabled: bool,
+        never: Option<&'static str>,
+        palette: Palette,
+    ) -> Option<Div> {
+        let line = h_flex()
+            .flex_wrap()
+            .gap_x(px(16.))
+            .gap_y(px(4.))
+            .text_size(px(13.))
+            .line_height(px(LINE))
+            .text_color(palette.text_3());
+        if let Some(reason) = never {
+            return Some(
+                line.text_color(palette.text_2()).child(
+                    h_flex()
+                        .items_start()
+                        .gap(px(6.))
+                        .child(ui::icon(Lucide::X, palette.destructive).mt(px(2.5)))
+                        .child(div().flex_1().min_w(px(0.)).child(reason)),
+                ),
+            );
+        }
+        if !enabled {
+            return Some(line.child("Off. Turn it on to run again."));
+        }
+        let trigger = &group[0];
+        let mut parts: Vec<AnyElement> = Vec::new();
+        let repos = repos_of(group);
+        if !repos.is_empty() {
+            let more = repos.len().saturating_sub(REPOS_SHOWN);
+            let names = h_flex()
+                .flex_wrap()
+                .gap_x(px(10.))
+                .gap_y(px(4.))
+                .child(ui::icon(Lucide::BookMarked, palette.text_3()))
+                .children(repos.into_iter().take(REPOS_SHOWN).map(|repo| {
+                    div()
+                        .font_family(ui::MONO)
+                        .text_size(px(12.))
+                        .text_color(palette.text_2())
+                        .child(repo)
+                }))
+                .when(more > 0, |names| names.child(format!("+{more} more")));
+            parts.push(names.into_any_element());
+        }
+        let next = when(trigger, &chrono::Local::now(), &self.local);
+        if !next.is_empty() {
+            parts.push(div().child(next).into_any_element());
+        }
+        if trigger.kind == TriggerKind::Slack {
+            let who = match trigger.allowed_senders.len() {
+                0 => "Only you can wake it".to_string(),
+                1 => "1 person can wake it".to_string(),
+                n => format!("{n} people can wake it"),
+            };
+            parts.push(div().child(who).into_any_element());
+        }
+        (!parts.is_empty()).then(|| line.children(parts))
+    }
+
+    /// "…": Edit when the card opens, then Delete… under a rule.
+    fn render_more(
+        &self,
+        at: usize,
+        id: &str,
+        group: &[BotTrigger],
+        draft: Option<TriggerDraft>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.row_menu.as_deref() == Some(id);
+        let (key, toggle) = (id.to_string(), id.to_string());
+        let button = crate::row::icon_button(("bot-trigger-more", at), Lucide::Ellipsis, "More", palette)
+            .debug_selector(move || format!("bot-trigger-more-{at}"))
+            .menu_trigger(
+                open,
+                cx,
+                move |this: &BotSchedules| this.row_menu.as_deref() == Some(key.as_str()),
+                move |this, _, cx| {
+                    this.row_menu = (this.row_menu.as_deref() != Some(toggle.as_str())).then(|| toggle.clone());
+                    cx.notify();
+                },
+            );
+        let menu = open.then(|| {
+            let item = |name: &'static str, icon: Lucide, ink: Hsla| {
+                h_flex()
+                    .id(SharedString::from(format!("bot-trigger-{name}-{at}")))
+                    .debug_selector(move || format!("bot-trigger-{name}-{at}"))
+                    .h(px(tokens::ROW_HEIGHT))
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .rounded(px(tokens::ROW_RADIUS))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .text_color(ink)
+                    .hover(move |style| menu_item_hover(style, palette))
+                    .child(ui::icon(icon, ink))
+            };
+            let edit = draft.map(|draft| {
+                let group = group.to_vec();
+                item("edit", Lucide::Pencil, palette.foreground)
+                    .child("Edit")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open(&group, &draft, window, cx);
+                    }))
+            });
+            let delete = item("delete", Lucide::Trash, palette.destructive)
+                .child("Delete…")
+                .on_click(cx.listener({
+                    let id = id.to_string();
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.row_menu = None;
+                        this.deleting = Some(id.clone());
+                        cx.notify();
+                    }
+                }));
+            let has_edit = edit.is_some();
+            let body = menu_box(SharedString::from(format!("bot-trigger-menu-{at}")), 180., palette)
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    if this.row_menu.take().is_some() {
+                        cx.notify();
+                    }
+                }))
+                .children(edit)
+                .when(has_edit, |body| {
+                    body.child(div().my(px(4.)).h(px(1.)).bg(palette.border))
+                })
+                .child(delete);
+            div().absolute().right_0().top(px(ui::CONTROL_HEIGHT)).child(
+                deferred(
+                    anchored()
+                        .anchor(Anchor::TopRight)
+                        .offset(point(px(0.), px(4.)))
+                        .snap_to_window_with_margin(px(12.))
+                        .child(crate::motion::fade_in(
+                            body,
+                            SharedString::from(format!("bot-trigger-menu-in-{at}")),
+                        )),
+                )
+                .with_priority(DIALOG_PRIORITY),
+            )
+        });
+        div().relative().child(button).children(menu).into_any_element()
+    }
+
+    /// Delete…'s question, inside the card under a rule: Cancel, or Delete for every trigger of the row.
+    fn render_confirm(&self, at: usize, group: &[BotTrigger], palette: Palette, cx: &mut Context<Self>) -> Div {
+        let ids: Vec<String> = group.iter().map(|trigger| trigger.id.clone()).collect();
+        let cancel = ui::button(("bot-trigger-cancel", at), "Cancel", palette)
+            .debug_selector(move || format!("bot-trigger-cancel-{at}"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.deleting = None;
+                cx.notify();
+            }));
+        let delete = ui::danger_button(("bot-trigger-delete", at), "Delete", palette)
+            .debug_selector(move || format!("bot-trigger-confirm-delete-{at}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.deleting = None;
+                let bot = this.id.clone();
+                this.bots.update(cx, |bots, cx| bots.delete_triggers(&bot, &ids, cx));
+                cx.notify();
+            }));
+        h_flex()
+            .debug_selector(move || format!("bot-trigger-confirm-{at}"))
+            .mt(px(4.))
+            .pt(px(12.))
+            .gap(px(8.))
+            .border_t_1()
+            .border_color(palette.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(13.))
+                    .text_color(palette.text_2())
+                    .child("Delete this trigger? It no longer wakes the bot."),
+            )
+            .child(cancel)
+            .child(delete)
+    }
+}
+
+/// The kind's tile and the title's line: one height, so the title centres on the tile.
+const TILE: f32 = 32.;
+/// The card's corners: a frame, as `pag_ELhe0QRS3f6l` draws it.
+const CARD_RADIUS: f32 = 12.;
+/// The line height of the card's 13 px lines.
+const LINE: f32 = 19.;
+/// What the bot does is cut after this many lines; the form shows all of it.
+const PROMPT_LINES: usize = 2;
+/// Repositories named on the meta line before "+N more".
+const REPOS_SHOWN: usize = 3;
+
+/// A card's hover fill: the page's hover tint laid over the card, opaque.
+fn lit(palette: Palette) -> Hsla {
+    let mut fill = palette.raised.blend(palette.hover);
+    fill.a = 1.;
+    fill
 }
 
 impl AddsTriggers for BotSchedules {
