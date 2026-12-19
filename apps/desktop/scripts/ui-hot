@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Hot reload for UI work (apps/desktop/docs/hot-reload.md): run the UI gallery as a debug build under
+# `dx serve --hotpatch`, so a saved edit to a widget shows in the running window with no restart.
+#
+#   apps/desktop/scripts/ui-hot [more dx serve arguments]
+#
+# The first run builds the Dioxus CLI it needs (`dx` 0.7.12 with ui-hot-dx.patch) into
+# ~/.cache/nexus-ui-hot, once. Set UI_HOT_DX to use another dx.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(git -C "$here" rev-parse --show-toplevel)
+cd "$root"
+
+if [ ! -d crates/nexus-desktop-gallery ]; then
+  echo "ui-hot: crates/nexus-desktop-gallery is missing. Hot reload runs the UI gallery." >&2
+  exit 2
+fi
+
+dx=${UI_HOT_DX:-${XDG_CACHE_HOME:-$HOME/.cache}/nexus-ui-hot/dx-0.7.12-p1/bin/dx}
+if [ ! -x "$dx" ]; then
+  # 0.7.12 speaks the Subsecond protocol of GPUI's hot reload (subsecond 0.7.10, vendor/gpui-pre/Cargo.toml).
+  # The patch makes a library edit patch the running binary only (ui-hot-dx.patch says why).
+  echo "ui-hot: building the Dioxus CLI once (a few minutes)" >&2
+  src=$(mktemp -d)
+  trap 'rm -rf "$src"' EXIT
+  git clone --quiet --depth 1 --branch v0.7.12 https://github.com/DioxusLabs/dioxus "$src"
+  git -C "$src" apply "$here/ui-hot-dx.patch"
+  (cd "$src" && cargo install --locked --path packages/cli --root "$(dirname "$(dirname "$dx")")")
+fi
+
+case "$(uname -s)" in
+  Linux) platform=--linux ;;
+  Darwin) platform=--macos ;;
+  *) platform=--windows ;;
+esac
+
+# A patch compiles each changed workspace crate again. Incremental builds keep that to the changed code: without them
+# an edit to nexus-desktop-ui recompiles it whole. sccache refuses incremental builds, so it is off here.
+export CARGO_INCREMENTAL=1
+unset RUSTC_WRAPPER
+
+# Each patch library takes a slice of glibc's static thread-local storage, which by default has room for about two.
+# The third patch then fails to load ("cannot allocate memory in static TLS block") and the window keeps the old code.
+# 1 MiB holds about a thousand patches.
+if [ "$platform" = --linux ]; then
+  export GLIBC_TUNABLES=${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.rtld.optional_static_tls=1048576
+fi
+
+exec "$dx" serve --hotpatch "$platform" --open false --always-on-top false \
+  -p nexus-desktop-gallery --bin nexus-gallery --features nexus-desktop-ui/hot-reload "$@"

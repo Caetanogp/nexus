@@ -17,6 +17,7 @@ Set `CARGO_PROFILE_DEV_DEBUG=0` to keep debug info off. It fills disks fast.
 - The tests of the modules you changed, once per batch of edits.
   For a change in `src/workspace/sidebar.rs`: `cargo nextest run --locked -p nexus-desktop-gpui -E 'test(/^workspace::sidebar::/)'`.
 - `cargo run --locked --profile fast -p nexus-desktop-gpui` for the edit loop.
+  For widget work, [hot reload](hot-reload.md) (`apps/desktop/scripts/ui-hot`) patches the running UI gallery on save.
 
 Do not run the full test suite locally. CI runs it on every pull request.
 Look at a failure outside your modules only when CI reports it.

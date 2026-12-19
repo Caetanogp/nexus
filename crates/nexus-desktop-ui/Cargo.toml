@@ -29,6 +29,9 @@ sys-locale = "=0.3.2"
 unicode-normalization = "=0.1.26"
 url = "=2.5.9"
 
+# Only for the `hot-reload` feature: GPUI itself, which gpui-kit already links, to turn on its Subsecond hot reload.
+gpui-pre = { version = "=0.3.11", optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.3"
 objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSWorkspace"] }
@@ -47,6 +50,9 @@ gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features
 # The app's tests: no reads of this machine's settings (`frost.rs`, `appearance.rs`). `cfg(test)` is set only for
 # this crate's own tests.
 test-support = []
+# Patch a running debug build from `dx serve --hotpatch` (`apps/desktop/scripts/ui-hot`,
+# `apps/desktop/docs/hot-reload.md`). Off by default. A build without debug assertions ignores it.
+hot-reload = ["dep:gpui-pre", "gpui-pre/hot-reload"]
 
 [dev-dependencies]
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
