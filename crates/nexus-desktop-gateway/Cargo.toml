@@ -26,11 +26,11 @@ nexus-desktop-web = { path = "../nexus-desktop-web" }
 nexus-desktop-setup = { path = "../nexus-desktop-setup" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 futures = "=0.3.34"
 # The body of an agent API call (`crate::agent`), as `nexus-client` takes it.
-bytes = "=1.12.1"
-uuid = { version = "=1.28.0", features = ["v4"] }
+bytes = "=1.12.2"
+uuid = { version = "=1.29.3", features = ["v4"] }
 url = "=2.5.9"
 log = { version = "=0.4.35", features = ["std"] }
 

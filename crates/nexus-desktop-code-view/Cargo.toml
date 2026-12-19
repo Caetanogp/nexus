@@ -26,9 +26,9 @@ nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
 nexus-desktop-command-tray = { path = "../nexus-desktop-command-tray" }
 # The automatic Browser's rules (`auto_browser.rs`).
 nexus-desktop-services = { path = "../nexus-desktop-services" }
-tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 # Find's query (`find_query.rs`) and its parts (`find.rs`).
-regex = "=1.13.1"
+regex = "=1.13.2"
 unicode-normalization = "=0.1.26"
 smallvec = "1"
 # The approval answers' words and session rule (`subsession_card`); question and plan tools, a request's id
@@ -39,7 +39,7 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # A session's `/compact` state, held by the view (`view.rs`).
 nexus-desktop-setup = { path = "../nexus-desktop-setup" }
 # A message receipt's local time (`transcript_parts.rs`).
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 # The permission modes' words and order, the Stop tooltip (`dock_parts.rs`).
 nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 # A move that waited on a page that never came.

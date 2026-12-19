@@ -61,14 +61,14 @@ nexus-cloud = { path = "../nexus-cloud" }
 gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
 # The same versions as nexus-client's workspace pins, so nexus-client builds the same here.
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-regex = "=1.13.1"
+regex = "=1.13.2"
 # The web host process's protocol (`src/web/protocol.rs`), typed on both sides.
 serde = { version = "1", features = ["derive"] }
 # `process`, `io-util` and `macros`: Nexus runs the agent's sign-in and reads it (`pages/subscriptions/login.rs`).
-tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 futures = "=0.3.34"
 # Schedules' times in this computer's time zone (`src/pages/schedules.rs`), as nexus-workbench reads them.
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 # The viewer's Download saves in the Downloads folder (`attachments::downloads_dir`). The version the lockfile already has.
 dirs = "=6.0.0"
@@ -78,7 +78,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Attachments (`crates/nexus-desktop-services/src/attachments.rs`): their bytes in base64, a large file's SHA-256 and its upload id, as
 # nexus-workbench takes them. nexus-workbench's pins.
 base64 = "=0.22.1"
-uuid = { version = "=1.28.0", features = ["v4"] }
+uuid = { version = "=1.29.3", features = ["v4"] }
 # GPUI's HTTP client (`crates/nexus-desktop-services/src/http.rs`), for remote images: the same pin as nexus-client's, whose TLS setup it uses.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 # The app's log lines (`crates/nexus-desktop-services/src/logging.rs`): the facade GPUI and most crates under it already log through, at the

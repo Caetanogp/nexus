@@ -31,7 +31,7 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 serde = { version = "1", features = ["derive"] }
 # The snooze presets' times when a drag rests on Snoozed (`drag_edge.rs`).
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 # A folds file that would not write (`folds.rs`).
 log = { version = "=0.4.35", features = ["std"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }

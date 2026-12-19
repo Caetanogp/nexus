@@ -101,12 +101,12 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # The web host process's protocol (`src/web/protocol.rs`), typed on both sides.
 serde = { version = "1", features = ["derive"] }
 # `process`, `io-util` and `macros`: Nexus runs the agent's sign-in and reads it (`pages/subscriptions/login.rs`).
-tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 futures = "=0.3.34"
 # The Code store's files, watched (`crates/nexus-desktop-services/src/wakeups.rs`). Renamed: `src/notify.rs` is the notification rules.
 file_watch = { package = "notify", version = "8", default-features = false, features = ["macos_fsevent"] }
 # Schedules' times in this computer's time zone (`src/pages/schedules.rs`), as nexus-workbench reads them.
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 # Settings › Devices: the pairing QR code a new device shows (Project Nayuki's encoder, no dependencies), the `nexus`
 # CLI's pin.
 qrcodegen = "=1.8.0"
@@ -128,17 +128,17 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Attachments (`crates/nexus-desktop-services/src/attachments.rs`): their bytes in base64, a large file's SHA-256 and its upload id, as
 # nexus-workbench takes them. nexus-workbench's pins.
 base64 = "=0.22.1"
-sha2 = "=0.11.1"
-uuid = { version = "=1.28.0", features = ["v4"] }
+sha2 = "=0.11.3"
+uuid = { version = "=1.29.3", features = ["v4"] }
 smallvec = "1"
 # GPUI's HTTP client (`crates/nexus-desktop-services/src/http.rs`), for remote images: the same pin as nexus-client's, whose TLS setup it uses.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
-anyhow = "=1.0.104"
+anyhow = "=1.0.105"
 # The app's log lines (`crates/nexus-desktop-services/src/logging.rs`): the facade GPUI and most crates under it already log through, at the
 # lockfile's version. The small logger is the app's own, so no new crate comes with it.
 log = { version = "=0.4.35", features = ["std"] }
 # A crash report's text, redacted before it leaves the computer (`crates/nexus-desktop-services/src/redact.rs`): the Gateway's pin.
-regex = "=1.13.1"
+regex = "=1.13.2"
 # Skills promotion name warnings use the web's NFKC rule; same pin as nexus-client's workspace.
 unicode-normalization = "=0.1.26"
 # Prompt links (`services/links.rs`): `nexus://new?…` and repository URLs.

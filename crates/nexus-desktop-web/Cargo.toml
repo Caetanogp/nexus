@@ -30,11 +30,11 @@ serde = { version = "1", features = ["derive"] }
 futures = "=0.3.34"
 base64 = "=0.22.1"
 # Page snapshots are named by a hash of their address (`snapshot.rs`).
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 smallvec = "1"
 # CPU frames: the web host and the app map each page's frame file (`cpu.rs`).
 memmap2 = "=0.9.12"
-anyhow = "=1.0.104"
+anyhow = "=1.0.105"
 log = { version = "=0.4.35", features = ["std"] }
 url = "=2.5.9"
 

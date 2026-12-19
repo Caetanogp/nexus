@@ -33,26 +33,26 @@ nexus-client = { path = "../nexus-client" }
 # The desktop cloud machines' settings.json entries and keychain (src/desktop).
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 # A sign-in's tag in settings.json (src/desktop `owner_tag`). nexus-remote's pin.
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 # Pinned to the desktop app's (and nexus-client's) versions.
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-tokio = { version = "=1.53.3", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "=1.54.2", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 futures = "=0.3.34"
 # boat's HTTPS API. The app's own pin: `rustls-no-provider`, never `rustls` (which picks its own defaults), with
 # aws-lc-rs installed as rustls' provider before the first client is built, as nexus-client's `install_tls` does.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 # The provisioning step's secrets (agent.env, mcp.json, the stop key) on standard input, one base64 line each, so
 # their content can never end a line early. The app's pin.
 base64 = "=0.22.1"
 # The `Idempotency-Key` on create, so a retried create never starts (and bills) a second machine.
-uuid = { version = "=1.28.0", features = ["v4"] }
+uuid = { version = "=1.29.3", features = ["v4"] }
 # The fake boat server (feature `fake`): HTTP/1 only, the versions nexus-workbench's loopback server already locks.
-hyper = { version = "=1.12.0", features = ["server", "http1"], optional = true }
-hyper-util = { version = "=0.1.21", features = ["tokio", "server"], optional = true }
+hyper = { version = "=1.13.1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "=0.1.22", features = ["tokio", "server"], optional = true }
 http-body-util = { version = "=0.1.5", optional = true }
-bytes = { version = "=1.12.1", optional = true }
+bytes = { version = "=1.12.2", optional = true }
 # The fake Gateway's `/connect` (feature `fake`): nexus-remote's version.
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"], optional = true }
 
@@ -64,7 +64,7 @@ fake = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes", "dep:t
 [dev-dependencies]
 # The tests run against the fake boat server.
 nexus-cloud = { path = ".", features = ["fake"] }
-tokio = { version = "=1.53.3", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread"] }
 
 [lints.rust]
 unsafe_code = "forbid"

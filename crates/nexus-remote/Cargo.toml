@@ -17,17 +17,17 @@ nexus-workbench = { path = "../nexus-workbench" }
 # Pinned to the desktop app's versions.
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-tokio = { version = "=1.53.3", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "=1.54.2", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 futures = "=0.3.34"
 # The host's WebSocket, over the SSH child's standard input and output, or through Gateway (src/relay.rs).
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 # TLS for the relay through Gateway (`wss://`), as reqwest has it in the app: aws-lc-rs as rustls' provider, with the
 # post-quantum key exchange first, and the system's roots through the platform verifier. The versions the lockfiles already have.
-rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 rustls-platform-verifier = "=0.7.1"
 # A host downloaded on the laptop is checked against the manifest's SHA-256 before it is copied over.
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 semver = "=1.0.28"
 # The updater's minisign verifier: a host must carry a signature from the key the app holds.
 nexus-desktop-updates = { path = "../nexus-desktop-updates" }
@@ -37,7 +37,7 @@ nexus-desktop-updates = { path = "../nexus-desktop-updates" }
 nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
-tokio = { version = "=1.53.3", features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"

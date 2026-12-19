@@ -16,11 +16,11 @@ version = "0.1.0"
 aes-gcm = "=0.11.1"
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "matched-path", "original-uri", "ws"] }
 base64 = "=0.23.1"
-bytes = "=1.12.1"
+bytes = "=1.12.2"
 crossterm = { version = "=0.29.0", default-features = false, features = ["bracketed-paste", "events", "windows"] }
 curve25519-dalek = { version = "=5.1.0", default-features = false, features = ["precomputed-tables"] }
 futures = "=0.3.34"
-getrandom = { version = "=0.4.3", features = ["sys_rng"] }
+getrandom = { version = "=0.4.4", features = ["sys_rng"] }
 hex = "=0.4.3"
 hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "x25519", "aes"] }
 nexus-agent-memory = { path = "crates/nexus-agent-memory", version = "0.1.0" }
@@ -32,27 +32,27 @@ nexus-providers = { path = "crates/nexus-providers", version = "0.1.0" }
 nexus-workbench = { path = "crates/nexus-workbench" }
 nix = { version = "=0.31.3", default-features = false, features = ["poll", "signal", "user"] }
 qrcodegen = "=1.8.0"
-rand = "=0.10.3"
+rand = "=0.10.5"
 rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "stream", "http2"] }
 # ring: Ed25519 and SHA-256 in nexus-client. Not TLS.
 ring = "=0.17.14"
 # TLS: aws-lc-rs as rustls' provider. `prefer-post-quantum` offers the hybrid post-quantum key exchange X25519MLKEM768
 # first, with a plain X25519 share in the same hello, so a server without it still connects in one round trip.
-rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 signal-hook = "=0.4.6"
 time = { version = "=0.3.55", features = ["formatting", "parsing", "macros", "serde"] }
-toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
-tokio = { version = "=1.53.3", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "fs", "process", "io-util"] }
+toml = { version = "=1.2.0", default-features = false, features = ["std", "parse", "serde"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "fs", "process", "io-util"] }
 tokio-tungstenite = "=0.29.0"
 unicode-width = "=0.2.3"
 url = "=2.5.9"
-uuid = { version = "=1.28.0", features = ["v4"] }
+uuid = { version = "=1.29.3", features = ["v4"] }
 yaml_serde = "=0.10.7"
-zeroize = "=1.9.1"
+zeroize = "=1.9.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

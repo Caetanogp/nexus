@@ -36,19 +36,19 @@ tree-sitter-c-sharp = "=0.23.5"
 similar = "=2.7.0"
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 futures = "=0.3.34"
 file_watch = { package = "notify", version = "8", default-features = false, features = ["macos_fsevent"] }
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 dirs = "=6.0.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # The Files tool's PDF preview (`pdf.rs`): a pure-Rust rasterizer on the CPU, with no system library to ship.
 hayro = "=0.9.0"
 base64 = "=0.22.1"
-uuid = { version = "=1.28.0", features = ["v4"] }
-anyhow = "=1.0.104"
+uuid = { version = "=1.29.3", features = ["v4"] }
+anyhow = "=1.0.105"
 log = { version = "=0.4.35", features = ["std"] }
-regex = "=1.13.1"
+regex = "=1.13.2"
 url = "=2.5.9"
 # The Terminal tab (`terminal.rs`): the person's shell in a pseudo-terminal, parsed into a grid by Alacritty's core.
 portable-pty = "=0.9.0"

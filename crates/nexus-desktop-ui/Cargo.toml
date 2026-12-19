@@ -20,13 +20,13 @@ nexus-remote = { path = "../nexus-remote" }
 nexus-workbench = { path = "../nexus-workbench" }
 # The colour theme and layout rules every app shares (`colour_theme`, `theme_layout`).
 nexus-theme-rules = { path = "../nexus-theme-rules" }
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 log = { version = "=0.4.35", features = ["std"] }
-regex = "=1.13.1"
+regex = "=1.13.2"
 # The interface's translations (`i18n.rs`, `apps/desktop/locales/app.yml`): the version gpui-kit's components use.
 rust-i18n = "=4.2.4"
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 sys-locale = "=0.3.2"
 unicode-normalization = "=0.1.26"
 url = "=2.5.9"

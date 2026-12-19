@@ -21,7 +21,7 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 # Grok's usage window ends (`grok/usage.rs`).
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
 gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }

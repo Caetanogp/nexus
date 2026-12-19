@@ -19,5 +19,5 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 # OS idle-sleep and display inhibitors, held on one worker thread (Windows uses thread-local execution state).
 keepawake = "=0.6.1"
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 log = { version = "=0.4.35", features = ["std"] }
