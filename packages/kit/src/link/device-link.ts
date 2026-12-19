@@ -20,6 +20,7 @@ import {
   frameObject,
   FrameReader,
   fromBase64,
+  type LinkClient,
   type LinkControl,
   type LinkHello,
   linkAuthMessage,
@@ -123,8 +124,12 @@ export interface ResumeTicket {
 export interface TransportOptions {
   socket: LinkSocket;
   scope: LinkScope;
-  /** This phone: its device id, and a signer with its Ed25519 key. */
-  phone: { deviceId: string; sign: (message: Uint8Array) => Promise<Uint8Array> };
+  /**
+   * This controller: its device id, and a signer with its Ed25519 key. The signer gets the bytes to sign, so a
+   * browser signs with its non-extractable `CryptoKey` and no key bytes reach script. `client`, when
+   * set, goes in `auth`: a browser sends `browser`.
+   */
+  phone: { deviceId: string; sign: (message: Uint8Array) => Promise<Uint8Array>; client?: LinkClient };
   /** The computer as this phone verified it (its signed record, a trusted device). */
   computer: LinkPeer;
   /** Ed25519 verification (`e2e.ts`'s on WebCrypto, or noble's). */
@@ -277,6 +282,7 @@ export function openLinkTransport(options: TransportOptions): Promise<LinkTransp
       if (ended()) return;
       sendObject({
         type: "auth", device: phone.deviceId, sig: base64(signature),
+        ...(phone.client ? { client: phone.client } : {}),
         ...(offerResume ? { features: [RESUME] } : {}),
         ...(offerResume && options.resume ? { resume: { session: options.resume.session, n: options.resume.n } } : {}),
       });

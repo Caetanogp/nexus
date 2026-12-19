@@ -183,6 +183,12 @@ export interface LinkDirectTls {
 export const RESUME = "resume";
 
 /**
+ * What kind of controller sends `auth` (its optional `client` field). A browser says `browser`, so the computer can
+ * apply the organization's "Open sessions in a browser" switch to it. A phone may leave it out.
+ */
+export type LinkClient = "browser" | "phone";
+
+/**
  * Why the computer closes a link on purpose (`bye`), and the close codes that stand for them when no `bye` came.
  * The phone trusts `bye` over a close code: the relay could forge a code, not a `bye` inside the link.
  */

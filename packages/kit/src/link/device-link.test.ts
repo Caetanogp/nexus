@@ -109,6 +109,16 @@ describe("openDeviceLink", () => {
     expect(link.open).toBe(false);
   });
 
+  it("says what kind of controller it is in auth only when told", async () => {
+    const phone = computer();
+    (await open(phone)).close();
+    expect(phone.received[0]).not.toHaveProperty("client");
+    const browser = computer();
+    const sign = async (message: Uint8Array) => ed25519.sign(message, phoneKey.secretKey);
+    (await open(browser, { phone: { deviceId: "phone-1", sign, client: "browser" } })).close();
+    expect(browser.received[0]).toMatchObject({ type: "auth", device: "phone-1", client: "browser" });
+  });
+
   it("asks to resume in auth, hears the computer's bye, and answers a probe", async () => {
     const peer = computer({ onMessage: (message, self) => { if (message.type === "ping") self.send({ type: "pong", t: message.t }); } });
     const link = await openLinkTransport({
