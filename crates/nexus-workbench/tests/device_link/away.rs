@@ -157,6 +157,7 @@ async fn away(name: &str, gateway: &str) -> Away {
                 user: "person-a".into(),
             },
             heads: Mutex::default(),
+            leases: Mutex::default(),
             link: Some(Linked {
                 access: LinkAccess {
                     gateway: gateway.into(),

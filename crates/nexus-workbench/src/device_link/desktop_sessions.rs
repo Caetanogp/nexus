@@ -160,6 +160,7 @@ mod carry {
                         computer: computer.clone(),
                         machine: None,
                         void: tokio::sync::Notify::new(),
+                        leasing: Default::default(),
                     });
                     let (wb, backend, desktop, mut stop) = (wb.clone(), backend.clone(), desktop.clone(), stop.clone());
                     let task = tokio::spawn(async move {
