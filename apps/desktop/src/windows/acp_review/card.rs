@@ -8,6 +8,7 @@ use super::state::{Decision, Pending, State};
 pub(crate) struct CardContent {
     pub(crate) origin: Option<String>,
     pub(crate) request: ActionRequest,
+    in_dock: bool,
     actions: &'static [(&'static str, Decision)],
 }
 
@@ -36,7 +37,7 @@ impl CardContent {
                 }
                 (Some(preview.name()), text)
             }
-            State::LoadFailed => (None, "Could not load the pending ACP profile.".into()),
+            State::LoadFailed(_) => (None, "Could not load the pending ACP profile.".into()),
         };
         Self {
             origin: pending.origin.as_ref().map(|origin| origin.session_id.clone()),
@@ -49,6 +50,7 @@ impl CardContent {
                 ),
                 detail,
             },
+            in_dock: !matches!(pending.state, State::LoadFailed(_)),
             actions: actions_for(&pending.state),
         }
     }
@@ -63,24 +65,29 @@ impl CardContent {
                 question: "Save ACP profile?".into(),
                 detail: "A profile".into(),
             },
-            actions: actions_for(&State::<(), ()>::Ready(())),
+            in_dock: true,
+            actions: actions_for(&State::<(), (), ()>::Ready(())),
         }
     }
 
     pub(crate) fn actions(&self) -> &'static [(&'static str, Decision)] {
         self.actions
     }
+
+    pub(crate) fn in_dock(&self) -> bool {
+        self.in_dock
+    }
 }
 
-pub(super) fn actions_for<R, S>(state: &State<R, S>) -> &'static [(&'static str, Decision)] {
+pub(super) fn actions_for<R, S, D>(state: &State<R, S, D>) -> &'static [(&'static str, Decision)] {
     const APPROVE: (&str, Decision) = ("Approve and save", Decision::Approve);
     const DECLINE: (&str, Decision) = ("Decline", Decision::Decline);
     const RETRY: (&str, Decision) = ("Retry review", Decision::Retry);
     match state {
         State::Ready(_) | State::SaveFailed(_) => &[DECLINE, APPROVE],
         State::Blocked(_) => &[DECLINE],
-        State::PreparationFailed(_) => &[DECLINE, RETRY],
-        State::LoadFailed => &[RETRY],
+        State::PreparationFailed(_) | State::LoadFailed(Some(_)) => &[DECLINE, RETRY],
+        State::LoadFailed(None) => &[RETRY],
     }
 }
 

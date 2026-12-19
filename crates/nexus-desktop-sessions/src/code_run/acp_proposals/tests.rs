@@ -353,3 +353,28 @@ fn busy_control_refuses_acceptance_before_running_the_decision() {
         .accept(&authority, surface, &run, || panic!("busy control accepted a decision"));
     assert!(matches!(result, Err(SaveError::Retryable(_))));
 }
+
+#[test]
+fn an_unloadable_decline_only_removes_its_ticket_and_records_the_decision() {
+    let f = Fixture::new();
+    let surface = f.surface();
+    assert!(
+        f.adapter.surface_authority(surface).is_err(),
+        "the fixture has no registered installation"
+    );
+    let first = fixture_run("first", "run", |_| true);
+    assert!(matches!(f.submit(first, proposal("First")), Outcome::Pending));
+    let (_, stale) = f.adapter.pending_decline(surface).unwrap().unwrap();
+    f.decline(surface, &f.review()).unwrap();
+
+    let second = fixture_run("second", "run", |_| true);
+    assert!(matches!(f.submit(second.clone(), proposal("Second")), Outcome::Pending));
+    assert_eq!(f.adapter.decline_pending(surface, stale), Err(STALE));
+    assert!(matches!(f.status(&second), Outcome::Pending));
+
+    let (_, current) = f.adapter.pending_decline(surface).unwrap().unwrap();
+    f.adapter.decline_pending(surface, current).unwrap();
+    assert!(f.adapter.pending_decline(surface).unwrap().is_none());
+    assert!(matches!(f.status(&second), Outcome::Declined));
+    assert!(matches!(f.submit(second, proposal("Second")), Outcome::Conflict));
+}

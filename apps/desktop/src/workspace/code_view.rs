@@ -2780,6 +2780,7 @@ impl Workspace {
 
     /// The composer; the question the agent waits on, in its place; or why it is read-only.
     fn render_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // Keep the dock's availability in sync with acp_review::Dock::for_workspace.
         if let Some(switch) = &view.agent_switch {
             return self.render_agent_switch(switch, palette, cx);
         }
@@ -2847,7 +2848,10 @@ impl Workspace {
             Some(Block::Approval { tool, input, .. }) if tool == PLAN_TOOL => {
                 self.render_plan(view, input, palette, cx)
             }
-            _ => self.render_code_composer(view, palette, cx).into_any_element(),
+            _ => super::acp_review::dock_card(self, cx).map_or_else(
+                || self.render_code_composer(view, palette, cx).into_any_element(),
+                |card| card.into_any_element(),
+            ),
         }
     }
 }

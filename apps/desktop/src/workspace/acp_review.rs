@@ -14,7 +14,10 @@ use super::code_dock::answer_button;
 use super::{View, Workspace};
 use crate::windows::acp_review::{CardContent, Decision};
 
+type Submit = fn(Uuid, EntityId, WindowId, Decision, &App) -> bool;
+
 pub(crate) struct ReviewCard {
+    submit: Submit,
     id: Uuid,
     content: CardContent,
     action: ActionCard,
@@ -31,6 +34,7 @@ impl ReviewCard {
             request: content.request.id.clone(),
         }));
         Self {
+            submit: crate::windows::acp_review::answer,
             id,
             content,
             action,
@@ -46,7 +50,7 @@ impl ReviewCard {
 
     fn answer(&mut self, target: &Rc<ActionTarget>, decision: Decision, window: &Window, cx: &mut Context<Self>) {
         if self.action.send(target) {
-            if !crate::windows::acp_review::answer(
+            if !(self.submit)(
                 self.id,
                 cx.entity_id(),
                 window.window_handle().window_id(),
@@ -158,8 +162,79 @@ pub(crate) fn session(workspace: &Workspace) -> Option<&str> {
     }
 }
 
-pub(super) fn window_card(workspace: &Workspace, cx: &App) -> Option<Entity<ReviewCard>> {
-    crate::windows::acp_review::card(workspace.window_handle.window_id(), cx).map(|(card, _)| card)
+#[derive(Default)]
+struct Dock<'a> {
+    session: Option<&'a str>,
+    center_shown: bool,
+    local_runner: bool,
+    agent_view: bool,
+    agent_switch: bool,
+    editing: bool,
+    ide: bool,
+    session_start: bool,
+    action: bool,
+    secret: bool,
+    tool_approval: bool,
+}
+
+fn use_dock(dock: Dock<'_>, origin: Option<&str>, ready: bool) -> bool {
+    ready
+        && protects_session(dock.session, origin)
+        && dock.center_shown
+        && dock.local_runner
+        && !dock.agent_view
+        && !dock.agent_switch
+        && !dock.editing
+        && !dock.ide
+        && !dock.session_start
+        && !dock.action
+        && !dock.secret
+        && !dock.tool_approval
+}
+
+impl<'a> Dock<'a> {
+    fn for_workspace(workspace: &'a Workspace, center_shown: bool) -> Self {
+        let View::Code(view) = &workspace.view else {
+            return Self::default();
+        };
+        let session = workspace.code_session();
+        Self {
+            session: Some(&view.id),
+            center_shown,
+            local_runner: workspace.runner.is_some(),
+            agent_view: workspace.agent_view_open(),
+            agent_switch: view.agent_switch.is_some(),
+            editing: view.editing.is_some(),
+            ide: workspace.ide_active(),
+            session_start: session.is_some_and(|session| !session.start_choices.is_empty()),
+            action: session.is_some_and(|session| !session.action_requests.is_empty()),
+            secret: workspace.open_secret_request().is_some(),
+            tool_approval: matches!(
+                crate::code::pending_approval(&view.blocks),
+                Some(crate::code::Block::Approval { .. })
+            ),
+        }
+    }
+}
+
+pub(super) fn dock_card(workspace: &Workspace, cx: &App) -> Option<Entity<ReviewCard>> {
+    let (card, content) = crate::windows::acp_review::card(workspace.window_handle.window_id(), cx)?;
+    use_dock(
+        Dock::for_workspace(workspace, true),
+        content.origin.as_deref(),
+        content.in_dock(),
+    )
+    .then_some(card)
+}
+
+pub(super) fn window_card(workspace: &Workspace, center_shown: bool, cx: &App) -> Option<Entity<ReviewCard>> {
+    let (card, content) = crate::windows::acp_review::card(workspace.window_handle.window_id(), cx)?;
+    (!use_dock(
+        Dock::for_workspace(workspace, center_shown),
+        content.origin.as_deref(),
+        content.in_dock(),
+    ))
+    .then_some(card)
 }
 
 pub(super) fn protects_turn(workspace: &Workspace, cx: &App) -> bool {
