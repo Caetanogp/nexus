@@ -115,7 +115,7 @@ function AgentCard({ entry, subscriptions, verified, onChoose, theme }: { entry:
   const shareSetup = () => {
     haptic("tap");
     void Share.share({ message: DESKTOP_AGENT_SETUP_LINK }).catch(() => {
-      Alert.alert("Couldn’t share the link", "On your computer, open Nexus → Settings → Coding agents.");
+      Alert.alert("Couldn’t share the link", "On your computer, open Nexus → Settings → Agents and plans.");
     });
   };
   return (
@@ -133,7 +133,7 @@ function AgentCard({ entry, subscriptions, verified, onChoose, theme }: { entry:
           label={<Text style={[styles.step, { color: theme.foreground }]}>{step.text}</Text>}
         />
       ))}
-      {canSetUp ? <Row label="Share desktop setup link" detail="On your computer, open Nexus → Settings → Coding agents to check installation and sign-in." onPress={shareSetup} tone="primary" /> : null}
+      {canSetUp ? <Row label="Share desktop setup link" detail="On your computer, open Nexus → Settings → Agents and plans to check installation and sign-in." onPress={shareSetup} tone="primary" /> : null}
     </Section>
   );
 }

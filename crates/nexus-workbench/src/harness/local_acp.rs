@@ -9,6 +9,17 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::local_acp::{Acp, LOCAL_ONLY, UNAVAILABLE};
 use crate::mcp_servers::{McpServer, Values};
 
+#[cfg(target_os = "linux")]
+pub(crate) static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
+    prepare: None,
+    tool_access: |_| crate::orchestra::AppToolAccess::MemoryOnly,
+    shell: "",
+    shell_aliases: &[],
+    supports: crate::acp::requires_http_advertisement,
+    shell_disabled_at_launch: false,
+    discovery_notification: None,
+};
+
 impl Harness for Acp {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
         Vec::new()

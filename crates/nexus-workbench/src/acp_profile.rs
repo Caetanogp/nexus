@@ -5,6 +5,8 @@
 mod policy;
 mod registry;
 pub mod setup;
+#[cfg(target_os = "linux")]
+pub(crate) use registry::RunApproval;
 pub use registry::{ApprovedProfile, Profiles, Review};
 
 use std::collections::{BTreeMap, BTreeSet};

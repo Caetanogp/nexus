@@ -59,6 +59,8 @@ struct Control {
     prompts: mpsc::Sender<String>,
     decisions: mpsc::Sender<Decision>,
     approvals: Arc<Approvals>,
+    #[cfg(target_os = "linux")]
+    memory: Option<Arc<super::memory_tools::Access>>,
     stop: watch::Sender<bool>,
     interrupt: watch::Sender<()>,
     done: watch::Receiver<Option<Result<()>>>,
@@ -175,7 +177,26 @@ impl Processes {
 }
 
 impl Workbench {
-    /// Dedicated Desktop path. No built-in launch preparation, account probes or MCP servers run here.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn local_memory_access(&self, agent_id: &str, token: &str) -> Option<Arc<super::memory_tools::Access>> {
+        if agent_id.is_empty() || token.is_empty() {
+            return None;
+        }
+        self.inner
+            .custom_processes
+            .state()
+            .running
+            .values()
+            .find_map(|control| {
+                control
+                    .memory
+                    .as_ref()
+                    .filter(|access| access.grant().matches(agent_id, token))
+                    .cloned()
+            })
+    }
+
+    /// Dedicated local ACP path. The reviewed profile determines which Nexus tools it can use.
     pub fn start_local_acp(
         &self,
         request: StartLocal<'_>,

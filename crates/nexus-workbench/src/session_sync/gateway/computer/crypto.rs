@@ -1,87 +1,5 @@
 //! Byte and trust validation shared by live transport and cross-runtime vectors.
 use super::*;
-pub(super) fn open_request(
-    e: Envelope,
-    expected_hash: &str,
-    scope: &c::Scope,
-    computer: &str,
-    trusted: &Trusted,
-    device: &DeviceKey,
-    now: i64,
-) -> Result<c::Request> {
-    if e.version != 1
-        || e.scope != *scope
-        || e.computer_id != computer
-        || e.runner_device_id != trusted.me.id
-        || thread_path(&e.id).is_err()
-        || e.expires_at <= now
-        || e.expires_at
-            .checked_sub(e.issued_at)
-            .is_none_or(|ttl| ttl <= 0 || ttl > 60_000)
-        || e.issued_at < 0
-        || e.generation < 1
-        || e.generation > 9_007_199_254_740_991
-        || e.issued_at > now + 5_000
-        || e.sealed.len() > 90_000
-        || e.locked_key.len() > 512
-    {
-        return Err(INVALID.into());
-    }
-    let Some(sender) = trusted.holders.iter().find(|d| d.id == e.sender_device_id) else {
-        return Err(INVALID.into());
-    };
-    let Some(signing) = sender.keys.signing else {
-        return Err(INVALID.into());
-    };
-    let Ok(signature) = raw(&e.signature) else {
-        return Err(INVALID.into());
-    };
-    if !e2e::verify(&signing, &e.message(), &signature) {
-        return Err(INVALID.into());
-    }
-    let request_hash = hash(format!("{}{}", e.message(), part(&e.signature)).as_bytes());
-    if expected_hash != request_hash {
-        return Err(INVALID.into());
-    }
-    let opened: Result<Payload> = (|| {
-        let key = device
-            .unlock_content_key(&e.id, 0, &trusted.me.id, &raw(&e.locked_key)?)
-            .map_err(|_| INVALID)?;
-        let plaintext = key.open_event(&e.id, 0, &raw(&e.sealed)?).map_err(|_| INVALID)?;
-        if plaintext.len() > 64 * 1024 {
-            return Err(INVALID.into());
-        }
-        serde_json::from_slice::<Payload>(&plaintext).map_err(|_| INVALID.into())
-    })();
-    let Ok(p) = opened else { return Err(INVALID.into()) };
-    if p.version != 1
-        || p.kind != "computerRequest"
-        || p.scope != e.scope
-        || p.computer_id != e.computer_id
-        || p.id != e.id
-        || p.sender_device_id != e.sender_device_id
-        || p.runner_device_id != e.runner_device_id
-        || p.generation != e.generation
-        || p.issued_at != e.issued_at
-        || p.expires_at != e.expires_at
-        || !p.operation.valid()
-        || p.expires_at - p.issued_at > p.operation.admission_ms()
-    {
-        return Err(INVALID.into());
-    }
-    Ok(c::Request {
-        target: c::RequestTarget {
-            id: e.id,
-            hash: request_hash,
-            sender: e.sender_device_id,
-            computer_id: e.computer_id,
-            generation: e.generation,
-            expires_at: e.expires_at,
-            creation_hash: None,
-        },
-        operation: p.operation,
-    })
-}
 pub(super) fn open_pairing(
     e: PairEnvelope,
     i: &c::InvitationRecord,
@@ -160,7 +78,7 @@ pub(super) fn open_pairing(
 mod tests {
     use super::*;
     #[test]
-    fn typescript_computer_request_and_pairing_open_with_native_crypto() {
+    fn a_typescript_phone_pairing_opens_with_native_crypto() {
         let fixture: Value =
             serde_json::from_str(include_str!("../../../../tests/fixtures/computer-v1.json")).expect("fixture");
         let secret: [u8; 64] = raw(fixture["runnerSecret"].as_str().expect("public test seed"))
@@ -177,41 +95,9 @@ mod tests {
             trust::verify(&listed, &me, &mut trust::confirmed(&listed, &me)).expect("anchored approval chain");
         let scope: c::Scope = serde_json::from_value(fixture["scope"].clone()).expect("scope");
         let now = fixture["now"].as_i64().expect("time");
-        let envelope: Envelope = serde_json::from_value(fixture["request"].clone()).expect("request");
-        assert_eq!(envelope.message(), fixture["messages"]["request"]);
-        assert_eq!(
-            hash(format!("{}{}", envelope.message(), part(&envelope.signature)).as_bytes()),
-            fixture["requestHash"]
-        );
-        let computer = envelope.computer_id.clone();
-        let expected = fixture["requestHash"].as_str().expect("hash");
-        let opened = open_request(envelope.clone(), expected, &scope, &computer, &trusted, &device, now)
-            .expect("TypeScript encrypted request opens");
-        assert!(
-            matches!(opened.operation,c::Operation::StartSession{project_id,text,..}if project_id=="p_public_fixture"&&text=="Reply PHONE_START_READY. Do not use tools.")
-        );
-        assert!(
-            open_request(
-                envelope.clone(),
-                expected,
-                &scope,
-                &computer,
-                &trusted,
-                &device,
-                envelope.expires_at
-            )
-            .is_err()
-        );
-        let mut wrong = scope.clone();
-        wrong.tenant_id = "another-org".into();
-        assert!(open_request(envelope.clone(), expected, &wrong, &computer, &trusted, &device, now).is_err());
-        let mut changed = envelope.clone();
-        changed
-            .signature
-            .replace_range(0..1, if changed.signature.starts_with('A') { "B" } else { "A" });
-        assert!(open_request(changed, expected, &scope, &computer, &trusted, &device, now).is_err());
         let invitation: c::Invitation = serde_json::from_value(fixture["invitation"].clone()).expect("invitation");
         let commitment = hash(&raw(&invitation.secret).expect("secret"));
+        let computer = invitation.computer_id.clone();
         let m = message(
             "nexus-phone-invitation-v1",
             &scope,

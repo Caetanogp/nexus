@@ -20,7 +20,7 @@ pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod grok;
-mod local_acp;
+pub(crate) mod local_acp;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
 mod opencode_launch;

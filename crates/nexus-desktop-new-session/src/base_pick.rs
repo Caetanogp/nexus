@@ -30,6 +30,18 @@ impl BasePick {
         self.picked.clone().filter(|_| self.project.as_deref() == Some(project))
     }
 
+    /// Whether `project`'s repository was read and has no commit yet: it lists no base, so a worktree has nothing to
+    /// start from and the project folder is the only workspace.
+    pub fn no_commits(&self, project: &str) -> bool {
+        self.project.as_deref() == Some(project) && matches!(&self.bases, Some(Ok(bases)) if bases.is_empty())
+    }
+
+    /// Whether `project`'s bases must be read: never read, a failed read, or an empty list. A repository with no
+    /// commit may have its first one by the next time New session opens, so an empty list is never cached.
+    pub fn needs_read(&self, project: &str) -> bool {
+        !(self.project.as_deref() == Some(project) && matches!(&self.bases, Some(Ok(bases)) if !bases.is_empty()))
+    }
+
     /// Whether the branch search has the keys, as the test reads it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn search_focused(&self, window: &Window, cx: &App) -> bool {
@@ -53,7 +65,38 @@ pub fn matches<'a>(bases: &'a [String], query: &str) -> Vec<&'a String> {
 
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    use super::{BasePick, matches};
+
+    #[test]
+    fn an_empty_list_is_read_again_so_a_first_commit_brings_the_worktree_back() {
+        let mut pick = BasePick::default();
+        assert!(pick.needs_read("p"), "never read");
+        pick.project = Some("p".into());
+        pick.bases = Some(Ok(Vec::new()));
+        assert!(pick.needs_read("p"), "no commit yet: asked again at the next open");
+        assert!(pick.no_commits("p"), "and it stays empty while it is read again");
+        // The first commit lands; the next read brings its bases, which are kept.
+        pick.bases = Some(Ok(vec!["main".into()]));
+        assert!(!pick.needs_read("p"));
+        assert!(!pick.no_commits("p"));
+        assert!(pick.needs_read("other"), "another project");
+        pick.bases = Some(Err("could not read".into()));
+        assert!(pick.needs_read("p"), "a failed read");
+    }
+
+    #[test]
+    fn only_a_read_empty_list_for_this_project_means_no_commits() {
+        let mut pick = BasePick::default();
+        assert!(!pick.no_commits("p"), "not read yet");
+        pick.project = Some("p".into());
+        pick.bases = Some(Ok(Vec::new()));
+        assert!(pick.no_commits("p"));
+        assert!(!pick.no_commits("other"), "another project's read");
+        pick.bases = Some(Err("could not read".into()));
+        assert!(!pick.no_commits("p"), "a failed read says nothing");
+        pick.bases = Some(Ok(vec!["main".into()]));
+        assert!(!pick.no_commits("p"));
+    }
 
     #[test]
     fn every_word_narrows_the_bases_in_order() {

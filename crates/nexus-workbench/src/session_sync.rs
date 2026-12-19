@@ -428,8 +428,8 @@ impl Workbench {
         self.run_sync(stop, true).await;
     }
 
-    /// Uploads only. A host that answers phone commands for its own thread only, as a CLI run does, runs
-    /// `run_thread_control` itself: this computer's other threads belong to other runs.
+    /// Uploads only. A host that answers phone commands for its own thread only, as a CLI run does, answers them over
+    /// its device link (`run_thread_link`): this computer's other threads belong to other runs.
     pub async fn run_session_uploads(&self, stop: tokio::sync::watch::Receiver<bool>) {
         self.run_sync(stop, false).await;
     }
@@ -456,31 +456,6 @@ impl Workbench {
             }
         };
         let wakes = Wakes::default();
-        let wake = wakes.commands.clone();
-        let controls = async {
-            if !control {
-                return std::future::pending::<()>().await;
-            }
-            let mut ticks = tokio::time::interval(CONTROL_INTERVAL);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut last = tokio::time::Instant::now();
-            loop {
-                // A command queued for this computer wakes the loop at once. The tick stays the backstop, slower while
-                // the live stream is open.
-                let ticked = tokio::select! {
-                    _ = ticks.tick() => true,
-                    () = wake.notified() => false,
-                };
-                if ticked && self.command_backstop_waits(last) {
-                    continue;
-                }
-                last = tokio::time::Instant::now();
-                // Without the mailbox, the device link's host reads the inbox only at start, on wake and on connect.
-                if self.legacy_mailbox() {
-                    self.control_desktop_commands_once().await;
-                }
-            }
-        };
         // Local children Gateway queued for this computer ([`crate::linked::local_child`]): read on each `session` event of
         // the live stream, and on a poll. The poll waits longer while the stream is open.
         let sessions = wakes.sessions.clone();
@@ -499,21 +474,6 @@ impl Workbench {
                 tokio::select! {
                     () = tokio::time::sleep(pass.wait(live)) => {},
                     () = sessions.notified(), if pass == crate::linked::local_child::Pass::Offered => {},
-                }
-            }
-        };
-        // Leases renew on their own: a phone command can run for minutes (a Send waits for the worktree's setup).
-        let leases = async {
-            if !control {
-                return std::future::pending::<()>().await;
-            }
-            let mut ticks = tokio::time::interval(CONTROL_INTERVAL);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticks.tick().await;
-                // The link's `control` messages replace leases.
-                if self.legacy_mailbox() {
-                    self.control_leases_once().await;
                 }
             }
         };
@@ -547,19 +507,17 @@ impl Workbench {
             biased;
             _ = stop.changed() => {},
             _ = uploads => {},
-            _ = leases => {},
             _ = archives => {},
             _ = forwards => {},
-            _ = controls => {},
             _ = local_children => {},
-            () = self.watch_control(wakes.clone()) => {},
+            () = self.watch_control(wakes.clone()), if control => {},
         }
     }
 
-    /// Phone control's wake-up: while this computer takes phone commands, follow the person's live command
-    /// states and local sessions, and wake the control loop when one is queued here. The stream is reopened after it ends, with a growing
-    /// wait while it fails; a Gateway without it leaves the loop on its poll. The account or the local opt-in changing
-    /// closes it within [`CONTROL_INTERVAL`].
+    /// The live stream (`GET /v1/computers/stream`): while this computer takes phone commands, follow the person's live
+    /// events and wake the local children's read when a local session has an input here. The stream is reopened after
+    /// it ends, with a growing wait while it fails; a Gateway without it leaves that read on its poll. The account or
+    /// the local opt-in changing closes it within [`CONTROL_INTERVAL`].
     async fn watch_control(&self, wakes: Wakes) {
         let mut failures: u32 = 0;
         loop {
@@ -599,14 +557,8 @@ impl Workbench {
         }
     }
 
-    /// Whether a command pass's tick can be skipped: a live command stream is open here, and the last pass ran within
-    /// [`LIVE_BACKSTOP`]. A pass the stream wakes always runs.
-    pub(crate) fn command_backstop_waits(&self, last: tokio::time::Instant) -> bool {
-        self.inner.control_streams.load(std::sync::atomic::Ordering::SeqCst) > 0 && last.elapsed() < LIVE_BACKSTOP
-    }
-
-    /// Whether `backend` is the current account's and this computer takes phone commands, as the control loop checks.
-    /// The stream also wakes local sessions (`session`), so it runs without the legacy mailbox too.
+    /// Whether `backend` is the current account's and this computer takes phone commands: the live stream, which wakes
+    /// the local-children pass, is followed only then.
     fn control_watched(&self, backend: &dyn Backend) -> bool {
         self.persistent()
             && backend.supports_control()

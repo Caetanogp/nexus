@@ -136,6 +136,7 @@ mod warm_chat;
 pub(crate) use backdrop::prewarm as prewarm_backdrop;
 pub(crate) use code_dock::MenuTrigger;
 pub(crate) use code_dock::menu_item_hover;
+pub(crate) use found_mark_setting::start as start_found_mark;
 pub(crate) use show_replies::start as start_show_replies;
 mod auto_preview;
 mod auto_route_preview;
@@ -320,6 +321,7 @@ mod first_connection;
 mod handoff_card;
 mod held_send;
 mod pull_rollup;
+mod refused_enter;
 mod run_place;
 mod runs;
 mod search;
@@ -340,6 +342,7 @@ mod offline_strip;
 mod onboarding;
 mod queue_drag;
 use nexus_desktop_sessions::queue_hold;
+pub(crate) mod acp_review;
 mod action_card;
 mod card_input;
 mod chat_voice;
@@ -373,6 +376,7 @@ mod session_start;
 use nexus_desktop_sidebar::session_tree;
 mod session_voice;
 use nexus_desktop_sidebar::sessions_list;
+mod found_mark_setting;
 mod settings_access;
 mod settings_assistant;
 mod settings_registry;
@@ -400,6 +404,7 @@ mod sidebar_host;
 mod sidebar_machines;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
+mod session_hints;
 mod sidebar_resize;
 mod sidebar_sections;
 mod sidebar_select;
@@ -1591,6 +1596,9 @@ impl Workspace {
             }
             Event::SignedIn => {
                 self.gateway.accept_sign_in();
+                if matches!(self.auth, Auth::Waiting { .. }) {
+                    self.return_from_browser(window, cx);
+                }
                 let came_from_local = self.is_local() || self.local_mode.signing_in;
                 self.discard_private_terminals(cx);
                 // Another sign-in or organization: the pages kept loaded are the last one's.
@@ -1746,7 +1754,7 @@ impl Workspace {
                 }
                 self.org_scope.entity.update(cx, |scope, cx| scope.enter(account, cx));
                 if let (Some(runner), Some(scope)) = (&self.runner, &self.code_scope) {
-                    self.set_mcp_setup_target(runner, scope, cx);
+                    self.set_session_setup_target(runner, scope, cx);
                 }
 
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
@@ -2292,10 +2300,13 @@ impl Workspace {
         }
         let (gateway, events) = self.gateway.choose_gateway(&url, restore);
         // The other windows move to it too (`windows.rs`).
-        crate::windows::gateway_switched(cx, window.window_handle().window_id(), gateway.clone(), restore);
-        if let Some(runner) = &self.runner {
-            runner.set_gateway(&url, gateway.session_client());
-        }
+        crate::windows::gateway_switched(
+            cx,
+            window.window_handle().window_id(),
+            gateway.clone(),
+            restore,
+            self.runner.as_deref(),
+        );
         self.follow_gateway(gateway, events, window, cx, restore);
         Ok(())
     }
@@ -3009,7 +3020,7 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }
-            "escape" if self.esc_stops_turn() => {
+            "escape" if self.esc_stops_turn() && !acp_review::protects_turn(self, cx) => {
                 self.stop(window, cx);
                 cx.stop_propagation();
             }
@@ -3456,6 +3467,7 @@ impl Render for Workspace {
             .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
             .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
+            .children(acp_review::window_card(self, cx).map(|card| self.dock_column().child(card)))
             .when(
                 self.overlay.person_menu() || self.overlay.attach_menu() || self.overlay.mic_menu(),
                 |root| {

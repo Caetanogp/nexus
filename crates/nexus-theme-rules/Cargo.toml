@@ -1,0 +1,17 @@
+# The colour theme and layout rules every Nexus app follows: which tokens a theme may set, how a colour is written,
+# how readable text must be, which ids a layout may name and hide. Pure: no UI toolkit, no I/O, and it builds for
+# wasm32-unknown-unknown, so the web and phone apps can run the same rules later. `fixtures/` holds the cases every
+# implementation must agree on (README.md). Every dependency at the app's versions.
+[package]
+name = "nexus-theme-rules"
+description = "Nexus's colour theme and layout rules, shared by every app."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+# The browser's `https` page in a layout (`layout::https_domain`): a real URL parser, not a pattern.
+url = "=2.5.9"

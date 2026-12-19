@@ -698,10 +698,6 @@ pub struct Config {
     /// ([`session_sync::control_records`]): the desktop's are the `nexus` CLI's. "Last used" is the latest across them.
     /// None by default.
     pub control_records: Vec<PathBuf>,
-    /// The phone's mailbox through Gateway, beside the device link ([`device_link`]): the command and request polls, the
-    /// presence heartbeat, the per-thread leases and the live command stream. Off by default: the device link carries
-    /// requests and commands. `NEXUS_LEGACY_MAILBOX=1` turns it back on ([`device_link::legacy_mailbox`]).
-    pub legacy_mailbox: bool,
     /// A turn that a host restart cut resumes once, by itself, at the next start ([`restart_resume`]). Off by default,
     /// so a test's reopened store stays as it was: every host and the desktop app turn it on.
     pub resume_cut_turns: bool,
@@ -743,7 +739,6 @@ impl Default for Config {
             shell: process::Shell::Login,
             transcripts: None,
             control_records: Vec::new(),
-            legacy_mailbox: device_link::legacy_mailbox(&|name| std::env::var(name).ok()),
             resume_cut_turns: false,
             machine_awake: None,
         }
@@ -3612,9 +3607,7 @@ impl Workbench {
     pub fn events(&self, thread_id: &str, after_seq: i64) -> Result<Vec<StoredEvent>> {
         // A screen reading the log may not have the streamed text so far (it opened the session mid-answer, or missed
         // a delta): the next delta of each stream is whole again.
-        if let Some(live) = self.live(thread_id) {
-            self.replies_reloaded(thread_id, &live);
-        }
+        self.request_reply_replay(thread_id);
         self.reader().events_after(thread_id, after_seq)
     }
 
@@ -3630,10 +3623,8 @@ impl Workbench {
     /// A page of the session's log (page.rs): the latest when `before` is None, else the one ending before it.
     pub fn events_page(&self, thread_id: &str, before: Option<i64>, limit: Option<usize>) -> Result<store::EventsPage> {
         // The latest page stands in for a read of the log (see `events`): the next delta of each stream is whole again.
-        if before.is_none()
-            && let Some(live) = self.live(thread_id)
-        {
-            self.replies_reloaded(thread_id, &live);
+        if before.is_none() {
+            self.request_reply_replay(thread_id);
         }
         self.reader().events_page(thread_id, before, limit)
     }
@@ -4305,6 +4296,10 @@ impl Workbench {
         // Drain uploads only after the filesystem checks succeed. The tombstone then follows every upload.
         let sync = self.session_sync_lock(thread_id);
         let _sync = sync.lock().await;
+        // Under its message gate no new message lands: each waiting one bounces, then its rows go with the session.
+        let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
+        let _gate = gate.lock().await;
+        self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
         self.store().delete_thread(thread_id)?;
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
@@ -6669,6 +6664,13 @@ impl Workbench {
                 return Err(linked::inbox::BUSY.into());
             }
             self.settle(&thread_id).await?;
+        }
+        // The session keeps the account this run speaks for, so other sessions of that account still reach it once the
+        // run ends (`linked::messages`). A failed write keeps the account saved before, or none.
+        if let Some(identity) = &live.identity
+            && let Err(error) = self.store().set_owner_identity(&thread_id, identity)
+        {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         let prompt_counts = match &first {
             Say::User { text, images } | Say::Steer { text, images, .. } => {
@@ -9440,7 +9442,8 @@ impl Workbench {
 
     fn on_archived(&self, summary: &ThreadSummary) {
         // Messages waiting for it never go out: they expire, and their senders are told (`linked::inbox`).
-        self.expire_inbox_of(&summary.id);
+        self.expire_inbox_of(&summary.id, linked::inbox::frame::Expiry::Archived);
+        self.forget_held_end(&summary.id);
         self.drop_checkpoints(summary);
         self.forget_transcripts(&summary.id);
         self.fire_hooks(hooks::Fire::archived(summary));

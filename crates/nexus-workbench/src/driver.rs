@@ -498,6 +498,8 @@ pub trait Protocol: Send {
     fn say_with_seq(&mut self, say: Say, seq: Option<i64>) -> Vec<Out>;
     /// One line of the agent's stdout.
     fn read(&mut self, line: &str) -> Vec<Out>;
+    /// The stored inputs that the workbench matched to a text receipt.
+    fn text_receipt(&mut self, _seqs: &[i64]) {}
     /// Absolute deadline for the next billing request or reply timeout.
     fn plan_poll_at(&self) -> Option<tokio::time::Instant> {
         None

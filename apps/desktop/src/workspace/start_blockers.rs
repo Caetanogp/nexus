@@ -78,7 +78,7 @@ enum AgentStep {
     /// Nexus's own agent: Install puts the nexus CLI in place from Gateway.
     InstallNexus,
     /// An agent missing from `place`: its install command runs in the Workbench terminal, over ssh for a server.
-    /// `settings`: it is this computer's, so "Coding agents ›" shows.
+    /// `settings`: it is this computer's, so "Agents and plans ›" shows.
     Install {
         command: String,
         place: String,
@@ -654,7 +654,7 @@ impl Workspace {
             AgentStep::Change => SetupLine::new(key, Lucide::KeyRound, item.title.clone())
                 .why(item.text.clone())
                 .fix("Check again", act(Fix::Recheck))
-                .fix("Coding agents ›", agent_setup::open_agent(agent)),
+                .fix(crate::setup::agent::SETTINGS_LINK, agent_setup::open_agent(agent)),
         };
         let recheck: super::agent_setup::Resume = Rc::new(move |window, cx| {
             if let Err(error) = this.update(cx, |workspace, cx| workspace.fix_start(Fix::Recheck, window, cx)) {
@@ -939,7 +939,7 @@ mod tests {
             let items = workspace.start_blocker_items(cx);
             assert_eq!(items.len(), 1);
             assert!(items[0].title.contains("isn't signed in"));
-            // Claude signs in from Settings › Coding agents, and Team API stays on offer.
+            // Claude signs in from Settings › Agents and plans, and Team API stays on offer.
             assert_eq!(items[0].step, Some(AgentStep::SignIn { team_api: true }));
             let palette = Palette::for_choice(ThemeChoice::Dark, gpui_kit::WindowAppearance::Dark);
             assert!(workspace.render_start_blockers(palette, cx).is_some());

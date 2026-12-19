@@ -114,29 +114,64 @@ impl Profiles {
 
 #[cfg(target_os = "linux")]
 impl super::ApprovedProfile<'_> {
+    pub(crate) fn run_approval(&self) -> crate::Result<RunApproval> {
+        let storage = self.storage.ok_or(STORAGE)?;
+        Ok(RunApproval {
+            path: storage.db.path().filter(|path| !path.is_empty()).ok_or(STORAGE)?.into(),
+            scope: storage.scope.clone(),
+            owner: storage.owner,
+            id: self.id(),
+            revision: self.revision(),
+            gate: dispatch::profile_gate(self.id()),
+        })
+    }
+
     pub(crate) fn while_approved<T>(&self, launch: impl FnOnce() -> crate::Result<T>) -> crate::Result<T> {
         let storage = self.storage.ok_or(STORAGE)?;
         // Prevent another registry from editing or revoking between the last check and spawn.
         let gate = storage.write_gate()?;
-        let is_current = gate
-            .query_row(
-                "select exists(select 1 from acp_approvals where scope=?1 and installation=?2 and owner=?3
-                 and id=?4 and revision=?5 and approved is not null)",
-                params![
-                    storage.scope,
-                    storage.owner.installation.as_bytes(),
-                    storage.owner.user.as_bytes(),
-                    self.id().to_string(),
-                    self.revision().as_bytes()
-                ],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(|_| STORAGE)?;
-        if !is_current {
+        if !current_approval(&gate, &storage.scope, storage.owner, self.id(), self.revision())? {
             return Err("The local ACP profile approval changed. Select the profile again.".into());
         }
         launch()
     }
+}
+
+#[cfg(target_os = "linux")]
+mod dispatch;
+
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub(crate) struct RunApproval {
+    path: std::path::PathBuf,
+    scope: String,
+    owner: LocalScope,
+    id: ProfileId,
+    revision: Uuid,
+    gate: std::sync::Arc<std::sync::RwLock<()>>,
+}
+
+#[cfg(target_os = "linux")]
+fn current_approval(
+    gate: &Connection,
+    scope: &str,
+    owner: LocalScope,
+    id: ProfileId,
+    revision: Uuid,
+) -> Result<bool, &'static str> {
+    gate.query_row(
+        "select exists(select 1 from acp_approvals where scope=?1 and installation=?2 and owner=?3
+                 and id=?4 and revision=?5 and approved is not null)",
+        params![
+            scope,
+            owner.installation.as_bytes(),
+            owner.user.as_bytes(),
+            id.to_string(),
+            revision.as_bytes()
+        ],
+        |row| row.get::<_, bool>(0),
+    )
+    .map_err(|_| STORAGE)
 }
 
 impl Storage {
@@ -170,6 +205,10 @@ impl Storage {
     }
 
     pub(super) fn change(&self, id: ProfileId, old: Uuid, entry: Option<&Entry>) -> Result<(), &'static str> {
+        #[cfg(target_os = "linux")]
+        let gate = dispatch::profile_gate(id);
+        #[cfg(target_os = "linux")]
+        let _dispatch = gate.write().map_err(|_| STORAGE)?;
         let gate = self.write_gate()?;
         let changed = if let Some(entry) = entry {
             gate.execute(

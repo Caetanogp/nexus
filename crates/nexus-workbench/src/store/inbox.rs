@@ -352,6 +352,19 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Deletes the rows made before `before` that ended: delivered, read, cancelled or expired. A result note that
+    /// is `delivered` is still on its way (`inbox_notes.rs`), so it stays. How many went.
+    pub(crate) fn inbox_prune(&self, before: i64) -> Result<usize> {
+        self.db
+            .prepare_cached(
+                "delete from inbox where created_at < ?1 and (state in ('read', 'cancelled', 'expired') \
+                 or (state = 'delivered' and kind != 'result'))",
+            )
+            .map_err(sql)?
+            .execute([before])
+            .map_err(sql)
+    }
+
     /// Message `id` holds no automatic turn any more. Whether it held one.
     pub(crate) fn inbox_uncount(&self, id: i64) -> Result<bool> {
         let changed = self
@@ -523,5 +536,62 @@ mod tests {
         assert_eq!(store.reader().inbox_recipients().expect("recipients"), ["t_b"]);
         assert_eq!(store.reader().inbox_expired(100).expect("expired").len(), 1);
         assert!(store.reader().inbox_expired(99).expect("expired").is_empty());
+    }
+
+    #[test]
+    fn a_prune_deletes_only_old_rows_that_ended() -> Result<()> {
+        use crate::store::{InboxKind, Note};
+        let store = Store::in_memory()?;
+        let message = |state: InboxStatus, at: i64| -> Result<i64> {
+            let id = store.inbox_insert(&NewInbox {
+                created_at: at,
+                ..new("t_a", "t_b", "Hi")
+            })?;
+            if state != InboxStatus::Pending {
+                store.inbox_set_state(id, InboxStatus::Pending, state, None, None)?;
+            }
+            Ok(id)
+        };
+        let note = |kind: InboxKind, state: InboxStatus| {
+            store.note_insert(&Note {
+                kind,
+                thread_id: "t_b",
+                sender_id: "t_a",
+                sender_title: "A",
+                relation: InboxRelation::Child,
+                body: "Done.",
+                detail: Some("wait:r_1"),
+                state,
+                delivered_seq: None,
+                at: 1,
+            })
+        };
+        let waiting = message(InboxStatus::Pending, 1)?;
+        let steered = message(InboxStatus::Pending, 1)?;
+        store.inbox_claim_steer(steered, 4)?;
+        let young = message(InboxStatus::Delivered, 50)?;
+        let on_its_way = note(InboxKind::Result, InboxStatus::Delivered)?;
+        for state in [
+            InboxStatus::Delivered,
+            InboxStatus::Read,
+            InboxStatus::Cancelled,
+            InboxStatus::Expired,
+        ] {
+            message(state, 1)?;
+        }
+        note(InboxKind::Result, InboxStatus::Read)?;
+        note(InboxKind::Subscription, InboxStatus::Delivered)?;
+
+        assert_eq!(store.inbox_prune(10)?, 6);
+        let left: Vec<i64> = store
+            .db
+            .prepare("select id from inbox order by id")
+            .map_err(sql)?
+            .query_map([], |row| row.get(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql)?;
+        assert_eq!(left, [waiting, steered, young, on_its_way]);
+        Ok(())
     }
 }

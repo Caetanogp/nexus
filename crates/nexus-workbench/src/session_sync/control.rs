@@ -582,14 +582,14 @@ impl Workbench {
         self.code_control()
     }
 
-    /// Poll one device mailbox independently of uploads. Completed sessions can accept the next prompt too.
+    /// Drains the device inbox once, as the link host does at start, on wake and on each host connection. The leases
+    /// that are due go first: Gateway lists a command, and lets this computer claim it, only while its lease is on.
     pub async fn control_sessions_once(&self) {
         self.control_leases_once().await;
         self.control_desktop_commands_once().await;
     }
 
-    /// Publishes the leases that are due. `run_sync` runs it on its own, so a command that runs for minutes cannot let
-    /// the leases lapse: the phone would show this computer offline. Only this pass keeps the lease bookkeeping.
+    /// Publishes the leases that are due, before the drain reads the inbox.
     pub(crate) async fn control_leases_once(&self) {
         let Some(backend) = self.control_backend() else {
             return;
@@ -598,7 +598,7 @@ impl Workbench {
             return;
         };
         // New bindings are registered a few at a time. Renewing any bound thread refreshes this device's shared
-        // lease, so old sessions remain reachable without polling or renewing the entire history.
+        // lease, so old sessions remain reachable without renewing the entire history.
         // nosemgrep: rust-permissive-default -- renewal checks `control_on` first
         let mut renew = self.store().control_heartbeat_due(backend.identity()).unwrap_or(true);
         // Asked only when a lease is due, so this pass adds no policy request between renewals.
@@ -633,7 +633,7 @@ impl Workbench {
         }
     }
 
-    /// Delivers results, then runs the inbox's commands while Phone control is on. Publishes no lease.
+    /// Delivers results, then runs the inbox's commands while Phone control is on.
     pub(crate) async fn control_desktop_commands_once(&self) {
         let Some(backend) = self.control_backend() else {
             return;

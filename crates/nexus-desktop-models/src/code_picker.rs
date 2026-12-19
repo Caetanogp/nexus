@@ -333,7 +333,7 @@ pub enum PanelItem {
     Gap,
     /// A row under the models, by its place in the panel's missing rows.
     Missing(usize),
-    /// The way to Settings › Coding agents.
+    /// The way to Settings › Agents and plans.
     MissingSettings,
     /// A blocked model, by its place in the panel's blocked rows.
     Blocked(usize),
@@ -350,7 +350,7 @@ pub struct PanelExtras {
     pub pinned_note: bool,
     /// How many agents that can't run here follow the rows.
     pub missing: usize,
-    /// The way to Settings › Coding agents follows them.
+    /// The way to Settings › Agents and plans follows them.
     pub missing_settings: bool,
     /// How many blocked models follow the rows.
     pub blocked: usize,

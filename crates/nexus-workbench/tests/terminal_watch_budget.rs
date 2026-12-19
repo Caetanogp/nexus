@@ -4,6 +4,7 @@ use crate::support;
 
 use nexus_workbench::event::Sender;
 use nexus_workbench::{Config, Limits, Subsessions, WatchNoticeLimit};
+use serde_json::json;
 use support::watch::*;
 use support::*;
 
@@ -278,6 +279,39 @@ async fn terminal_run_over_the_limit_refuses_the_watch_and_runs() {
     let events = wb.events(&thread.id, 0).expect("events");
     assert_eq!(watch_notices(&events).len(), 1, "no notice for the refused watch");
     assert_eq!(budget_rows(&events), 1);
+
+    wb.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn retrying_a_refused_handoff_keeps_it_unwatched_after_a_budget_reset() {
+    let limit = WatchNoticeLimit::try_from(Some(1)).expect("valid limit");
+    let s = setup_terminal_with("watch-handoff-refused", limit);
+    let thread = idle_session(&s).await;
+    let wb = &s.workbench;
+    marker(wb, &thread.id, "spend-budget").await;
+    wait_for(wb, &thread.id, |events| turn_ends(events).len() == 2).await;
+
+    let args = json!({"command": "exit 0", "request_id": "handoff", "reason": "Run the check"});
+    let refused = wb
+        .terminal(&thread.id, "request_user", args.clone(), false)
+        .await
+        .expect("stage the handoff");
+    assert_eq!(refused["status"], "awaitingUser", "{refused}");
+    assert_eq!(refused["watch"], "refused", "{refused}");
+    assert!(refused["watchNote"].as_str().is_some(), "{refused}");
+
+    wb.send_message(&thread.id, "continue", vec![])
+        .await
+        .expect("reset the budget");
+    wait_for(wb, &thread.id, |events| turn_ends(events).len() == 3).await;
+    let retry = wb
+        .terminal(&thread.id, "request_user", args, false)
+        .await
+        .expect("retry the handoff");
+    assert_eq!(retry["id"], refused["id"]);
+    assert_eq!(retry["watch"], "refused", "{retry}");
 
     wb.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

@@ -171,6 +171,42 @@ describe("the session server client", () => {
     client.forget(again.id);
   });
 
+  it("serves a cloud machine as a computer: its kind survives a change, and its session watches and steers by cm_ and cs_", async () => {
+    const listSessions = vi.fn(async (): Promise<ServerSessionPage> => ({
+      sessions: [{ computerId: "cm_01HZX", sessionId: "cs_01HZY", lastSeq: 4, status: "running", archived: false, updatedAt: 7, origin: { kind: "cloud", machineId: "cm_01HZX" } }],
+      nextCursor: null,
+    }));
+    const { client, last } = setup({ listSessions });
+    client.start();
+    await flush();
+    last().accept({ computers: [{ computerId: "mac", name: "MacBook", online: true }, { computerId: "cm_01HZX", name: "Cloud machine", online: true, kind: "cloud" }] });
+    await flush();
+    expect(client.computer("cm_01HZX")).toMatchObject({ online: true, kind: "cloud" });
+    expect(client.computer("mac")?.kind).toBeUndefined();
+    // A change that leaves the kind out keeps the one Gateway said before.
+    last().receive({ type: "computer", computerId: "cm_01HZX", online: false });
+    expect(client.computer("cm_01HZX")).toMatchObject({ name: "Cloud machine", online: false, kind: "cloud" });
+    expect(client.computerOf("cs_01HZY")).toBe("cm_01HZX");
+
+    const seen: number[] = [];
+    client.watch("cm_01HZX", "cs_01HZY", -1, { events: (events) => seen.push(...events.map((event) => event.seq)) });
+    expect(last().of("watch")).toEqual([{ type: "watch", computerId: "cm_01HZX", sessionId: "cs_01HZY", after: -1 }]);
+    last().receive({ type: "events", computerId: "cm_01HZX", sessionId: "cs_01HZY", events: [{ seq: 0 }, { seq: 1 }] });
+    expect(seen).toEqual([0, 1]);
+
+    const sent = client.command({ computerId: "cm_01HZX", sessionId: "cs_01HZY", action: { kind: "send", text: "go on" } });
+    expect(last().of("command")).toEqual([{ type: "command", id: sent.id, computerId: "cm_01HZX", sessionId: "cs_01HZY", action: { kind: "send", text: "go on" } }]);
+    last().receive({ type: "command.state", id: sent.id, state: "completed" });
+    await expect(sent.done).resolves.toEqual({ state: "completed" });
+    const refused = client.command({ computerId: "cm_01HZX", sessionId: "cs_01HZY", action: { kind: "approve", requestId: "q1", decision: "allow" } });
+    last().receive({ type: "command.state", id: refused.id, state: "rejected", reason: "no_pending_request" });
+    await expect(refused.done).resolves.toEqual({ state: "rejected", reason: "no_pending_request" });
+    // Gateway refuses a request to a cloud machine.
+    const request = client.request("cm_01HZX", { kind: "describeProjects" }, { id: "r1" });
+    last().receive({ type: "error", id: "r1", code: "session_server_invalid" });
+    await expect(request).rejects.toBeInstanceOf(LinkReplyError);
+  });
+
   it("answers a request with the computer's reply or its refusal", async () => {
     const { client, last } = setup();
     client.start();

@@ -353,9 +353,7 @@ impl Host {
             self.drain.notify_one();
             loop {
                 self.drain.notified().await;
-                if !self.computer.workbench().legacy_mailbox() {
-                    self.computer.drain().await;
-                }
+                self.computer.drain().await;
             }
         };
         let wakes = async {

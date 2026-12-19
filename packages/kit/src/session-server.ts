@@ -614,7 +614,8 @@ export class SessionServerClient {
         const change = readComputerChange(message);
         if (!change) return;
         const held = this.presence.get(change.computerId);
-        this.presence.set(change.computerId, { computerId: change.computerId, name: change.name ?? held?.name ?? "", online: change.online, since: this.serverNow() });
+        const kind = change.kind ?? held?.kind;
+        this.presence.set(change.computerId, { computerId: change.computerId, name: change.name ?? held?.name ?? "", online: change.online, since: this.serverNow(), ...(kind ? { kind } : {}) });
         this.changed();
         return;
       }

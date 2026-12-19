@@ -30,6 +30,7 @@ use crate::owner::Refused;
 use crate::tray::Command;
 use crate::workspace::{RetainedPrimary, Workspace};
 
+pub(crate) mod acp_review;
 pub(crate) mod agent;
 pub(crate) mod retention;
 #[cfg(test)]
@@ -124,12 +125,17 @@ impl<W: Copy + PartialEq> Registry<W> {
     /// The window an agent's command goes to: of those that `show` its session, the one focused last; else the window
     /// focused last. None with no window open.
     pub fn target(&self, show: impl Fn(W) -> bool) -> Option<W> {
-        self.open
-            .iter()
-            .rev()
-            .copied()
-            .find(|window| show(*window))
-            .or_else(|| self.front())
+        self.target_matching(show, |_| true)
+    }
+
+    fn target_matching(&self, show: impl Fn(W) -> bool, eligible: impl Fn(W) -> bool) -> Option<W> {
+        let mut matching = self.open.iter().rev().copied().filter(|window| eligible(*window));
+        let front = matching.next()?;
+        if show(front) {
+            Some(front)
+        } else {
+            matching.find(|window| show(*window)).or(Some(front))
+        }
     }
 
     /// The open windows, the one focused last at the end.
@@ -274,6 +280,7 @@ fn install_quit_handler(machines: Arc<crate::machines::Machines>, cx: &mut App) 
         let shell = cx.global_mut::<Shell>();
         shell.quitting = true;
         shell.primary.saved = None;
+        acp_review::withdraw(cx);
         crate::workspace::browser_detach::quit(cx);
         crate::workspace::files_detach::quit(cx);
         crate::workspace::commands_detach::quit(cx);
@@ -931,6 +938,7 @@ fn arrived(arrival: Arrival, cx: &mut App) {
 pub fn focused(cx: &mut App, id: WindowId) {
     if cx.has_global::<Shell>() {
         cx.global_mut::<Shell>().order.focused(id);
+        acp_review::window_focused(id, cx);
     }
 }
 
@@ -1004,6 +1012,7 @@ fn closed(cx: &mut App, id: WindowId) {
         crate::workspace::commands_detach::source_closed(id, cx);
         // No strong Workspace reference is retained; only the move-only private resources survive.
         drop(open);
+        acp_review::window_closed(cx);
     }
     maybe_quit(cx);
 }
@@ -1023,10 +1032,10 @@ pub fn runner(
         return CodeRunner::start(gateway, scope, client, local_providers_opt_in)
             .map(|(runner, _)| Runner::Ready(Rc::new(runner)));
     }
-    if let Some(runner) = &cx.global::<Shell>().runner {
-        runner.set_gateway(gateway, client);
-        runner.set_scope(scope);
-        return Ok(Runner::Ready(runner.clone()));
+    if let Some(runner) = cx.global::<Shell>().runner.clone() {
+        // gateway_switched updates the shared runner when the Gateway changes.
+        acp_review::set_runner_scope(&runner, scope, cx);
+        return Ok(Runner::Ready(runner));
     }
     // The store's open can wait for the write lock of another process. So the open never runs on this thread.
     runner_start::begin(gateway, scope, client, local_providers_opt_in, cx);
@@ -1150,6 +1159,8 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
         while let Some(event) = events.next().await {
             match retention::identity_event(event) {
                 IdentityEvent::SignedIn => {
+                    // Gateway replaces the credential before it sends SignedIn.
+                    cx.update(acp_review::revoke_stale);
                     access.accept_sign_in();
                     let Some(account) = access.account() else { continue };
                     signed_in = true;
@@ -1177,6 +1188,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                     account.load_account();
                 }
                 IdentityEvent::SignedOut => {
+                    cx.update(acp_review::revoke_stale);
                     let was_signed_in = std::mem::take(&mut signed_in);
                     if gateway.marker().is_none() {
                         crate::workspace::gateway_access::clear_workspace_services();
@@ -1206,6 +1218,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                 }
                 IdentityEvent::Account(account) => {
                     let identity = Identity::current(gateway.as_ref(), &account);
+                    cx.update(|cx| acp_review::identity_changed(identity.as_ref(), cx));
                     cx.update(prune_parked_browsers);
                     cx.update(|cx| crate::workspace::browser_detach::identity_changed(identity.as_ref(), cx));
                     cx.update(|cx| crate::workspace::files_detach::identity_changed(identity.as_ref(), cx));
@@ -1236,7 +1249,18 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
 
 /// Settings' Gateway switch in window `from`, now on `gateway`: new windows take sides of it, and every other open
 /// window moves to it and signs in there again.
-pub fn gateway_switched(cx: &mut App, from: WindowId, gateway: Arc<dyn Backend>, restore: bool) {
+pub fn gateway_switched(
+    cx: &mut App,
+    from: WindowId,
+    gateway: Arc<dyn Backend>,
+    restore: bool,
+    window_runner: Option<&CodeRunner>,
+) {
+    acp_review::withdraw(cx);
+    let runner = cx.try_global::<Shell>().and_then(|shell| shell.runner.clone());
+    if let Some(runner) = runner.as_deref().or(window_runner) {
+        runner.set_gateway(gateway.url(), gateway.session_client());
+    }
     crate::workspace::browser_detach::identity_changed(None, cx);
     crate::workspace::files_detach::identity_changed(None, cx);
     crate::workspace::commands_detach::identity_changed(None, cx);
@@ -1290,6 +1314,20 @@ mod tests {
         // A window not open does not take the front.
         registry.focused(9);
         assert_eq!(registry.front(), Some(1));
+    }
+
+    #[test]
+    fn a_proposal_prefers_its_session_and_only_falls_back_to_a_matching_account() {
+        let mut registry = Registry::default();
+        for window in [1, 2, 3] {
+            registry.opened(window);
+        }
+        let matching = |window| window != 3;
+        assert_eq!(registry.target_matching(|window| window == 1, matching), Some(1));
+        assert_eq!(registry.target_matching(|window| window == 3, matching), Some(2));
+        registry.focused(1);
+        assert_eq!(registry.target_matching(|_| false, matching), Some(1));
+        assert_eq!(registry.target_matching(|_| true, |_| false), None);
     }
 
     #[test]

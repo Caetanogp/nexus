@@ -86,6 +86,25 @@ impl Agent {
         self.install_command_on(Platform::current())
     }
 
+    /// The installer to show a person, to copy into their own terminal. The app runs [`Self::local_install_command`]
+    /// itself; on Windows that one is written for `cmd.exe` (`^|`), which PowerShell does not read. This one has the
+    /// vendor's quoted form, which works typed into either.
+    pub fn copy_install_command(self) -> &'static str {
+        self.copy_install_command_on(Platform::current())
+    }
+
+    fn copy_install_command_on(self, platform: Option<Platform>) -> &'static str {
+        match (self, platform) {
+            (Self::Claude, Some(Platform::Windows)) => {
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://claude.ai/install.ps1 | iex\""
+            }
+            (Self::Codex, Some(Platform::Windows)) => {
+                "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\""
+            }
+            _ => self.install_command_on(platform),
+        }
+    }
+
     fn install_command_on(self, platform: Option<Platform>) -> &'static str {
         match (self, platform) {
             // Grok 1.0.92, Getting Started, "Windows (PowerShell)": https://docs.x.ai/build/overview
@@ -228,6 +247,25 @@ mod tests {
             Agent::Claude.install_command_on(Some(Platform::Linux)),
             "curl -fsSL https://claude.ai/install.sh | bash"
         );
+    }
+
+    #[test]
+    fn the_command_to_copy_has_no_cmd_escape_and_the_one_the_app_runs_is_unchanged() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let copy = agent.copy_install_command_on(Some(Platform::Windows));
+            // Typed into PowerShell or cmd, the pipe is inside the quotes.
+            assert!(
+                !copy.contains('^') && copy.contains("\"irm https://") && copy.ends_with("| iex\""),
+                "{copy}"
+            );
+            assert!(agent.install_command_on(Some(Platform::Windows)).contains("^| iex"));
+            for platform in [Platform::MacOs, Platform::Linux] {
+                assert_eq!(
+                    agent.copy_install_command_on(Some(platform)),
+                    agent.install_command_on(Some(platform))
+                );
+            }
+        }
     }
 
     #[test]

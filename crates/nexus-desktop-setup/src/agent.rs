@@ -1,7 +1,7 @@
 //! A coding agent that is not installed or not signed in, as a setup line (`crate::setup`, board P3 of "Desktop ·
 //! Setup that blocks an action"). Install and the agent's own sign-in run in the Workbench terminal, where the person
-//! sees them; an agent that Nexus signs in itself (Claude, Codex) uses the browser sign-in of Settings › Coding agents.
-//! "Coding agents ›" opens that agent's section. Never red: this is setup, not a failure.
+//! sees them; an agent that Nexus signs in itself (Claude, Codex) uses the browser sign-in of Settings › Agents and plans.
+//! "Agents and plans ›" opens that agent's section. Never red: this is setup, not a failure.
 
 use gpui_kit::assets::IconName as Lucide;
 use nexus_workbench::event::SessionAgent;
@@ -34,7 +34,7 @@ pub fn gap(error: &str) -> Option<Gap> {
     }
 }
 
-/// The anchor of the agent's section in Settings › Coding agents (`pages/agents.rs`).
+/// The anchor of the agent's section in Settings › Agents and plans (`pages/agents.rs`).
 pub fn anchor(agent: SessionAgent) -> &'static str {
     nexus_desktop_agents::ui(agent).settings_anchor()
 }
@@ -55,7 +55,8 @@ pub fn install_command(agent: SessionAgent, here: bool) -> Option<&'static str> 
 /// places that draw a setup line offer Install.
 pub fn not_installed(agent: SessionAgent) -> String {
     let name = nexus_workbench::driver::label(agent);
-    match install_command(agent, true) {
+    // The sentence is for the person to read and copy from: the form that works typed in their own terminal.
+    match copy_command(agent, true) {
         Some(command) => {
             format!("{name} is not installed on this computer. Install it with `{command}`, then try again.")
         }
@@ -65,17 +66,37 @@ pub fn not_installed(agent: SessionAgent) -> String {
     }
 }
 
+/// The install command shown to a person to copy: [`install_command`] is what the Workbench runs, and on Windows it
+/// is written for `cmd.exe`, which PowerShell does not read.
+pub fn copy_command(agent: SessionAgent, here: bool) -> Option<&'static str> {
+    agent.coding().map(|coding| {
+        if here {
+            coding.copy_install_command()
+        } else {
+            coding.entry().install.command
+        }
+    })
+}
+
 /// The agent's own sign-in command, run in a terminal (`agy`, `codex login`).
 pub fn login_command(agent: SessionAgent) -> Option<&'static str> {
     agent.coding().map(|coding| coding.entry().sign_in.login)
 }
 
-/// Whether Nexus signs the agent in itself, from Settings › Coding agents (`connect_on_open`).
+/// Whether Nexus signs the agent in itself, from Settings › Agents and plans (`connect_on_open`).
 pub fn signs_in_here(agent: SessionAgent) -> bool {
     nexus_desktop_agents::ui(agent).login_args(None, Mode::Browser).is_ok()
 }
 
-/// "Coding agents ›": the agent's section in Settings.
+/// The name of the Settings page that holds each agent's setup, as its row in the Settings sidebar and its heading
+/// say it. A person finds the page by this name, so every setup line and sentence that points there uses it. A test in
+/// the desktop (`settings_registry`) keeps it equal to the page's title.
+pub const SETTINGS_PAGE: &str = "Agents and plans";
+
+/// The setup line's link to the agent's section: [`SETTINGS_PAGE`] and a chevron.
+pub const SETTINGS_LINK: &str = "Agents and plans ›";
+
+/// [`SETTINGS_LINK`]: the agent's section in Settings.
 pub fn open_agent(agent: SessionAgent) -> Fix {
     Fix::open_at(PageId::Agents, anchor(agent))
 }
@@ -97,7 +118,7 @@ pub fn sign_in_fix(agent: SessionAgent) -> Option<Fix> {
     Some(Fix::RunInTerminal(step))
 }
 
-/// "Codex isn't installed on this computer.", with Install when the Workbench can run `install`, and "Coding agents ›"
+/// "Codex isn't installed on this computer.", with Install when the Workbench can run `install`, and "Agents and plans ›"
 /// when `settings` (the agent is this computer's). The command shows under the line with Copy
 /// (`workspace/agent_setup.rs`).
 pub fn missing_line(
@@ -118,7 +139,7 @@ pub fn missing_line(
         None => line = line.why("Install it there, then try again."),
     }
     if settings {
-        line = line.fix("Coding agents ›", open_agent(agent));
+        line = line.fix(SETTINGS_LINK, open_agent(agent));
     }
     line
 }
@@ -142,7 +163,7 @@ pub fn signed_out_line(
         line = line.fix("Sign in", fix);
     }
     if settings && !here {
-        line = line.fix("Coding agents ›", open_agent(agent));
+        line = line.fix(SETTINGS_LINK, open_agent(agent));
     }
     line
 }
@@ -196,7 +217,9 @@ mod tests {
         for agent in [SessionAgent::Claude, SessionAgent::Codex] {
             let said = not_installed(agent);
             assert!(said.starts_with(nexus_workbench::driver::label(agent)), "{said}");
-            assert!(said.contains(install_command(agent, true).unwrap()), "{said}");
+            // The sentence is read and copied by the person: the form for their own terminal. On Windows that
+            // is not the `cmd.exe` form the Workbench runs (`nexus-agents`' tests cover both Windows strings).
+            assert!(said.contains(copy_command(agent, true).unwrap()), "{said}");
             assert_eq!(gap(&said), Some(Gap::Missing { here: true }));
         }
     }
