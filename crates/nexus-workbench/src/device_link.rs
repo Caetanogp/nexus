@@ -23,6 +23,7 @@ use tokio::sync::mpsc;
 
 use crate::Workbench;
 
+mod away;
 pub mod consent;
 pub mod consent_answer;
 mod host;

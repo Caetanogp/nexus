@@ -90,26 +90,84 @@ impl Computer for Answering {
 impl Api {
     /// Hosts this computer's device link until the workbench shuts down, while this process holds the computer's lock.
     /// Another process that holds it (the desktop app beside its service) leaves this one waiting.
+    ///
+    /// With [`crate::Config::desktop_link`] (`nexus devices serve`), while the desktop app does not run and a CLI run
+    /// kept its computer for this account, the service hosts the desktop's computer instead (`away.rs`).
     pub async fn run_device_link_until_shutdown(&self) {
         let wb = self.workbench().clone();
         let Some(dir) = wb.link_dir() else { return };
         let stop = wb.inner.session_sync_stop.subscribe();
+        let mut handed_over: Option<tokio::time::Instant> = None;
         loop {
             if *stop.borrow() {
                 return;
             }
+            if let Some((machine, desktop)) = self.desktop_to_host(handed_over)
+                && let Some(ended) = self.host_desktop_away(machine, &desktop, &stop).await
+            {
+                if ended == Ended::Yielded {
+                    // The desktop app took its computer back: its host runs before this one looks again.
+                    handed_over = Some(tokio::time::Instant::now());
+                }
+                continue;
+            }
             if let Some(lock) = take_lock(&dir).await {
-                Host::new(Arc::new(Answering(self.clone())))
-                    .run(dir.clone(), stop.clone())
-                    .await;
+                let moved = self.host_own(&dir, &stop, handed_over).await;
                 drop(lock);
-                return;
+                if !moved {
+                    return;
+                }
+                continue;
             }
             tokio::select! {
                 _ = tokio::time::sleep(AGAIN * 2) => {}
                 () = nexus_link::stopped(&stop) => return,
             }
         }
+    }
+
+    /// The desktop's computer to host now, unless the desktop app took it back less than [`HANDED_OVER`] ago.
+    fn desktop_to_host(&self, handed_over: Option<tokio::time::Instant>) -> Option<(Offer, PathBuf)> {
+        handed_over
+            .is_none_or(|at| at.elapsed() >= HANDED_OVER)
+            .then(|| self.desktop_away())
+            .flatten()
+    }
+
+    /// Hosts this computer's own link from `dir` until `stop`, or until the desktop's computer may be hosted. That
+    /// needs two looks in a row, [`AGAIN`] apart: the desktop app quit at least that long ago, and a restart of the
+    /// desktop app does not make the link flap. True when the service moves to the desktop's computer.
+    async fn host_own(
+        &self,
+        dir: &std::path::Path,
+        stop: &watch::Receiver<bool>,
+        handed_over: Option<tokio::time::Instant>,
+    ) -> bool {
+        let (stepped_down, hosting) = watch::channel(false);
+        let hosted = Host::new(Arc::new(Answering(self.clone()))).run(dir.to_path_buf(), hosting);
+        tokio::pin!(hosted);
+        let watched = async {
+            let mut away = false;
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(AGAIN) => {}
+                    () = nexus_link::stopped(stop) => return false,
+                }
+                let now = self.desktop_to_host(handed_over).is_some();
+                if away && now {
+                    return true;
+                }
+                away = now;
+            }
+        };
+        let moved = tokio::select! {
+            _ = &mut hosted => return false,
+            moved = watched => moved,
+        };
+        // The host sees `stepped_down` and says goodbye to its phones.
+        let _ = stepped_down.send(true);
+        hosted.await;
+        moved
     }
 }
 
@@ -172,15 +230,7 @@ impl Computer for ThreadRun {
         Box::pin(async move {
             let backend = self.backend()?;
             if let Some(machine) = &self.machine {
-                return Some(Info {
-                    available: false,
-                    computer_id: machine.computer_id.clone(),
-                    name: machine.name.clone(),
-                    enabled: false,
-                    scope: None,
-                    runner_device_id: Some(machine.runner_device_id.clone()),
-                    generation: machine.generation,
-                });
+                return Some(super::machine::info(machine));
             }
             let identity = backend.identity();
             let store = crate::store::Store::open(&self.computer).ok()?;
