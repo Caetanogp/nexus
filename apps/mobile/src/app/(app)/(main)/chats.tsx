@@ -13,7 +13,7 @@ import { useCloudRowActions } from "@/cloud-row-menu";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, lockedSession, stateWord, type DrawerEntry } from "@/drawer-groups";
 import { CONFIRM_FIRST } from "@/recovery-unlock";
-import { useCloud } from "@/cloud-store";
+import { useCloudList } from "@/use-cloud-list";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
@@ -70,7 +70,8 @@ export default function Sessions() {
   const history = useSessionHistory(core, 50, scope === "all");
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   const [searching, setSearching] = useState(false);
-  const cloud = useCloud(core, focused);
+  // Cloud sessions the session server does not serve; the ones it serves are in `history`.
+  const cloud = useCloudList(core, focused);
   const cloudActions = useCloudRowActions(pins);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
   const agents = drawerAgents(history.sessions, cloud.rows);
@@ -243,6 +244,9 @@ export default function Sessions() {
           ) : locked && history.recoveryCode ? (
             <NavRow leading={<NavIcon name="keys" />} label="Recover history" accessibilityHint="Unlocks your sessions with your recovery code"
               onPress={() => { haptic("tap"); router.push("/recover-history"); }} />
+          ) : locked ? (
+            <NavRow leading={<NavIcon name="keys" />} label="Recover device access"
+              onPress={() => { haptic("tap"); router.push("/recover-device"); }} />
           ) : history.approver ? (
             <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button"
               accessibilityLabel={`${UNCONFIRMED_TEXT} ${confirmLabel(history.approver.name)}`}>

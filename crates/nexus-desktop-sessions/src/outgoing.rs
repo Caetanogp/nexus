@@ -1,8 +1,9 @@
-//! The outbox: messages sent to a session on a cloud machine or a server that the machine has not answered yet. A send
-//! to a machine that is asleep, starting or reconnecting waits for it (up to the wake's deadline), and the composer is
-//! already empty: without the outbox the message would show nowhere meanwhile. The queue shows each one, in order,
-//! under the messages the agent has, until the machine takes it (`CodeEvent::Sent`) or refuses it
-//! (`CodeEvent::Unsent`, which puts it back in the composer).
+//! The outbox: messages sent to a Code session, here or on another machine, that the session has not answered yet.
+//! Most draw in the transcript until the log shows them (the app's `pending_sends.rs`). A send to a machine that is
+//! asleep, starting or reconnecting waits for it (up to the wake's deadline), and the composer is already empty:
+//! without the outbox the message would show nowhere meanwhile. Each one shows, in order, until the session takes it
+//! (`CodeEvent::Sent`) or refuses it (`CodeEvent::Unsent`: in its open session it stays at the transcript's end with
+//! "Not sent", Try again and Edit, [`Refused`]; elsewhere it goes back to the session's draft).
 //!
 //! Each message has the id its sends carry ([`crate::send_once::new_id`]), and the answer names it. So an answer ends
 //! its own message, whatever else went to the session meanwhile: a Continue button's send, or another window's.
@@ -24,6 +25,9 @@
 
 use std::collections::HashMap;
 
+use nexus_workbench::send_step::Step;
+
+use crate::attachments::Draft;
 use crate::cloud::waiting::{self, Push, Waiting};
 use crate::code::Block;
 
@@ -31,8 +35,20 @@ use crate::code::Block;
 #[derive(Default)]
 pub struct Outgoing {
     by_session: HashMap<String, Vec<Message>>,
+    /// What the message going out to each session waits on, as the workbench last told it (`wb:send_step`).
+    steps: HashMap<String, Step>,
     /// The messages behind those on their way, by session: still on this computer.
     held: HashMap<String, Waiting>,
+    /// The messages the machine refused, by session, oldest first: each stays at the transcript's end with "Not sent",
+    /// Try again and Edit, until one of those takes it ([`Outgoing::take_refused`]).
+    refused: HashMap<String, Vec<Refused>>,
+}
+
+/// A message the session's machine refused (`CodeEvent::Unsent`), with all it held and why.
+pub struct Refused {
+    pub text: String,
+    pub attachments: Draft,
+    pub error: String,
 }
 
 struct Message {
@@ -91,8 +107,10 @@ impl Outgoing {
     }
 
     /// The machine answered message `id` to `session`: it took it, or refused it. An answer to a message that never
-    /// waited here changes nothing.
+    /// waited here leaves the messages waiting. Either way the send that was going out is over, so its step goes:
+    /// sends to one session go out in order, and the next one has not waited on anything yet.
     pub fn answered(&mut self, session: &str, id: &str) {
+        self.steps.remove(session);
         if let Some(waiting) = self.by_session.get_mut(session) {
             waiting.retain(|message| message.id != id);
             if waiting.is_empty() {
@@ -101,18 +119,60 @@ impl Outgoing {
         }
     }
 
+    /// Whether message `id` to `session` is on its way: sent, and not answered yet.
+    pub fn on_its_way(&self, session: &str, id: &str) -> bool {
+        self.by_session
+            .get(session)
+            .is_some_and(|waiting| waiting.iter().any(|message| message.id == id))
+    }
+
     /// `session` is gone: nothing is on its way to it, and nothing waits for it here.
     pub fn forget(&mut self, session: &str) {
         self.by_session.remove(session);
+        self.refused.remove(session);
+        self.steps.remove(session);
         if let Some(held) = self.held.remove(session) {
             held.end();
         }
+    }
+
+    /// The message going out to `session` waits on `step`. Sends go out in order, so the step is the oldest's. A step
+    /// for a session with nothing on its way here (another window's send) is dropped.
+    pub fn step(&mut self, session: &str, step: Step) {
+        if self.by_session.contains_key(session) {
+            self.steps.insert(session.to_string(), step);
+        }
+    }
+
+    /// What the message going out to `session` waits on, if the workbench said.
+    pub fn step_of(&self, session: &str) -> Option<&Step> {
+        self.steps.get(session)
     }
 
     /// Whether a message sent to `session` now stays here ([`Self::hold_back`]): one is on its way, or others wait
     /// here already.
     pub fn holds_back(&self, session: &str) -> bool {
         self.waiting(session).next().is_some() || self.held.get(session).is_some_and(|held| !held.messages().is_empty())
+    }
+
+    /// The machine refused `message` to `session`: it stays in the transcript until sent again or edited.
+    pub fn refuse(&mut self, session: &str, message: Refused) {
+        self.refused.entry(session.to_string()).or_default().push(message);
+    }
+
+    /// The messages to `session` its machine refused, oldest first.
+    pub fn refused(&self, session: &str) -> &[Refused] {
+        self.refused.get(session).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Takes refused message `ix` of `session` back, for Try again or Edit.
+    pub fn take_refused(&mut self, session: &str, ix: usize) -> Option<Refused> {
+        let refused = self.refused.get_mut(session)?;
+        let message = (ix < refused.len()).then(|| refused.remove(ix));
+        if refused.is_empty() {
+            self.refused.remove(session);
+        }
+        message
     }
 
     /// The messages to `session` held on this computer behind those on their way.
@@ -201,6 +261,59 @@ mod tests {
         outgoing.answered("s1", "m_1");
         assert_eq!(outgoing.waiting("s1").count(), 0);
         assert_eq!(outgoing.waiting("s2").collect::<Vec<_>>(), ["elsewhere"]);
+    }
+
+    /// A refused message stays, by session and in order, until Try again or Edit takes it, or the session goes.
+    #[test]
+    fn a_refused_message_stays_until_taken() {
+        let mut outgoing = Outgoing::default();
+        outgoing.sent("s1", "m_1".into(), "first".into(), None, Q);
+        assert!(outgoing.on_its_way("s1", "m_1"));
+        assert!(!outgoing.on_its_way("s1", "m_continue"), "never waited here");
+        outgoing.answered("s1", "m_1");
+        assert!(!outgoing.on_its_way("s1", "m_1"));
+        for text in ["first", "second"] {
+            let refused = Refused {
+                text: text.into(),
+                attachments: Draft::default(),
+                error: "No session s1.".into(),
+            };
+            outgoing.refuse("s1", refused);
+        }
+        let texts = |outgoing: &Outgoing| -> Vec<String> {
+            outgoing
+                .refused("s1")
+                .iter()
+                .map(|message| message.text.clone())
+                .collect()
+        };
+        assert_eq!(texts(&outgoing), ["first", "second"]);
+        assert!(outgoing.refused("s2").is_empty(), "each session on its own");
+        assert!(outgoing.take_refused("s1", 2).is_none());
+        assert_eq!(
+            outgoing.take_refused("s1", 1).map(|message| message.text).as_deref(),
+            Some("second")
+        );
+        assert_eq!(texts(&outgoing), ["first"]);
+        outgoing.forget("s1");
+        assert!(outgoing.refused("s1").is_empty());
+    }
+
+    #[test]
+    fn a_step_lasts_until_its_message_is_answered() {
+        let mut outgoing = Outgoing::default();
+        outgoing.step("s1", Step::Stopping);
+        assert_eq!(outgoing.step_of("s1"), None, "nothing of this window's is on its way");
+        outgoing.sent("s1", "m_1".into(), "first".into(), None, Place::Transcript);
+        outgoing.sent("s1", "m_2".into(), "second".into(), None, Q);
+        outgoing.step("s1", Step::Stopping);
+        assert_eq!(outgoing.step_of("s1"), Some(&Step::Stopping));
+        outgoing.answered("s1", "m_1");
+        assert_eq!(
+            outgoing.step_of("s1"),
+            None,
+            "the next message has not waited on anything yet"
+        );
     }
 
     fn user(seq: i64, text: &str) -> Block {

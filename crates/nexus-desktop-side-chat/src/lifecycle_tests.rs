@@ -185,7 +185,7 @@ fn side_chat_old_poll_is_cancelled_and_wrong_thread_events_never_become_ready(cx
         chat.update_in(cx, |chat, window, cx| chat.active(true, window, cx));
         cx.run_until_parked();
         let events = old.take("wb_thread_events");
-        let overview = old.take("wb_overview");
+        let overview = old.take("wb_threads");
         let saved = chat.update_in(cx, |chat, window, cx| {
             let saved = chat.retain(cx);
             window.remove_window();
@@ -196,7 +196,7 @@ fn side_chat_old_poll_is_cancelled_and_wrong_thread_events_never_become_ready(cx
     // GPUI processes task cancellation on its foreground executor.
     cx.run_until_parked();
     assert!(old_events.answer.send(Ok(json!([]))).is_err());
-    assert!(old_overview.answer.send(Ok(json!({"threads":[]}))).is_err());
+    assert!(old_overview.answer.send(Ok(json!([]))).is_err());
     let (chat, cx) = cx.add_window_view(|window, cx| SideChat::restore(saved, fresh.runs("machine"), window, cx));
     chat.update_in(cx, |chat, window, cx| chat.active(true, window, cx));
     cx.run_until_parked();
@@ -216,9 +216,9 @@ fn side_chat_old_poll_is_cancelled_and_wrong_thread_events_never_become_ready(cx
         .unwrap()))
         .unwrap();
     fresh
-        .take("wb_overview")
+        .take("wb_threads")
         .answer
-        .send(Ok(json!({"threads":[summary("side","parent")]})))
+        .send(Ok(json!([summary("side", "parent")])))
         .unwrap();
     cx.run_until_parked();
     chat.read_with(cx, |chat, _| {
@@ -296,9 +296,9 @@ fn side_chat_restored_source_never_trusts_same_id_global_partial_text(cx: &mut T
         .answer
         .send(Ok(serde_json::to_value(vec![event]).unwrap()))
         .unwrap();
-    rpc.take("wb_overview")
+    rpc.take("wb_threads")
         .answer
-        .send(Ok(json!({"threads":[summary(id,"parent")]})))
+        .send(Ok(json!([summary(id, "parent")])))
         .unwrap();
     cx.run_until_parked();
     chat.read_with(cx, |chat, _| {
@@ -313,10 +313,7 @@ fn side_chat_restored_source_never_trusts_same_id_global_partial_text(cx: &mut T
     let mut running = summary(id, "parent");
     running.status = nexus_workbench::event::ThreadStatus::Running;
     rpc.take("wb_thread_events").answer.send(Ok(json!([]))).unwrap();
-    rpc.take("wb_overview")
-        .answer
-        .send(Ok(json!({"threads":[running]})))
-        .unwrap();
+    rpc.take("wb_threads").answer.send(Ok(json!([running]))).unwrap();
     cx.run_until_parked();
     chat.update_in(cx, |chat, window, cx| {
         assert!(chat.summary.status.busy());
@@ -773,10 +770,7 @@ fn side_chat_native_restored_send_click_uses_fresh_source_and_response_updates_d
     let mut running = summary("native-side", "parent");
     running.status = nexus_workbench::event::ThreadStatus::Running;
     rpc.take("wb_thread_events").answer.send(Ok(json!([]))).unwrap();
-    rpc.take("wb_overview")
-        .answer
-        .send(Ok(json!({"threads":[running]})))
-        .unwrap();
+    rpc.take("wb_threads").answer.send(Ok(json!([running]))).unwrap();
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let stop = cx
@@ -874,9 +868,9 @@ fn side_chat_reopened_approval_keeps_normal_answers_but_never_secret_fields(cx: 
         ])
         .unwrap()))
         .unwrap();
-    rpc.take("wb_overview")
+    rpc.take("wb_threads")
         .answer
-        .send(Ok(json!({"threads":[summary("approval-side","parent")]})))
+        .send(Ok(json!([summary("approval-side", "parent")])))
         .unwrap();
     cx.run_until_parked();
     chat.read_with(cx, |chat, cx| {

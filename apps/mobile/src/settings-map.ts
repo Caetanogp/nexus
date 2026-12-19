@@ -93,6 +93,7 @@ export const SETTINGS: SettingsPart[] = [
       { label: "API keys", icon: "keys", href: "/keys", words: ["keys", "tokens"] },
       hub("connections", "Connections", "connector", "Computers and integrations", [
         { label: "Computers", icon: "agents", href: "/computers", about: "Connect a computer to follow and control its coding sessions.", words: ["pair", "qr", "scan", "desktop", "devices", "phone control"] },
+        { label: "Recover device access", icon: "keys", href: "/recover-device", about: "Use a one-time reset code on this device.", words: ["lost device", "reset"] },
         { label: "Integrations", icon: "connector", href: "/integrations", about: "Your connected accounts, tools and MCP servers.", words: ["connectors", "mcp", "accounts"] },
       ]),
       {

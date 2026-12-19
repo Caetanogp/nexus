@@ -36,7 +36,7 @@ pub(crate) fn stdio_args() -> Vec<String> {
 }
 
 static APP_HTTP: AppHttp = AppHttp {
-    prepare: |_, spawn| {
+    prepare: Some(|_, spawn| {
         Box::pin(async {
             let mut probe = super::acp_http::probe_spawn(spawn);
             nexus_local_agents::grok::subscription_env(&mut probe.env);
@@ -44,7 +44,7 @@ static APP_HTTP: AppHttp = AppHttp {
                 .await
                 .ok_or_else(|| crate::acp::app_http_unchecked("Grok"))
         })
-    },
+    }),
     tool_access: |_| crate::orchestra::AppToolAccess::Full,
     shell: "run_terminal_command",
     shell_aliases: &["run_terminal_cmd"],

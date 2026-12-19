@@ -6,9 +6,10 @@
 //!
 //! Each kind of work takes a [`Claim`]: a turn (one that waits for an approval too), a message on its way to an agent,
 //! a command left running, a watched command, a sub-agent, a wake-up the agent set, a wait on linked sessions, the
-//! machine's own setup, a job in the person's own shells and a keep-awake hold. Some claims end by themselves
-//! ([`Claim::until`]): a wake-up past its grace, a hold at its end, and on a cloud machine a question to the person
-//! after the person's answer wait ([`crate::machine_awake`]). [`Workbench::lease`] reads them all at once. The sessions' part is read under the lock that
+//! machine's own setup, a job in the person's own shells, a keep-awake hold and, on a cloud machine, a scheduled run
+//! due soon ([`schedule_claim`]). Some claims end by themselves ([`Claim::until`]): a wake-up past its grace, a hold
+//! at its end, a run due soon a little past its time, and on a cloud machine a question to the person after the
+//! person's answer wait ([`crate::machine_awake`]). [`Workbench::lease`] reads them all at once. The sessions' part is read under the lock that
 //! admits new turns, so [`Workbench::reserve`] can refuse while any claim stands, or close admission until the host
 //! stops. A stop that comes anyway (a cloud provider's stop, a signal) ends the turns with the machine's own notice,
 //! and the start after it resumes them (`restart_resume`).
@@ -32,6 +33,24 @@ pub const RESERVE_FEATURE: &str = "reserve";
 pub const RESERVE_FOR: Duration = Duration::from_secs(2 * 60);
 #[cfg(test)]
 pub const RESERVE_FOR: Duration = Duration::from_millis(200);
+
+/// How long before a scheduled run is due the machine stays awake for it. Further off, nothing holds it: Gateway
+/// sleeps an idle machine and wakes it for the heartbeat's `nextRunAt`. Closer, a sleep would save a few minutes of
+/// running time, and the run would wait for a sleep and a wake, each a minute or more. A run more than
+/// [`crate::schedules::LATE_MS`] (5 minutes) late counts as missed, so the window is twice that.
+pub const SCHEDULE_AHEAD: Duration = Duration::from_secs(10 * 60);
+/// How long past its time a due run still holds the machine. The host starts it at its next once-a-minute tick, and
+/// from then on its turn holds the machine. Two ticks cover a slow one. A run that never starts (a schedule past its
+/// daily limit moves on without one) lets the machine go.
+pub const SCHEDULE_LATE: Duration = Duration::from_secs(2 * 60);
+
+/// The claim of a scheduled run due at `at`, read at `now` (epoch ms): from [`SCHEDULE_AHEAD`] before its time until
+/// [`SCHEDULE_LATE`] past it. None outside that window.
+pub fn schedule_claim(at: i64, now: i64) -> Option<Claim> {
+    let ahead = SCHEDULE_AHEAD.as_millis() as i64;
+    let until = at.saturating_add(SCHEDULE_LATE.as_millis() as i64);
+    (now >= at.saturating_sub(ahead) && now < until).then(|| Claim::new("", Work::Schedule).until(until))
+}
 
 /// A kind of work that holds the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,6 +78,8 @@ pub enum Work {
     Shell,
     /// The person or an agent asked to keep the cloud machine awake until a time ([`crate::machine_awake`]).
     KeepAwake,
+    /// A scheduled run is due soon ([`schedule_claim`]).
+    Schedule,
 }
 
 impl Work {
@@ -68,7 +89,7 @@ impl Work {
     }
 
     /// As the app's keep-awake setting reads it ([`awake::Activity`]). None for a watched command (its command holds
-    /// already), the person's own shells and a keep-awake hold: the app's keep-awake never counted them.
+    /// already), the person's own shells, a keep-awake hold and a run due soon: the app's keep-awake never counted them.
     fn activity(self) -> Option<Activity> {
         match self {
             Work::Turn | Work::Approval | Work::Starting | Work::Setup => Some(Activity::Turn),
@@ -76,14 +97,15 @@ impl Work {
             Work::Command => Some(Activity::Command),
             Work::Subagent => Some(Activity::Subagent),
             Work::Wakeup => Some(Activity::Wakeup),
-            Work::Watch | Work::Shell | Work::KeepAwake => None,
+            Work::Watch | Work::Shell | Work::KeepAwake | Work::Schedule => None,
         }
     }
 
     /// Whether a host's replacement waits for it. The person's own shells and a keep-awake hold do not hold an update
-    /// back, as `host_status` never reported them.
+    /// back, as `host_status` never reported them. Nor does a run due soon: nothing runs yet, so a replacement cuts
+    /// nothing, and the new host's first tick starts the run.
     fn holds_an_update(self) -> bool {
-        !matches!(self, Work::Shell | Work::KeepAwake)
+        !matches!(self, Work::Shell | Work::KeepAwake | Work::Schedule)
     }
 }
 
@@ -313,6 +335,9 @@ pub(crate) struct Outside {
     watched: HashSet<String>,
     waiting: HashSet<String>,
     claims: Vec<Claim>,
+    /// When a cloud machine's next scheduled run is due, epoch ms. Read from the store, which no lease may wait for
+    /// under `live`.
+    next_run: Option<i64>,
 }
 
 /// How a lease reads a session's question to the person: on a cloud machine, it holds the machine only for the
@@ -471,6 +496,13 @@ impl Workbench {
             watched: self.inner.terminals.watched_running(&self.config().scope),
             waiting: self.waiting_parents(),
             claims,
+            // Only a cloud machine's: Gateway sleeps it. A computer's own sleep is the app's keep-awake setting.
+            next_run: self
+                .config()
+                .machine_awake
+                .is_some()
+                .then(|| self.next_schedule_at())
+                .flatten(),
         }
     }
 
@@ -511,6 +543,7 @@ impl Workbench {
             claims.push(Claim::titled("", Work::Starting, "Updating"));
         }
         claims.extend(outside.claims);
+        claims.extend(outside.next_run.and_then(|at| schedule_claim(at, now)));
         Lease { claims, now }
     }
 }

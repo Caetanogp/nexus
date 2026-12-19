@@ -1,7 +1,7 @@
 import type { createCoreClient } from "@nexus/kit";
 import { compareSessions, createUnifiedHistory, originLabel, sessionKey, type UnifiedSession } from "@nexus/kit/session-history";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { serverRows, serverTitle, withServed } from "./server-sessions";
+import { serverRows, serverTitle, withMachineName, withServed } from "./server-sessions";
 import { useSessionServer } from "./use-session-server";
 import { useHeldThreads, useReader, useTitles, useUnconfirmedApprover } from "./code-reader";
 import { accessOf, STATUS_WORDS, titleText, type TitleState } from "./code-sessions";
@@ -84,7 +84,7 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false, k
   }, [pager, owner, limit, includeTeam]);
   // A hidden person's sessions leave the list at once (`team-sessions.ts`).
   const { hidden } = useHiddenAuthors();
-  // Every session Gateway's session server holds, on any computer, with its title: none of them is locked.
+  // Every session Gateway's session server holds, on any computer or cloud machine, with its title: none is locked.
   const served = useServedThreads();
   const sessions = useMemo(() => visibleSessions(withServed(active.sessions, served.rows), hidden), [active.sessions, served.rows, hidden]);
   const reader = useHistoryReader(core, sessions);
@@ -104,7 +104,9 @@ function useServedThreads(): { rows: UnifiedSession[]; titles: Record<string, Ti
   // Pull-to-refresh reads the server's list again too: a session deleted while the socket was closed leaves it.
   const refresh = useCallback(() => { if (server?.connection.serves) void server.connection.refreshSessions().catch(() => undefined); }, [server]);
   return useMemo(() => {
-    const threads = server?.connection.serves ? server.connection.threads() : [];
+    const connection = server?.connection;
+    const computers = connection?.serves ? connection.computers() : [];
+    const threads = connection?.serves ? connection.threads().map((thread) => withMachineName(thread, computers)) : [];
     return { rows: serverRows(threads, ""), titles: Object.fromEntries(threads.map((thread) => [thread.sessionId, serverTitle(thread)])), refresh };
     // `revision` says when the server's list changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps

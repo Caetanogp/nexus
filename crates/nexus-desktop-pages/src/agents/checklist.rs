@@ -12,7 +12,7 @@ pub(super) fn detail(step: &SetupStep, agent: &str, browser_sign_in: bool) -> St
     } else if step.who == "admin" {
         "An owner or admin of your organization does this step."
     } else if step.done.is_none() {
-        "Nexus cannot check this step. Skip it if you did it already."
+        "Nexus cannot check this step, so it stays open here even after you do it."
     } else {
         "You do this step on this computer."
     };
@@ -45,8 +45,14 @@ mod tests {
     fn unchecked_antigravity_plan_login_keeps_the_manual_note() {
         assert_eq!(
             detail(&unchecked_plan_step(), "antigravity", false),
-            "Nexus cannot check this step. Skip it if you did it already."
+            "Nexus cannot check this step, so it stays open here even after you do it."
         );
+    }
+
+    #[test]
+    fn an_unchecked_step_offers_no_skip_because_the_page_has_none() {
+        let text = detail(&unchecked_plan_step(), "antigravity", false);
+        assert!(!text.contains("Skip"), "{text}");
     }
 
     #[test]
@@ -59,7 +65,7 @@ mod tests {
         step.id = "install";
         assert_eq!(
             detail(&step, "opencode", false),
-            "Nexus cannot check this step. Skip it if you did it already."
+            "Nexus cannot check this step, so it stays open here even after you do it."
         );
     }
 }

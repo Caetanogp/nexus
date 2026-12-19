@@ -67,6 +67,7 @@ static ACTION_PREFIXES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
         browser: true,
         terminal: true,
         app: orchestra::AppActions::Full,
+        memory: true,
         bots: true,
         awake: true,
     };

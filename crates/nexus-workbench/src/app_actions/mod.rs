@@ -140,8 +140,12 @@ impl Ui {
 impl Action {
     /// What `find_app_action` lists for this action.
     pub fn describe(&self) -> Value {
-        json!({"id": self.id, "summary": self.summary, "tier": self.tier.label(), "args": (self.args)()})
+        describe_action(self.id, self.summary, self.tier, (self.args)())
     }
+}
+
+pub(crate) fn describe_action(id: &str, summary: &str, tier: Tier, args: Value) -> Value {
+    json!({"id": id, "summary": summary, "tier": tier.label(), "args": args})
 }
 
 /// A call to an action: its id and arguments. An undo is a list of these.
@@ -432,36 +436,56 @@ pub fn bare() -> impl Iterator<Item = (&'static Action, Ui)> {
 /// a match in the id ranks higher.
 /// No query, or one with no words, lists every action.
 pub fn find(query: Option<&str>) -> Vec<&'static Action> {
-    let words: Vec<String> = query
-        .unwrap_or_default()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    if words.is_empty() {
-        return CATALOG.iter().collect();
-    }
+    let query = ActionQuery::new(query);
     let mut scored: Vec<(usize, &Action)> = CATALOG
         .iter()
-        .filter_map(|action| {
-            // A word in the id counts twice: it names what the action is about.
-            let summary = action.summary.to_lowercase();
-            let score: usize = words
-                .iter()
-                .map(|word| {
-                    if action.id.contains(word.as_str()) {
-                        2
-                    } else {
-                        usize::from(summary.contains(word.as_str()))
-                    }
-                })
-                .sum();
-            (score > 0).then_some((score, action))
-        })
+        .filter_map(|action| query.score(action.id, action.summary).map(|score| (score, action)))
         .collect();
     // Stable: equal scores keep the catalog's order.
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     scored.into_iter().map(|(_, action)| action).collect()
+}
+
+pub(crate) struct ActionQuery(Vec<String>);
+
+impl ActionQuery {
+    pub(crate) fn new(query: Option<&str>) -> Self {
+        Self(
+            query
+                .unwrap_or_default()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .map(str::to_lowercase)
+                .collect(),
+        )
+    }
+
+    pub(crate) fn score(&self, id: &str, summary: &str) -> Option<usize> {
+        if self.0.is_empty() {
+            return Some(0);
+        }
+        let summary = summary.to_lowercase();
+        let score = self
+            .0
+            .iter()
+            .map(|word| {
+                if id.contains(word.as_str()) {
+                    2
+                } else {
+                    usize::from(summary.contains(word.as_str()))
+                }
+            })
+            .sum::<usize>();
+        (score > 0).then_some(score)
+    }
+}
+
+pub(crate) fn query_arg(args: &Map<String, Value>) -> Result<Option<&str>, OrchError> {
+    match args.get("query") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(query)) => Ok(Some(query.as_str())),
+        Some(_) => Err(OrchError::new(OrchCode::BadInput, "query is text.")),
+    }
 }
 
 /// Discover actions available from Outside access.

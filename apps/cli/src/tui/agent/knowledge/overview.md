@@ -19,10 +19,18 @@ Read this page first when someone asks what Nexus is or what it can do. The `abo
 | The `nexus` CLI | A command for almost everything Nexus UI does, and the terminal session |
 | Nexus UI | The web app. Its home is a chat |
 | Nexus for desktop | The app for macOS, Windows and Linux: chat, pages and Code sessions for coding agents |
+| Nexus for iPhone and Android | The phone app: follow and message sessions, answer approvals, and talk to the Assistant |
 | Slack | The Nexus app, where people ask `@nexus` |
 | The API and the MCP server | For code and for other agents |
 
-The phone app for iPhone and Android is not released yet.
+## The phone app
+
+- It shows the same sessions as the desktop app, on the same account. It needs iOS 17 or Android 10, or later.
+- The person follows each session live, gets told when an agent needs them, and answers approvals.
+- It can run a session on a computer that the person connects to it. `auth` says how.
+- The Assistant is the drawer's first row. `assistant` says what it does on the phone.
+- It is not in the App Store or Google Play yet. Testers get it through TestFlight on iPhone.
+- Until then, a phone can open Nexus UI at <https://nexus.inc/app>.
 
 ## Three agents
 

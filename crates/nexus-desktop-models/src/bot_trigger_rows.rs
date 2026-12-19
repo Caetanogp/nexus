@@ -3,15 +3,18 @@
 
 use chrono::{DateTime, TimeZone};
 use nexus_client::bot_triggers::{BotTrigger, TriggerKind};
+use nexus_client::connector_reads::SlackChannel;
 
 use crate::bot_cron::{Cron, stamp};
 use crate::bot_schedule::ScheduleDraft;
+use crate::bot_slack;
 
 /// Under the triggers: what happens to runs Nexus could not start on time.
 pub const MISSED_RUNS: &str = "If Nexus misses runs, while the bot is paused or Nexus is down, the latest missed one runs once. The others are skipped.";
 
-/// A trigger's first line: a schedule in plain words, else what wakes the bot.
-pub fn title(trigger: &BotTrigger) -> String {
+/// A trigger's first line: a schedule in plain words, else what wakes the bot. A Slack channel shows by its name from
+/// `channels` (the ones Nexus's Slack connector sees) when it is there, else as saved.
+pub fn title(trigger: &BotTrigger, channels: &[SlackChannel]) -> String {
     let label = match trigger.kind {
         TriggerKind::Time => {
             return trigger
@@ -35,7 +38,12 @@ pub fn title(trigger: &BotTrigger) -> String {
                 None => "A GitHub event".into(),
             };
         }
-        TriggerKind::Slack => "A Slack message",
+        TriggerKind::Slack => {
+            return match trigger.filter.as_ref().and_then(bot_slack::read) {
+                Some(watch) => bot_slack::title(&bot_slack::channel_label(&watch.channel, channels), watch.mentions),
+                None => "A Slack message".into(),
+            };
+        }
         TriggerKind::Linear => "A Linear event",
         TriggerKind::Manual => "By hand",
         TriggerKind::Webhook => "A webhook call",

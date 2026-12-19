@@ -30,7 +30,7 @@ fn rows(host: &FakeHost, cx: &mut Context<FakeHost>) -> AnyElement {
 }
 
 #[gpui_kit::test]
-fn the_rows_ask_the_host_and_more_models_takes_the_cursor(cx: &mut TestAppContext) {
+fn the_rows_ask_the_host_and_more_models_browses(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|_, _| FakeHost::showing(rows));
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -41,7 +41,9 @@ fn the_rows_ask_the_host_and_more_models_takes_the_cursor(cx: &mut TestAppContex
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let more = cx.debug_bounds("launch-all-models").expect("More models").center();
     cx.simulate_mouse_move(more, None, Modifiers::none());
-    view.read_with(cx, |host, _| assert_eq!(host.cursor, 4, "the pointer moves the cursor"));
+    view.read_with(cx, |host, _| {
+        assert_eq!(host.cursor, 0, "the pointer never moves the cursor")
+    });
     cx.simulate_click(more, Modifiers::none());
     view.read_with(cx, |host, _| assert_eq!(host.browsed, 1));
 }
