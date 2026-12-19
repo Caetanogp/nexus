@@ -4,7 +4,7 @@ use gpui_kit::TestAppContext;
 use nexus_desktop_services::gateway_call::Verb;
 use serde_json::{Value, json};
 
-use super::super::fixture::{Gateway, bot, click, linked};
+use super::super::fixture::{Gateway, bot, card, click, linked};
 
 const BOT: &str = "/v1/bots/bot_a";
 
@@ -71,6 +71,26 @@ fn the_gauge_says_who_pays_and_a_pick_saves_it(cx: &mut TestAppContext) {
         .filter_map(|(_, _, body)| body.as_ref().map(|body| body["pays"].clone()))
         .collect();
     assert_eq!(pays, [json!("plan")]);
+}
+
+/// A run that needs the person's decision puts the session's "Waiting for you" pill at the strip's left end; a run at
+/// work does not.
+#[gpui_kit::test]
+fn a_run_that_needs_a_decision_shows_waiting_for_you(cx: &mut TestAppContext) {
+    let cards = vec![
+        card("r2", "needs_decision", Some("merge it")),
+        card("r1", "done", Some("check CI")),
+    ];
+    let (_, _, cx) = linked(cx, bot(None), cards);
+    let pill = cx.debug_bounds("bot-activity").expect("the pill shows");
+    let right = cx.debug_bounds("bot-strip-right").expect("the strip's right shows");
+    assert!(pill.right() <= right.left(), "at the left end");
+}
+
+#[gpui_kit::test]
+fn a_run_at_work_is_not_waiting(cx: &mut TestAppContext) {
+    let (_, _, cx) = linked(cx, bot(None), vec![card("r1", "running", Some("check CI"))]);
+    assert!(cx.debug_bounds("bot-activity").is_none());
 }
 
 /// A company bot runs on the Nexus budget: the popover says so, with no choice.
