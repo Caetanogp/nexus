@@ -415,8 +415,21 @@ jobs:
             echo "::warning title=No build cache::sccache did not start. This build compiles every crate."
             exit 0
           fi
+          # The package cargo was asked to build (the app's or the host's binaries, CARGO_PRIMARY_PACKAGE) compiles
+          # without sccache: sccache cannot keep a binary, and under it the app's final compile took 62 minutes on
+          # macOS, not 25. Every other crate goes through the cache. Windows has no bash for cargo to run, so there
+          # every crate goes through sccache, which costs it nothing measurable.
+          wrapper=sccache
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            wrapper="$RUNNER_TEMP/rustc-wrapper"
+            printf '%s\n' '#!/usr/bin/env bash' \
+              'if [[ -n "${CARGO_PRIMARY_PACKAGE:-}" ]]; then exec "$@"; fi' \
+              'exec sccache "$@"' > "$wrapper"
+            chmod +x "$wrapper"
+          fi
           {
-            echo "RUSTC_WRAPPER=sccache"
+            echo "RUSTC_WRAPPER=$wrapper"
+            echo "BUILD_CACHE_ON=true"
             echo "SCCACHE_GCS_BUCKET=$SCCACHE_GCS_BUCKET"
             echo "SCCACHE_GCS_KEY_PATH=$SCCACHE_GCS_KEY_PATH"
             echo "SCCACHE_GCS_KEY_PREFIX=$SCCACHE_GCS_KEY_PREFIX"
@@ -539,7 +552,7 @@ jobs:
           fi
       # Hits, misses and the crates sccache could not cache (the app's binaries, proc macros), for the next tuning.
       - name: Build cache statistics
-        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        if: always() && env.BUILD_CACHE_ON == 'true'
         shell: bash
         run: sccache --show-stats | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -616,8 +629,21 @@ jobs:
             echo "::warning title=No build cache::sccache did not start. This build compiles every crate."
             exit 0
           fi
+          # The package cargo was asked to build (the app's or the host's binaries, CARGO_PRIMARY_PACKAGE) compiles
+          # without sccache: sccache cannot keep a binary, and under it the app's final compile took 62 minutes on
+          # macOS, not 25. Every other crate goes through the cache. Windows has no bash for cargo to run, so there
+          # every crate goes through sccache, which costs it nothing measurable.
+          wrapper=sccache
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            wrapper="$RUNNER_TEMP/rustc-wrapper"
+            printf '%s\n' '#!/usr/bin/env bash' \
+              'if [[ -n "${CARGO_PRIMARY_PACKAGE:-}" ]]; then exec "$@"; fi' \
+              'exec sccache "$@"' > "$wrapper"
+            chmod +x "$wrapper"
+          fi
           {
-            echo "RUSTC_WRAPPER=sccache"
+            echo "RUSTC_WRAPPER=$wrapper"
+            echo "BUILD_CACHE_ON=true"
             echo "SCCACHE_GCS_BUCKET=$SCCACHE_GCS_BUCKET"
             echo "SCCACHE_GCS_KEY_PATH=$SCCACHE_GCS_KEY_PATH"
             echo "SCCACHE_GCS_KEY_PREFIX=$SCCACHE_GCS_KEY_PREFIX"
@@ -646,7 +672,7 @@ jobs:
             exit 1
           fi
       - name: Build cache statistics
-        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        if: always() && env.BUILD_CACHE_ON == 'true'
         run: sccache --show-stats | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
