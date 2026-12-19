@@ -185,28 +185,28 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
         attached(&a, &mut a_visual).is_none() && attached(&b, &mut b_visual).is_none(),
         "unverified pending windows receive no private Files"
     );
-    assert!(a.read_with(&mut a_visual, |workspace, _| {
+    assert!(a.read_with(&a_visual, |workspace, _| {
         workspace.fixture_session_browser(THREAD).is_none()
     }));
-    assert!(b.read_with(&mut b_visual, |workspace, _| {
+    assert!(b.read_with(&b_visual, |workspace, _| {
         workspace.fixture_session_browser(THREAD).is_none()
     }));
     assert!(page_probe.alive() && page_probe.parked());
     accept_source(a_window, &a, &files_source, &rpc, &account, &proof, true, cx);
     draw(&mut a_visual);
     let returned_a = attached(&a, &mut a_visual).expect("source A receives its own retained Files");
-    returned_a.read_with(&mut a_visual, |files, cx| {
+    returned_a.read_with(&a_visual, |files, cx| {
         assert_eq!(files.snapshot(cx), original_selection);
         assert_eq!(
             files.fixture_preview_text(cx).as_deref(),
             Some("FILES SOURCE A\nsecond original line\n")
         );
     });
-    assert!(a.read_with(&mut a_visual, |workspace, _| {
+    assert!(a.read_with(&a_visual, |workspace, _| {
         workspace.fixture_session_browser(THREAD).is_none()
     }));
     assert!(
-        b.read_with(&mut b_visual, |workspace, cx| workspace.org_scope.account(cx).is_none()
+        b.read_with(&b_visual, |workspace, cx| workspace.org_scope.account(cx).is_none()
             && workspace.returns.browser.is_some()),
         "source A readiness cannot adopt source B's Browser"
     );
@@ -218,8 +218,8 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
     assert_ne!(returned_browser.entity_id(), old_detached_browser.entity_id());
     assert_eq!(after_tabs["tabs"], before_tabs["tabs"]);
     assert!(page_probe.alive() && !page_probe.parked());
-    assert!(old_detached_browser.read_with(&mut b_visual, |browser, _| browser.is_retired()));
-    assert!(old_detached_files.read_with(&mut a_visual, |files, _| files.is_retired()));
+    assert!(old_detached_browser.read_with(&b_visual, |browser, _| browser.is_retired()));
+    assert!(old_detached_files.read_with(&a_visual, |files, _| files.is_retired()));
     // A Browser session may legitimately construct ordinary attached Files for its own store.
     // Exercise that real path and prove it cannot receive the retained owner or bytes from A.
     b.update_in(&mut b_visual, |workspace, window, cx| {
@@ -229,7 +229,7 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
     draw(&mut b_visual);
     let ordinary_b = attached(&b, &mut b_visual).expect("ordinary source B Files remains usable");
     assert_ne!(ordinary_b.entity_id(), returned_a.entity_id());
-    ordinary_b.read_with(&mut b_visual, |files, cx| {
+    ordinary_b.read_with(&b_visual, |files, cx| {
         assert_eq!(
             files.fixture_preview_text(cx).as_deref(),
             Some("ORDINARY FILES SOURCE B\n")
@@ -247,7 +247,7 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
                     && files.upgrade().is_some_and(|files| files.entity_id() == returned_a.entity_id())
         ));
     });
-    assert!(a.read_with(&mut a_visual, |workspace, _| {
+    assert!(a.read_with(&a_visual, |workspace, _| {
         workspace.fixture_session_browser(THREAD).is_none()
     }));
     assert_eq!(made.borrow().len(), 2);

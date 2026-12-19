@@ -87,7 +87,7 @@ impl Header {
             words[10 + index * 3..13 + index * 3].copy_from_slice(&[(*stride).into(), *offset, *size]);
         }
         let mut bytes = [0u8; HEADER_WORDS * 8];
-        for (chunk, word) in bytes.chunks_exact_mut(8).zip(words) {
+        for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(words) {
             chunk.copy_from_slice(&word.to_le_bytes());
         }
         bytes

@@ -45,7 +45,7 @@ pub(super) fn fill(bytes: &mut [u8], stride: usize, width: usize, height: usize,
         let key = (band, if band == 2 { y % 4 } else { 0 });
         if made != Some(key) {
             made = Some(key);
-            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let [red, green, blue] = match band {
                     1 => BARS[(x + offset) / BAR % BARS.len()],
                     2 => {

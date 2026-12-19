@@ -28,12 +28,12 @@ pub fn pull_watch_tool_definitions() -> Vec<Value> {
     }, "additionalProperties": false});
     vec![
         json!({"name": PULL_WATCH_TOOL_NAMES[0],
-            "description": format!("Watch this session's pull request, and get a message when a check fails, all checks pass, \
+            "description": "Watch this session's pull request, and get a message when a check fails, all checks pass, \
                 a review or comment arrives, a merge conflict appears, or it merges or closes (which ends the watch). The \
                 message comes as a new turn after the current one, never in the middle of it. Every change sends a \
                 message, for as long as the watch runs. It works only while the person has \"Watch pull requests\" \
                 on in Nexus's settings; with it off, the call is refused. Sessions on a remote machine, and computers \
-                without the GitHub CLI (gh), or the GitLab CLI (glab) for a GitLab repository, are not watched."),
+                without the GitHub CLI (gh), or the GitLab CLI (glab) for a GitLab repository, are not watched.",
             "inputSchema": target,
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}),
         json!({"name": PULL_WATCH_TOOL_NAMES[1],

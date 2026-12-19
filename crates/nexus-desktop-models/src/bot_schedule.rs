@@ -155,8 +155,8 @@ impl ScheduleDraft {
                 draft.at = clock(hour, minute)?;
                 draft.days = [false; 7];
                 let cron = Cron::parse(&format!("0 0 * * {weekday}")).ok()?;
-                for at in 0..7 {
-                    draft.days[at] = cron
+                for (at, on) in draft.days.iter_mut().enumerate() {
+                    *on = cron
                         .next_runs(sunday(at), 1)
                         .first()
                         .is_some_and(|run| *run == sunday(at) + chrono::Duration::minutes(1));

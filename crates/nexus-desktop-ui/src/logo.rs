@@ -165,7 +165,7 @@ mod tests {
                     assert_eq!(inner_pixels, reference.as_bytes(0).unwrap(), "{context}");
 
                     let (mut left, mut top, mut right, mut bottom) = (side, side, 0, 0);
-                    for (ix, pixel) in pixels.chunks_exact(4).enumerate() {
+                    for (ix, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
                         if pixel[3] == 0 {
                             continue;
                         }
