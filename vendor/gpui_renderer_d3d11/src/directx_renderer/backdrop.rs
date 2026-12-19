@@ -16,8 +16,8 @@
 use super::*;
 use gpui::backdrop_blur::{self, BlurPlan, KERNEL_VECTORS};
 use gpui::{BackdropBlur, Bounds, DrawOrder, ScaledPixels};
-// Nexus: upstream 0.3.0 imports the D3D11 names it uses one by one; the blur's are all from these modules.
-use windows::Win32::Graphics::{Direct3D::*, Direct3D11::*, Dxgi::Common::*};
+// Nexus: upstream 0.3.0 imports the D3D11 names it uses one by one; the blur's other names come from `super`.
+use windows::Win32::Graphics::Direct3D11::*;
 
 // b2 in shaders.hlsl (zui used b1, which is this renderer's batch params). Every field starts on a 16-byte HLSL
 // register boundary.
