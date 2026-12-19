@@ -6,11 +6,20 @@
 //!   this binary (the app and its background service), keeps this process's memory from agents ([`harden`]), and
 //!   runs the Windows launcher when this process is one.
 //! - macOS: the agent starts under `/usr/bin/sandbox-exec -p <profile>`.
-//! - Linux: under `bwrap`, when it is installed and works here: with its own process namespace and `/proc` when bwrap
-//!   can make them, else sharing the host's, logged once. Otherwise the agent runs unsandboxed, logged once.
+//! - Linux: `bwrap` masks the bus and systemd paths in `$XDG_RUNTIME_DIR` and `/run/user/<uid>` that exist at launch.
+//!   It also masks configured filesystem bus sockets and `~/.dbus/session-bus`. Later sockets stay open. The launch
+//!   removes the D-Bus address and activation variables. Abstract and temporary addresses without a known socket path
+//!   stay reachable on the shared network namespace and trigger a warning. The sandbox isolates SysV IPC and POSIX
+//!   message queues. It leaves `/dev/shm` and memfd shared for Chromium, PipeWire, and Wayland. X11 MIT-SHM can fall
+//!   back to the socket. The sandbox uses a separate process namespace and `/proc` when available. It logs a warning
+//!   when it shares the host's `/proc` or runs the agent without a sandbox.
 //! - Windows: under this binary as a launcher ([`OUTER`]): it closes the folders to restricted processes, waits until
 //!   the workbench put it in the run's Job Object, and starts itself again on a restricted token ([`INNER`]), which
 //!   starts the agent. So the agent and everything it starts are in the job, and on the restricted token.
+//!
+//! Closing the bus stops bus notifications and keyring-backed credential helpers such as `git-credential-libsecret`
+//! and `docker-credential-secretservice`. Use `GH_TOKEN` for `gh` or a file credential store for your tool.
+//! Rootless Docker and Podman, display input, and localhost SSH sit outside this protection.
 //!
 //! The launch's probes (version, login, plan) still run on the plain command: they run no agent turn.
 
@@ -108,6 +117,11 @@ fn remove_unless_linked(root: &Path, dir: &Path) {
 /// of its closed folder is left out, and logged once.
 fn plan(home: &Path, session: Option<&Path>) -> Plan {
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    #[cfg(target_os = "linux")]
+    // SAFETY: geteuid reads the process identity and does not use pointers.
+    let linux_uid = Some(unsafe { libc::geteuid() });
+    #[cfg(not(target_os = "linux"))]
+    let linux_uid = None;
     let mut plan = policy::plan(
         Os::this(),
         home,
@@ -115,7 +129,17 @@ fn plan(home: &Path, session: Option<&Path>) -> Plan {
         sealed_dir().as_deref(),
         cfg!(target_os = "linux") && nexus_desktop_core::secrets::linux_keyring_on(),
         session,
+        linux_uid,
     );
+    #[cfg(target_os = "linux")]
+    if let Some(address) = env("DBUS_SESSION_BUS_ADDRESS")
+        && add_session_bus_paths(&mut plan, &address)
+    {
+        static BUS_REACHABLE: OnceLock<()> = OnceLock::new();
+        log_once(&BUS_REACHABLE, || {
+            "agent sandbox: the session bus has a non-path address and stays reachable inside the sandbox".into()
+        });
+    }
     if cfg!(unix)
         && let Some(data) = crate::paths::data_dir()
     {
@@ -139,6 +163,30 @@ fn plan(home: &Path, session: Option<&Path>) -> Plan {
         });
     }
     plan
+}
+
+/// Add the filesystem sockets named by the session bus. Return whether it also has a non-path address.
+#[cfg(target_os = "linux")]
+fn add_session_bus_paths(plan: &mut Plan, addresses: &str) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+
+    let mut non_path = false;
+    for address in addresses.split(';').filter(|address| !address.is_empty()) {
+        let path = address
+            .strip_prefix("unix:")
+            .and_then(|options| options.split(',').find_map(|option| option.strip_prefix("path=")))
+            .and_then(|path| percent_encoding::percent_decode_str(path).decode_utf8().ok());
+        let Some(path) = path.as_deref().map(Path::new).filter(|path| path.is_absolute()) else {
+            non_path = true;
+            continue;
+        };
+        if !plan.files.iter().any(|file| file == path)
+            && path.metadata().is_ok_and(|metadata| metadata.file_type().is_socket())
+        {
+            plan.files.push(path.to_path_buf());
+        }
+    }
+    non_path
 }
 
 /// Logs `message` once per process for each `key`.
@@ -279,6 +327,7 @@ fn with_resolved_paths(plan: &Plan) -> Plan {
         closed: with_resolved_spellings(plan.closed.clone()),
         open: with_resolved_spellings(plan.open.clone()),
         files: with_resolved_spellings(plan.files.clone()),
+        runtime_dirs: with_resolved_spellings(plan.runtime_dirs.clone()),
     }
 }
 
@@ -330,58 +379,58 @@ fn sandboxed_with(spawn: Spawn, plan: &Plan, sandbox_exec: &'static Path) -> Spa
     }
 }
 
-#[cfg(target_os = "linux")]
-fn hides_session_bus(plan: &Plan, runtime: Option<&Path>) -> bool {
-    runtime.is_some_and(|dir| plan.files.contains(&dir.join("bus")))
-}
-
 /// `bwrap` on `PATH`, when it can make a sandbox here (some systems turn user namespaces off), and which processes
 /// its sandbox sees: its own, or the host's where bwrap could not make its own process namespace and `/proc`.
 /// [`policy::Processes::Own`] is cached once it works. Any other result is probed again at the next launch, so a
 /// passing failure (such as too many processes) does not keep later agents on the host's `/proc`.
 #[cfg(target_os = "linux")]
-fn bwrap() -> Option<(&'static Path, policy::Processes)> {
+fn tool() -> Option<(&'static Path, policy::Processes)> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     static OWN_WORKS: OnceLock<()> = OnceLock::new();
-    let bwrap = FOUND
+    let Some(bwrap) = FOUND
         .get_or_init(|| {
             let path = std::env::var_os("PATH")?;
             std::env::split_paths(&path)
                 .map(|dir| dir.join("bwrap"))
                 .find(|candidate| candidate.is_file())
         })
-        .as_deref()?;
-    let works = |processes| {
+        .as_deref()
+    else {
+        static MISSING: OnceLock<()> = OnceLock::new();
+        log_once(&MISSING, || {
+            "agent sandbox: bubblewrap (bwrap) is missing, so agents run unsandboxed".into()
+        });
+        return None;
+    };
+    let probe = |processes| {
         nexus_workbench::process::command(bwrap)
             .args(policy::bwrap_args(&Plan::default(), processes, &|_| false))
             .args(["--", "true"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+            .output()
     };
-    let own_works = OWN_WORKS.get().is_some() || works(policy::Processes::Own);
-    let processes = policy::choose(own_works, || works(policy::Processes::Shared))?;
+    let own_works =
+        OWN_WORKS.get().is_some() || probe(policy::Processes::Own).is_ok_and(|output| output.status.success());
+    let processes = policy::choose(own_works, || {
+        let reason = match probe(policy::Processes::Shared) {
+            Ok(output) if output.status.success() => return true,
+            Ok(output) if output.stderr.is_empty() => output.status.to_string(),
+            Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            Err(error) => error.to_string(),
+        };
+        static FAILED: OnceLock<()> = OnceLock::new();
+        log_once(&FAILED, || {
+            format!(
+                "agent sandbox: bubblewrap could not start the sandbox with IPC isolation, so agents run unsandboxed: {reason}"
+            )
+        });
+        false
+    })?;
     if processes == policy::Processes::Own {
         let _ = OWN_WORKS.set(());
     }
     Some((bwrap, processes))
-}
-
-/// What starts the sandbox here: a working `bwrap` and the processes it gives, or `None` (logged once).
-#[cfg(target_os = "linux")]
-fn tool() -> Option<(&'static Path, policy::Processes)> {
-    static MISSING: OnceLock<()> = OnceLock::new();
-    let found = bwrap();
-    if found.is_none() {
-        log_once(&MISSING, || {
-            "agent sandbox: bubblewrap (bwrap) is not installed or cannot make a sandbox here, so agents run \
-             unsandboxed"
-                .into()
-        });
-    }
-    found
 }
 
 #[cfg(target_os = "linux")]
@@ -396,10 +445,12 @@ fn sandboxed_with(mut spawn: Spawn, plan: &Plan, (bwrap, processes): (&'static P
         });
     }
     let mut args = policy::bwrap_args(plan, processes, &|path| path.exists());
-    // The bus socket is covered: an address in the environment would still name an abstract one.
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
-    if hides_session_bus(plan, runtime.as_deref().map(Path::new)) {
-        spawn.env.remove("DBUS_SESSION_BUS_ADDRESS");
+    for name in [
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DBUS_STARTER_ADDRESS",
+        "DBUS_STARTER_BUS_TYPE",
+    ] {
+        spawn.env.remove(name);
     }
     args.push("--".into());
     args.push(spawn.program.to_string_lossy().into_owned());

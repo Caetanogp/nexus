@@ -31,7 +31,7 @@ fn only_codex_on_macos_is_left_out() {
 fn every_plan_closes_the_cli_folder_and_keeps_pages_open() {
     let home = Path::new("/home/a");
     for os in [Os::Mac, Os::Linux, Os::Windows] {
-        let plan = plan(os, home, &env(&[]), None, false, None);
+        let plan = plan(os, home, &env(&[]), None, false, None, Some(1000));
         assert_eq!(plan.closed[0], home.join(".nexus"), "{os:?}");
         let nexus = home.join(".nexus");
         assert_eq!(
@@ -43,28 +43,76 @@ fn every_plan_closes_the_cli_folder_and_keeps_pages_open() {
 }
 
 #[test]
-fn linux_closes_the_config_folder_and_the_bus_only_with_the_keyring() {
+fn linux_closes_the_default_and_configured_runtime_sockets() {
     let home = Path::new("/home/a");
-    let vars = env(&[("XDG_RUNTIME_DIR", "/run/user/1000")]);
-    let plan_file = plan(Os::Linux, home, &vars, None, false, None);
+    let default = Path::new("/run/user/1000");
+    let custom = Path::new("/tmp/custom-runtime");
+    for configured in [None, Some(""), Some("relative"), default.to_str(), custom.to_str()] {
+        let vars = |name: &str| {
+            if name == "XDG_RUNTIME_DIR" {
+                configured.map(str::to_owned)
+            } else {
+                None
+            }
+        };
+        for keyring in [false, true] {
+            let plan = plan(Os::Linux, home, &vars, None, keyring, None, Some(1000));
+            let runtimes = [default, custom]
+                .into_iter()
+                .take(if configured == custom.to_str() { 2 } else { 1 });
+            assert_eq!(
+                plan.files,
+                runtimes.clone().map(|dir| dir.join("bus")).collect::<Vec<_>>(),
+                "{configured:?}"
+            );
+            let mut closed = Vec::new();
+            for dir in runtimes {
+                closed.push(dir.join("systemd"));
+                if keyring {
+                    closed.push(dir.join("keyring"));
+                }
+            }
+            closed.push(home.join(".dbus/session-bus"));
+            assert_eq!(plan.runtime_dirs, closed, "{configured:?}, keyring={keyring}");
+        }
+    }
+}
+
+#[test]
+fn linux_closes_the_config_folder() {
+    let home = Path::new("/home/a");
+    let default = plan(Os::Linux, home, &env(&[]), None, false, None, Some(1000));
     assert_eq!(
-        plan_file.closed,
+        default.closed,
         [
             home.join(".nexus"),
             home.join(".config").join("xyz.nexus.desktop"),
             home.join(".nexus-secrets")
         ]
     );
-    assert!(plan_file.files.is_empty());
 
-    let with_keyring = plan(Os::Linux, home, &vars, None, true, None);
-    assert_eq!(with_keyring.files, [PathBuf::from("/run/user/1000/bus")]);
-    assert!(with_keyring.closed.contains(&PathBuf::from("/run/user/1000/keyring")));
+    assert_eq!(default.files, [PathBuf::from("/run/user/1000/bus")]);
 
-    let moved = plan(Os::Linux, home, &env(&[("XDG_CONFIG_HOME", "/cfg")]), None, false, None);
+    let moved = plan(
+        Os::Linux,
+        home,
+        &env(&[("XDG_CONFIG_HOME", "/cfg")]),
+        None,
+        false,
+        None,
+        Some(1000),
+    );
     assert!(moved.closed.contains(&PathBuf::from("/cfg/xyz.nexus.desktop")));
     // A relative XDG_CONFIG_HOME is ignored, as the spec says.
-    let relative = plan(Os::Linux, home, &env(&[("XDG_CONFIG_HOME", "cfg")]), None, false, None);
+    let relative = plan(
+        Os::Linux,
+        home,
+        &env(&[("XDG_CONFIG_HOME", "cfg")]),
+        None,
+        false,
+        None,
+        Some(1000),
+    );
     assert!(
         relative
             .closed
@@ -76,9 +124,9 @@ fn linux_closes_the_config_folder_and_the_bus_only_with_the_keyring() {
 fn windows_closes_the_sealed_vault_and_macos_only_the_secrets() {
     let home = Path::new("/home/a");
     let sealed = Path::new("/local/nexus-desktop-gpui/sealed");
-    let windows = plan(Os::Windows, home, &env(&[]), Some(sealed), false, None);
+    let windows = plan(Os::Windows, home, &env(&[]), Some(sealed), false, None, None);
     assert_eq!(windows.closed, [home.join(".nexus"), sealed.to_path_buf()]);
-    let mac = plan(Os::Mac, home, &env(&[]), Some(sealed), true, None);
+    let mac = plan(Os::Mac, home, &env(&[]), Some(sealed), true, None, None);
     assert_eq!(mac.closed, [home.join(".nexus"), home.join(".nexus-secrets")]);
     assert!(mac.files.is_empty());
 }
@@ -91,8 +139,8 @@ fn only_the_launching_sessions_folder_is_open_in_the_secrets_base() {
     let session = base.join("launching");
     let other = base.join("other");
     for os in [Os::Linux, Os::Mac, Os::Windows] {
-        let baseline = plan(os, home, &env(&[]), None, false, None);
-        let with_session = plan(os, home, &env(&[]), None, false, Some(&session));
+        let baseline = plan(os, home, &env(&[]), None, false, None, Some(1000));
+        let with_session = plan(os, home, &env(&[]), None, false, Some(&session), Some(1000));
         assert!(!with_session.closed.contains(&other), "{os:?}");
         assert!(!with_session.open.contains(&other), "{os:?}");
         if os == Os::Windows {
@@ -112,7 +160,7 @@ fn an_open_folder_whose_link_leaves_its_closed_folder_is_dropped() {
     let home = Path::new("/home/a");
     let base = secrets_base(home);
     let session = base.join("launching");
-    let plan = plan(Os::Linux, home, &env(&[]), None, false, Some(&session));
+    let plan = plan(Os::Linux, home, &env(&[]), None, false, Some(&session), Some(1000));
     let pages = home.join(".nexus").join("pages");
     let no_links = |_: &Path| None;
     assert_eq!(without_escaping_open(&plan, &no_links), (plan.clone(), Vec::new()));
@@ -140,6 +188,7 @@ fn the_seatbelt_profile_denies_then_allows_again() {
         closed: vec![PathBuf::from("/Users/a/.nexus"), PathBuf::from("/Users/a/we\"ird\\dir")],
         open: vec![PathBuf::from("/Users/a/.nexus/pages")],
         files: vec![PathBuf::from("/run/bus")],
+        ..Plan::default()
     };
     let profile = seatbelt_profile(&plan);
     assert!(profile.starts_with("(version 1)\n(allow default)\n"));
@@ -178,23 +227,37 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
             PathBuf::from("/home/a/.config/xyz.nexus.desktop"),
         ],
         open: vec![PathBuf::from("/home/a/.nexus/pages")],
-        files: vec![PathBuf::from("/run/user/1/bus"), PathBuf::from("/run/user/1/missing")],
+        files: [
+            "/home/a/.nexus/pages/runtime/bus",
+            "/home/a/.nexus/pages/runtime/missing",
+        ]
+        .map(PathBuf::from)
+        .to_vec(),
+        runtime_dirs: [
+            "/home/a/.nexus/pages/runtime/systemd",
+            "/home/a/.nexus/pages/runtime/missing",
+        ]
+        .map(PathBuf::from)
+        .to_vec(),
     };
     let exists = |path: &Path| !path.ends_with("missing") && !path.ends_with("xyz.nexus.desktop");
     let folders = [
         "--tmpfs",
         "/home/a/.nexus",
-        "--ro-bind",
-        "/dev/null",
-        "/run/user/1/bus",
         "--bind",
         "/home/a/.nexus/pages",
         "/home/a/.nexus/pages",
+        "--tmpfs",
+        "/home/a/.nexus/pages/runtime/systemd",
+        "--ro-bind",
+        "/dev/null",
+        "/home/a/.nexus/pages/runtime/bus",
     ];
     let own = [
         "--dev-bind",
         "/",
         "/",
+        "--unshare-ipc",
         "--unshare-pid",
         "--proc",
         "/proc",
@@ -205,7 +268,7 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
         [&own[..], &folders[..]].concat()
     );
     // Without a process namespace the closed folders still hold.
-    let shared = ["--dev-bind", "/", "/", "--die-with-parent"];
+    let shared = ["--dev-bind", "/", "/", "--unshare-ipc", "--die-with-parent"];
     assert_eq!(
         bwrap_args(&plan, Processes::Shared, &exists),
         [&shared[..], &folders[..]].concat()
@@ -286,6 +349,7 @@ fn claude_code_s_own_sandbox_gets_the_closed_folders() {
         closed: vec![home.join(".nexus"), PathBuf::from("/opt/sealed")],
         open: vec![home.join(".nexus").join("pages")],
         files: vec![PathBuf::from("/run/user/1/bus")],
+        ..Plan::default()
     };
     let mut args = vec![
         "--settings".to_string(),
@@ -315,7 +379,7 @@ fn claude_closes_the_secrets_base_only_in_its_shell_sandbox() {
     let home = Path::new("/home/a");
     let session = secrets_base(home).join("launching");
     for os in [Os::Mac, Os::Linux, Os::Windows] {
-        let plan = plan(os, home, &env(&[]), None, false, Some(&session));
+        let plan = plan(os, home, &env(&[]), None, false, Some(&session), Some(1000));
         for own_sandbox in [false, true] {
             let mut args = Vec::new();
             with_claude_denies(&mut args, &plan, home, own_sandbox, &[]);
