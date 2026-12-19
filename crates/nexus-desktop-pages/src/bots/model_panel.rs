@@ -32,8 +32,8 @@ use crate::palette::Palette;
 /// The panel's state: open, its search and the highlighted row.
 #[derive(Default)]
 pub(super) struct ModelPanel {
-    open: bool,
-    cursor: usize,
+    pub(super) open: bool,
+    pub(super) cursor: usize,
     search: Option<Entity<InputState>>,
     _search: Option<Subscription>,
 }
@@ -360,13 +360,8 @@ impl ModelPanelHost for BotPage {
     }
 }
 
-/// Whether `row` is what `bot` runs: its agent and its model.
-fn is_picked(bot: &Bot, row: &LaunchRow) -> bool {
-    bot_agent(&bot.agent) == Some(row.agent) && model_words::picked(row, bot.model.as_deref())
-}
-
 /// One step of the panel's state machine (`panel_state.rs`) on a bot panel's list: `count` model rows, the one at
-/// `in_use` being what the bot runs.
+/// `in_use` being what the bot or the new bot runs. Shared with New bot's panel.
 pub(crate) fn step_rows(
     cursor: usize,
     event: PanelEvent,
@@ -382,4 +377,9 @@ pub(crate) fn step_rows(
             in_use,
         },
     )
+}
+
+/// Whether `row` is what `bot` runs: its agent and its model.
+fn is_picked(bot: &Bot, row: &LaunchRow) -> bool {
+    bot_agent(&bot.agent) == Some(row.agent) && model_words::picked(row, bot.model.as_deref())
 }

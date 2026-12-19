@@ -232,9 +232,20 @@ impl NewBotForm {
     }
 
     /// Escape's first step: closes an open menu or the trigger form. `false` when none is open, so the window closes
-    /// the dialog itself (`Workspace::new_bot_key`).
+    /// the dialog itself (`Workspace::new_bot_key`). In the model panel, Escape goes back to the form's model first
+    /// (`panel_state.rs`). The window calls this inside its own update, and the panel's rows read the catalog from the
+    /// window, so the step runs once that update ends.
     pub fn close_panel(&mut self, cx: &mut Context<Self>) -> bool {
-        if std::mem::take(&mut self.models.open) || std::mem::take(&mut self.pays.open) || self.open.take().is_some() {
+        if self.models.open {
+            let form = cx.entity();
+            cx.defer(move |cx| {
+                form.update(cx, |form, cx| {
+                    form.step_panel(nexus_desktop_new_session::panel_state::PanelEvent::Escape, cx)
+                })
+            });
+            return true;
+        }
+        if std::mem::take(&mut self.pays.open) || self.open.take().is_some() {
             cx.notify();
             return true;
         }

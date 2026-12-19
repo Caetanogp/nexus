@@ -29,7 +29,7 @@ fn patches(gateway: &Gateway) -> Vec<Value> {
         .collect()
 }
 
-/// The chip names the bot's model and level; a click on a row of the panel saves that model and nothing else.
+/// The chip names the bot's model and level; a row of the panel saves that model and nothing else.
 #[gpui_kit::test]
 fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut TestAppContext) {
     let mut sonnet = bot(None);
@@ -56,11 +56,53 @@ fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut Tes
         Some("claude-opus-5-5"),
         "Gateway's answer keeps the pick"
     );
-    // The panel's state machine (`panel_state.rs`): a click uses the model and keeps the panel open on it.
     assert!(
-        cx.debug_bounds("launch-model-menu").is_some(),
+        page.read_with(cx, |page, _| page.models.open),
         "a click keeps the panel open"
     );
+    assert!(
+        cx.debug_bounds("launch-detail-in-use").is_some(),
+        "the pane shows the model now in use"
+    );
+}
+
+/// The panel's state machine on the bot: hovering lightens a row and moves nothing, Down previews a row without saving
+/// it, and Enter saves the shown row and closes.
+#[gpui_kit::test]
+fn hover_moves_nothing_and_enter_saves_the_shown_row(cx: &mut TestAppContext) {
+    let mut opus = bot(None);
+    opus["model"] = json!("claude-opus-5-5");
+    let (page, gateway, cx) = linked(cx, opus, vec![]);
+    let mut sonnet = bot(None);
+    sonnet["model"] = json!("claude-sonnet-5-5");
+    gateway.set(BOT, sonnet);
+    click(cx, "bot-model-chip");
+    let start = page.read_with(cx, |page, _| page.models.cursor);
+    assert_eq!(start, 0, "the pane opens on the bot's model");
+    let other = cx.debug_bounds("launch-row-2").expect("a third row").center();
+    cx.simulate_mouse_move(other, None, gpui_kit::Modifiers::none());
+    draw(cx);
+    assert_eq!(
+        page.read_with(cx, |page, _| page.models.cursor),
+        start,
+        "hover keeps the pane"
+    );
+    cx.simulate_keystrokes("down");
+    draw(cx);
+    assert!(patches(&gateway).is_empty(), "Down saves nothing");
+    assert!(cx.debug_bounds("launch-detail-use").is_some(), "the pane offers Use");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(
+        page.read_with(cx, |page, _| page.models.cursor),
+        start,
+        "Escape goes back to the bot's model"
+    );
+    assert!(page.read_with(cx, |page, _| page.models.open), "and keeps it open");
+    cx.simulate_keystrokes("down enter");
+    draw(cx);
+    assert_eq!(patches(&gateway).len(), 1, "Enter saves the shown row");
+    assert!(!page.read_with(cx, |page, _| page.models.open), "and closes");
 }
 
 /// The panel lists every agent's models, as New bot's does: a row of another agent saves that agent and its model in

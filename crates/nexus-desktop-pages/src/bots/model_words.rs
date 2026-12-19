@@ -138,10 +138,14 @@ pub(crate) fn mark_words(agent: SessionAgent, catalog: &[Model], mark: &ModelMar
     }
 }
 
-/// Whether `row` is the bot's model.
+/// Whether `row` is the bot's model. A bot with no model runs the catalog's Default, whose row has the id `default`.
 pub(crate) fn picked(row: &LaunchRow, model: Option<&str>) -> bool {
-    let raw = |id: &str| nexus_desktop_models::effort::raw_id(id).to_string();
-    row.model.as_deref().map(raw) == model.map(raw)
+    let raw = |id: Option<&str>| {
+        id.map(nexus_desktop_models::effort::raw_id)
+            .filter(|id| *id != "default")
+            .map(str::to_string)
+    };
+    raw(row.model.as_deref()) == raw(model)
 }
 
 #[cfg(test)]

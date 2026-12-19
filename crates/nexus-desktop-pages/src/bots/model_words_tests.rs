@@ -63,6 +63,20 @@ fn rows_follow_the_search_and_the_default_has_no_model() {
     assert!(picked(&found[0].0, Some("anthropic/claude-sonnet-5-5")));
 }
 
+/// A bot with no model runs Default, so the catalog's Default row is the one in use, even when the catalog doesn't
+/// mark it synthetic and the row carries the id `default`.
+#[test]
+fn no_model_is_the_default_row() {
+    let catalog = [
+        model("default", "Default (recommended)", &[], false),
+        model("claude-opus-5-5", "Opus 5.5", &[], false),
+    ];
+    let all = rows(SessionAgent::Claude, &catalog, "");
+    assert!(picked(&all[0].0, None));
+    assert!(picked(&all[0].0, Some("default")));
+    assert!(!picked(&all[1].0, None));
+}
+
 /// The chip names the catalog's model, else the bot's id; it says Default for no level, and Fast only when on.
 #[test]
 fn the_chip_says_the_model_and_its_level() {

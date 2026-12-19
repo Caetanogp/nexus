@@ -97,7 +97,7 @@ impl NewBotForm {
     }
 
     /// A key in the open panel, through the panel's state machine (`panel_state.rs`): Up and Down move what the pane
-    /// shows, Enter uses it and closes, Escape goes back to the new bot's model, then closes.
+    /// shows, Enter uses it and closes, Escape goes back to the form's model, then closes.
     fn panel_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let event = match key {
             "up" | "down" => PanelEvent::Step { down: key == "down" },
@@ -237,6 +237,26 @@ impl NewBotForm {
         )
     }
 
+    /// The panel's state machine (`panel_state.rs`): using a row sets the form's agent and model. It needs no window,
+    /// so the window's Escape (`close_panel`) runs it too.
+    pub(super) fn step_panel(&mut self, event: PanelEvent, cx: &mut Context<Self>) {
+        let rows = self.panel_rows(cx);
+        let in_use = rows.iter().position(|(row, _)| self.is_picked(row));
+        let (cursor, effect) = step_rows(self.models.cursor, event, rows.len(), in_use);
+        self.models.cursor = cursor;
+        let used = match effect {
+            Some(PanelEffect::Use(ix) | PanelEffect::UseAndClose(ix)) => rows.into_iter().nth(ix),
+            _ => None,
+        };
+        if let Some((row, _)) = used {
+            self.take_row(row);
+        }
+        if matches!(effect, Some(PanelEffect::UseAndClose(_) | PanelEffect::Close)) {
+            self.models.open = false;
+        }
+        cx.notify();
+    }
+
     /// Move the new bot to `row`: its agent and model, at the agent's default level and speed.
     fn take_row(&mut self, row: LaunchRow) {
         if self.is_picked(&row) {
@@ -289,23 +309,8 @@ impl ModelPanelHost for NewBotForm {
         self.models.cursor
     }
 
-    /// The panel's state machine (`panel_state.rs`): using a row moves the new bot there (`take_row`).
-    fn panel_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.panel_rows(cx);
-        let in_use = rows.iter().position(|(row, _)| self.is_picked(row));
-        let (cursor, effect) = step_rows(self.models.cursor, event, rows.len(), in_use);
-        self.models.cursor = cursor;
-        let used = match effect {
-            Some(PanelEffect::Use(ix) | PanelEffect::UseAndClose(ix)) => rows.get(ix),
-            _ => None,
-        };
-        if let Some((row, _)) = used {
-            self.take_row(row.clone());
-        }
-        if matches!(effect, Some(PanelEffect::UseAndClose(_) | PanelEffect::Close)) {
-            self.dismiss_model_panel(window, cx);
-        }
-        cx.notify();
+    fn panel_event(&mut self, event: PanelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_panel(event, cx);
     }
 
     /// Reasoning and Speed belong to a model: on another row, the pick moves the new bot there first.
