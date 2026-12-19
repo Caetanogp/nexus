@@ -133,6 +133,8 @@ pub(crate) use runtime::DispatchedApproval;
 pub(crate) use runtime::Processes;
 pub use runtime::{LocalEvent, LocalProcess, StartLocal};
 #[cfg(target_os = "linux")]
+pub(crate) mod memory_tools;
+#[cfg(target_os = "linux")]
 mod spawn;
 #[cfg(target_os = "linux")]
 use history::AccessError;

@@ -57,7 +57,8 @@ impl Workspace {
         }
     }
 
-    /// A code arrived: wait for approval, with a countdown that ticks every second.
+    /// A code arrived: show it with its link at once, open the browser, and wait for approval with a countdown that
+    /// ticks every second. The screen says whether the browser opened (`SignIn::open_page`).
     pub(super) fn sign_in_code(
         &mut self,
         user_code: String,
@@ -66,20 +67,27 @@ impl Workspace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        crate::external_link::open(&link, cx);
         let seconds = if expires_in.is_finite() && expires_in > 0. {
             expires_in
         } else {
             600.
         };
+        let link = SharedString::from(link);
         self.auth = Auth::Waiting {
             user_code: user_code.into(),
-            link: link.into(),
+            link: link.clone(),
             deadline: cx.background_executor().now() + Duration::from_secs_f64(seconds),
         };
-        self.sign_in
-            .view
-            .update(cx, |view, cx| view.count_down(Duration::from_secs_f64(seconds), cx));
+        self.sign_in.view.update(cx, |view, cx| {
+            view.count_down(Duration::from_secs_f64(seconds), cx);
+            view.open_page(link, cx);
+        });
+    }
+
+    /// The browser approved this window's code: the window comes back in front of the browser.
+    pub(super) fn return_from_browser(&self, window: &mut Window, cx: &mut App) {
+        cx.activate(true);
+        window.activate_window();
     }
 
     pub(super) fn submit_browser_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {

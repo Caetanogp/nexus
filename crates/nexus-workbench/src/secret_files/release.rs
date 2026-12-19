@@ -17,14 +17,18 @@ pub fn owner_reply(files: Option<&Grants>, caller: &Grant, message: &Value, chan
         }
         _ => Err("This runner cannot release secrets.".into()),
     };
-    let failed = result.is_err();
-    let text = result
-        .err()
-        .unwrap_or_else(|| "The requested grants are no longer active in this run.".into());
+    let (text, failed) = match result {
+        Ok(0) => ("No active secret matched in this run. No files were deleted.", false),
+        Ok(_) => (
+            "Matching secret files for this run were deleted or were already gone.",
+            false,
+        ),
+        Err(ref error) => (error.as_str(), true),
+    };
     json!({"jsonrpc":"2.0","id":id,"result":{"isError":failed,"content":[{"type":"text","text":text}]}})
 }
 
-fn release(files: &Grants, caller: &Grant, args: &Value, changed: impl FnOnce()) -> Result<(), String> {
+fn release(files: &Grants, caller: &Grant, args: &Value, changed: impl FnOnce()) -> Result<usize, String> {
     const INVALID: &str = "Pass exactly one grant_id or all: true.";
     let args = args.as_object().filter(|args| args.len() == 1).ok_or(INVALID)?;
     let id = if args.get("all") == Some(&Value::Bool(true)) {
@@ -100,15 +104,19 @@ mod tests {
         std::fs::write(&failed.path, "fixture").expect("restore");
         assert_eq!(call(json!({"grant_id":failed.id}))["result"]["isError"], false);
         assert!(!failed.path.exists());
-        for _ in 0..2 {
-            assert_eq!(
-                call(json!({"grant_id":format!(" {} ",first.id.0)}))["result"]["isError"],
-                false
-            );
-            assert!(!first.path.exists());
+        let id = json!({"grant_id":format!(" {} ",first.id.0)});
+        let released = call(id.clone());
+        assert_eq!(released["result"]["isError"], false);
+        assert!(!first.path.exists());
+        let repeated = call(id);
+        assert_eq!(repeated["result"]["isError"], false);
+        assert_ne!(repeated["result"]["content"], released["result"]["content"]);
+        assert!(second.path.exists());
+        for id in [&foreign.id, &GrantId("unknown".into())] {
+            let unmatched = call(json!({"grant_id":id}));
+            assert_eq!(unmatched["result"], repeated["result"]);
             assert!(second.path.exists());
         }
-        assert_eq!(call(json!({"grant_id":foreign.id}))["result"]["isError"], false);
         assert!(foreign.path.exists());
         assert!(previous.path.exists());
         for _ in 0..2 {

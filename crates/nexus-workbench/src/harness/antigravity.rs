@@ -46,14 +46,14 @@ const SANDBOX_FLAG: &str = "--sandbox";
 const APP_HTTP_SINCE: (u64, u64, u64) = (1, 5, 24);
 
 static APP_HTTP: AppHttp = AppHttp {
-    prepare: |_, spawn| {
+    prepare: Some(|_, spawn| {
         Box::pin(async {
             let probe = super::acp_http::probe_spawn(spawn);
             super::acp_http::check_http(&probe)
                 .await
                 .ok_or_else(|| crate::acp::app_http_unchecked("Antigravity"))
         })
-    },
+    }),
     // agy accepts authenticated HTTP servers without advertising the ACP capability.
     supports: |_, version| version.is_some_and(|version| !nexus_local_agents::older_than(version, APP_HTTP_SINCE)),
     tool_access: |spawn| {

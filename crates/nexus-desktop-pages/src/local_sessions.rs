@@ -646,6 +646,7 @@ mod tests {
             restart_for_service: Rc::new(|_| Ok(())),
             code: Rc::new(|_| super::super::CodeAccess::default()),
             new_code_session: Rc::new(|_, _| {}),
+            device_fixer: None,
         }
     }
 

@@ -189,6 +189,7 @@ mod tests {
             consent,
             server: None,
             end_to_end: Some(false),
+            same_network: false,
         }
     }
 

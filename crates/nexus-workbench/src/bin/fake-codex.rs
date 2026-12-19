@@ -33,6 +33,7 @@
 //! - `handoff` or `hand off`: as `orchestrate`, but calls `handoff_session` to the other agent the message names
 //!   (`claude` by default).
 //!
+//! `FAKE_CODEX_CARRY_STEER`: accept a queue-probe steer and echo its tag in the next turn.
 //! `FAKE_CODEX_REJECT_STEER`: a `turn/steer` ends the `queue-probe` turn and is refused ("no active turn to steer").
 //! With `crash`, it then exits with code 3; with `late`, the refusal waits for `reject-steer` in `$FAKE_CODEX_DIR`.
 //!
@@ -77,7 +78,27 @@ fn record_steer(message: &Value, thread: &str, turn: &str) {
     );
 }
 
-fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str) -> bool {
+fn record_carried_steer(message: Value, thread: &str, turn: &str) {
+    out(
+        json!({"method":"item/started","params":{"threadId":thread,"turnId":turn,
+        "item":{"type":"agentMessage","id":"successor-draft","text":""}}}),
+    );
+    out(
+        json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":turn,
+        "itemId":"successor-draft","delta":"The successor keeps writing."}}),
+    );
+    let receipt = json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,
+        "item":{"type":"userMessage","id":"carried-input","content":message["params"]["input"],
+        "clientId":message["params"]["clientUserMessageId"]}}});
+    out(receipt.clone());
+    out(receipt);
+    out(
+        json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,
+        "item":{"type":"agentMessage","id":"successor-draft","text":"The successor keeps writing."}}}),
+    );
+}
+
+fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str, carried: &mut Option<Value>) -> bool {
     let mut waiting = Vec::new();
     let mut step = 0;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -135,6 +156,11 @@ fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str) -> bool {
                 }
                 assert_eq!(message["params"]["expectedTurnId"], turn);
                 out(json!({"id":id,"result":{"turnId":turn}}));
+                if std::env::var_os("FAKE_CODEX_CARRY_STEER").is_some() {
+                    assert!(message["params"]["clientUserMessageId"].is_string());
+                    *carried = Some(message);
+                    return false;
+                }
                 waiting.push((id, message["params"]["input"].clone()));
             }
             Ok(message) if method(&message) == "turn/interrupt" => {
@@ -204,6 +230,7 @@ fn main() {
 
     let mut thread = String::new();
     let mut count: u64 = 0;
+    let mut carried_steer = None;
     let mut account_reads = 0_u64;
     let mut mcp_reads = 0_u64;
     let mut skills_reads = 0_u64;
@@ -502,8 +529,11 @@ fn main() {
                     reply.push_str(&format!(" Running {model}."));
                 }
                 let mut interrupted = false;
+                if let Some(steer) = carried_steer.take() {
+                    record_carried_steer(steer, &thread, &turn);
+                }
                 if text.contains("queue-probe") {
-                    interrupted = queue_probe(&rx, &thread, &turn);
+                    interrupted = queue_probe(&rx, &thread, &turn, &mut carried_steer);
                 }
                 if text.contains("question") {
                     requests += 1;

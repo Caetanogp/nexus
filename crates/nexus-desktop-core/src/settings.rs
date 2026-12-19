@@ -291,6 +291,30 @@ pub struct Settings {
     /// ([`Settings::vim_on`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vim_mode: Option<bool>,
+    /// "Mark a found setting" (Settings › Appearance): how the setting a search result opens on shows where it is,
+    /// and its timing. None, or a value that does not read, is the quick trace.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_found_setting_mark"
+    )]
+    pub found_setting_mark: Option<FoundSettingMark>,
+}
+
+/// `settings.json`'s `foundSettingMark`: a style's key (`trace`, `edge`, `fill`, `step-back`, `rise`, `off`) and each
+/// step of its timing in ms. A field left out, or one that does not read, keeps its default; the app holds each number
+/// to its range.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundSettingMark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_ms: Option<u32>,
 }
 
 impl Settings {
@@ -823,6 +847,28 @@ fn lenient_reply_streaming<'de, D: serde::Deserializer<'de>>(
     Ok(value
         .as_str()
         .and_then(nexus_workbench::reply_stream::ReplyStreaming::parse))
+}
+
+fn lenient_found_setting_mark<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FoundSettingMark>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(object) = value.as_object() else {
+        return Ok(None);
+    };
+    // Each field on its own: a number that does not read drops only itself.
+    let ms = |key: &str| {
+        object
+            .get(key)
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+    };
+    Ok(Some(FoundSettingMark {
+        style: object.get("style").and_then(|v| v.as_str()).map(str::to_string),
+        draw_ms: ms("drawMs"),
+        hold_ms: ms("holdMs"),
+        fade_ms: ms("fadeMs"),
+    }))
 }
 
 fn lenient_chat_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ChatWidth>, D::Error> {
@@ -1795,6 +1841,41 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&whole).unwrap_or_default()["replyStreaming"],
             serde_json::json!("whole")
+        );
+    }
+
+    #[test]
+    fn the_found_setting_mark_reads_field_by_field() {
+        let read = |json: serde_json::Value| serde_json::from_value::<Settings>(json).expect("reads");
+        assert_eq!(read(serde_json::json!({})).found_setting_mark, None);
+        let mark = read(serde_json::json!({
+            "foundSettingMark": { "style": "edge", "drawMs": 600, "holdMs": "long", "fadeMs": -1 },
+            "org": "acme",
+        }));
+        assert_eq!(
+            mark.found_setting_mark,
+            Some(FoundSettingMark {
+                style: Some("edge".into()),
+                draw_ms: Some(600),
+                hold_ms: None,
+                fade_ms: None,
+            })
+        );
+        assert_eq!(mark.org.as_deref(), Some("acme"));
+        assert_eq!(
+            read(serde_json::json!({ "foundSettingMark": "trace" })).found_setting_mark,
+            None
+        );
+        let saved = Settings {
+            found_setting_mark: Some(FoundSettingMark {
+                style: Some("off".into()),
+                ..FoundSettingMark::default()
+            }),
+            ..Settings::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap_or_default()["foundSettingMark"],
+            serde_json::json!({ "style": "off" })
         );
     }
 }

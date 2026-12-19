@@ -180,6 +180,7 @@ impl Workspace {
     ) {
         self.setup.shells.retain(|(each, _)| *each != key);
         if ok {
+            self.onboarding.hide_install();
             setup::done(&key, window, cx);
         } else {
             state::set_run(key, Run::Failed { code, last }, cx);

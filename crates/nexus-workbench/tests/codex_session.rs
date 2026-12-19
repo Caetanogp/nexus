@@ -580,6 +580,48 @@ async fn followups_reach_codex_at_a_tool_boundary_without_send_now() {
 }
 
 #[tokio::test]
+async fn an_accepted_codex_steer_confirms_after_an_identical_successor_prompt() {
+    let s = setup("carried-steer", &[("FAKE_CODEX_CARRY_STEER", "1")]);
+    let id = create(&s, "queue-probe", None).await;
+    wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Tool { .. }))
+    })
+    .await;
+    s.workbench.send(&id, "Carry this input").await.expect("steer");
+    let first = wait_for(&s.workbench, &id, |events| !turn_ends(events).is_empty()).await;
+    let input_seqs = |events: &[StoredEvent]| {
+        events
+            .iter()
+            .filter_map(|event| match &event.event {
+                WbEvent::User { text, .. } if text == "Carry this input" => Some(event.seq),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let [carried] = input_seqs(&first).try_into().expect("one matching input");
+    assert!(
+        !first
+            .iter()
+            .any(|event| matches!(event.event, WbEvent::Read { seq } if seq == carried))
+    );
+
+    s.workbench.send(&id, "Carry this input").await.expect("successor");
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    let [first_input, successor] = input_seqs(&events).try_into().expect("two matching inputs");
+    assert_eq!(first_input, carried);
+    let reads: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event.event {
+            WbEvent::Read { seq } if seq == successor || seq == carried => Some(seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads, [successor, carried]);
+    assert!(texts(&events).iter().any(|text| text == "The successor keeps writing."));
+    s.workbench.shutdown().await;
+}
+
+#[tokio::test]
 async fn burst_followups_keep_order_images_and_one_read_receipt_each() {
     let s = setup("steer-burst", &[]);
     let id = create(&s, "queue-probe", None).await;

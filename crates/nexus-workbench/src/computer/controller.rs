@@ -3,9 +3,9 @@
 //! Nothing is stored on Gateway and nothing is polled. The other computer runs it through the same checks as a phone's
 //! (`link_request.rs`, `Workbench::control_direct`).
 //!
-//! A computer that Gateway does not list as connected, or a link that does not open, still goes through the mailbox
-//! (`client.rs`): nothing reached the other computer, so sending it there cannot run it twice. Once a request is on the
-//! link, a dropped link is an error, never a second send.
+//! The link is the only way to another computer. A computer that Gateway does not list as connected, or a link that
+//! does not open, is unreachable: nothing reached it. Once a request is on the link, a dropped link is an error, never a
+//! second send.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,19 +25,20 @@ const DROPPED: &str = "The link to the other computer closed before it answered.
 const NO_ANSWER: &str = "The other computer did not answer in time. Check the other computer.";
 const CLAIMED: &str = "The other computer took the command but did not confirm it yet. Check the session there.";
 const INVALID_REPLY: &str = "The other computer did not return a verified reply.";
+/// No link opened: Gateway does not list the computer as connected, or its link refused this device.
+pub(crate) const UNREACHABLE: &str =
+    "This computer isn't reachable now. Check that Nexus is open on it and that it is online.";
 
 impl Api {
-    /// `operation` to `computer` over the device link. None when no link opened: the caller uses the mailbox.
+    /// `operation` to `computer` over the device link.
     pub(super) async fn request_over_link(
         &self,
         backend: &Arc<dyn Backend>,
         computer: &str,
         id: &str,
         operation: &Operation,
-    ) -> Result<Option<CallResult>> {
-        let Some((target, mut link, hello)) = self.open_link(backend, computer).await? else {
-            return Ok(None);
-        };
+    ) -> Result<CallResult> {
+        let (target, mut link, hello) = self.open_link(backend, computer).await?.ok_or(UNREACHABLE)?;
         if let Some(why) = operation.unsupported(&hello.capabilities) {
             return Err(why.into());
         }
@@ -49,7 +50,7 @@ impl Api {
             "issuedAt": now, "expiresAt": expires_at, "operation": operation,
         });
         if !send(&link, Message::Request { id: id.into(), request }).await {
-            return Ok(None);
+            return Err(UNREACHABLE.into());
         }
         let reply = answer(&mut link, |message| match message {
             Message::Reply { id: got, reply } if got == id => Some(Ok(reply)),
@@ -58,16 +59,16 @@ impl Api {
         })
         .await
         .unwrap_or_else(|| Err(NO_ANSWER.into()))?;
-        Ok(Some(CallResult {
+        Ok(CallResult {
             request_id: id.into(),
             state: "replied".into(),
             result: Some(reply_outcome(&reply, computer, id, &target.me)?),
             expires_at,
-        }))
+        })
     }
 
-    /// `action` on `thread`, which runs on `computer`, over the device link. The answer is the command's row as the
-    /// mailbox gives it: `id`, `threadId` and `state` (`completed` or `rejected`). None when no link opened.
+    /// `action` on `thread`, which runs on `computer`, over the device link. The answer is the command's row: `id`,
+    /// `threadId` and `state` (`completed` or `rejected`).
     pub(super) async fn command_over_link(
         &self,
         backend: &Arc<dyn Backend>,
@@ -75,10 +76,8 @@ impl Api {
         thread: &str,
         id: &str,
         action: &Action,
-    ) -> Result<Option<Value>> {
-        let Some((_, mut link, _)) = self.open_link(backend, computer).await? else {
-            return Ok(None);
-        };
+    ) -> Result<Value> {
+        let (_, mut link, _) = self.open_link(backend, computer).await?.ok_or(UNREACHABLE)?;
         let action = serde_json::to_value(action).map_err(|_| "Invalid session command.")?;
         let command = Message::Command(Command {
             id: id.into(),
@@ -86,7 +85,7 @@ impl Api {
             action,
         });
         if !send(&link, command).await {
-            return Ok(None);
+            return Err(UNREACHABLE.into());
         }
         let mut claimed = false;
         let state = answer(&mut link, |message| match message {
@@ -106,7 +105,7 @@ impl Api {
         if let Some(reason) = state.reason {
             row["reason"] = json!(reason);
         }
-        Ok(Some(row))
+        Ok(row)
     }
 
     /// A verified link to `computer` and its `hello`. None when Gateway does not list it as connected or the link

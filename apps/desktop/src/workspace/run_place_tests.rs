@@ -228,6 +228,31 @@ fn a_running_machine_never_shares_the_checkout(cx: &mut TestAppContext) {
     assert_eq!(start(&workspace, cx), ("on-cloud".into(), true));
 }
 
+/// A repository with no commit has nothing to start a worktree from: the form offers the project folder.
+#[gpui_kit::test]
+fn a_repository_with_no_commit_offers_the_project_folder(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = window(vec![project("local", "web", None)], cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_new_code_in("local".into(), window, cx);
+        workspace.code_form.worktree = true;
+        let (picked, offered) = super::workspace_picks(workspace);
+        assert_eq!(picked, WorkspacePick::Worktree, "a repository with commits");
+        assert!(offered.contains(&WorkspacePick::Worktree));
+        // Its bases were read and came back empty.
+        workspace.code_form.base.project = Some("local".into());
+        workspace.code_form.base.bases = Some(Ok(Vec::new()));
+        let (picked, offered) = super::workspace_picks(workspace);
+        assert_eq!(picked, WorkspacePick::ProjectFolder);
+        assert!(!offered.contains(&WorkspacePick::Worktree));
+        assert!(
+            !workspace
+                .new_session("local".into(), String::new(), Default::default())
+                .worktree
+        );
+    });
+}
+
 /// A project's "+" whose only copy is on another session's machine gets a machine of its own.
 #[gpui_kit::test]
 fn a_plus_does_not_join_another_sessions_machine(cx: &mut TestAppContext) {

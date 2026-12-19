@@ -183,6 +183,80 @@ async fn cloud_launch_omits_plan_telemetry_even_when_the_tier_is_known() {
 }
 
 #[tokio::test]
+async fn each_launch_names_its_thread_as_the_conversation() {
+    nexus_client::install_tls();
+    let root = std::env::temp_dir().join(format!("gateway-conversation-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("test root");
+    let codex = root.join("codex");
+    crate::process::write_fake_script(&codex, "#!/bin/sh\nprintf '%s' '{\"models\":[]}'\n");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let received = seen.clone();
+    let (gateway, server) = fake_gateway(move |path, body| match path {
+        "/v1/agents/sessions" => {
+            let body = serde_json::from_str::<Value>(body).expect("session JSON");
+            received.lock().expect("session requests").push(body);
+            (200, json!({"id": "sess_conversation", "access": "nexus"}))
+        }
+        "/v1/models?status=all" => (200, json!({"data": []})),
+        _ => (404, json!({})),
+    })
+    .await;
+    let client = Client::new(nexus_client::ClientOptions::new(&gateway));
+    let prices = RwLock::new(Catalog::default());
+    let configure = |_, args| async {
+        Ok(HostSetup {
+            args,
+            ..HostSetup::default()
+        })
+    };
+    let long = format!("t_{}", "x".repeat(127));
+    // The same thread twice (a restart opens a new session), another thread, then IDs Gateway would refuse.
+    let threads = ["t_a1", "t_a1", "t_b2", "", "t bad", "t_\u{e9}", long.as_str()];
+    for (index, thread) in threads.iter().enumerate() {
+        let mut request = auto_request(Via::Nexus);
+        request.agent = SessionAgent::Codex;
+        request.cwd = root.clone();
+        request.model = Some("gpt-example".into());
+        request.args = Vec::new();
+        request.thread_id = (*thread).into();
+        let placement = if index % 2 == 0 {
+            Placement::Desktop {
+                usage_data: false,
+                configure,
+            }
+        } else {
+            Placement::Cloud { configure }
+        };
+        Start {
+            client: &client,
+            gateway: &gateway,
+            token: "test-token",
+            data: &root,
+            program: &codex,
+            request: &request,
+            launch_env: HashMap::new(),
+            launch_home: None,
+            auto: None,
+            prices: &prices,
+        }
+        .run(placement, |_, _| {})
+        .await
+        .expect("launch");
+    }
+    let bodies = seen.lock().expect("requests");
+    let conversations: Vec<Option<&str>> = bodies.iter().map(|body| body["conversation"].as_str()).collect();
+    assert_eq!(
+        conversations,
+        [Some("t_a1"), Some("t_a1"), Some("t_b2"), None, None, None, None]
+    );
+    for body in &bodies[3..] {
+        assert!(body.get("conversation").is_none(), "{body}");
+    }
+    server.abort();
+    std::fs::remove_dir_all(root).expect("test cleanup");
+}
+
+#[tokio::test]
 async fn session_key_mint_controls_launch_and_closes_refused_sessions() {
     nexus_client::install_tls();
     let root = std::env::temp_dir().join(format!("session-key-mint-{}", uuid::Uuid::new_v4()));

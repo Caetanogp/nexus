@@ -120,6 +120,19 @@ fn a_running_setup_script_is_a_step_before_the_model() {
 }
 
 #[test]
+fn a_send_waiting_on_subsessions_counts_them() {
+    use nexus_workbench::send_step::Step;
+    assert_eq!(
+        send_step_words(&Step::Subsessions { count: 1 }),
+        "Waiting for 1 subsession…"
+    );
+    assert_eq!(
+        send_step_words(&Step::Subsessions { count: 3 }),
+        "Waiting for 3 subsessions…"
+    );
+}
+
+#[test]
 fn a_turn_keeps_its_icon_and_the_next_message_draws_again() {
     let turn = [
         user(2, "Fix it", false, false),

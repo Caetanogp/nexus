@@ -44,51 +44,69 @@ pub(super) fn launch(
 ) -> Result<LocalProcess> {
     let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Local ACP requires the Desktop runtime.")?;
     let epoch = wb.inner.custom_processes.state().epoch;
-    wb.custom_acp_history().launch(request, profiles, |start, run| {
-        let spec = spawn::spawn_spec(start, cwd)?;
-        let protected = wb.inner.host.protect_local_acp(&spec)?;
-        let driver = local_driver(start, cwd)?;
+    wb.custom_acp_history()
+        .launch(request, profiles, |start, run, history| {
+            let (spec, toolsets) = spawn::spawn_spec(start, cwd)?;
+            let run = Arc::new(run);
+            let (stop, stopping) = watch::channel(false);
+            let memory = crate::local_acp::memory_tools::Access::for_run(
+                wb,
+                start,
+                run.clone(),
+                history,
+                &spec,
+                toolsets,
+                stopping.clone(),
+            )?
+            .map(Arc::new);
+            let protected = wb.inner.host.protect_local_acp(&spec)?;
+            let mut driver = local_driver(start, cwd)?;
 
-        let child = start.profile.while_approved(|| {
-            spawn::spawn(&protected).map_err(|error| format!("Could not start the local ACP agent: {error}"))
-        })?;
-        let id = run.id().to_owned();
-        let key = Uuid::new_v4();
-        let (prompts, pending_prompts) = mpsc::channel(32);
-        let (decisions, pending_decisions) = mpsc::channel(32);
-        let (stop, stopping) = watch::channel(false);
-        let (interrupt, interrupting) = watch::channel(());
-        let (ended, done) = watch::channel(None);
-        let (output, events) = broadcast::channel(128);
-        let approvals = Arc::new(Approvals::default());
-        let control = Control {
-            prompts,
-            decisions,
-            approvals: approvals.clone(),
-            stop,
-            interrupt,
-            done,
-        };
-        {
-            let mut state = wb.inner.custom_processes.state();
-            if state.epoch != epoch {
-                control.request_stop();
+            let child = start.profile.while_approved(|| {
+                spawn::spawn(&protected).map_err(|error| format!("Could not start the local ACP agent: {error}"))
+            })?;
+            let id = run.id().to_owned();
+            let key = Uuid::new_v4();
+            let (prompts, pending_prompts) = mpsc::channel(32);
+            let (decisions, pending_decisions) = mpsc::channel(32);
+            let (interrupt, interrupting) = watch::channel(());
+            let (ended, done) = watch::channel(None);
+            let (output, events) = broadcast::channel(128);
+            let approvals = Arc::new(Approvals::default());
+            let control = Control {
+                prompts,
+                decisions,
+                approvals: approvals.clone(),
+                memory: memory.clone(),
+                stop,
+                interrupt,
+                done,
+            };
+            {
+                let mut state = wb.inner.custom_processes.state();
+                if state.epoch != epoch {
+                    control.request_stop();
+                }
+                state.running.insert(key, control.clone());
             }
-            state.running.insert(key, control.clone());
-        }
 
-        let wb = wb.clone();
-        runtime.spawn(async move {
-            let turns = Turns::new(&wb, &run, &output, &approvals);
-            let result = Session { driver, turns }
-                .run(child, pending_prompts, pending_decisions, stopping, interrupting)
-                .await;
-            wb.inner.custom_processes.state().running.remove(&key);
-            drop(wb);
-            ended.send_replace(Some(result));
-        });
-        Ok(LocalProcess { id, control, events })
-    })
+            let wb = wb.clone();
+            let control_done = control.stop.clone();
+            runtime.spawn(async move {
+                if let Some(access) = memory {
+                    access.attach(&wb, &mut driver).await;
+                }
+                let turns = Turns::new(&wb, &run, &output, &approvals);
+                let result = Session { driver, turns }
+                    .run(child, pending_prompts, pending_decisions, stopping, interrupting)
+                    .await;
+                control_done.send_replace(true);
+                wb.inner.custom_processes.state().running.remove(&key);
+                drop(wb);
+                ended.send_replace(Some(result));
+            });
+            Ok(LocalProcess { id, control, events })
+        })
 }
 
 fn local_driver(start: &Start<'_>, cwd: &Path) -> Result<acp::Driver> {

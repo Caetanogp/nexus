@@ -99,6 +99,13 @@ pub const KEYS: &[Key] = &[
         custom: &[],
     },
     Key {
+        id: "found-setting",
+        summary: "How a setting picked in Search settings shows where it is: a line traced around it, its edge, a fill, the rest of the page stepping back, its name rising, or no mark.",
+        scope: Scope::Device,
+        kind: Kind::Choice(&["trace", "edge", "fill", "step-back", "rise", "off"]),
+        custom: &[],
+    },
+    Key {
         id: "agent-logos",
         summary: "Show each session's agent as its logo in the sidebar.",
         scope: Scope::Device,
@@ -115,6 +122,13 @@ pub const KEYS: &[Key] = &[
     Key {
         id: "show-team",
         summary: "Show the Team section, who on the team is online, above the person's name in the sidebar.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
+        id: "new-design",
+        summary: "Show the new sidebar: a rail of tabs (Work, Chat, Inbox, Board, Artifacts) beside the picked tab's list.",
         scope: Scope::Device,
         kind: Kind::Bool,
         custom: &[],
