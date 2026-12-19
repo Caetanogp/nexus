@@ -127,6 +127,7 @@ mod tests {
         Some(Inventory {
             commands: None,
             skills: vec![name.into()],
+            ..Inventory::default()
         })
     }
 

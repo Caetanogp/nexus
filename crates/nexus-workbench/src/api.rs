@@ -1602,8 +1602,11 @@ impl Api {
                 json(self.task_output(&a.thread_id, &a.task_id).await)
             }
             crate::code_skills::CALL => {
-                let target = args_of(name, args)?;
-                json(self.wb.code_skills(target).await)
+                let request: crate::code_skills::Request = args_of(name, args)?;
+                match request.source {
+                    crate::code_skills::Source::Harness => json(self.wb.code_skills(request.target).await),
+                    crate::code_skills::Source::Mcp => json(self.wb.code_mcp(request.target).await),
+                }
             }
             "wb_connection" => {
                 let a: ThreadArg = args_of(name, args)?;

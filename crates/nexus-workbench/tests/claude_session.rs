@@ -7306,6 +7306,80 @@ async fn stale_native_commands_never_start_another_process_or_enter_queue_edits(
     );
 }
 
+/// The slash menu's MCP rows: a live session's own report, then the project's saved copy for a new session and once
+/// the session stops. A report with no MCP prompts (servers still connecting) keeps the saved list.
+#[tokio::test]
+async fn a_live_sessions_mcp_prompts_serve_new_and_stopped_sessions_without_a_process() {
+    use nexus_workbench::code_skills::Target;
+    let s = setup("mcp-commands");
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, "hello"))
+        .await
+        .unwrap_or_else(|error| panic!("{error}"))
+        .id;
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
+    let project = Target::Project {
+        project_id: s.project.clone(),
+        agent: SessionAgent::Claude,
+        via: Via::Subscription,
+    };
+    let session = Target::Session { thread_id: id.clone() };
+    let read = |target: &Target| {
+        let (workbench, target) = (s.workbench.clone(), target.clone());
+        async move {
+            workbench
+                .code_mcp(target)
+                .await
+                .unwrap_or_else(|error| panic!("{error}"))
+        }
+    };
+    assert!(read(&project).await.mcp.is_empty(), "nothing saved before a report");
+
+    s.workbench
+        .send(&id, "mcpcommands")
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    let live = read(&session).await;
+    assert_eq!(
+        (live.mcp.as_slice(), live.mcp_saved),
+        (["mcp__fixture__summarize".to_string()].as_slice(), false)
+    );
+    let fresh = read(&project).await;
+    assert_eq!(
+        (fresh.mcp.as_slice(), fresh.mcp_saved),
+        (["mcp__fixture__summarize".to_string()].as_slice(), true)
+    );
+
+    s.workbench
+        .send(&id, "removecommands")
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 3).await;
+    assert!(read(&session).await.mcp.is_empty(), "the live session reports none now");
+    assert_eq!(read(&project).await.mcp, ["mcp__fixture__summarize"]);
+
+    let launches = s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len();
+    s.workbench.stop(&id).unwrap_or_else(|error| panic!("{error}"));
+    // The process takes a moment to end; until then the session still answers for itself.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stopped = read(&session).await;
+    while !stopped.mcp_saved && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stopped = read(&session).await;
+    }
+    assert_eq!(
+        (stopped.mcp.as_slice(), stopped.mcp_saved),
+        (["mcp__fixture__summarize".to_string()].as_slice(), true)
+    );
+    assert_eq!(
+        s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len(),
+        launches,
+        "an MCP read starts no process"
+    );
+}
+
 #[tokio::test]
 async fn connection_reads_metadata_without_model_turns_and_discards_replaced_process_replies() {
     let s = setup("connection-runtime");
