@@ -464,6 +464,8 @@ mod queue;
 #[path = "bots_runs_tests.rs"]
 mod runs;
 
+#[path = "bots_connector_reads_tests.rs"]
+mod connector_reads;
 #[path = "bots_model_pick_tests.rs"]
 mod model_pick;
 #[path = "bots_trigger_store_tests.rs"]

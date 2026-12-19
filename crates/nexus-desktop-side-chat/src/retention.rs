@@ -30,7 +30,6 @@ struct Data {
     request: Option<String>,
     answers: Vec<(usize, String)>,
     reason: String,
-    model: String,
     settings: Option<composer::Section>,
     working_since: Option<std::time::Instant>,
 }
@@ -82,7 +81,6 @@ impl RetainedChat {
                 request: None,
                 answers: vec![],
                 reason: String::new(),
-                model: String::new(),
                 settings: None,
                 working_since: None,
             }),
@@ -197,7 +195,6 @@ impl SideChat {
             request: self.request.clone(),
             answers,
             reason: self.permission_reason.read(cx).value().to_string(),
-            model: self.model_input.read(cx).value().to_string(),
             settings: self.settings,
             working_since: self.working_since,
         };
@@ -238,8 +235,6 @@ impl SideChat {
         chat.note = data.note;
         chat.settings = data.settings;
         chat.working_since = data.working_since;
-        chat.model_input
-            .update(cx, |input, cx| input.set_value(data.model, window, cx));
         chat.dock_height = crate::ui::floating_dock::DockHeight::from_room(data.dock);
         chat.follow_request(window, cx);
         if chat.request == data.request {

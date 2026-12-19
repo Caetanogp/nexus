@@ -624,3 +624,47 @@ fn retry_after_a_storage_failure_keeps_the_selected_account(cx: &mut TestAppCont
     assert_eq!(started[1].account.as_deref(), Some("work"));
     assert_eq!(started[1].mode, Mode::Browser);
 }
+
+#[gpui_kit::test]
+fn provider_cancellation_releases_the_checklist_and_retry_discards_stale_events(cx: &mut TestAppContext) {
+    let fake = Fake::default();
+    let plans = fake.plans(vec![], cx);
+    plans.update(cx, |plans, cx| {
+        plans.connect_from_checklist(SessionAgent::Codex, None, cx)
+    });
+    fake.say(0, Event::Link("https://auth.openai.com/oauth/authorize".into()), cx);
+    plans.update(cx, |plans, cx| plans.toggle_sign_in_part(false, cx));
+    fake.say(0, Event::Line("User cancelled".into()), cx);
+    fake.say(0, Event::Exited(Exit::Status(Some(1))), cx);
+    assert_eq!(step(&plans, cx), Some(Step::Cancelled));
+    plans.update(cx, |plans, cx| plans.try_sign_in_again(cx));
+    fake.say(0, Event::Exited(Exit::TimedOut), cx);
+    plans.read_with(cx, |plans, _| {
+        let login = plans.sign_in.as_ref().unwrap();
+        assert!(plans.busy && login.from_checklist && !login.terminal_open);
+        assert!(login.link.is_none() && login.last_line.is_none());
+        assert_eq!(login.step, Step::Starting);
+    });
+    fake.say(1, Event::Line("Login timed out".into()), cx);
+    fake.say(1, Event::Exited(Exit::Status(Some(1))), cx);
+    assert_eq!(step(&plans, cx), Some(Step::TimedOut));
+}
+
+#[gpui_kit::test]
+fn fallback_never_reuses_the_browser_url_or_error(cx: &mut TestAppContext) {
+    let fake = Fake::default();
+    let plans = fake.plans(vec![], cx);
+    plans.update(cx, |plans, cx| {
+        plans.connect_from_checklist(SessionAgent::Codex, None, cx)
+    });
+    fake.say(0, Event::Link("https://auth.openai.com/oauth/authorize".into()), cx);
+    fake.say(0, Event::Line("Port 127.0.0.1:1457 is already in use".into()), cx);
+    fake.say(0, Event::Started(Mode::DeviceCode), cx);
+    plans.read_with(cx, |plans, _| {
+        let login = plans.sign_in.as_ref().unwrap();
+        assert!(login.link.is_none() && login.last_line.is_none());
+        assert_eq!(login.step, Step::Starting);
+    });
+    fake.say(0, Event::Exited(Exit::Status(Some(1))), cx);
+    assert_eq!(step(&plans, cx), Some(Step::Failed(None)));
+}

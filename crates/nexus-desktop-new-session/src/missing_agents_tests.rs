@@ -153,8 +153,12 @@ fn a_terminal_on_this_computer_reaches_the_server_over_ssh_and_one_on_it_runs_ba
         "ssh -t 'dev@example' 'npm install -g @openai/codex'",
         "a Terminal on another server still reaches this one over ssh"
     );
+    // On this computer, the command for this computer's system, which needs no Node.js for Codex.
     assert_eq!(
         terminal_command(SessionAgent::Codex, "https://gateway", None, None).expect("Codex installer"),
-        "npm install -g @openai/codex"
+        SessionAgent::Codex
+            .coding()
+            .expect("Codex is a coding agent")
+            .local_install_command()
     );
 }

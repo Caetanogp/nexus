@@ -1686,6 +1686,18 @@ impl Workbench {
         Ok((taken, authority))
     }
 
+    /// How many of the session's children [`Self::children_measured`] would wait on: their checkpoint is being written.
+    pub(crate) fn children_measuring(&self, parent_id: &str) -> usize {
+        let Ok(children) = self.reader().children(parent_id) else {
+            return 0;
+        };
+        children
+            .iter()
+            .filter(|child| child.summary.worktree.is_some())
+            .filter(|child| self.pending_checkpoint(&child.summary.id).is_some())
+            .count()
+    }
+
     /// Waits (each up to `CHECKPOINT_WAIT`) until what the session's children's branches changed is measured, so their
     /// results are pending rather than on hold.
     pub(crate) async fn children_measured(&self, parent_id: &str) {
@@ -2028,6 +2040,7 @@ impl Workbench {
         let mut links = self.links();
         links.carried.retain(|(child, _), _| child != thread_id);
         links.blocked.remove(thread_id);
+        links.held_ends.remove(thread_id);
     }
 
     /// The session has children at work or results it has not read: the reaper gives it the background-work time.

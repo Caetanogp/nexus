@@ -158,6 +158,68 @@ fn code_picks_switch_agents_and_keep_supported_effort_for_default(cx: &mut TestA
     });
 }
 
+/// The panel's state machine on the real window (`panel_state.rs`): a click uses the model and the panel stays open
+/// on it, the arrows only preview, and Esc steps back to the model in use before it closes.
+#[gpui_kit::test]
+fn a_click_keeps_the_panel_open_the_arrows_preview_and_escape_steps_back(cx: &mut TestAppContext) {
+    use nexus_desktop_new_session::panel_state::PanelEvent;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.view = View::NewCode;
+        workspace.code_form.agent = SessionAgent::Claude;
+        workspace.code_form.model = Some("sonnet".into());
+        workspace.code_form.remember();
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        let rows = workspace.launch_rows(cx);
+        let at = |model: &str| {
+            rows.iter()
+                .position(|row| row.agent == SessionAgent::Claude && row.model.as_deref() == Some(model))
+                .unwrap_or_else(|| panic!("no {model} row"))
+        };
+        let (sonnet, opus) = (at("sonnet"), at("opus"));
+        assert_eq!(
+            workspace.composer.state(cx).picker.cursor,
+            sonnet,
+            "the pane opens on the model in use"
+        );
+
+        workspace.run_panel_event(PanelEvent::Click(opus), window, cx);
+        assert_eq!(workspace.code_form.model.as_deref(), Some("opus"));
+        assert_eq!(
+            workspace.overlay.launch_menu(),
+            Some(LaunchMenu::Model),
+            "a click keeps the panel open"
+        );
+        assert_eq!(workspace.composer.state(cx).picker.cursor, opus);
+
+        workspace.run_panel_event(PanelEvent::Step { down: false }, window, cx);
+        assert_ne!(workspace.composer.state(cx).picker.cursor, opus);
+        assert_eq!(
+            workspace.code_form.model.as_deref(),
+            Some("opus"),
+            "the arrows use nothing"
+        );
+
+        workspace.run_panel_event(PanelEvent::Escape, window, cx);
+        assert_eq!(
+            workspace.composer.state(cx).picker.cursor,
+            opus,
+            "Esc goes back to the model in use"
+        );
+        assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Model));
+        workspace.run_panel_event(PanelEvent::Escape, window, cx);
+        assert_eq!(workspace.overlay.launch_menu(), None, "Esc on it closes");
+
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        workspace.run_panel_event(PanelEvent::DoubleClick(sonnet), window, cx);
+        assert_eq!(workspace.code_form.model.as_deref(), Some("sonnet"));
+        assert_eq!(workspace.overlay.launch_menu(), None, "a double click uses and closes");
+    });
+}
+
 #[gpui_kit::test]
 fn code_search_empty_results_stale_rows_and_missing_agents_cannot_commit(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());

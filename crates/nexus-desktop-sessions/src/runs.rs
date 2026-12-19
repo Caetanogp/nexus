@@ -373,7 +373,7 @@ impl Runs {
     ) {
         let thread_id = route.thread().to_string();
         match self {
-            Runs::Here(runner) => runner.send(thread_id, text, attachments, queued),
+            Runs::Here(runner) => runner.send(thread_id, message_id, text, attachments, queued),
             Runs::There(relay) => {
                 let (relay, events) = (relay.clone(), relay.events.clone());
                 let mut place = crate::outbox::join(&thread_id);

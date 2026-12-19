@@ -83,6 +83,19 @@ impl SettingsFields {
     pub fn highlighted_target(&self) -> Option<&'static str> {
         self.0.borrow().highlighted.map(|(id, _)| id)
     }
+    /// Play the found mark on `id` again, where it is: no scroll and no focus (Settings › "Mark a found setting" plays
+    /// a pick on its own row).
+    pub fn replay(&self, id: &'static str, cx: &mut App) {
+        let now = cx.background_executor().now();
+        let window = {
+            let mut state = self.0.borrow_mut();
+            state.highlighted = Some((id, now));
+            state.window
+        };
+        refresh_through(window, crate::found_mark::current(cx).timing, cx);
+        let _ = window.update(cx, |_, window, _| window.refresh());
+    }
+
     pub fn clear(&self) {
         let mut state = self.0.borrow_mut();
         state.generation = state.generation.wrapping_add(1);
@@ -186,16 +199,7 @@ impl SettingsFields {
                     window.refresh();
                 });
             });
-            // One frame when the held line would start to fade (under less motion it goes then), and one when the
-            // mark ends, so a field drawn in another view never keeps a stale line.
-            let shown = timing.draw + timing.hold;
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(shown).await;
-                let _ = window.update(cx, |_, window, _| window.refresh());
-                cx.background_executor().timer(length - shown).await;
-                let _ = window.update(cx, |_, window, _| window.refresh());
-            })
-            .detach();
+            refresh_through(window, timing, cx);
         }
         let palette = crate::palette::current(cx);
         // The ring draws outside the row, as a shadow, so the row's text keeps the column's x. A 2 px border would
@@ -304,6 +308,20 @@ impl SettingsFields {
             .child(row)
             .children(over)
     }
+}
+
+/// One frame when the held mark would start to fade (under less motion it goes then), and one when it ends, so a
+/// field drawn in another view never keeps a stale mark.
+fn refresh_through(window: AnyWindowHandle, timing: crate::found_mark::Timing, cx: &mut App) {
+    let shown = timing.draw + timing.hold;
+    let length = timing.total();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(shown).await;
+        let _ = window.update(cx, |_, window, _| window.refresh());
+        cx.background_executor().timer(length - shown).await;
+        let _ = window.update(cx, |_, window, _| window.refresh());
+    })
+    .detach();
 }
 
 /// How far a found field's content rises into place under Name rises (px).

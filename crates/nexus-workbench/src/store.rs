@@ -66,6 +66,8 @@ pub use identity::UnknownThread;
 
 #[path = "store/pushed_branches.rs"]
 mod pushed_branches;
+#[path = "store/reach.rs"]
+mod reach;
 
 #[path = "store/sent_messages.rs"]
 mod sent_messages;
@@ -192,7 +194,9 @@ create table if not exists threads (
   cross_project integer not null default 0,
   -- Durable permission to resume a non-live parent for child results.
   idle_reaped integer not null default 0,
-  merged_head text
+  merged_head text,
+  -- The account of the last signed-in run (`store::reach`).
+  owner_identity text
 );
 create index if not exists threads_scope on threads (scope, updated_at);
 create index if not exists threads_project on threads (project_id);
@@ -928,6 +932,8 @@ impl Store {
             ("threads", "idle_reaped", "integer not null default 0"),
             // merged_head: no merge into its parent archived it.
             ("threads", "merged_head", "text"),
+            // owner_identity: no signed-in run recorded, so a session that is not running stays unreachable.
+            ("threads", "owner_identity", "text"),
             ("projects", "orchestration", "integer not null default 0"),
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
@@ -1778,6 +1784,9 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
             .map_err(sql)?;
+        // Its inbox: messages and notes addressed to it. A later session with its id (a keyed child) starts empty.
+        tx.execute("delete from inbox where thread_id = ?1", [id])
+            .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;
         startup_memory::delete(&tx, id)?;
@@ -2450,7 +2459,7 @@ mod tests {
             .replace("  account_pinned integer not null default 0,\n", "")
             .replace(
                 "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  -- Durable permission to resume a non-live parent for child results.
-  idle_reaped integer not null default 0,\n  merged_head text\n",
+  idle_reaped integer not null default 0,\n  merged_head text,\n  -- The account of the last signed-in run (`store::reach`).\n  owner_identity text\n",
                 "  archived integer not null default 0\n",
             )
             .replace(
@@ -2471,7 +2480,8 @@ mod tests {
                 && !old_schema.contains("handoff_at")
                 && !old_schema.contains("cross_project")
                 && !old_schema.contains("idle_reaped")
-                && !old_schema.contains("merged_head"),
+                && !old_schema.contains("merged_head")
+                && !old_schema.contains("owner_identity"),
             "the test strips the newer columns"
         );
         db.execute_batch(&old_schema).unwrap_or_else(|e| panic!("{e}"));
@@ -2504,6 +2514,14 @@ mod tests {
         // Nor is it a fork that can send back.
         assert_eq!(old.summary.source_thread_id, None);
         assert_eq!(old.summary.handoff_from, None);
+        // Nor did a run store its account: a peer can't reach it until it runs signed in again.
+        let owner: Option<String> = store
+            .db
+            .query_row("select owner_identity from threads where id = 't'", [], |row| {
+                row.get(0)
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(owner, None);
         // Nor does it run in another project than a parent's.
         assert!(!old.summary.cross_project);
         assert!(!old.summary.side_chat);

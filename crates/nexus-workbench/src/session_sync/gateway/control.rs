@@ -475,12 +475,10 @@ impl GatewayBackend {
         }
     }
 
-    /// Follows `GET /v1/computers/stream`. Notifies `wakes.commands` when a command is queued for this computer, and
-    /// `wakes.sessions` when a local session has an input for it ([`Live`]). Both once when the stream opens: what was
-    /// queued while it was closed is not announced again. The event says only that a queue changed: the loops read and
-    /// verify it as before.
+    /// Follows `GET /v1/computers/stream`. Notifies `wakes.sessions` when a local session has an input for this
+    /// computer ([`session_event`]), and once when the stream opens: what was queued while it was closed is not
+    /// announced again. The event says only that a queue changed: the pass reads and verifies it as before.
     pub(super) async fn watch_control(&self, wakes: &Wakes) -> Result<()> {
-        let trusted = self.directory().await?;
         let accept = [("accept".to_string(), "text/event-stream".to_string())];
         let (status, headers, body) = self
             .client
@@ -495,7 +493,6 @@ impl GatewayBackend {
                 "phone control: Gateway refused the live command stream ({status})"
             ));
         }
-        wakes.commands.notify_one();
         wakes.sessions.notify_one();
         let mut body = std::pin::pin!(body);
         let mut buffer = Vec::new();
@@ -503,10 +500,8 @@ impl GatewayBackend {
             buffer.extend_from_slice(&chunk.map_err(|error| refusal(&error))?);
             while let Some(at) = buffer.windows(2).position(|pair| pair == b"\n\n") {
                 let block: Vec<u8> = buffer.drain(..at + 2).collect();
-                match event_for(&String::from_utf8_lossy(&block), &trusted.me.id) {
-                    Some(Live::Command) => wakes.commands.notify_one(),
-                    Some(Live::Session) => wakes.sessions.notify_one(),
-                    None => {}
+                if session_event(&String::from_utf8_lossy(&block)) {
+                    wakes.sessions.notify_one();
                 }
             }
             // Gateway's events are a few hundred bytes: a longer one is not Gateway's.
@@ -529,18 +524,10 @@ fn held_by(answer: &Value, runner: &str) -> bool {
 /// The longest server-sent event the live command stream may hold.
 const MAX_EVENT_BYTES: usize = 16 * 1024;
 
-/// What one server-sent event of `GET /v1/computers/stream` says for this computer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Live {
-    /// A command was queued for it.
-    Command,
-    /// A local session of the person has an input that waits (`session`, `{computerId, sessionId}`). Its computer id
-    /// is not the device id, so the local-children pass reads its own queue on each one.
-    Session,
-}
-
-/// What one server-sent event says for computer `runner`; None for an event that is not for it.
-fn event_for(block: &str, runner: &str) -> Option<Live> {
+/// Whether one server-sent event of `GET /v1/computers/stream` says a local session of the person has an input that
+/// waits (`session`, `{computerId, sessionId}`). Its computer id is not the device id, so the local-children pass
+/// reads its own queue on each one.
+fn session_event(block: &str) -> bool {
     let mut kind = None;
     let mut data = String::new();
     for line in block.lines() {
@@ -550,12 +537,7 @@ fn event_for(block: &str, runner: &str) -> Option<Live> {
             data.push_str(value.trim_start());
         }
     }
-    let event = serde_json::from_str::<Value>(&data).ok()?;
-    match kind? {
-        "command" if event["runnerDeviceId"] == runner && event["state"] == "queued" => Some(Live::Command),
-        "session" if event["computerId"].is_string() => Some(Live::Session),
-        _ => None,
-    }
+    kind == Some("session") && serde_json::from_str::<Value>(&data).is_ok_and(|event| event["computerId"].is_string())
 }
 
 #[cfg(test)]
@@ -595,32 +577,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_command_queued_for_this_computer_wakes_the_loop() {
-        let event = |kind: &str, runner: &str, state: &str| {
-            format!(
-                "event: {kind}\ndata: {}\n\n",
-                json!({"threadId":"t","id":"c","runnerDeviceId":runner,"state":state})
-            )
-        };
-        assert_eq!(
-            event_for(&event("command", "dev_me", "queued"), "dev_me"),
-            Some(Live::Command)
-        );
-        assert_eq!(event_for(&event("command", "dev_other", "queued"), "dev_me"), None);
-        assert_eq!(event_for(&event("command", "dev_me", "claimed"), "dev_me"), None);
-        assert_eq!(event_for(&event("request", "dev_me", "queued"), "dev_me"), None);
-        assert_eq!(event_for(": keep-alive\n\n", "dev_me"), None);
-        assert_eq!(event_for("event: command\ndata: not json\n\n", "dev_me"), None);
-    }
-
-    #[test]
-    fn a_local_session_event_wakes_the_local_children_pass() {
+    fn only_a_local_session_event_wakes_the_local_children_pass() {
         let session = format!(
             "event: session\ndata: {}\n\n",
             json!({"computerId": "6f2c0e1a-0000-4000-8000-000000000001", "sessionId": "cs_1"})
         );
-        assert_eq!(event_for(&session, "dev_me"), Some(Live::Session));
-        assert_eq!(event_for("event: session\ndata: {}\n\n", "dev_me"), None);
+        assert!(session_event(&session));
+        assert!(!session_event("event: session\ndata: {}\n\n"));
+        let command = format!(
+            "event: command\ndata: {}\n\n",
+            json!({"threadId":"t","id":"c","runnerDeviceId":"dev_me","state":"queued"})
+        );
+        assert!(!session_event(&command));
+        assert!(!session_event(": keep-alive\n\n"));
+        assert!(!session_event("event: session\ndata: not json\n\n"));
     }
 
     #[test]

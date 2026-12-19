@@ -4,7 +4,7 @@
 //! instead, and the account is neither read nor written.
 //!
 //! Every imported theme is kept as the account sent it, so a save never drops one the app cannot wear: the picker only
-//! lists the ones that pass `colour_theme::parse`.
+//! lists the ones that pass `colour_theme::parse`. Reading the record and the id rules are `nexus_theme_rules`'s.
 
 #[cfg(not(any(test, feature = "test-support")))]
 use std::sync::RwLock;
@@ -13,16 +13,8 @@ use serde_json::{Value, json};
 
 use crate::colour_theme::{self, ColourTheme, NEXUS};
 
-/// The most imported themes a person keeps (web's `MAX_IMPORTED`).
-pub const MAX_IMPORTED: usize = 8;
-
-/// Nexus's look and the themes that ship with it, by the ids web keeps, with their names.
-const BUILT_IN: &[(&str, &str)] = &[
-    (NEXUS, "Nexus"),
-    ("graphite", "Graphite"),
-    ("paper", "Paper"),
-    ("harbor", "Harbor"),
-];
+/// The most imported themes a person keeps, and Nexus's look and the built-ins with their names: the shared rules'.
+pub use nexus_theme_rules::account::{BUILT_IN, MAX_IMPORTED};
 
 /// The longest name the picker shows.
 const NAME_MAX: usize = 40;
@@ -54,22 +46,11 @@ impl Account {
 
     /// The record from Gateway's answer, or `None` when it is not the shape Gateway sends.
     pub fn read(answer: &Value) -> Option<Account> {
-        let selected = answer.get("selected")?.as_str()?.to_string();
-        let imported = answer
-            .get("imported")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(|entry| {
-                        let id = entry.get("id")?.as_str()?;
-                        let theme = entry.get("theme")?;
-                        colour_theme::is_custom_id(id).then(|| (id.to_string(), theme.clone()))
-                    })
-                    .take(MAX_IMPORTED)
-                    .collect()
-            })
-            .unwrap_or_default();
-        Some(Account { selected, imported })
+        let record = nexus_theme_rules::account::read(answer).ok()?;
+        Some(Account {
+            selected: record.selected,
+            imported: record.imported,
+        })
     }
 
     /// Nexus, the built-ins, then each imported theme the app can wear, in the account's order.

@@ -9,8 +9,10 @@
 /// Calls that only read what the Code screen shows in the background (the sidebar, the new-session sheet): they get
 /// "asleep" from a sleeping machine instead of waking it. Anything else (opening or starting a session, sending,
 /// git) is the person using the machine, and wakes it first.
-pub const NO_WAKE: [&str; 14] = [
+pub const NO_WAKE: [&str; 15] = [
     "wb_overview",
+    // A side chat's read of its own and its parent's summaries, every two seconds while it shows.
+    "wb_threads",
     // The Keep awake page's look at a cloud machine's hold: a sleeping machine holds nothing.
     "host_keep_awake",
     // The pull request watch's look at the branches a session pushed: it runs at every watch read.
@@ -134,6 +136,9 @@ mod tests {
         // The composer's plan usage poll is the app's own read: it never wakes, and it is not interaction.
         assert!(!wakes("wb_plans"));
         assert!(background("wb_plans"));
+        // So is a side chat's read of the sessions' summaries: an open side chat must not keep its machine awake.
+        assert!(!wakes("wb_threads"));
+        assert!(background("wb_threads"));
         // So is the pull request watch's look at the branches a session pushed.
         assert!(!wakes("wb_pushed_branches"));
         assert!(background("wb_pushed_branches"));

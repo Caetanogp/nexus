@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const shScript = fileURLToPath(new URL("./install.sh", import.meta.url));
+const registrationScript = fileURLToPath(new URL("../linux/install.sh", import.meta.url));
 const psScript = fileURLToPath(new URL("./install.ps1", import.meta.url));
 const BASE = "https://downloads.nexus.inc/desktop/stable";
 const MANIFEST_URL = `${BASE}/latest.json`;
@@ -19,19 +20,43 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 
 // One fake for every tool. It logs each call to $FIXTURE/calls and acts by its own name.
 const fake = `#!/bin/sh
-tool="$(basename "$0")"
+tool="\${0##*/}"
 printf '%s %s\\n' "$tool" "$*" >> "$FIXTURE/calls"
 case "$tool" in
   uname) if [ "\${1:-}" = -m ]; then echo "$FAKE_ARCH"; else echo "$FAKE_OS"; fi ;;
   sysctl) echo "$FAKE_APPLE_SILICON" ;;
+  getconf) [ -n "$FAKE_GLIBC" ] && printf 'glibc %s\\n' "$FAKE_GLIBC" ;;
+  ldd)
+    if [ "$1" = --version ]; then printf '%s\\n' "$FAKE_LDD_VERSION"; exit; fi
+    [ -f "$1" ] || exit 1
+    printf '%s\\n' "$FAKE_LDD_OUTPUT"
+    exit "$FAKE_LDD_STATUS"
+    ;;
+  df)
+    blocks="$FAKE_FREE_BLOCKS"
+    if [ -f "$FIXTURE/download-filled-disk" ]; then blocks=0; fi
+    printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfake 1000000 0 %s 0%% /tmp\\n' "$blocks"
+    ;;
+  update-desktop-database | xdg-mime)
+    if [ -n "$FAKE_REGISTRATION_FAIL" ]; then
+      echo "fake $tool failure" >&2
+      exit 1
+    fi
+    echo "fake $tool success"
+    ;;
   curl)
     out=""; url=""
     while [ "$#" -gt 0 ]; do
       if [ "$1" = -o ]; then out="$2"; shift 2; else url="$1"; shift; fi
     done
     case "$url" in
-      */latest.json) cp "$FIXTURE/manifest.json" "$out" ;;
+      */latest.json)
+        [ "$FAKE_MANIFEST_STATUS" = 0 ] || exit "$FAKE_MANIFEST_STATUS"
+        cp "$FIXTURE/manifest.json" "$out"
+        ;;
       *)
+        if [ "$FAKE_DOWNLOAD_STATUS" = 23 ]; then touch "$FIXTURE/download-filled-disk"; fi
+        [ "$FAKE_DOWNLOAD_STATUS" = 0 ] || exit "$FAKE_DOWNLOAD_STATUS"
         [ -f "$FIXTURE/files/$(basename "$url")" ] || exit 22
         if [ -n "\${FAKE_CHANGE_INSTALL_DIR:-}" ]; then rm "$FAKE_CHANGE_INSTALL_DIR/nexus-desktop-gpui"; fi
         cp "$FIXTURE/files/$(basename "$url")" "$out"
@@ -80,7 +105,7 @@ function fixture(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin");
   for (const sub of ["bin", "home", "tmp", "files", "apps"]) mkdirSync(join(dir, sub));
-  for (const name of ["curl", "uname", "sysctl", "hdiutil", "ditto", "codesign", "spctl", "pgrep", "osascript", "sleep", "open", "mv"]) {
+  for (const name of ["curl", "uname", "sysctl", "hdiutil", "ditto", "codesign", "spctl", "pgrep", "osascript", "sleep", "open", "mv", "getconf", "ldd", "df", "update-desktop-database", "xdg-mime"]) {
     writeFileSync(join(bin, name), fake, { mode: 0o755 });
   }
   return dir;
@@ -91,7 +116,8 @@ function tarball(dir, name = "nexus-desktop-9.9.9-linux-x86_64") {
   const root = join(dir, "pack", name);
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "nexus-desktop-gpui"), `#!/bin/sh\nprintf launched > "$HOME/launched"\n`, { mode: 0o755 });
-  writeFileSync(join(root, "install.sh"), `#!/bin/sh\nmkdir -p "$HOME/.local/share/applications"\nprintf menu > "$HOME/.local/share/applications/nexus-desktop-gpui.desktop"\n`, { mode: 0o755 });
+  writeFileSync(join(root, "install.sh"), readFileSync(registrationScript), { mode: 0o755 });
+  writeFileSync(join(root, "nexus-desktop-gpui.desktop"), "[Desktop Entry]\nExec=nexus-desktop-gpui\n");
   const file = join(dir, "files", `${name}.tar.xz`);
   // Relative paths: GNU tar (Git for Windows') reads the `C:` of a Windows path as a remote host.
   const made = spawnSync("tar", ["-C", "pack", "-cJf", join("files", `${name}.tar.xz`), name], { cwd: dir });
@@ -165,9 +191,20 @@ function run(dir, { args = [], env = {}, cwd } = {}) {
       FAKE_APPLE_SILICON: "1",
       FAKE_SIGNATURE: "pass",
       FAKE_GATEKEEPER: "pass",
+      FAKE_GLIBC: "2.35",
+      FAKE_LDD_VERSION: "",
+      FAKE_LDD_OUTPUT: "",
+      FAKE_LDD_STATUS: "0",
+      FAKE_FREE_BLOCKS: "1000000",
+      FAKE_MANIFEST_STATUS: "0",
+      FAKE_DOWNLOAD_STATUS: "0",
+      FAKE_REGISTRATION_FAIL: "",
       FAKE_ASSESSMENT: "Nexus.app: accepted\nsource=Notarized Developer ID",
       NEXUS_APP_DIR: join(dir, "apps", "Applications"),
       NEXUS_NO_LAUNCH: "",
+      XDG_DATA_HOME: "",
+      XDG_CONFIG_HOME: "",
+      NEXUS_DESKTOP_APP_ID: "",
       DISPLAY: "",
       WAYLAND_DISPLAY: "",
       ...env,
@@ -215,7 +252,7 @@ test("macOS: a checksum mismatch fails, installs nothing and cleans up", (t) => 
   const { dir, apps } = macFixture(t, { sha256: "f".repeat(64) });
   const r = run(dir);
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /checksum mismatch/);
+  assert.match(r.stderr, /checksum mismatch.*download a fresh copy/);
   assert.equal(marker(apps), "old app");
   assert.doesNotMatch(r.calls, /^(hdiutil|open) /m);
   assert.deepEqual(r.leftovers, []);
@@ -225,7 +262,7 @@ test("macOS: an app Apple has not notarized is refused and the old app stays", (
   const { dir, apps } = macFixture(t);
   const r = run(dir, { env: { FAKE_GATEKEEPER: "fail", FAKE_ASSESSMENT: "Nexus.app: rejected" } });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /notarized/);
+  assert.match(r.stderr, /notarized.*Download a fresh disk image/);
   assert.equal(marker(apps), "old app");
   assert.deepEqual(readdirSync(apps), ["Nexus.app"]);
   assert.doesNotMatch(r.calls, /^open /m);
@@ -244,7 +281,7 @@ test("macOS: a bad signature is refused", (t) => {
   const { dir, apps } = macFixture(t);
   const r = run(dir, { env: { FAKE_SIGNATURE: "fail" } });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /not validly signed/);
+  assert.match(r.stderr, /not validly signed.*Download a fresh disk image/);
   assert.equal(marker(apps), "old app");
 });
 
@@ -313,6 +350,7 @@ test("Linux: unpacks the folder, links the binary, adds the menu entry and clean
   assert.equal(existsSync(join(dir, "home", "launched")), false);
   assert.deepEqual(r.leftovers, []);
   assert.deepEqual(readdirSync(join(dir, "home")).sort(), [".local", "app"], "no staging folder is left");
+  assert.doesNotMatch(r.stdout + r.stderr, /Added |fake .* success/);
 });
 
 test("Linux: opens the app when there is a display, and defaults to ~/.local/share/nexus-desktop-gpui", (t) => {
@@ -444,7 +482,86 @@ test("Linux: arm64 is refused", (t) => {
   const dir = linuxFixture(t);
   const r = run(dir, { env: { FAKE_OS: "Linux", FAKE_ARCH: "aarch64" } });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /only x86_64/);
+  assert.match(r.stderr, /only x86_64.*install the Nexus CLI/);
+  assert.match(r.stderr, /nexus\.inc\/install\.sh \| bash/);
+  assert.doesNotMatch(r.calls, /^curl /m);
+});
+
+test("macOS: an unexpected Gatekeeper source points to a fresh disk image", (t) => {
+  const { dir } = macFixture(t);
+  const result = run(dir, { env: { FAKE_ASSESSMENT: "source=Developer ID" } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /did not confirm.*Download a fresh disk image/);
+});
+
+test("a failed network request tells the person to check their connection or proxy", (t) => {
+  for (const env of [{ FAKE_MANIFEST_STATUS: "6" }, { FAKE_DOWNLOAD_STATUS: "28" }]) {
+    const { dir } = macFixture(t);
+    const result = run(dir, { env });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Could not download https:.*Check your connection or proxy/);
+    assert.deepEqual(result.leftovers, []);
+  }
+});
+
+test("Linux: low space before or during download points to TMPDIR", (t) => {
+  for (const env of [{ FAKE_FREE_BLOCKS: "1" }, { FAKE_DOWNLOAD_STATUS: "23" }]) {
+    const dir = linuxFixture(t);
+    const result = run(dir, { env: { FAKE_OS: "Linux", FAKE_ARCH: "x86_64", ...env } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /(?:Not enough space|is full)\b.*set TMPDIR/);
+    assert.deepEqual(result.leftovers, []);
+    assert.doesNotMatch(result.stderr, /connection or proxy/);
+    if (env.FAKE_FREE_BLOCKS) assert.doesNotMatch(result.calls, /\.tar\.xz/);
+  }
+});
+
+test("Linux: old glibc stops before the first download", (t) => {
+  for (const version of ["2.31", "2.34"]) {
+    const dir = linuxFixture(t);
+    const result = run(dir, { env: { FAKE_OS: "Linux", FAKE_ARCH: "x86_64", FAKE_GLIBC: version } });
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes("This system has glibc " + version + ". Nexus Desktop needs glibc 2.35 or later."));
+    assert.match(result.stderr, /Upgrade your distribution/);
+    assert.doesNotMatch(result.calls, /^curl /m);
+  }
+});
+
+test("Linux: musl gets a glibc distribution recommendation", (t) => {
+  const dir = linuxFixture(t);
+  const result = run(dir, { env: { FAKE_OS: "Linux", FAKE_ARCH: "x86_64", FAKE_GLIBC: "", FAKE_LDD_VERSION: "musl libc" } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /uses musl.*Ubuntu 22.04/);
+  assert.doesNotMatch(result.calls, /^curl /m);
+});
+
+test("Linux: missing libraries are named with their packages before launch", (t) => {
+  const dir = linuxFixture(t);
+  const libs = ["libgtk-3.so.0", "libnss3.so", "libasound.so.2", "libgbm.so.1", "libother.so.1"];
+  const result = run(dir, { env: {
+    FAKE_OS: "Linux",
+    FAKE_ARCH: "x86_64",
+    FAKE_GLIBC: "2.39",
+    DISPLAY: ":99",
+    FAKE_LDD_OUTPUT: libs.map((lib) => lib + " => not found").join("\n"),
+  } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /libgtk-3\.so\.0: .*libgtk-3-0t64.*Fedora: gtk3/);
+  assert.match(result.stderr, /libnss3\.so: .*libnss3.*Fedora: nss/);
+  assert.match(result.stderr, /libasound\.so\.2: .*libasound2t64.*alsa-lib/);
+  assert.match(result.stderr, /libgbm\.so\.1: .*libgbm1.*mesa-libgbm/);
+  assert.match(result.stderr, /libother\.so\.1: .*apt-file search libother\.so\.1/);
+  assert.ok(existsSync(join(dir, "home", ".local/bin/nexus-desktop-gpui")));
+  assert.doesNotMatch(result.stdout, /Opening Nexus|Sign in/);
+});
+
+test("Linux: failed desktop registration forwards both tool errors", (t) => {
+  const dir = linuxFixture(t);
+  const result = run(dir, { args: ["--no-launch"], env: { FAKE_OS: "Linux", FAKE_ARCH: "x86_64", FAKE_REGISTRATION_FAIL: "1" } });
+  assert.equal(result.status, 0);
+  assert.match(result.stderr, /registering the Nexus app menu or links.*install\.sh" to retry/);
+  assert.match(result.stderr, /update-desktop-database failed: fake update-desktop-database failure/);
+  assert.match(result.stderr, /xdg-mime failed: fake xdg-mime failure/);
 });
 
 test("Windows shells and unknown options point to the right command", (t) => {
@@ -492,8 +609,18 @@ function runPs(t, { manifest, body, env = {} }) {
     join(dir, "run.ps1"),
     `. '${join(dir, "lib.ps1")}'
 $script:log = @()
-function Invoke-RestMethod { param($Uri, [switch]$UseBasicParsing) $script:log += "irm $Uri"; Get-Content -Raw '${join(dir, "manifest.json")}' }
-function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing) $script:log += "iwr $Uri"; [IO.File]::WriteAllBytes($OutFile, [Text.Encoding]::ASCII.GetBytes('fake installer')) }
+function Invoke-RestMethod {
+  param($Uri, [switch]$UseBasicParsing)
+  $script:log += "irm $Uri"
+  if ($env:FAKE_NETWORK_FAILURE -eq 'manifest') { throw [System.Net.WebException]::new('raw network error') }
+  Get-Content -Raw '${join(dir, "manifest.json")}'
+}
+function Invoke-WebRequest {
+  param($Uri, $OutFile, [switch]$UseBasicParsing)
+  $script:log += "iwr $Uri"
+  if ($env:FAKE_NETWORK_FAILURE -eq 'installer') { throw [System.Net.WebException]::new('raw network error') }
+  [IO.File]::WriteAllBytes($OutFile, [Text.Encoding]::ASCII.GetBytes('fake installer'))
+}
 function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
   $script:log += "start $([IO.Path]::GetFileName($FilePath)) $ArgumentList"
   if ($FilePath -like '*.exe' -and $ArgumentList -eq '/S') {
@@ -510,7 +637,7 @@ $script:log | ForEach-Object { Write-Host "LOG $_" }
   const r = spawnSync("pwsh", ["-NoProfile", "-File", join(dir, "run.ps1")], {
     encoding: "utf8",
     timeout: 60_000,
-    env: psEnv({ LOCALAPPDATA: join(dir, "local"), PROCESSOR_ARCHITECTURE: "AMD64", NEXUS_NO_LAUNCH: "", FAKE_EXIT: "0", ...env }),
+    env: psEnv({ LOCALAPPDATA: join(dir, "local"), PROCESSOR_ARCHITECTURE: "AMD64", NEXUS_NO_LAUNCH: "", FAKE_EXIT: "0", FAKE_NETWORK_FAILURE: "", ...env }),
   });
   return { ...r, dir };
 }
@@ -552,9 +679,26 @@ test("install.ps1: refuses an off-host address, a missing entry and a bad digest
   assert.match(bad.stdout, /RESULT error: .*64-character/);
 });
 
-test("install.ps1: a failing installer and a non-x64 machine throw", { skip: !hasPwsh && "pwsh is not installed" }, (t) => {
+test("install.ps1: a failing installer and 32-bit Windows throw", { skip: !hasPwsh && "pwsh is not installed" }, (t) => {
   const failed = runPs(t, { manifest: psManifest(sha("fake installer")), body: "Install-Nexus", env: { FAKE_EXIT: "2" } });
   assert.match(failed.stdout, /RESULT error: .*exit code 2/);
-  const arm = runPs(t, { manifest: psManifest(sha("fake installer")), body: "Install-Nexus", env: { PROCESSOR_ARCHITECTURE: "ARM64" } });
-  assert.match(arm.stdout, /RESULT error: .*64-bit x86/);
+  const x86 = runPs(t, { manifest: psManifest(sha("fake installer")), body: "Install-Nexus", env: { PROCESSOR_ARCHITECTURE: "x86" } });
+  assert.match(x86.stdout, /RESULT error: .*64-bit x86/);
+});
+
+test("install.ps1: ARM64 installs the x64 build with an emulation notice", { skip: !hasPwsh && "pwsh is not installed" }, (t) => {
+  const result = runPs(t, { manifest: psManifest(sha("fake installer")), body: "Install-Nexus", env: { PROCESSOR_ARCHITECTURE: "ARM64" } });
+  assert.match(result.stdout, /emulated x64 app on Windows 11 on ARM/);
+  assert.match(result.stdout, /LOG start nexus-desktop-9\.9\.9-windows-x86_64\.exe \/S/);
+  assert.match(result.stdout, /RESULT ok/);
+});
+
+test("install.ps1: network failures identify the failed request and suggest what to try", { skip: !hasPwsh && "pwsh is not installed" }, (t) => {
+  for (const request of ["manifest", "installer"]) {
+    const result = runPs(t, { manifest: psManifest(sha("fake installer")), body: "Install-Nexus", env: { FAKE_NETWORK_FAILURE: request } });
+    const expected = request === "manifest" ? /Could not get the Nexus release information/ : /Could not download nexus-desktop-.*\.exe/;
+    assert.match(result.stdout, expected);
+    assert.match(result.stdout, /Check your connection or proxy and retry/);
+    assert.doesNotMatch(result.stdout + result.stderr, /raw network error|LOG start|RESULT ok/);
+  }
 });
