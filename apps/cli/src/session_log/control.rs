@@ -1,21 +1,19 @@
-//! Phone control of one CLI run. The run takes only its own thread's commands from this computer's device
-//! inbox (`run_thread_control`), so two runs never take each other's. Its thread's lease is enabled only while the
-//! agent can apply commands and the person turned Phone control on here (`nexus devices control on`). When the run
-//! ends, its lease ends too, so the phone reads the closed terminal as offline.
+//! Phone control of one CLI run, over the device link. The run takes only its own thread's commands, so two runs never
+//! take each other's. It applies them only while the agent can and the person turned Phone control on here (`nexus
+//! devices control on`).
 
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
 use nexus_workbench::Workbench;
 use nexus_workbench::session_sync::control::Action;
-use nexus_workbench::session_sync::control_loop::{Performer, ThreadControl};
+use nexus_workbench::session_sync::control_loop::Performer;
 use tokio::sync::watch;
 
 /// How often the Codex client tries again to attach.
 #[cfg(unix)]
 const PASS: Duration = Duration::from_secs(2);
-/// How long a closing run waits for Gateway to take the lease's end. Otherwise the lease lapses in 45 seconds.
-const END: Duration = Duration::from_secs(3);
 
 /// What [`Performer::perform`] returns.
 pub type Performed<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
@@ -145,8 +143,13 @@ pub struct Link {
     pub desktop: Option<std::path::PathBuf>,
 }
 
-/// Runs phone control until `stop`, once the run's thread is known, then ends the thread's lease. The device link
-/// (`run_thread_link`) runs beside the mailbox: the run attaches to its computer's link host, or hosts it.
+/// How long a stopped run waits for its link to end: the host says goodbye to its phones, and the run ends its lease.
+const LINK_END: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Runs phone control over the device link (`run_thread_link`) until `stop`, once the run's thread is known: the run
+/// attaches to its computer's link host, or hosts it. On `stop` (the agent exited, also after Ctrl+C or SIGTERM), the
+/// link ends the run's lease, so the phone reads the session offline at once. A command dropped at the run's end is
+/// safe: a command is reserved before it runs, and is never run twice.
 pub async fn run(
     workbench: Workbench,
     mut thread: watch::Receiver<Option<String>>,
@@ -154,29 +157,20 @@ pub async fn run(
     link: Link,
     mut stop: watch::Receiver<bool>,
 ) {
-    let control = tokio::select! {
+    let local = tokio::select! {
         biased;
         _ = stop.wait_for(|stopped| *stopped) => return,
         known = thread.wait_for(Option::is_some) => match known {
-            Ok(local) => ThreadControl::new(local.clone().unwrap_or_default()),
+            Ok(local) => local.clone().unwrap_or_default(),
             Err(_) => return,
         },
     };
-    // Its lease renews beside its commands (`run_thread_control`), so a long command leaves the terminal online. A
-    // pass dropped at the run's end is safe: a command is reserved before it runs, and is never run twice.
-    let local = control.local().to_string();
-    let linked = workbench.run_thread_link(
-        local,
-        performer.clone(),
-        link.dir,
-        link.computer,
-        link.desktop,
-        stop.clone(),
-    );
+    let linked = workbench.run_thread_link(local, performer, link.dir, link.computer, link.desktop, stop.clone());
+    tokio::pin!(linked);
     tokio::select! {
         biased;
         _ = stop.wait_for(|stopped| *stopped) => {}
-        () = async { tokio::join!(workbench.run_thread_control(&control, performer.as_ref()), linked); } => {}
+        () = &mut linked => return,
     }
-    let _ = tokio::time::timeout(END, workbench.control_thread_end(&control)).await;
+    let _ = tokio::time::timeout(LINK_END, linked).await;
 }

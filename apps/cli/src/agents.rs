@@ -735,11 +735,11 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             match agent.entry().billing.gateway {
                 Some(_) => format!(
                     "Install it with `{}`, then run `nexus {command}` again (Nexus does not install it for you). To use your own {plan_name} plan instead of Gateway, also run `{plan_login}` once. `nexus agents` shows what is set up.",
-                    agent.local_install_command()
+                    agent.copy_install_command()
                 ),
                 None => format!(
                     "Install it with `{}`, then run `nexus {command}` again (Nexus does not install it for you). `nexus agents` shows what is set up.",
-                    agent.local_install_command()
+                    agent.copy_install_command()
                 ),
             },
         )
@@ -2323,7 +2323,7 @@ fn launcher_help(
         format!(
             "  {} {agent_label}: {} {}",
             style.dim("Needs"),
-            agent.local_install_command(),
+            agent.copy_install_command(),
             style.dim("(nexus agents shows what is set up)")
         ),
         format!(
@@ -2449,7 +2449,7 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
         format!(
             "  {} {label}: {} {}",
             style.dim("Needs"),
-            agent.local_install_command(),
+            agent.copy_install_command(),
             style.dim("(nexus agents shows what is set up)")
         ),
         format!("  {}  nexus {command} {}", style.dim("Example"), entry.session.example),

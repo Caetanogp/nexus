@@ -12,6 +12,7 @@ fn slot(key: &str, pinned: bool) -> ProjectSlot {
             .map(String::from)
             .into_iter()
             .collect::<Rc<[String]>>(),
+        mixed: false,
     }
 }
 
@@ -86,6 +87,7 @@ fn sections_and_projects_never_take_each_others_drags() {
         key: "section:a".into(),
         pinned: false,
         listed: ["section:a", "section:b", "section:c"].map(String::from).into(),
+        mixed: false,
     };
     state.lift("section:b".into(), false);
     assert!(!state.moved(&slot("a", false), true, false));
@@ -96,4 +98,42 @@ fn sections_and_projects_never_take_each_others_drags() {
     );
     state.lift("a".into(), false);
     assert!(!state.moved(&section, true, true));
+}
+
+/// The new design's one list: two sections, then a pinned project and another.
+fn mixed(key: &str) -> ProjectSlot {
+    ProjectSlot {
+        key: key.into(),
+        pinned: key == "pin",
+        listed: ["section:a", "section:b", "pin", "p"].map(String::from).into(),
+        mixed: true,
+    }
+}
+
+#[test]
+fn in_the_one_list_a_project_moves_above_a_section() {
+    let mut state = ProjectDragState::default();
+    state.lift("p".into(), false);
+    assert!(state.moved(&mixed("section:a"), true, false));
+    assert_eq!(
+        state.dropped(&mixed("section:a")).unwrap(),
+        ["p", "section:a", "section:b", "pin"]
+    );
+}
+
+#[test]
+fn in_the_one_list_a_section_moves_below_a_project_pinned_or_not() {
+    let mut state = ProjectDragState::default();
+    state.lift("section:a".into(), false);
+    assert!(state.moved(&mixed("pin"), true, true));
+    assert_eq!(
+        state.dropped(&mixed("pin")).unwrap(),
+        ["section:b", "pin", "section:a", "p"]
+    );
+    state.lift("section:b".into(), false);
+    assert!(state.moved(&mixed("p"), true, true));
+    assert_eq!(
+        state.dropped(&mixed("p")).unwrap(),
+        ["section:a", "pin", "p", "section:b"]
+    );
 }

@@ -12,7 +12,7 @@ use nexus_workbench::event::{Decision, TurnStatus, WbEvent};
 use nexus_workbench::session_sync::control::{Action, Command, Inbox, Refusal, Refused};
 use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy, THREAD_GONE};
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, NewThread, NewWorktree, Result, Workbench};
+use nexus_workbench::{Config, Result, Workbench};
 use support::*;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
@@ -192,123 +192,6 @@ impl Backend for Mailbox {
     fn device_name(&self, device_id: &str) -> Option<String> {
         (device_id == "dev_phone").then(|| "Test iPhone".into())
     }
-}
-
-#[tokio::test]
-async fn slow_phone_transport_cannot_starve_session_uploads() {
-    let s = setup("phone-control-slow", bounded());
-    let mut backend = Mailbox::new();
-    Arc::get_mut(&mut backend).expect("only owner").delay = Duration::from_secs(3);
-    *s.host.sync.lock().expect("sync") = Some(backend.clone());
-    let thread = root(&s, new_root(&s.project, "Hello")).await;
-    s.workbench.set_code_control(true).expect("enable");
-    let (stop, watch) = tokio::sync::watch::channel(false);
-    let workbench = s.workbench.clone();
-    let worker = tokio::spawn(async move { workbench.run_session_sync(watch).await });
-    backend.entered.notified().await;
-    let before = backend
-        .heads
-        .lock()
-        .expect("heads")
-        .values()
-        .copied()
-        .max()
-        .unwrap_or(0);
-    s.workbench
-        .send(&thread.id, "A new prompt during a delayed phone read")
-        .await
-        .expect("send");
-    wait_for(&s.workbench, &thread.id, |events| turn_ends(events).len() == 2).await;
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if backend.heads.lock().expect("heads").values().any(|seq| *seq > before) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("uploads progress during the 3 second control read");
-    stop.send(true).expect("stop worker");
-    worker.await.expect("worker ends");
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(s.root);
-}
-
-/// A phone Send waits for the worktree's setup script, which can take minutes. Meanwhile the lease is renewed, so
-/// the phone still sees this computer online.
-#[tokio::test]
-async fn the_lease_is_renewed_while_a_phone_command_runs() {
-    let s = setup("phone-control-lease", bounded());
-    let backend = Mailbox::new();
-    *s.host.sync.lock().expect("sync") = Some(backend.clone());
-    let release = s.root.join("release-setup");
-    let script = format!("while [ ! -e '{}' ]; do sleep 0.05; done", release.display());
-    s.workbench
-        .set_project_setup(&s.project, Some(&script))
-        .expect("setup script");
-    let thread = s
-        .workbench
-        .create_thread(NewThread {
-            worktree: Some(NewWorktree::default()),
-            ..new_root(&s.project, "Hello")
-        })
-        .await
-        .expect("create");
-    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
-    let sync = backend
-        .heads
-        .lock()
-        .expect("heads")
-        .keys()
-        .next()
-        .expect("synced")
-        .clone();
-    s.workbench.set_code_control(true).expect("enable");
-    let send = backend.push(
-        &sync,
-        Action::Send {
-            text: "from the phone".into(),
-        },
-    );
-    let (stop, watch) = tokio::sync::watch::channel(false);
-    let workbench = s.workbench.clone();
-    let worker = tokio::spawn(async move { workbench.run_session_sync(watch).await });
-    // The command runs: its message is logged, and it waits for the setup script.
-    wait_for(&s.workbench, &thread.id, |events| {
-        users(events).iter().any(|(text, _)| text == "from the phone")
-    })
-    .await;
-    let leases = || backend.leases.lock().expect("leases").clone();
-    assert!(leases().contains(&(sync.clone(), true)), "{:?}", leases());
-    let before = leases().len();
-    // Stands for the 15 seconds after which a lease is due again.
-    rusqlite::Connection::open(s.root.join("workbench.sqlite3"))
-        .expect("fixture connection")
-        .execute("update code_control_settings set heartbeat=0", [])
-        .expect("rewind the heartbeat");
-    tokio::time::timeout(Duration::from_secs(6), async {
-        while leases().len() == before {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("the lease is renewed while the command runs");
-    assert_eq!(leases().last(), Some(&(sync.clone(), true)));
-    assert_eq!(result(&backend, &send), None, "the command still runs");
-    std::fs::write(&release, "").expect("end the setup");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while result(&backend, &send).is_none() {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("the command ends after the setup");
-    assert_eq!(result(&backend, &send), Some(true));
-    stop.send(true).expect("stop worker");
-    worker.await.expect("worker ends");
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(s.root);
 }
 
 /// A thread deleted on another device answers each lease with 410. The pass sends that thread one lease and no more,
@@ -971,5 +854,32 @@ async fn a_command_is_judged_by_gateways_clock() {
     })
     .await;
     s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// The same-network path stays off until the person turns it on, and the choice is the computer's: it outlives a
+/// restart, and Remote control being unavailable does not stop the person from choosing it ahead of time.
+#[tokio::test]
+async fn the_same_network_path_is_off_until_turned_on_and_kept_across_a_restart() {
+    let s = setup("same-network", bounded());
+    assert!(
+        !s.workbench.code_control().expect("settings").same_network,
+        "off by default"
+    );
+    assert!(s.workbench.set_same_network(true).expect("on").same_network);
+    s.workbench.shutdown().await;
+    let reopened = Workbench::new(
+        Store::open(&s.root.join("workbench.sqlite3")).expect("reopen"),
+        s.host.clone(),
+        Config {
+            scope: "gw|org".into(),
+            shell: nexus_workbench::process::Shell::sh(),
+            ..Config::default()
+        },
+    )
+    .expect("workbench");
+    assert!(reopened.same_network(), "kept on this computer");
+    assert!(!reopened.set_same_network(false).expect("off").same_network);
+    reopened.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

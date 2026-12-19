@@ -58,7 +58,7 @@ impl WorkspacePick {
     pub fn hint(self) -> &'static str {
         match self {
             Self::ProjectFolder => "Works in the project's own checkout",
-            Self::Worktree => "A branch and folder of its own",
+            Self::Worktree => "A separate working copy: your folder's files stay as they are",
             Self::Review => "Checked out in your reviews folder",
         }
     }

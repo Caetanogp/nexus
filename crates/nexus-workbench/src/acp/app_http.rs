@@ -16,7 +16,7 @@ type Prepare = for<'a> fn(&'a dyn Host, &'a Spawn) -> BoxFuture<'a, Result<super
 /// Launch and protocol settings for an ACP agent that receives the app's HTTP server.
 #[derive(Debug)]
 pub struct AppHttp {
-    pub(crate) prepare: Prepare,
+    pub(crate) prepare: Option<Prepare>,
     /// Decide from the advertised capability and build version on both ACP initialize requests.
     pub(crate) supports: fn(bool, Option<&str>) -> bool,
     /// Limits app toolsets for this launch.
@@ -49,6 +49,9 @@ pub(crate) fn app_http_unavailable(agent: &str, access: orchestra::AppToolAccess
         AppToolAccess::Full => "subsession and terminal tools",
         AppToolAccess::NoTerminal => "subsession tools",
         AppToolAccess::ReportOnly => "subsession reports",
+        AppToolAccess::MemoryOnly => {
+            return format!("{agent} did not offer HTTP MCP servers, so it runs without shared memory.");
+        }
     };
     format!("This {agent} version cannot take Nexus's {tools}. Update {agent} to use them.")
 }
@@ -60,6 +63,11 @@ pub(crate) fn app_http_unchecked(agent: &str) -> String {
 }
 
 impl Driver {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn use_app_http(&mut self, app: &'static AppHttp) {
+        self.profile.app_http = Some(app);
+    }
+
     pub(super) fn initialize_app_http(&mut self, result: &Value) -> Vec<Out> {
         let http = advertises_http(result);
         if let Some(probe) = &self.app_http_capability

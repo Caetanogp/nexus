@@ -180,8 +180,12 @@ TestFlight ("TestFlight" below).
     (`GET /v1/cloud/machines`). A Gateway session goes under its repository's name. A desktop session has no project
     that Gateway names, so it sits in Recent.
   - A row reads the latest event of a live session's history. An open request is "Needs you".
-  - A working session opens on its transcript, from Gateway's history of its machine, read again every 5 s while it is on
-    screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+  - When Gateway's session server names a cloud machine among the person's computers (`kind: "cloud"`), it serves
+    every cloud session. The sessions are then in the one session list, and open on the same screen as a computer's.
+    Send, Stop and the answers go to Gateway as `command` messages. The cloud list is not read
+    (`src/use-cloud-list.ts`). The served screen links to the cloud screen for files, changes and the machine.
+  - Otherwise, a working session opens on its transcript, from Gateway's history of its machine, read again every 5 s
+    while it is on screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
   - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
     Transcript. The screen goes back to the transcript when the agent starts again.
     - The Summary (`src/session-output-summary.tsx`) shows what changed in plain words, the preview, the agent's

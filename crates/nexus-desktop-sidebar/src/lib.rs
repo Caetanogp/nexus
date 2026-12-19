@@ -4,9 +4,10 @@
 //! and sections (`project_groups.rs`, `project_list.rs`, `session_sections.rs`), session order and paging
 //! (`session_order.rs`, `sessions_list.rs`), and where a dragged session lands (`session_drop.rs`,
 //! `session_drag_machine.rs`, `drag_edge.rs`). Also its kept folds (`folds.rs`), the edge cue (`edge_cue.rs`), its ask
-//! to bring a new head into view (`reveal.rs`), select mode's picks (`picked.rs`), the More menu (`more.rs`), the find
-//! field (`filter.rs`), and the section rows that New session's chip and the session menu share (`section_pick.rs`). The
-//! app's `workspace/sidebar*.rs` draw the panel from the window's data and re-export what moved here at the old paths.
+//! to bring a new head into view (`reveal.rs`), select mode's picks (`picked.rs`), the More menu (`more.rs`), the new
+//! design's rail (`rail.rs`), the find field (`filter.rs`), and the section rows that New session's chip and the session
+//! menu share (`section_pick.rs`). The app's `workspace/sidebar*.rs` draw the panel from the window's data and re-export
+//! what moved here at the old paths.
 
 pub mod drag_edge;
 pub mod edge_cue;
@@ -20,6 +21,7 @@ pub mod picked;
 pub mod project_drag;
 pub mod project_groups;
 pub mod project_list;
+pub mod rail;
 pub mod reveal;
 pub mod rows;
 pub mod section_pick;
