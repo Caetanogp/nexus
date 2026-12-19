@@ -804,9 +804,10 @@ impl Workbench {
         Ok(true)
     }
 
-    /// A launch's settings limit ([`launch`]) for a session of `project` in `folder` (a review worktree when
-    /// `review`), for Claude and OpenCode; nothing for another agent. A store that does not read is no answer, so the
-    /// project's settings stay off.
+    /// A launch's settings limit ([`launch`]) for the session `thread` of `project` in `folder` (a review worktree
+    /// when `review`), for Claude and OpenCode; nothing for another agent. A store that does not read is no answer, so
+    /// the project's settings stay off. A session `nexus devices serve` started under the desktop app's computer takes
+    /// the desktop's answer, which is not kept here ([`Workbench::desktop_trust`]).
     pub(crate) fn claude_trust_launch(
         &self,
         agent: SessionAgent,
@@ -814,14 +815,18 @@ impl Workbench {
         folder: &Path,
         review: bool,
         events: &[StoredEvent],
+        thread: &str,
     ) -> Launch {
         let Some(limit) = settings_limit(agent) else {
             return Launch::default();
         };
-        let trusted = self.store().claude_trust(&project.id).unwrap_or_else(|error| {
-            eprintln!("nexus-workbench: could not read the project's Claude trust: {error}");
-            None
-        });
+        let trusted = match self.desktop_trust(thread, &project.path) {
+            Some(desktop) => desktop,
+            None => self.store().claude_trust(&project.id).unwrap_or_else(|error| {
+                eprintln!("nexus-workbench: could not read the project's Claude trust: {error}");
+                None
+            }),
+        };
         let place = Place {
             trusted,
             root: Path::new(&project.path),

@@ -38,6 +38,9 @@ mod remote_consent;
 mod session_server;
 pub(crate) use session_server::{Kept, Served};
 
+#[path = "device_link/desktop_sessions_storage.rs"]
+mod desktop_sessions;
+
 #[path = "cli_log/storage.rs"]
 mod cli_log;
 
@@ -886,6 +889,7 @@ impl Store {
         control_asks::migrate(&db, crate::now_ms())?;
         db.execute_batch(remote_consent::SCHEMA).map_err(sql)?;
         db.execute_batch(session_server::SCHEMA).map_err(sql)?;
+        db.execute_batch(desktop_sessions::SCHEMA).map_err(sql)?;
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
         db.execute_batch(hooks::SCHEMA).map_err(sql)?;
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;

@@ -213,8 +213,16 @@ impl Store {
     /// Whether `device_id`'s grant lapsed at `now`: it is a browser's, and neither granted, used nor linked here within
     /// [`BROWSER_IDLE_MS`].
     pub(crate) fn control_grant_lapsed(&self, identity: &Identity, device_id: &str, now: i64) -> Result<bool> {
+        Ok(self
+            .control_grant_lapses_at(identity, device_id)?
+            .is_some_and(|lapses_at| now >= lapses_at))
+    }
+
+    /// When `device_id`'s grant lapses unless it is used or linked again: [`BROWSER_IDLE_MS`] after a browser was last
+    /// granted, used or linked here. None: it does not lapse.
+    pub(crate) fn control_grant_lapses_at(&self, identity: &Identity, device_id: &str) -> Result<Option<i64>> {
         if self.control_client(identity, device_id)?.as_deref() != Some(BROWSER) {
-            return Ok(false);
+            return Ok(None);
         }
         let last: i64 = self
             .db
@@ -229,7 +237,7 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(sql)?;
-        Ok(now.saturating_sub(last) >= BROWSER_IDLE_MS)
+        Ok(Some(last.saturating_add(BROWSER_IDLE_MS)))
     }
 }
 

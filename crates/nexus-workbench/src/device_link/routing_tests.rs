@@ -26,7 +26,7 @@ use crate::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, L
 use crate::store::Store;
 use crate::{Config, Emit, Launch, LaunchRequest, ProcessEnd, Result, Workbench};
 
-struct NoAgents;
+pub(super) struct NoAgents;
 
 impl crate::Host for NoAgents {
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
@@ -106,7 +106,7 @@ impl Performer for Agent {
     }
 }
 
-fn identity() -> Identity {
+pub(super) fn identity() -> Identity {
     Identity {
         scope: "gw|org".into(),
         user: "person-a".into(),
@@ -179,7 +179,7 @@ async fn answered(phone: &mut mpsc::Receiver<Out>) -> Message {
     }
 }
 
-fn workbench() -> Workbench {
+pub(super) fn workbench() -> Workbench {
     Workbench::new(
         Store::in_memory().expect("store"),
         Arc::new(NoAgents),
@@ -192,7 +192,7 @@ fn workbench() -> Workbench {
 }
 
 /// A machine with nothing installed: the request below never gets that far.
-struct Bare;
+pub(super) struct Bare;
 
 impl crate::api::Machine for Bare {
     fn tool_path(&self) -> String {

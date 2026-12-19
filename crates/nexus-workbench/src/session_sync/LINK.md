@@ -404,9 +404,48 @@ run forgets that computer and hosts the CLI's own computer at once.
 While the desktop app does not run, the service hosts the link under the desktop's computer id, and not its own.
 It uses the same lock and the same hand-over.
 After the desktop app quits, the service moves only when it sees the folder free at two looks 5 s apart.
-On the desktop's computer the service carries its own sessions, and refuses every request with `unavailable`.
-It starts no session there: the desktop's Remote control switch, its phones' grants and its projects are in the
-desktop's store, so the service cannot admit a request for the desktop.
+On the desktop's computer the service carries its own sessions.
+
+The desktop's consent is in the desktop's store, so the desktop app's host writes a copy of it to its link folder:
+`consent.json` (`device_link/consent_snapshot.rs`).
+The host writes the file when it starts and when it stops.
+It also writes the file at once after each write to a table that the file reads (a SQLite update hook on its store).
+So a consent that the person takes back just before the desktop app quits is in the file.
+Only the owner can read the file. The host writes a new file and then renames it, so a reader never sees half of it.
+The file has these fields:
+
+- `version`: 1.
+- `scope` and `owner`: the account.
+- `computerId` and `generation`: the desktop's computer.
+- `enabled`: the desktop's Remote control switch.
+- `scoped`: control is only for the granted phones.
+- `granted` and `revoked`: the phones' device ids.
+- `projects`: each project that a phone can start in, with its `id`, `name`, `path`, the project's start defaults
+  (`defaults`), and the person's answer to the Claude trust question (`claudeTrust`, `null` when not asked).
+
+The service reads the file again for each request to the desktop's computer. It refuses the request with
+`unavailable` when:
+
+- the file is missing, cannot be read, or has another `version`;
+- `scope`, `owner` or `computerId` is not the service's account or the desktop's computer;
+- the request's `generation` is not the file's `generation`;
+- `enabled` is false, or the organization's policy does not allow remote control.
+
+The service refuses a phone that the desktop revoked, or that it did not grant while `scoped` is true, with
+`device_not_connected`.
+A start names a project from the file. The service starts the session in the folder at that project's `path`, and adds
+the folder as a project of its own if necessary. The launch uses the file's `claudeTrust` answer.
+The service never writes the desktop's consent: it does not write the file, the switch, the grants or a trust answer.
+The other checks, the reservation by id and the handlers are the same as for the service's own computer.
+A session that the service starts there names the desktop's computer as its origin.
+The service's own computer does not list it.
+When the desktop app's host serves the account again, the session attaches to it as a `nexus claude` run does.
+
+A session that the service started on the desktop's computer stays on the desktop's computer.
+The service keeps a mark for each such session in its store, with the desktop's computer id.
+Its own computer does not list a marked session while it keeps the desktop's computer.
+When the desktop app's host carries the account again, each marked session attaches to that host as a run does, so
+the phone sees it on the same computer.
 
 A `request` runs through the computer's request code (`computer/link_request.rs`), a `command` through
 `Workbench::control_direct`, and a `watch` reads the local store (`device_link/watch.rs`).

@@ -306,6 +306,37 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
+    /// Calls `changed` after each write to a table the desktop's consent snapshot reads (`consent_snapshot.rs`), made
+    /// through this connection. SQLite tells a connection only of its own writes: a write through another connection
+    /// reaches the snapshot at its next timed refresh. None stops it.
+    pub(crate) fn watch_consent(&mut self, changed: Option<Box<dyn Fn() + Send>>) -> Result<()> {
+        const READ: &[&str] = &[
+            "code_control_settings",
+            "code_control_choices",
+            "code_control_pairing_mode",
+            "code_control_device_grants",
+            "code_control_revoked_devices",
+            // A browser's grant lapses by these (`Store::control_grant_lapses_at`).
+            "code_control_grant_info",
+            "code_control_asks",
+            "code_control_devices",
+            "link_phones",
+            "computer_generations",
+            "computer_identity",
+            "projects",
+            "project_defaults",
+            "project_claude_trust",
+        ];
+        let hook = changed.map(|changed| {
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                if READ.contains(&table) {
+                    changed();
+                }
+            }
+        });
+        self.db.update_hook(hook).map_err(sql)
+    }
+
     pub(crate) fn set_control_enabled(&self, identity: &Identity, enabled: bool) -> Result<()> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         if enabled {

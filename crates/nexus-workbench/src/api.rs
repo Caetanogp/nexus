@@ -2265,23 +2265,11 @@ impl Api {
         &self,
         args: CreateArgs,
         identity: &crate::session_sync::Identity,
-        expires: i64,
-        generation: i64,
-        sender: String,
+        request: &crate::computer::RequestTarget,
         selection: Option<(SessionAgent, crate::computer::Selection)>,
     ) -> Result<ThreadSummary> {
-        self.thread_create_guarded(
-            args,
-            Some(crate::CreationGuard {
-                identity: identity.clone(),
-                expires_at: expires,
-                generation,
-                sender,
-                selection,
-            }),
-            None,
-        )
-        .await
+        let guard = crate::CreationGuard::of_request(identity, request, selection);
+        self.thread_create_guarded(args, Some(guard), None).await
     }
     /// Makes the session, its start timed step by step into the service's log ([`crate::start_timing`]).
     async fn thread_create_guarded(

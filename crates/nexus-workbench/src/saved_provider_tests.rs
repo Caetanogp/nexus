@@ -280,6 +280,7 @@ async fn saved_provider_session_admission_and_launches() {
         generation: 1,
         sender: "test".into(),
         selection: None,
+        desktop: None,
     };
     let before = host.sync_lookups.load(Ordering::Relaxed);
     if mode.enabled() {

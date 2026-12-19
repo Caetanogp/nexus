@@ -5,7 +5,9 @@
 
 use super::worker::{bounded, hash};
 use super::*;
+use crate::device_link::consent_snapshot::{Desktop, UNREAD};
 use serde_json::{Value, json};
+use std::path::Path;
 
 /// The request body, as the phone seals it today.
 #[derive(Deserialize)]
@@ -52,6 +54,23 @@ pub(crate) fn readable(body: &Value) -> bool {
 impl Api {
     /// Answers `body` from `phone`. Returns the reply JSON for the link's `reply`.
     pub(crate) async fn link_request(&self, phone: &str, body: Value) -> Value {
+        self.answer_link_request(phone, body, None).await
+    }
+
+    /// Answers `body` from `phone` for the desktop app's computer `computer_id`, which `nexus devices serve` hosts in
+    /// the desktop's link folder `dir` while the app is away (`device_link/away.rs`). The same checks run, with the
+    /// desktop's consent from that folder in place of this computer's (`device_link/consent_snapshot.rs`). Public for
+    /// the tests that play the service.
+    #[doc(hidden)]
+    pub async fn desktop_link_request(&self, dir: &Path, computer_id: &str, phone: &str, body: Value) -> Value {
+        let desktop = Desktop {
+            dir: dir.to_path_buf(),
+            computer_id: computer_id.to_string(),
+        };
+        self.answer_link_request(phone, body, Some(desktop)).await
+    }
+
+    async fn answer_link_request(&self, phone: &str, body: Value, desktop: Option<Desktop>) -> Value {
         let Ok(backend) = self.computer_backend() else {
             return refusal_reply(&body, "unavailable", "This computer cannot take requests now.");
         };
@@ -60,7 +79,7 @@ impl Api {
             return refusal_reply(&body, "invalid_request", "The request could not be read.");
         };
         let body = parsed;
-        let outcome = self.link_outcome(&backend, phone, &body, &request_hash).await;
+        let outcome = self.link_outcome(&backend, phone, &body, &request_hash, desktop).await;
         let runner = bounded(backend.link_device()).await.unwrap_or_default();
         json!({
             "version": 1, "kind": "computerReply", "scope": body.scope, "computerId": body.computer_id,
@@ -75,10 +94,27 @@ impl Api {
         phone: &str,
         body: &Body,
         request_hash: &str,
+        desktop: Option<Desktop>,
     ) -> Outcome {
         let wb = self.workbench();
         let identity = backend.identity().clone();
-        let Ok(info) = self.computer_info().await else {
+        let info = match &desktop {
+            // The desktop's computer at its consent's generation. No consent to read: the desktop gave none here.
+            Some(desktop) => match desktop.consent(&identity) {
+                Some(consent) => Ok(Info {
+                    available: true,
+                    computer_id: desktop.computer_id.clone(),
+                    name: String::new(),
+                    enabled: consent.enabled,
+                    scope: None,
+                    runner_device_id: None,
+                    generation: consent.generation,
+                }),
+                None => return refused("unavailable", UNREAD),
+            },
+            None => self.computer_info().await,
+        };
+        let Ok(info) = info else {
             return refused("unavailable", "This computer cannot take requests now.");
         };
         let runner = bounded(backend.link_device()).await.ok();
@@ -119,6 +155,7 @@ impl Api {
             generation: body.generation,
             expires_at: body.expires_at,
             creation_hash: None,
+            desktop,
         };
         let reserved = wb.store().computer_reserve(&identity.scope, &identity.user, &target);
         match reserved {

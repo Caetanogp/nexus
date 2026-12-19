@@ -18,6 +18,8 @@ use nexus_workbench::session_sync::control_loop::Performer;
 use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, LinkAccess, Policy};
 use support::*;
 
+mod away;
+
 struct Phone {
     identity: Identity,
     heads: Mutex<std::collections::HashMap<String, u64>>,
