@@ -1,4 +1,4 @@
-//! Runs local coding agents in the read sandbox `nexus_desktop_core::agent_sandbox` describes, with its switch on.
+//! Runs local coding agents and custom ACP agents in the read sandbox from `nexus_desktop_core::agent_sandbox`.
 //! The policy (what is closed, the Seatbelt profile, bubblewrap's arguments) lives there; this module applies it on
 //! each system:
 //!
@@ -19,10 +19,11 @@ use std::sync::OnceLock;
 
 use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan};
 use nexus_desktop_mcp::secret_request::FOLDER;
-use nexus_workbench::event::SessionAgent;
+use nexus_workbench::event::{SessionAgent, SessionKind};
 use nexus_workbench::process::Spawn;
 
-pub mod local_acp;
+#[cfg(all(test, target_os = "linux"))]
+mod local_acp_tests;
 
 /// The Windows launcher's first argument: close the folders and start [`INNER`] on a restricted token.
 pub const OUTER: &str = "--nexus-agent-sandbox";
@@ -159,10 +160,14 @@ fn ensure_folders(home: &Path) {
     }
 }
 
-/// The workbench's hook: the sandboxed command for a coding agent's `spawn`, or `None` to start it as it is.
+/// The workbench's hook: the sandboxed command for a local agent's `spawn`, or `None` to start it as it is.
 pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: &str) -> std::io::Result<Option<Spawn>> {
-    if !policy::enabled() || agent.coding().is_none() {
+    if !policy::enabled() {
         return Ok(None);
+    }
+    match agent.kind() {
+        SessionKind::Nexus => return Ok(None),
+        SessionKind::Coding(_) | SessionKind::Acp => {}
     }
     if policy::left_out(Os::this(), agent) {
         static LEFT_OUT: OnceLock<()> = OnceLock::new();
@@ -190,14 +195,20 @@ fn wrap_with(spawn: &Spawn, agent: SessionAgent, thread: &str, home: &Path) -> s
     // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
     ensure_folders(home);
     let session = if matches!(Os::this(), Os::Mac | Os::Linux) {
-        let session =
-            nexus_workbench::secret_files::prepare_session_dir(&store_secrets(&policy::secrets_base(home)), thread)
-                .map_err(|cause| {
-                    std::io::Error::other(format!(
-                        "Nexus could not prepare the agent sandbox's secrets folder: {cause}"
-                    ))
-                })?;
-        Some(session)
+        use nexus_workbench::secret_files;
+
+        let base = store_secrets(&policy::secrets_base(home));
+        let session = match agent.kind() {
+            SessionKind::Coding(_) => secret_files::prepare_session_dir(&base, thread).map(Some),
+            // Custom ACP has no requested-secrets tool. Make the base so the sandbox can cover it.
+            SessionKind::Acp => secret_files::prepare_base_dir(&base).map(|()| None),
+            SessionKind::Nexus => Ok(None),
+        };
+        session.map_err(|cause| {
+            std::io::Error::other(format!(
+                "Nexus could not prepare the agent sandbox's secrets folder: {cause}"
+            ))
+        })?
     } else {
         None
     };
@@ -487,9 +498,14 @@ fn harden() {
     }
 }
 
-/// Installs the hook, hardens this process, and runs the Windows launcher when this process is one: its exit code
-/// then, `None` otherwise. Off, it does nothing.
+/// Install local launch setup. With sandboxing on, install the shared wrapper and harden this process.
+/// Return the Windows sandbox launcher's exit code when invoked as a launcher.
 pub fn serve() -> Option<i32> {
+    #[cfg(target_os = "linux")]
+    nexus_workbench::local_acp::install_launch_setup(
+        crate::local_acp::check_launch_policy,
+        crate::local_acp::prepare_cli_config,
+    );
     if !policy::enabled() {
         return None;
     }

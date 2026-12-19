@@ -1,5 +1,5 @@
-//! Keep the desktop sign-in out of local coding agents' processes. With [`FLAG`] on, a coding agent and everything it
-//! starts (its shells, its MCP servers) run in a read sandbox that closes the folders holding a Nexus sign-in:
+//! Keep the desktop sign-in out of local coding agents and custom ACP agents. With [`FLAG`] on, an agent and its
+//! subprocesses run in a read sandbox that closes the folders holding a Nexus sign-in:
 //!
 //! - `~/.nexus`, where `nexus auth login` saves its key and a Nexus host keeps its machine key. `~/.nexus/pages`
 //!   stays open, since the built-in `nexus` MCP server keeps the pages an agent edits there, and so do `bin` and

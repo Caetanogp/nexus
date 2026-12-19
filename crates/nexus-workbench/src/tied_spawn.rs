@@ -29,9 +29,12 @@ pub fn spawn_tied(spec: &Spawn) -> std::io::Result<Child> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn spawn_protected(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
-    linux::fork_tied(spec, command)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "agent spawner unavailable"))?
+pub(crate) fn spawn_protected<T: Send + 'static>(
+    spec: &Spawn,
+    command: std::process::Command,
+    start: impl FnOnce(&Spawn, std::process::Command) -> T + Send + 'static,
+) -> Option<T> {
+    linux::fork_tied(spec, command, start)
 }
 
 #[cfg(target_os = "linux")]
@@ -47,10 +50,14 @@ mod linux {
 
     /// Forks `spec` on the spawner thread, inside the caller's tokio runtime, which reaps the child.
     pub(super) fn on_spawner(spec: &Spawn) -> std::io::Result<Child> {
-        fork_tied(spec, prepare(spec)?).unwrap_or_else(|| crate::process::spawn(spec))
+        fork_tied(spec, prepare(spec)?, start).unwrap_or_else(|| crate::process::spawn(spec))
     }
 
-    pub(super) fn fork_tied(spec: &Spawn, mut command: std::process::Command) -> Option<std::io::Result<Child>> {
+    pub(super) fn fork_tied<T: Send + 'static>(
+        spec: &Spawn,
+        mut command: std::process::Command,
+        start: impl FnOnce(&Spawn, std::process::Command) -> T + Send + 'static,
+    ) -> Option<T> {
         nexus_process_tree::term_on_parent_death(&mut command);
         let runtime = tokio::runtime::Handle::try_current().ok();
         let owned = spec.clone();

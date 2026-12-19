@@ -3021,7 +3021,7 @@ impl Host for GpuiHost {
             // conversation along, a file copy, so off the async workers.
             if nexus_desktop_core::agent_cli_config::enabled() {
                 launch = tokio::task::spawn_blocking(move || {
-                    let dir = crate::paths::own_data_dir().map(|dir| dir.join("agent-cli"));
+                    let dir = crate::paths::agent_cli_config_dir();
                     let spawn = &mut launch.spawn;
                     nexus_desktop_core::agent_cli_config::apply(
                         &mut spawn.env,

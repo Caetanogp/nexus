@@ -71,6 +71,11 @@ pub fn own_data_dir() -> Option<PathBuf> {
     data_dir().and_then(|dir| dir.parent().map(|base| base.join("nexus-desktop-gpui")))
 }
 
+/// The Desktop agents' empty CLI config folder.
+pub fn agent_cli_config_dir() -> Option<PathBuf> {
+    own_data_dir().map(|dir| dir.join(nexus_desktop_core::agent_cli_config::DIR))
+}
+
 /// This build's own cache folder (the web engine's profile): nothing there is shared.
 pub fn cache_dir() -> PathBuf {
     let base = person_dir("cache", || {

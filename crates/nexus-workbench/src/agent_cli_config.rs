@@ -58,17 +58,10 @@ fn flag_on(value: Option<&str>) -> bool {
 /// (`__agent --session <id>`), and its conversation is carried into `dir` first. A launch without a folder (no data
 /// folder on this computer, or one that cannot be made), or whose conversation cannot be carried, keeps `env` as it is.
 pub fn apply(env: &mut HashMap<String, String>, args: &[String], agent: SessionAgent, dir: Option<&Path>) {
-    if crate::local_acp::require_builtin(agent).is_err() {
-        return;
-    }
     let Some(dir) = dir else { return };
-    if let Err(error) = std::fs::create_dir_all(dir) {
-        eprintln!(
-            "nexus: agent CLI config: {} could not be made, so the agent keeps the CLI's own config: {error}",
-            dir.display()
-        );
+    let Some(config) = EmptyConfig::prepare(dir) else {
         return;
-    }
+    };
     if agent == SessionAgent::Nexus {
         let cli_config = nexus_client::config::default_config_path(&|name| var(env, name));
         let cli_dir = cli_config.parent().unwrap_or(Path::new("."));
@@ -81,9 +74,30 @@ pub fn apply(env: &mut HashMap<String, String>, args: &[String], agent: SessionA
             return;
         }
     }
-    // Windows compares names without case: a differently cased copy would still reach the agent.
-    env.retain(|name, _| !(cfg!(windows) && name.eq_ignore_ascii_case(CONFIG_ENV)));
-    env.insert(CONFIG_ENV.into(), dir.join(FILE).to_string_lossy().into_owned());
+    config.apply(env);
+}
+
+/// The path to a signed-out CLI config, prepared before launch.
+pub struct EmptyConfig(String);
+
+impl EmptyConfig {
+    /// Make the folder. The CLI treats the missing config file as signed out.
+    pub fn prepare(dir: &Path) -> Option<Self> {
+        if let Err(error) = std::fs::create_dir_all(dir) {
+            eprintln!(
+                "nexus: agent CLI config: {} could not be made, so the agent keeps the CLI's own config: {error}",
+                dir.display()
+            );
+            return None;
+        }
+        Some(Self(dir.join(FILE).to_string_lossy().into_owned()))
+    }
+
+    pub(crate) fn apply(self, env: &mut HashMap<String, String>) {
+        // Windows compares names without case: a differently cased copy would still reach the agent.
+        env.retain(|name, _| !(cfg!(windows) && name.eq_ignore_ascii_case(CONFIG_ENV)));
+        env.insert(CONFIG_ENV.into(), self.0);
+    }
 }
 
 /// `name` in `env`, without case on Windows, as the agent's process would read it.
@@ -347,21 +361,14 @@ mod tests {
     }
 
     #[test]
-    fn custom_acp_never_touches_builtin_cli_config() {
-        let f = Folders::new("custom-acp");
+    fn only_nexus_carries_a_conversation() {
+        let f = Folders::new("no-carry");
         std::fs::write(f.cli_conversation("thread-1"), "[]").expect("written");
-        let before = f.env();
-        let mut env = before.clone();
-        apply(&mut env, &args("thread-1"), SessionAgent::Acp, Some(&f.app));
-        assert_eq!(env, before);
-        assert!(!f.app.exists());
-    }
-
-    #[test]
-    fn a_coding_agent_carries_no_conversation() {
-        let f = Folders::new("coding");
-        std::fs::write(f.cli_conversation("thread-1"), "[]").expect("written");
-        apply(&mut f.env(), &args("thread-1"), SessionAgent::Claude, Some(&f.app));
-        assert!(!f.app.join(SESSIONS).exists());
+        for agent in [SessionAgent::Claude, SessionAgent::Acp] {
+            let mut env = f.env();
+            apply(&mut env, &args("thread-1"), agent, Some(&f.app));
+            assert_eq!(Path::new(&env[CONFIG_ENV]), f.app.join(FILE));
+            assert!(!f.app.join(SESSIONS).exists());
+        }
     }
 }

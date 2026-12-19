@@ -35,7 +35,10 @@ async fn call(process: &mut LocalProcess, fixture: &Fixture, script: &str) -> Va
 #[tokio::test]
 async fn approved_memory_can_save_a_note() {
     let (fixture, wb, store, project) = approved_memory();
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
 
     let listed = call(&mut process, &fixture, "memory-list").await;
@@ -69,7 +72,7 @@ async fn enabled_tools_require_the_memory_group() {
     fixture.approve_profile(false, Some(&[]));
     let wb = fixture.workbench();
 
-    assert_eq!(fixture.try_fresh(&wb).err().as_deref(), Some(TURN_OFF_TOOLS));
+    assert_eq!(fixture.try_fresh(&wb).await.err().as_deref(), Some(TURN_OFF_TOOLS));
     assert!(fixture.trace().is_empty());
 }
 
@@ -79,7 +82,7 @@ async fn a_second_tool_group_refuses_the_entire_launch() {
     fixture.approve_profile(false, Some(&["memory", "app"]));
     let wb = fixture.workbench();
 
-    assert_eq!(fixture.try_fresh(&wb).err().as_deref(), Some(TURN_OFF_TOOLS));
+    assert_eq!(fixture.try_fresh(&wb).await.err().as_deref(), Some(TURN_OFF_TOOLS));
     assert!(fixture.trace().is_empty());
 }
 
@@ -96,15 +99,17 @@ async fn withdrawn_memory_approval_refuses_a_selected_launch() {
         .revoke(fixture.id, fixture.owner)
         .expect("withdraw the approval");
 
-    let result = wb.start_local_acp(
-        StartLocal::Fresh {
-            selection,
-            project_id: &project,
-            title: "Offline",
-        },
-        &mut profiles,
-        fixture.dir.path(),
-    );
+    let result = wb
+        .start_local_acp(
+            StartLocal::Fresh {
+                selection,
+                project_id: &project,
+                title: "Offline",
+            },
+            &mut profiles,
+            fixture.dir.path(),
+        )
+        .await;
     assert_eq!(
         result.err().as_deref(),
         Some("Approve this local ACP profile before starting a session.")
@@ -115,7 +120,10 @@ async fn withdrawn_memory_approval_refuses_a_selected_launch() {
 #[tokio::test]
 async fn dispatch_refuses_a_token_after_the_reviewed_approval_is_replaced() {
     let (fixture, wb, store, project) = approved_memory();
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
     assert_eq!(call(&mut process, &fixture, "memory-list").await["memory_status"], 200);
 
@@ -145,7 +153,10 @@ async fn dispatch_refuses_a_token_after_the_reviewed_approval_is_replaced() {
 #[tokio::test]
 async fn parallel_memory_requests_succeed_during_a_registry_write_transaction() {
     let (fixture, wb, _, project) = approved_memory();
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
     let writer = rusqlite::Connection::open(fixture.dir.path().join("approvals.db")).expect("open writer");
     writer
@@ -160,7 +171,10 @@ async fn parallel_memory_requests_succeed_during_a_registry_write_transaction() 
 #[tokio::test]
 async fn a_memory_token_cannot_start_a_subsession() {
     let (fixture, wb, _, project) = approved_memory();
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
     let reply = call(&mut process, &fixture, "memory-unknown").await;
     assert_eq!(reply["memory_response"]["error"]["code"], -32602);
@@ -175,7 +189,10 @@ async fn a_memory_token_cannot_start_a_subsession() {
 #[tokio::test]
 async fn a_stopped_peer_loses_its_memory_token() {
     let (fixture, wb, _, project) = approved_memory();
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
     assert_eq!(call(&mut process, &fixture, "memory-list").await["memory_status"], 200);
     let grant = process.control.memory.as_ref().expect("memory access").grant().clone();
@@ -209,7 +226,10 @@ async fn call_with_grant(
 async fn enabling_memory_after_launch_does_not_grant_store_access() {
     let (fixture, wb, store, project) = approved_memory();
     store.set_enabled(false).expect("disable memory before launch");
-    let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
     ready(&mut process).await;
     store.set_enabled(true).expect("enable memory after launch");
     let reply = call(&mut process, &fixture, "memory-remember").await;
@@ -225,7 +245,7 @@ async fn enabling_memory_after_launch_does_not_grant_store_access() {
 async fn a_project_cannot_supply_the_memory_policy_for_another_checkout() {
     let (fixture, wb, _, project) = approved_memory();
     let outside = tempfile::tempdir().expect("unrelated checkout");
-    let result = fixture.try_fresh_at(&wb, &project, outside.path());
+    let result = fixture.try_fresh_at(&wb, &project, outside.path()).await;
     assert_eq!(
         result.err().as_deref(),
         Some(crate::local_acp::memory_tools::project::OUTSIDE_PROJECT)
@@ -268,6 +288,7 @@ async fn a_review_worktree_saves_memory_to_its_repository() {
     ]);
     let mut process = fixture
         .try_fresh_at(&wb, &project, &review)
+        .await
         .expect("start the review peer");
     ready(&mut process).await;
     let reply = call(&mut process, &fixture, "memory-remember").await;

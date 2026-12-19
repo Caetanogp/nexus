@@ -70,12 +70,6 @@ impl Host for FakeDesktop {
         self.with_owner_after(&self.2, publish)
     }
 
-    fn protect_local_acp(&self, spec: &process::Spawn) -> Result<process::Spawn> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp");
-        assert!(spec.program.starts_with(dir), "execute only the offline fixture");
-        Ok(spec.clone())
-    }
-
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
         panic!("custom session reached built-in launch")
     }
@@ -145,6 +139,7 @@ impl Fixture {
     }
 
     fn workbench_with_memory(&self, memory: Option<nexus_agent_memory::Store>) -> Workbench {
+        crate::local_acp::install_launch_setup(|| Ok(()), || None);
         Workbench::new(
             Store::open(&self.store_path()).expect("open fixture history"),
             self.host.clone(),
@@ -197,19 +192,19 @@ impl Fixture {
             .expect("approve fixture profile");
     }
 
-    fn fresh(&self, wb: &Workbench) -> LocalProcess {
-        self.try_fresh(wb).expect("launch fixture peer")
+    async fn fresh(&self, wb: &Workbench) -> LocalProcess {
+        self.try_fresh(wb).await.expect("launch fixture peer")
     }
 
-    fn try_fresh(&self, wb: &Workbench) -> Result<LocalProcess> {
-        self.try_fresh_in(wb, "fixture")
+    async fn try_fresh(&self, wb: &Workbench) -> Result<LocalProcess> {
+        self.try_fresh_in(wb, "fixture").await
     }
 
-    fn try_fresh_in(&self, wb: &Workbench, project_id: &str) -> Result<LocalProcess> {
-        self.try_fresh_at(wb, project_id, self.dir.path())
+    async fn try_fresh_in(&self, wb: &Workbench, project_id: &str) -> Result<LocalProcess> {
+        self.try_fresh_at(wb, project_id, self.dir.path()).await
     }
 
-    fn try_fresh_at(&self, wb: &Workbench, project_id: &str, cwd: &Path) -> Result<LocalProcess> {
+    async fn try_fresh_at(&self, wb: &Workbench, project_id: &str, cwd: &Path) -> Result<LocalProcess> {
         let mut profiles = self.registry();
         let selection = wb
             .custom_acp_history()
@@ -224,6 +219,7 @@ impl Fixture {
             &mut profiles,
             cwd,
         )
+        .await
     }
 
     fn pause_owner_check(&self, skip: usize) -> (tokio::sync::oneshot::Receiver<()>, std_mpsc::Sender<()>) {
@@ -317,7 +313,7 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
     fixture.approve(true);
     let id = {
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         for script in ["missing", "partial", "complete"] {
             process.prompt(script.into()).expect("queue usage fixture prompt");
@@ -385,6 +381,7 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
             &mut fixture.registry(),
             fixture.dir.path(),
         )
+        .await
         .expect("launch the saved native conversation");
     ready(&mut resumed).await;
     assert_eq!(
@@ -415,6 +412,7 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
             &mut fixture.registry(),
             fixture.dir.path()
         )
+        .await
         .is_err()
     );
     assert_eq!(
@@ -428,7 +426,7 @@ async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     assert!(process.decide("acp-approval-2".into(), true).is_err());
     process.prompt("missing".into()).expect("queue the first prompt");
@@ -484,6 +482,7 @@ async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
             &mut fixture.registry(),
             fixture.dir.path(),
         )
+        .await
         .expect("negotiate resume with the fresh-only peer");
     assert!(resumed.wait().await.is_err());
     assert!(!fixture.trace().iter().any(|row| row["method"] == "session/load"));
@@ -507,7 +506,7 @@ async fn runtime_drains_a_stuck_turn_and_its_descendant() {
     let fixture = Fixture::new();
     fixture.approve(true);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process
         .prompt("descendant".into())
@@ -559,7 +558,7 @@ async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
     );
     fixture.approve(true);
     let wb = fixture.workbench();
-    let first = fixture.fresh(&wb);
+    let first = fixture.fresh(&wb).await;
     timeout(Duration::from_secs(5), async {
         while !fixture.trace().iter().any(|row| row["method"] == "initialize") {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -589,9 +588,10 @@ async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
     );
     assert!(
         wb.start_local_acp(StartLocal::Resume { id }, &mut fixture.registry(), fixture.dir.path())
+            .await
             .is_err()
     );
-    let mut next = fixture.fresh(&wb);
+    let mut next = fixture.fresh(&wb).await;
     ready(&mut next).await;
     assert_ne!(next.id(), id);
     next.prompt("parallel-approval".into())
@@ -616,6 +616,7 @@ async fn runtime_account_switch_during_startup_drains_before_the_next_claim() {
             &mut fixture.registry(),
             fixture.dir.path(),
         )
+        .await
         .expect("claim the original native ID after draining");
     ready(&mut next_claim).await;
     next_claim.stop().await.expect("end the new claim");
@@ -675,7 +676,7 @@ async fn runtime_reopens_partial_text_after_stop_exit_or_oversized_input() {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process.prompt(script.into()).expect("queue partial-output script");
         event(
@@ -712,7 +713,7 @@ async fn runtime_prompt_admission_reports_saturation_without_losing_queued_turns
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process.prompt("first".into()).expect("admit first prompt");
     let first = ask(&mut process).await;
@@ -758,7 +759,7 @@ async fn runtime_reports_startup_exit_without_child_stderr() {
     fixture.values.insert("ACP_REFUSE_OPEN".into(), "1".into());
     fixture.approve(false);
     let wb = fixture.workbench();
-    let process = fixture.fresh(&wb);
+    let process = fixture.fresh(&wb).await;
     let error = timeout(Duration::from_secs(5), process.wait())
         .await
         .expect("failed startup exits promptly")
@@ -783,7 +784,7 @@ async fn runtime_reopens_expired_approvals_after_signout_or_shutdown() {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process
             .prompt("parallel-approval".into())
@@ -811,7 +812,7 @@ async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process.prompt("close-output".into()).expect("queue the stdout closure");
     let request = ask(&mut process).await;
@@ -865,7 +866,7 @@ async fn runtime_stops_when_late_output_meets_a_withdrawn_owner() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process
         .prompt("late-approval".into())
@@ -904,7 +905,7 @@ async fn runtime_keeps_genuine_store_failures_visible() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     rusqlite::Connection::open(fixture.store_path())
         .expect("open the fixture database")
@@ -932,7 +933,7 @@ async fn runtime_keeps_final_unterminated_text_without_accepting_final_approvals
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process.prompt(prompt.into()).expect("queue the final frame script");
 
@@ -965,7 +966,7 @@ async fn runtime_processes_prompts_and_decisions_while_peer_floods_output() {
     fixture.values.insert("ACP_FLOOD_OUTPUT".into(), "1".into());
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     timeout(Duration::from_secs(5), async {
         while !fixture.trace().iter().any(|row| row["flood_started"] == true) {
@@ -991,7 +992,7 @@ async fn runtime_revokes_an_admitted_allow_before_the_reply_is_complete() {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process.prompt("missing".into()).expect("start the permission turn");
         let request = ask(&mut process).await;
@@ -1040,7 +1041,7 @@ async fn runtime_preserves_a_dispatched_allow_after_owner_withdrawal() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process.prompt("missing".into()).expect("start the permission turn");
     let request = ask(&mut process).await;
@@ -1109,7 +1110,7 @@ async fn runtime_drains_text_after_observed_exit_without_answering_buffered_perm
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process.prompt("exit-drain".into()).expect("start the exit drain turn");
     let request = ask(&mut process).await;
@@ -1165,7 +1166,7 @@ async fn runtime_drains_remaining_text_when_a_reply_gets_broken_pipe_before_exit
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process
         .prompt("broken-input".into())
@@ -1206,7 +1207,7 @@ async fn runtime_recovers_a_delivered_decision_only_when_shutdown_can_commit() {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process.prompt("missing".into()).expect("start the permission turn");
         let request = ask(&mut process).await;
@@ -1306,9 +1307,9 @@ async fn runtime_withholds_committed_readiness_and_text_after_withdrawal() {
         let wb = fixture.workbench();
         let (mut process, entered, release) = if startup {
             let (entered, release) = fixture.pause_publication(0);
-            (fixture.fresh(&wb), entered, release)
+            (fixture.fresh(&wb).await, entered, release)
         } else {
-            let mut process = fixture.fresh(&wb);
+            let mut process = fixture.fresh(&wb).await;
             ready(&mut process).await;
             process
                 .prompt("late-approval".into())
@@ -1360,7 +1361,7 @@ async fn runtime_withholds_late_deltas_after_withdrawal_but_preserves_text() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process
         .prompt("late-approval".into())
@@ -1396,7 +1397,7 @@ async fn runtime_drains_final_text_when_allow_or_deny_hits_broken_pipe() {
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process
             .prompt("broken-decision".into())
@@ -1463,7 +1464,7 @@ async fn runtime_keeps_the_remaining_events_when_an_approval_cancellation_hits_b
         let fixture = Fixture::new();
         fixture.approve(false);
         let wb = fixture.workbench();
-        let mut process = fixture.fresh(&wb);
+        let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process
             .prompt(script.into())
@@ -1535,7 +1536,7 @@ async fn runtime_drains_the_original_claim_before_moving_a_verified_scope() {
         .resolve(fixture.id, fixture.owner)
         .expect("approved profile")
         .revision();
-    let mut peer = fixture.fresh(&wb);
+    let mut peer = fixture.fresh(&wb).await;
     ready(&mut peer).await;
     peer.prompt("parallel-approval".into())
         .expect("queue a turn with partial text");
@@ -1621,6 +1622,7 @@ async fn runtime_drains_the_original_claim_before_moving_a_verified_scope() {
     );
     let mut resumed = wb
         .start_local_acp(StartLocal::Resume { id: &id }, &mut renamed, fixture.dir.path())
+        .await
         .expect("resume the original conversation under the new handle");
     ready(&mut resumed).await;
     resumed.stop().await.expect("finish the resumed process");

@@ -113,13 +113,18 @@ fn store_root(base: &Path) -> Option<&Path> {
 /// Makes the secrets base and the session's folder private before a write or a sandboxed launch. The error is the
 /// cause, naming the folder: a link in its place is refused, never removed.
 pub fn prepare_session_dir(base: &Path, thread: &str) -> Result<PathBuf, String> {
-    if let Some(root) = store_root(base) {
-        private_dir(root)?;
-    }
-    private_dir(base)?;
+    prepare_base_dir(base)?;
     let dir = session_dir(base, thread);
     private_dir(&dir)?;
     Ok(dir)
+}
+
+/// Make the secrets base private without opening a session folder.
+pub fn prepare_base_dir(base: &Path) -> Result<(), String> {
+    if let Some(root) = store_root(base) {
+        private_dir(root)?;
+    }
+    private_dir(base)
 }
 
 /// Writes `value` to a new file with a random name, mode 0600, in the session's folder under `base`. The error says

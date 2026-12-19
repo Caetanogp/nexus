@@ -11,8 +11,9 @@ use super::{Approvals, Control, Decision, LocalEvent, LocalProcess, StartLocal};
 use crate::{
     Result, Workbench, acp,
     acp_profile::Profiles,
+    agent_sandbox,
     driver::{self, Out, Protocol, Say},
-    event::{PermissionMode, WbEvent},
+    event::{PermissionMode, SessionAgent, WbEvent},
     lines::{LineEnding, Lines},
     local_acp::{AccessError, Run, Start, spawn},
     now_ms, process,
@@ -36,7 +37,7 @@ enum Input {
     Prompt(String),
 }
 
-pub(super) fn launch(
+pub(super) async fn launch(
     wb: &Workbench,
     request: StartLocal<'_>,
     profiles: &mut Profiles,
@@ -44,9 +45,13 @@ pub(super) fn launch(
 ) -> Result<LocalProcess> {
     let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Local ACP requires the Desktop runtime.")?;
     let epoch = wb.inner.custom_processes.state().epoch;
+    let (check_policy, config) = super::prepare_launch().await?;
     wb.custom_acp_history()
         .launch(request, profiles, |start, run, history| {
-            let (spec, toolsets) = spawn::spawn_spec(start, cwd)?;
+            let (mut spec, toolsets) = spawn::spawn_spec(start, cwd)?;
+            if let Some(config) = config {
+                config.apply(&mut spec.env);
+            }
             let run = Arc::new(run);
             let (stop, stopping) = watch::channel(false);
             let memory = crate::local_acp::memory_tools::Access::for_run(
@@ -59,12 +64,13 @@ pub(super) fn launch(
                 stopping.clone(),
             )?
             .map(Arc::new);
-            let protected = wb.inner.host.protect_local_acp(&spec)?;
+            let protected = agent_sandbox::wrapped(&spec, SessionAgent::Acp, run.id())
+                .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?;
             let mut driver = local_driver(start, cwd)?;
 
-            let child = start.profile.while_approved(|| {
-                spawn::spawn(&protected).map_err(|error| format!("Could not start the local ACP agent: {error}"))
-            })?;
+            let child = start
+                .profile
+                .while_approved(|| spawn::spawn(&protected, check_policy))?;
             let id = run.id().to_owned();
             let key = Uuid::new_v4();
             let (prompts, pending_prompts) = mpsc::channel(32);

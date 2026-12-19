@@ -59,6 +59,7 @@ impl RecoveryFixture {
         );
         let mut resumed = wb
             .start_local_acp(StartLocal::Resume { id }, &mut profiles, self.fixture.dir.path())
+            .await
             .expect("resume the original native conversation");
         ready(&mut resumed).await;
         resumed.stop().await.expect("stop the resumed peer");
@@ -75,7 +76,7 @@ impl RecoveryFixture {
 async fn restart_recovers_the_original_claim_only_after_the_previous_owner_exits() {
     let f = RecoveryFixture::new();
     let previous = f.fixture.workbench();
-    let mut peer = f.fixture.fresh(&previous);
+    let mut peer = f.fixture.fresh(&previous).await;
     ready(&mut peer).await;
     peer.stop().await.expect("save a resumable session");
     let id = peer.id();
@@ -107,7 +108,7 @@ async fn restart_recovers_the_original_claim_only_after_the_previous_owner_exits
 async fn restart_completes_a_pending_move_before_renaming_to_the_current_handle() {
     let f = RecoveryFixture::new();
     let previous = f.fixture.workbench();
-    let mut peer = f.fixture.fresh(&previous);
+    let mut peer = f.fixture.fresh(&previous).await;
     ready(&mut peer).await;
     peer.stop().await.expect("save a resumable session");
     let id = peer.id();
@@ -151,7 +152,7 @@ async fn restart_completes_a_pending_move_before_renaming_to_the_current_handle(
 async fn rename_releases_the_reaped_claim_after_failed_exit_storage() {
     let f = RecoveryFixture::new();
     let wb = f.fixture.workbench();
-    let mut peer = f.fixture.fresh(&wb);
+    let mut peer = f.fixture.fresh(&wb).await;
     ready(&mut peer).await;
     peer.prompt("parallel-approval".into())
         .expect("start a turn with an approval");

@@ -65,9 +65,13 @@ fn allowed_name(name: &str) -> bool {
     .any(|part| name.contains(part))
 }
 
-pub(super) fn spawn(spec: &Spawn) -> std::io::Result<tokio::process::Child> {
+pub(super) fn spawn(spec: &Spawn, check_policy: fn() -> Result<()>) -> Result<tokio::process::Child> {
     let mut command = crate::process::prepare_exact(spec);
     command.stderr(Stdio::null());
     nexus_process_tree::close_inherited_on_exec(&mut command);
-    crate::tied_spawn::spawn_protected(spec, command)
+    crate::tied_spawn::spawn_protected(spec, command, move |spec, command| {
+        check_policy()?;
+        crate::process::start(spec, command).map_err(|error| format!("Could not start the local ACP agent: {error}"))
+    })
+    .ok_or("Could not start the local ACP agent: agent spawner unavailable")?
 }

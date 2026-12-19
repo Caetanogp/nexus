@@ -131,6 +131,8 @@ mod runtime;
 #[cfg(target_os = "linux")]
 pub(crate) use runtime::DispatchedApproval;
 pub(crate) use runtime::Processes;
+#[cfg(target_os = "linux")]
+pub use runtime::install_launch_setup;
 pub use runtime::{LocalEvent, LocalProcess, StartLocal};
 #[cfg(target_os = "linux")]
 pub(crate) mod memory_tools;

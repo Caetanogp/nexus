@@ -207,20 +207,9 @@ def run(load):
             "NEXUS_API_KEY", "NEXUS_APP_TOKEN", "NEXUS_MCP_ADDRESS",
             "SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS", "UNRELATED_ACP_PARENT")
     trace(pid=os.getpid(), env={key: key in os.environ for key in keys})
-    if private := os.getenv("ACP_PRIVATE_FILE"):
-        try:
-            Path(private).read_bytes()
-        except (FileNotFoundError, PermissionError):
-            pass
-        else:
-            raise AssertionError("Desktop vault was visible")
-    if empty := os.getenv("ACP_EMPTY_FILE"):
-        try:
-            assert Path(empty).read_bytes() == b"", "CLI credential file was visible"
-        except PermissionError:
-            pass
-    if public := os.getenv("ACP_PUBLIC_FILE"):
-        assert Path(public).read_text() == "project fixture", "Project file was hidden"
+    if config := os.getenv("ACP_EXPECTED_CONFIG"):
+        assert os.getenv("NEXUS_CONFIG") == config, "Unexpected CLI config path"
+        assert not Path(config).exists(), "CLI config holds saved settings"
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     with ExitStack() as stack:
         serve(load, stack)

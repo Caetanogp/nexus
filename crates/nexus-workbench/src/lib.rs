@@ -380,10 +380,6 @@ pub trait Host: Send + Sync + 'static {
     fn with_local_acp_publication(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
         Err(local_acp::LOCAL_ONLY.into())
     }
-    /// Select the required process protection for a validated local ACP declaration.
-    fn protect_local_acp(&self, _spawn: &Spawn) -> Result<Spawn> {
-        Err(local_acp::UNAVAILABLE.into())
-    }
     /// A credential fingerprint for recovery, captured at launch. Never return a credential or a mutable account name.
     fn update_recovery_identity(&self) -> Option<String> {
         None

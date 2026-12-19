@@ -8,7 +8,7 @@ async fn queued_allow_yields_to_the_buffered_tool_withdrawal() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
-    let mut process = fixture.fresh(&wb);
+    let mut process = fixture.fresh(&wb).await;
     ready(&mut process).await;
     process
         .prompt("buffered-withdrawal".into())
