@@ -32,7 +32,11 @@ impl Workspace {
         // First-run onboarding has no Workbench: the step runs in a terminal under the plans, where it is seen.
         if self.onboarding.active() {
             let dir = step.cwd.clone().unwrap_or_else(|| self.side.dir.clone());
+            #[cfg(not(test))]
             let shell = cx.new(|cx| Terminal::run_once(dir, &step.command, cx));
+            // A real PTY reader can wake GPUI's test scheduler from another thread: tests end the step themselves.
+            #[cfg(test)]
+            let shell = cx.new(|cx| Terminal::for_view_test(dir, cx));
             let handle = shell.read(cx).focus_handle().clone();
             window.focus(&handle, cx);
             let name = step.name.clone().unwrap_or_else(|| step.command.clone());
