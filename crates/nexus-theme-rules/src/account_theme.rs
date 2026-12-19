@@ -3,10 +3,8 @@
 //! at once, as the server names them, and a theme that passes comes back in the one form the server stores
 //! ([`to_json`]): lower-case hex colours, a trimmed name and description, the layout rebuilt.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
 use serde_json::{Map, Value};
+use unicode_properties::general_category::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::layout;
 use crate::refusal::Refusal;
@@ -30,9 +28,16 @@ pub struct Checked {
 
 /// A name: 1 to [`NAME_MAX`] letters, numbers, spaces or `. _ ' -`, starting with a letter or a number.
 pub fn name_ok(name: &str) -> bool {
-    static NAME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}][\p{L}\p{N} ._'-]*$").expect("a valid pattern"));
-    !name.is_empty() && name.chars().count() <= NAME_MAX && NAME.is_match(name)
+    let word = |c: char| {
+        matches!(
+            c.general_category_group(),
+            GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number
+        )
+    };
+    let mut chars = name.chars();
+    name.chars().count() <= NAME_MAX
+        && chars.next().is_some_and(word)
+        && chars.all(|c| word(c) || matches!(c, ' ' | '.' | '_' | '\'' | '-'))
 }
 
 /// A description: plain text of at most [`DESCRIPTION_MAX`] characters, no control characters and no `<` or `>`.

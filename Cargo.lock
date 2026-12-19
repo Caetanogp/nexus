@@ -6583,9 +6583,17 @@ dependencies = [
 name = "nexus-theme-rules"
 version = "0.1.0"
 dependencies = [
- "regex",
  "serde_json",
- "url",
+ "unicode-properties",
+]
+
+[[package]]
+name = "nexus-theme-rules-wasm"
+version = "0.1.0"
+dependencies = [
+ "nexus-theme-rules",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

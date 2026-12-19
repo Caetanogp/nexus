@@ -13,7 +13,6 @@ license = "MIT"
 
 [dependencies]
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-# The account form's colour syntaxes (`rgb()`, `oklch()`) and a theme's name: the same patterns the server checks.
-regex = "=1.13.1"
-# The browser's `https` page in a layout (`layout::https_domain`): a real URL parser, not a pattern.
-url = "=2.5.9"
+# A theme's name takes letters and numbers of any script (`\p{L}`, `\p{N}`), as the server checks it. No pattern
+# engine and no URL parser: they made the WebAssembly build four times larger.
+unicode-properties = { version = "=0.1.5", default-features = false, features = ["general-category"] }

@@ -82,6 +82,16 @@ gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 # GPUI's Windows platform: its D3D11 renderer draws a D3D11 texture made outside it as a surface (vendor/README.md).
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 
+# The theme rules for JavaScript (`packages/kit/scripts/build-theme-rules.mjs`): as small as the WebAssembly can be.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+# No `strip`: wasm-bindgen reads the module's target features from a section strip removes; wasm-opt shrinks it after.
+debug = false
+panic = "abort"
+
 # The default release profile, without LTO across crates: the fastest optimized build. `dist` below adds thin LTO
 # for a shipped build.
 [profile.release]

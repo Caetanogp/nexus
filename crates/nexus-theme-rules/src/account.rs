@@ -2,9 +2,6 @@
 //! look ([`NEXUS`]), one of the imported themes, or the slug of a built-in or catalog theme. Checked as the server
 //! checks it, so an app accepts exactly the records the server keeps.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
 use serde_json::Value;
 
 use crate::account_theme;
@@ -38,8 +35,11 @@ pub fn is_custom_id(id: &str) -> bool {
 
 /// A built-in or catalog theme's id: a lower-case slug of 1 to 64, starting with a letter.
 pub fn is_slug(id: &str) -> bool {
-    static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]{0,63}$").expect("a valid pattern"));
-    SLUG.is_match(id)
+    id.len() <= 64
+        && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// The account's record. Each imported theme is kept in the form the server stores ([`account_theme::to_json`]), so a

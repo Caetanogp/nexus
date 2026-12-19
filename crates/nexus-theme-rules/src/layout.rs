@@ -99,12 +99,49 @@ fn order(value: &Value, known: &[&str], hideable: &[&str]) -> Result<Vec<String>
 }
 
 /// The lower-case host of an `https` address with a host and no credentials, as the browser may open it.
+///
+/// Only the plain form is read: `https://`, an ASCII host name (letters, digits, `-`, `_`, dots) or a dotted IPv4
+/// address, an optional port, then nothing or a path, query or fragment. Anything a browser would rewrite first
+/// (backslashes, `@`, percent escapes, `xn--` names, numeric hosts other than four bytes) is refused, so the host
+/// read here is the one the browser opens.
 pub fn https_domain(address: &str) -> Option<String> {
-    let url = url::Url::parse(address).ok()?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    let address = address.trim_matches(|c: char| c <= ' ');
+    let (scheme, rest) = address.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
-    url.host_str().map(str::to_ascii_lowercase)
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = match authority.rsplit_once(':') {
+        Some((host, port))
+            if port.bytes().all(|b| b.is_ascii_digit()) && (port.is_empty() || port.parse::<u16>().is_ok()) =>
+        {
+            host
+        }
+        Some(_) => return None,
+        None => authority,
+    };
+    let name = host.strip_suffix('.').unwrap_or(host);
+    let labels: Vec<&str> = name.split('.').collect();
+    let label_ok = |label: &&str| {
+        !label.is_empty()
+            && !label.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("xn--"))
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    if !labels.iter().all(label_ok) {
+        return None;
+    }
+    // A host ending in a number is an IPv4 address to a browser: only the plain four-byte form is read.
+    let last = labels[labels.len() - 1];
+    let numeric = last.bytes().all(|b| b.is_ascii_digit())
+        || (last.get(..2).is_some_and(|start| start.eq_ignore_ascii_case("0x"))
+            && last[2..].bytes().all(|b| b.is_ascii_hexdigit()));
+    let byte = |label: &&str| label.parse::<u8>().is_ok() && (*label == "0" || !label.starts_with('0'));
+    if numeric && (labels.len() != 4 || name != host || !labels.iter().all(byte)) {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
 }
 
 fn focus(value: &Value) -> Result<Focus, Refusal> {

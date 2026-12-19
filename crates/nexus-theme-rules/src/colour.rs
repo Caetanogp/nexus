@@ -4,10 +4,6 @@
 //! forms, `rgb()`/`rgba()` and `oklch()` ([`parse_css`]). Either way a colour is held as whole sRGB bytes and an alpha
 //! of whole 1/255 steps, the form [`to_hex`] writes back, so every app measures the colour the server stores.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
-
 /// A colour, each channel from 0 to 1, in whole steps of 1/255.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rgba {
@@ -59,22 +55,62 @@ pub fn parse(text: &str) -> Option<Rgba> {
     }
 }
 
-const NUM: &str = r"[+-]?(?:\d+\.?\d*|\.\d+)";
+/// A reader over colour text, for the server's patterns:
+/// `rgba?\(\s*N%?\s*(,\s*|\s+)N%?\s*(,\s*|\s+)N%?\s*((,|/)\s*N%?\s*)?\)` and
+/// `oklch\(\s*N%?\s+N\s+N(deg)?\s*(/\s*N%?\s*)?\)`, where `N` is `[+-]?(\d+\.?\d*|\.\d+)`, letters in any case.
+struct Scan<'a>(&'a str);
 
-static HEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$").expect("a valid pattern"));
-static RGB: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?i)^rgba?\(\s*({NUM})(%?)\s*(?:,\s*|\s+)({NUM})(%?)\s*(?:,\s*|\s+)({NUM})(%?)\s*(?:(?:,|/)\s*({NUM})(%?)\s*)?\)$"
-    ))
-    .expect("a valid pattern")
-});
-static OKLCH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?i)^oklch\(\s*({NUM})(%?)\s+({NUM})\s+({NUM})(?:deg)?\s*(?:/\s*({NUM})(%?)\s*)?\)$"
-    ))
-    .expect("a valid pattern")
-});
+impl<'a> Scan<'a> {
+    /// Skips white space; whether there was any.
+    fn space(&mut self) -> bool {
+        let before = self.0.len();
+        self.0 = self.0.trim_start();
+        self.0.len() < before
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        self.0.strip_prefix(c).map(|rest| self.0 = rest).is_some()
+    }
+
+    /// `word` in any case (a pattern's `(?i)`, which also takes the Kelvin sign for `k`).
+    fn word(&mut self, word: &str) -> bool {
+        let mut chars = self.0.char_indices();
+        for want in word.chars() {
+            match chars.next() {
+                Some((_, c)) if c.to_ascii_lowercase() == want || (want == 'k' && c == '\u{212A}') => {}
+                _ => return false,
+            }
+        }
+        self.0 = &self.0[chars.next().map_or(self.0.len(), |(at, _)| at)..];
+        true
+    }
+
+    /// `N`, then whether a `%` follows it.
+    fn number(&mut self) -> Option<(f64, bool)> {
+        let bytes = self.0.as_bytes();
+        let digits = |from: usize| bytes[from..].iter().take_while(|b| b.is_ascii_digit()).count();
+        let mut at = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+        let whole = digits(at);
+        at += whole;
+        if bytes.get(at) == Some(&b'.') {
+            let fraction = digits(at + 1);
+            if whole == 0 && fraction == 0 {
+                return None;
+            }
+            at += 1 + fraction;
+        } else if whole == 0 {
+            return None;
+        }
+        let (text, rest) = self.0.split_at(at);
+        self.0 = rest;
+        Some((number(text)?, self.eat('%')))
+    }
+
+    /// The closing `)`, and nothing after it.
+    fn close(&mut self) -> bool {
+        self.eat(')') && self.0.is_empty()
+    }
+}
 
 /// The longest colour text read; longer is refused before any pattern runs.
 const MAX_TEXT: usize = 80;
@@ -100,11 +136,80 @@ fn from_channels(r: f64, g: f64, b: f64, a: f64) -> Rgba {
 }
 
 /// An alpha written as a number from 0 to 1, or a percentage.
-fn alpha(text: Option<&str>, percent: &str) -> Option<f64> {
-    match text {
-        None => Some(1.),
-        Some(text) => number(text).map(|n| if percent.is_empty() { n } else { n / 100. }),
+fn alpha((n, percent): (f64, bool)) -> f64 {
+    if percent { n / 100. } else { n }
+}
+
+/// `rgb()` or `rgba()`: three channels of 0 to 255 or percentages, separated by commas or spaces, and an optional
+/// alpha after `,` or `/`.
+fn rgb(value: &str) -> Option<Rgba> {
+    let mut scan = Scan(value);
+    if !scan.word("rgb") {
+        return None;
     }
+    scan.word("a");
+    if !scan.eat('(') {
+        return None;
+    }
+    scan.space();
+    let mut channels = [0.; 3];
+    for (at, channel) in channels.iter_mut().enumerate() {
+        let (n, percent) = scan.number()?;
+        *channel = if percent { n / 100. * 255. } else { n };
+        if at < 2 {
+            let spaced = scan.space();
+            if scan.eat(',') {
+                scan.space();
+            } else if !spaced {
+                return None;
+            }
+        }
+    }
+    scan.space();
+    let mut a = 1.;
+    if scan.eat(',') || scan.eat('/') {
+        scan.space();
+        a = alpha(scan.number()?);
+        scan.space();
+    }
+    scan.close()
+        .then(|| from_channels(channels[0], channels[1], channels[2], a))
+}
+
+/// `oklch()`: lightness 0 to 1 or a percentage, chroma up to 0.5, a hue (optionally in `deg`), an optional alpha.
+fn oklch(value: &str) -> Option<Rgba> {
+    let mut scan = Scan(value);
+    if !scan.word("oklch") || !scan.eat('(') {
+        return None;
+    }
+    scan.space();
+    let (lightness, percent) = scan.number()?;
+    let lightness = lightness / if percent { 100. } else { 1. };
+    if !scan.space() {
+        return None;
+    }
+    let (chroma, false) = scan.number()? else {
+        return None;
+    };
+    if !scan.space() {
+        return None;
+    }
+    let (hue, false) = scan.number()? else {
+        return None;
+    };
+    scan.word("deg");
+    scan.space();
+    let mut a = 1.;
+    if scan.eat('/') {
+        scan.space();
+        a = alpha(scan.number()?);
+        scan.space();
+    }
+    if !scan.close() || !(0.0..=1.0).contains(&lightness) || !(0.0..=0.5).contains(&chroma) {
+        return None;
+    }
+    let (r, g, b) = oklch_to_srgb(lightness, chroma, hue);
+    Some(from_channels(r, g, b, a))
 }
 
 /// A colour as a theme kept on the account may write it: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`/`rgba()`
@@ -115,8 +220,11 @@ pub fn parse_css(text: &str) -> Option<Rgba> {
         return None;
     }
     let value = text.trim();
-    if let Some(hex) = HEX.captures(value) {
-        let mut digits = hex[1].to_string();
+    if let Some(hex) = value.strip_prefix('#') {
+        if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut digits = hex.to_string();
         if digits.len() <= 4 {
             digits = digits.chars().flat_map(|c| [c, c]).collect();
         }
@@ -124,28 +232,7 @@ pub fn parse_css(text: &str) -> Option<Rgba> {
         let a = if digits.len() == 8 { pair(6) / 255. } else { 1. };
         return Some(from_channels(pair(0), pair(2), pair(4), a));
     }
-    if let Some(c) = RGB.captures(value) {
-        let channel = |at: usize, percent: usize| -> Option<f64> {
-            let n = number(&c[at])?;
-            Some(if c[percent].is_empty() { n } else { n / 100. * 255. })
-        };
-        let percent = c.get(8).map_or("", |m| m.as_str());
-        let a = alpha(c.get(7).map(|m| m.as_str()), percent)?;
-        return Some(from_channels(channel(1, 2)?, channel(3, 4)?, channel(5, 6)?, a));
-    }
-    if let Some(c) = OKLCH.captures(value) {
-        let lightness = number(&c[1])? / if c[2].is_empty() { 1. } else { 100. };
-        let chroma = number(&c[3])?;
-        let hue = number(&c[4])?;
-        let percent = c.get(6).map_or("", |m| m.as_str());
-        let a = alpha(c.get(5).map(|m| m.as_str()), percent)?;
-        if !(0.0..=1.0).contains(&lightness) || !(0.0..=0.5).contains(&chroma) {
-            return None;
-        }
-        let (r, g, b) = oklch_to_srgb(lightness, chroma, hue);
-        return Some(from_channels(r, g, b, a));
-    }
-    None
+    rgb(value).or_else(|| oklch(value))
 }
 
 /// OKLCH to sRGB bytes (0 to 255, rounded), out-of-gamut channels clamped.

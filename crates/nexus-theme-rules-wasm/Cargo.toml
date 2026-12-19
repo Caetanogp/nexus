@@ -1,0 +1,21 @@
+# The colour theme and layout rules (nexus-theme-rules) for JavaScript, through WebAssembly: JSON in, JSON out. The
+# rules stay in nexus-theme-rules; this crate only carries them across. `packages/kit/scripts/build-theme-rules.mjs`
+# builds it for wasm32-unknown-unknown into the kit (`packages/kit/src/theme-rules/`). Natively it builds and tests
+# like any crate, so CI checks it without a wasm toolchain.
+[package]
+name = "nexus-theme-rules-wasm"
+description = "Nexus's colour theme and layout rules for JavaScript, through WebAssembly."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nexus-theme-rules = { path = "../nexus-theme-rules" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+# The version Cargo.lock already has; the kit's build script checks that the wasm-bindgen CLI matches it.
+wasm-bindgen = "=0.2.130"

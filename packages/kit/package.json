@@ -31,6 +31,7 @@
     "./session-server-protocol": "./src/session-server-protocol.ts",
     "./synced-fixture": "./src/synced-fixture.ts",
     "./request-sites": "./src/request-sites.ts",
+    "./theme-rules": "./src/theme-rules/index.ts",
     "./link/*": "./src/link/*.ts",
     "./recipes/*.json": "./recipes/*.json",
     "./package.json": "./package.json"
