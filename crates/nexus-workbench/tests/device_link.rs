@@ -1233,6 +1233,7 @@ async fn devices_serve_hosts_the_desktops_computer_while_the_desktop_app_is_away
             user: "person-a".into(),
         },
         heads: Mutex::default(),
+        leases: Mutex::default(),
         link: Some(Linked {
             access: LinkAccess {
                 gateway: gateway.url.clone(),
