@@ -12,7 +12,7 @@ import { useArtifacts, useAuth, useCore, useStored } from "@/auth";
 import { CONFIRM_HREF } from "@/code-sessions";
 import { sessionHref, useSessionHistory } from "@/session-history";
 import { cloudHref } from "@/cloud-sessions";
-import { useCloud } from "@/cloud-store";
+import { useCloudList } from "@/use-cloud-list";
 import { ChatMenu } from "@/chat-menu";
 import { keepProjectStart } from "@/connection-intent";
 import { assistantPlace, drawerPlaces, mobilePlaceVisibility, opensInDrawer, type DrawerPlace } from "@/drawer-places";
@@ -102,7 +102,8 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
     return () => { active = false; };
   }, [opened, artifacts, unreadCache]);
   const history = useSessionHistory(core, DRAWER_SESSIONS, false, activeSession);
-  const cloud = useCloud(core, opened);
+  // Cloud sessions the session server does not serve; the ones it serves are in `history`.
+  const cloud = useCloudList(core, opened);
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   // The head and foot float over the list; it scrolls under them.
   const [head, setHead] = useState(0);

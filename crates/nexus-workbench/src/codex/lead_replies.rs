@@ -1,4 +1,4 @@
-//! Settlement of a lead reply when Codex completes its item.
+//! Track lead drafts until Codex completes them or takes a steer.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,6 +13,7 @@ pub(super) struct LeadReplies {
     streaming: HashMap<String, String>,
     withdrawn: HashSet<String>,
     last_turn: Option<String>,
+    steered: bool,
 }
 
 impl LeadReplies {
@@ -27,6 +28,17 @@ impl LeadReplies {
 
     pub(super) fn clear_streaming(&mut self) {
         self.streaming.clear();
+        self.steered = false;
+    }
+
+    pub(super) fn withdraw_at_steer(&mut self, out: &mut Vec<Out>) {
+        self.steered = true;
+        let mut ids: Vec<_> = self.streaming.drain().map(|(id, _)| id).collect();
+        ids.sort_unstable();
+        for id in ids {
+            self.withdrawn.insert(id.clone());
+            out.push(Out::WithdrawDraft { id, parent: None });
+        }
     }
 }
 
@@ -61,16 +73,26 @@ impl Driver {
         let Some(id) = params.get("itemId").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
             return vec![];
         };
-        match self.lead_reply_scope(params) {
+        let scope = self.lead_reply_scope(params);
+        let replies = &mut self.lead_replies;
+        match scope {
             ReplyScope::Stale => return vec![],
-            ReplyScope::Current | ReplyScope::Legacy if self.lead_replies.withdrawn.contains(id) => return vec![],
+            ReplyScope::Current | ReplyScope::Legacy if replies.withdrawn.contains(id) => return vec![],
+            // A replay without a turn ID cannot open a new draft after a steer.
+            ReplyScope::Legacy
+                if replies.steered
+                    && params.get("turnId").and_then(Value::as_str).is_none()
+                    && !replies.streaming.contains_key(id) =>
+            {
+                return vec![];
+            }
             ReplyScope::Current | ReplyScope::Legacy | ReplyScope::BeforeName => {}
         }
-        let so_far = self.lead_replies.streaming.entry(id.into()).or_default();
-        so_far.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
+        let draft = replies.streaming.entry(id.into()).or_default();
+        draft.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
         vec![Out::Delta {
             id: id.into(),
-            text: so_far.clone(),
+            text: draft.clone(),
             parent: None,
         }]
     }

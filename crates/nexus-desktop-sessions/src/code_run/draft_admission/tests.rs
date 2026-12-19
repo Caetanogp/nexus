@@ -3,8 +3,6 @@ use nexus_workbench::event::WbEvent;
 use super::*;
 use crate::code_run::fixture_host;
 
-static LOCAL_DRAFT_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 const SCOPE: &str = "gateway|draft-admission";
 const THREAD: &str = "t-draft-admission";
 
@@ -23,7 +21,7 @@ fn scope_lookup_retries_and_keeps_suffixes_and_boundaries_in_order() {
     let _serial = LOCAL_DRAFT_TEST.blocking_lock();
     let host = fixture_host(Arc::new(|| None));
     host.swap_draft_scope(SCOPE);
-    let source = &DraftSource::InProcess;
+    let source = LocalDraftSource::InProcess;
 
     host.admit_draft(source, &delta("first", "Unverified", None));
     let failed = host.next_draft_scope().expect("first full draft needs a lookup");
@@ -102,7 +100,7 @@ fn a_scope_round_trip_fences_an_in_flight_lookup() {
     let _serial = LOCAL_DRAFT_TEST.blocking_lock();
     let host = fixture_host(Arc::new(|| None));
     host.swap_draft_scope(SCOPE);
-    let source = &DraftSource::InProcess;
+    let source = LocalDraftSource::InProcess;
     host.admit_draft(source, &delta("reply", "Old", None));
     let old = host.next_draft_scope().expect("old draft lookup");
     host.swap_draft_scope("gateway|other");
@@ -126,7 +124,7 @@ fn scope_switch_hides_drafts_and_keeps_their_prefixes_for_return() {
     let _serial = LOCAL_DRAFT_TEST.blocking_lock();
     let host = fixture_host(Arc::new(|| None));
     host.swap_draft_scope(SCOPE);
-    let source = &DraftSource::InProcess;
+    let source = LocalDraftSource::InProcess;
     let scope = SessionScope::from(SCOPE);
 
     host.admit_draft(source, &delta("reply", "Prefix", None));
@@ -138,7 +136,10 @@ fn scope_switch_hides_drafts_and_keeps_their_prefixes_for_return() {
     let lookup = host.next_draft_scope().expect("scope recheck while away");
     host.finish_draft_scope(lookup, Some(scope.clone()));
     host.admit_draft(source, &delta("reply", " and", Some(6)));
-    host.admit_draft(&DraftSource::BackgroundService, &delta("reply", "", None));
+    host.admit_draft(
+        LocalDraftSource::Service(host.service_draft_generation()),
+        &delta("reply", "", None),
+    );
     host.admit_draft(source, &delta("withdrawn", "Discarded", None));
     host.admit_draft(source, &delta("withdrawn", "", None));
     assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
@@ -159,7 +160,7 @@ fn shutdown_revokes_queued_and_in_flight_lookups() {
     let _serial = LOCAL_DRAFT_TEST.blocking_lock();
     let host = fixture_host(Arc::new(|| None));
     host.swap_draft_scope(SCOPE);
-    let source = &DraftSource::InProcess;
+    let source = LocalDraftSource::InProcess;
     let scope = SessionScope::from(SCOPE);
 
     host.admit_draft(source, &delta("reply", "In flight", None));
@@ -245,6 +246,51 @@ async fn the_producer_callback_publishes_a_verified_draft_through_the_reader() {
     assert_eq!(
         crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
         Some("Verified")
+    );
+    host.stop_draft_admission();
+}
+
+#[test]
+fn a_service_disconnect_fences_the_old_draft_and_scope_lookup() {
+    let _serial = LOCAL_DRAFT_TEST.blocking_lock();
+    let host = fixture_host(Arc::new(|| None));
+    host.swap_draft_scope(SCOPE);
+    let service = LocalDraftSource::Service(host.service_draft_generation());
+    host.admit_draft(service, &delta("reply", "Old service draft", None));
+    let old = host.next_draft_scope().expect("old service lookup");
+
+    host.disconnect_service_drafts();
+    let source = LocalDraftSource::Service(host.service_draft_generation());
+    host.admit_draft(source, &delta("reply", "Recovered draft", None));
+    let current = host.next_draft_scope().expect("new service lookup");
+    host.finish_draft_scope(old, Some(SessionScope::from(SCOPE)));
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+    host.finish_draft_scope(current, Some(SessionScope::from(SCOPE)));
+
+    assert!(!host.admit_draft(service, &delta("reply", "Stale full draft", None)));
+    assert_eq!(
+        crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
+        Some("Recovered draft")
+    );
+    let mut staged = delta("staged", "Unverified", None);
+    staged.thread_id = "t-staged-service".into();
+    host.admit_draft(source, &staged);
+    let mut local = delta("local", "Local draft", None);
+    local.thread_id = "t-kept-in-process".into();
+    host.admit_draft(LocalDraftSource::InProcess, &local);
+
+    host.disconnect_service_drafts();
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+    let kept = host.next_draft_scope().expect("the pending local draft survives");
+    assert_eq!(kept.thread, local.thread_id);
+    host.finish_draft_scope(kept, Some(SessionScope::from(SCOPE)));
+    assert_eq!(
+        crate::stream::text(&DraftStore::Local, &local.thread_id).as_deref(),
+        Some("Local draft")
+    );
+    assert!(
+        host.next_draft_scope().is_none(),
+        "the staged service draft was dropped"
     );
     host.stop_draft_admission();
 }

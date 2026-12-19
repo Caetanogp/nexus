@@ -99,8 +99,8 @@ impl Ops {
         Ops {
             available: Rc::new(move || cloud().is_some()),
             start: Rc::new(|account| {
-                let program =
-                    super::find(SessionAgent::Claude).ok_or("Claude Code is not installed on this computer.")?;
+                let program = super::find(SessionAgent::Claude)
+                    .ok_or_else(|| crate::setup::agent::not_installed(SessionAgent::Claude))?;
                 let mut env = super::plan_env(SessionAgent::Claude);
                 if let Some(dir) = account_dir(account.as_deref())? {
                     env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());

@@ -1,7 +1,7 @@
-//! Native renderer client: closed operations, authenticated replies and read-only synced history.
+//! The person's other computers, as this one reaches them: their signed records, the device link's target and
+//! read-only synced history. Requests and commands go over the device link (`computer/controller.rs`).
 use super::*;
 use crate::computer::ClientTransport;
-use crate::session_sync::control::Action;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -37,50 +37,6 @@ impl Presence {
             ],
         )
     }
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ReplyEnvelope {
-    version: u8,
-    scope: c::Scope,
-    computer_id: String,
-    request_id: String,
-    request_hash: String,
-    runner_device_id: String,
-    recipient_device_id: String,
-    locked_key: String,
-    sealed: String,
-    signature: String,
-}
-impl ReplyEnvelope {
-    fn message(&self) -> String {
-        message(
-            "nexus-computer-reply-v1",
-            &self.scope,
-            &[
-                self.computer_id.clone(),
-                self.request_id.clone(),
-                self.request_hash.clone(),
-                self.runner_device_id.clone(),
-                self.recipient_device_id.clone(),
-                self.locked_key.clone(),
-                self.sealed.clone(),
-            ],
-        )
-    }
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ReplyPayload {
-    version: u8,
-    kind: String,
-    scope: c::Scope,
-    computer_id: String,
-    request_id: String,
-    request_hash: String,
-    runner_device_id: String,
-    recipient_device_id: String,
-    result: c::Outcome,
 }
 impl GatewayBackend {
     async fn computer_presences(&self, trusted: &Trusted) -> Result<Vec<(Presence, Value)>> {
@@ -136,46 +92,6 @@ impl GatewayBackend {
         };
         Ok(connected_ids(&listed))
     }
-    async fn native_request_result(&self, out: c::Outbound) -> Result<c::CallResult> {
-        thread_path(&out.target)?;
-        thread_path(&out.id)?;
-        let trusted = self.directory().await?;
-        let expected: Envelope = serde_json::from_value(out.body.clone()).map_err(|_| INVALID)?;
-        let row = self
-            .client
-            .get(&format!("/v1/computers/{}/requests/{}", out.target, out.id))
-            .await
-            .map_err(|e| refusal(&e))?;
-        if row["envelope"] != out.body {
-            return Err(INVALID.into());
-        }
-        let request_hash = hash(format!("{}{}", expected.message(), part(&expected.signature)).as_bytes());
-        if row["requestHash"] != request_hash {
-            return Err(INVALID.into());
-        }
-        let state = val(&row, "state")?;
-        if !["queued", "claimed", "replied", "expired"].contains(&state.as_str()) {
-            return Err(INVALID.into());
-        }
-        let result = if row["reply"].is_null() {
-            None
-        } else {
-            Some(open_reply(
-                &row["reply"],
-                &expected,
-                &request_hash,
-                &self.computer_scope,
-                &trusted,
-                &self.device,
-            )?)
-        };
-        Ok(c::CallResult {
-            request_id: out.id,
-            state,
-            result,
-            expires_at: out.expires_at,
-        })
-    }
 }
 const CONNECTED: &str = "/v1/computers/connected";
 
@@ -199,59 +115,6 @@ fn known_capabilities(capabilities: &[String]) -> bool {
             .iter()
             .enumerate()
             .all(|(i, c)| CAPABILITIES.contains(&c.as_str()) && !capabilities[..i].contains(c))
-}
-fn open_reply(
-    value: &Value,
-    request: &Envelope,
-    expected_hash: &str,
-    scope: &c::Scope,
-    trusted: &Trusted,
-    device: &DeviceKey,
-) -> Result<c::Outcome> {
-    let r: ReplyEnvelope = serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
-    if r.version != 1
-        || r.scope != *scope
-        || r.computer_id != request.computer_id
-        || r.request_id != request.id
-        || r.request_hash != expected_hash
-        || r.runner_device_id != request.runner_device_id
-        || r.recipient_device_id != trusted.me.id
-        || r.sealed.len() > 350_000
-        || r.locked_key.len() > 512
-    {
-        return Err(INVALID.into());
-    }
-    let signing = trusted
-        .holders
-        .iter()
-        .find(|h| h.id == r.runner_device_id)
-        .and_then(|h| h.keys.signing)
-        .ok_or(INVALID)?;
-    if !e2e::verify(&signing, &r.message(), &raw(&r.signature)?) {
-        return Err(INVALID.into());
-    }
-    let key = device
-        .unlock_content_key(&r.request_id, 0, &trusted.me.id, &raw(&r.locked_key)?)
-        .map_err(|_| INVALID)?;
-    let plain = key
-        .open_event(&r.request_id, 0, &raw(&r.sealed)?)
-        .map_err(|_| INVALID)?;
-    if plain.len() > 256 * 1024 {
-        return Err(INVALID.into());
-    }
-    let p: ReplyPayload = serde_json::from_slice(&plain).map_err(|_| INVALID)?;
-    if p.version != 1
-        || p.kind != "computerReply"
-        || p.scope != r.scope
-        || p.computer_id != r.computer_id
-        || p.request_id != r.request_id
-        || p.request_hash != r.request_hash
-        || p.runner_device_id != r.runner_device_id
-        || p.recipient_device_id != r.recipient_device_id
-    {
-        return Err(INVALID.into());
-    }
-    Ok(p.result)
 }
 impl ClientTransport for GatewayBackend {
     fn computers(&self) -> BoxFuture<'_, Result<Value>> {
@@ -312,150 +175,6 @@ impl ClientTransport for GatewayBackend {
                     _ => Err(refusal(&error)),
                 },
             }
-        })
-    }
-    fn seal_request(
-        &self,
-        computer: String,
-        id: String,
-        operation: c::Operation,
-    ) -> BoxFuture<'_, Result<c::Outbound>> {
-        Box::pin(async move {
-            thread_path(&computer)?;
-            thread_path(&id)?;
-            if !operation.valid() {
-                return Err(INVALID.into());
-            }
-            let trusted = self.directory().await?;
-            let (p, _) = self
-                .computer_presences(&trusted)
-                .await?
-                .into_iter()
-                .find(|(p, _)| p.computer_id == computer && p.enabled && p.expires_at > crate::now_ms())
-                .ok_or("This computer is offline or phone control is off.")?;
-            if let Some(why) = operation.unsupported(&p.capabilities) {
-                return Err(why.into());
-            }
-            let recipient = trusted
-                .holders
-                .iter()
-                .find(|h| h.id == p.runner_device_id)
-                .ok_or(INVALID)?;
-            let now = crate::now_ms();
-            let expiry = now + operation.admission_ms();
-            let payload = json!({"version":1,"kind":"computerRequest","scope":self.computer_scope,"computerId":computer,"id":id,"senderDeviceId":trusted.me.id,"runnerDeviceId":p.runner_device_id,"generation":p.generation,"issuedAt":now,"expiresAt":expiry,"operation":operation});
-            if serde_json::to_vec(&payload).map_err(|_| INVALID)?.len() > 64 * 1024 {
-                return Err(INVALID.into());
-            }
-            let (locked_key, sealed) = self.seal_for(&id, recipient, &payload)?;
-            let mut e = Envelope {
-                version: 1,
-                scope: self.computer_scope.clone(),
-                computer_id: computer.clone(),
-                id: id.clone(),
-                sender_device_id: trusted.me.id.clone(),
-                runner_device_id: p.runner_device_id,
-                generation: p.generation,
-                issued_at: now,
-                expires_at: expiry,
-                locked_key,
-                sealed,
-                signature: String::new(),
-            };
-            e.signature = e2e::b64u(&self.device.sign(&e.message()));
-            Ok(c::Outbound {
-                id,
-                target: computer,
-                kind: "computer".into(),
-                body: serde_json::to_value(e).map_err(|_| INVALID)?,
-                expires_at: expiry,
-            })
-        })
-    }
-    fn send_request(&self, out: c::Outbound) -> BoxFuture<'_, Result<c::CallResult>> {
-        Box::pin(async move {
-            let _ = self.directory().await?;
-            let posted = self
-                .client
-                .post(&format!("/v1/computers/{}/requests", out.target), out.body.clone())
-                .await;
-            match self.native_request_result(out).await {
-                Ok(result) => Ok(result),
-                Err(error) => Err(posted.err().map(|e| refusal(&e)).unwrap_or(error)),
-            }
-        })
-    }
-    fn get_request(&self, out: c::Outbound) -> BoxFuture<'_, Result<c::CallResult>> {
-        Box::pin(self.native_request_result(out))
-    }
-    fn seal_command(&self, thread: String, id: String, action: Action) -> BoxFuture<'_, Result<c::Outbound>> {
-        Box::pin(async move {
-            thread_path(&thread)?;
-            thread_path(&id)?;
-            if !action.valid() {
-                return Err(INVALID.into());
-            }
-            let trusted = self.directory().await?;
-            let control = self
-                .client
-                .get(&format!("/v1/threads/{thread}/control"))
-                .await
-                .map_err(|e| refusal(&e))?;
-            let runner = val(&control, "runnerDeviceId")?;
-            if control["enabled"] != true || control["expiresAt"].as_i64().is_none_or(|e| e <= crate::now_ms()) {
-                return Err("This computer is offline or phone control is off.".into());
-            }
-            let recipient = trusted
-                .holders
-                .iter()
-                .find(|h| h.id == runner && h.keys.signing.is_some())
-                .ok_or(INVALID)?;
-            let expiry = crate::now_ms() + 60_000;
-            let payload = json!({"version":1,"threadId":thread,"action":action});
-            if serde_json::to_vec(&payload).map_err(|_| INVALID)?.len() > 64 * 1024 {
-                return Err(INVALID.into());
-            }
-            let (locked, sealed) = self.seal_for(&id, recipient, &payload)?;
-            let m = format!(
-                "nexus-code-command-v1\n{thread}\n{id}\n{}\n{runner}\n{expiry}\n{locked}\n{sealed}",
-                trusted.me.id
-            );
-            Ok(c::Outbound {
-                id: id.clone(),
-                target: thread,
-                kind: "thread".into(),
-                expires_at: expiry,
-                body: json!({"id":id,"senderDeviceId":trusted.me.id,"runnerDeviceId":runner,"expiresAt":expiry,"lockedKey":locked,"sealed":sealed,"signature":e2e::b64u(&self.device.sign(&m))}),
-            })
-        })
-    }
-    fn send_command(&self, out: c::Outbound) -> BoxFuture<'_, Result<Value>> {
-        Box::pin(async move {
-            let _ = self.directory().await?;
-            let posted = self
-                .client
-                .post(&format!("/v1/threads/{}/commands", out.target), out.body)
-                .await;
-            match self.get_command(out.target, out.id).await {
-                Ok(row) => Ok(row),
-                Err(error) => Err(posted.err().map(|e| refusal(&e)).unwrap_or(error)),
-            }
-        })
-    }
-    fn get_command(&self, thread: String, id: String) -> BoxFuture<'_, Result<Value>> {
-        Box::pin(async move {
-            thread_path(&thread)?;
-            thread_path(&id)?;
-            let _ = self.directory().await?;
-            let row = self
-                .client
-                .get(&format!("/v1/threads/{thread}/commands/{id}"))
-                .await
-                .map_err(|e| refusal(&e))?;
-            if row["id"] != id || row["threadId"] != thread {
-                return Err(INVALID.into());
-            }
-            Ok(row)
         })
     }
     fn synced_page(

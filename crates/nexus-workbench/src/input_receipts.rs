@@ -1,6 +1,6 @@
 //! Match provider receipts and settle their inputs.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use crate::driver::InputOrigin;
 use crate::event::WbEvent;
@@ -12,9 +12,13 @@ pub(super) enum Receipt {
 }
 
 impl Receipt {
-    fn split(self, unread: &mut VecDeque<(i64, String)>) -> (Vec<i64>, Vec<String>) {
+    fn split(
+        self,
+        unread: &mut VecDeque<(i64, String)>,
+        steering: &HashMap<i64, SteerSource>,
+    ) -> (Vec<i64>, Vec<String>) {
         match self {
-            Self::Texts(texts) => split_text_receipt(unread, texts),
+            Self::Texts(texts) => split_text_receipt(unread, steering, texts),
             Self::Origins(origins) => {
                 let mut reads = Vec::new();
                 let mut notices = Vec::new();
@@ -23,6 +27,9 @@ impl Receipt {
                         InputOrigin::Message(seq) => {
                             if let Some(index) = unread.iter().position(|(pending, _)| *pending == seq) {
                                 unread.remove(index);
+                                reads.push(seq);
+                            } else if steering.contains_key(&seq) && !reads.contains(&seq) {
+                                // A later legacy echo may have skipped this unread steer.
                                 reads.push(seq);
                             }
                         }
@@ -38,6 +45,7 @@ impl Receipt {
 impl Workbench {
     pub(super) fn confirm_input(&self, thread_id: &str, live: &Live, receipt: Receipt) -> Result<()> {
         let (read, person_steered) = {
+            let mut protocol = matches!(&receipt, Receipt::Texts(_)).then(|| live.protocol());
             let mut state = live.state();
             let LiveState {
                 turns,
@@ -50,7 +58,12 @@ impl Workbench {
                 ..
             } = &mut *state;
             let turn = if *paused { None } else { turns.front_mut() };
-            let (reads, notices) = receipt.split(unread);
+            let (reads, notices) = receipt.split(unread, steering);
+            if let Some(protocol) = &mut protocol
+                && !reads.is_empty()
+            {
+                protocol.text_receipt(&reads);
+            }
             let watch_turn = steered_notices.taken(&notices, turn.as_deref());
             let mut person_steered = false;
             let read = reads
@@ -94,11 +107,16 @@ impl Workbench {
     }
 }
 
-/// Match the oldest unread message in a text echo and consecutive matches in a joined echo.
+/// Match an unread message in a text echo and consecutive matches in a joined echo.
+/// Prefer a prompt over an earlier steer with identical text. Keep the steer for its own receipt.
 /// Drop older messages the agent skipped, such as slash commands it handled itself.
 /// An image-only message matches an echo with no text.
 /// Each matched message takes one echo part. Pass the rest to the notice trackers.
-fn split_text_receipt(unread: &mut VecDeque<(i64, String)>, mut texts: Vec<String>) -> (Vec<i64>, Vec<String>) {
+fn split_text_receipt(
+    unread: &mut VecDeque<(i64, String)>,
+    steering: &HashMap<i64, SteerSource>,
+    mut texts: Vec<String>,
+) -> (Vec<i64>, Vec<String>) {
     let joined = texts.len() > 1;
     let image_only = texts.iter().all(|part| part.trim().is_empty());
     let take_part = |texts: &mut Vec<String>, text: &str| {
@@ -113,14 +131,35 @@ fn split_text_receipt(unread: &mut VecDeque<(i64, String)>, mut texts: Vec<Strin
         text.is_empty() && texts.is_empty()
     };
 
-    let Some(first) = unread.iter().position(|(_, text)| take_part(&mut texts, text)) else {
+    let Some(oldest) = unread.iter().position(|(_, text)| take_part(&mut texts, text)) else {
         return (vec![], texts);
     };
+    let (seq, original) = &unread[oldest];
+    let prompt = if steering.contains_key(seq) {
+        unread
+            .iter()
+            .enumerate()
+            .skip(oldest + 1)
+            .find_map(|(index, (seq, text))| {
+                (text.trim() == original.trim() && !steering.contains_key(seq)).then_some(index)
+            })
+    } else {
+        None
+    };
+    let first = prompt.unwrap_or(oldest);
+    let preserved_text = prompt.map(|_| original.trim().to_owned());
     let mut end = first + 1;
     while joined && !texts.is_empty() && unread.get(end).is_some_and(|(_, text)| take_part(&mut texts, text)) {
         end += 1;
     }
-    let reads = unread.drain(..end).skip(first).map(|(seq, _)| seq).collect();
+    let reads = unread.drain(first..end).map(|(seq, _)| seq).collect();
+    let preserved: Vec<_> = unread
+        .drain(..first)
+        .filter(|(seq, text)| preserved_text.as_deref() == Some(text.trim()) && steering.contains_key(seq))
+        .collect();
+    for steer in preserved.into_iter().rev() {
+        unread.push_front(steer);
+    }
     (reads, texts)
 }
 
@@ -131,7 +170,12 @@ mod tests {
     #[test]
     fn an_echo_confirms_the_message_it_holds() {
         let read = |unread: &mut VecDeque<_>, parts: &[&str]| {
-            split_text_receipt(unread, parts.iter().map(|part| part.to_string()).collect()).0
+            split_text_receipt(
+                unread,
+                &HashMap::new(),
+                parts.iter().map(|part| part.to_string()).collect(),
+            )
+            .0
         };
         let mut unread: VecDeque<(i64, String)> = [(3, "fix it".into()), (5, "yes".into()), (7, "yes".into())].into();
         // Each echo confirms one message, oldest first, even when two say the same.
@@ -158,7 +202,7 @@ mod tests {
     #[test]
     fn a_second_identical_echo_part_remains_for_a_notice() {
         let mut unread = [(1, "same".into())].into();
-        let (read, remaining) = split_text_receipt(&mut unread, vec!["same".into(), "same".into()]);
+        let (read, remaining) = split_text_receipt(&mut unread, &HashMap::new(), vec!["same".into(), "same".into()]);
         assert_eq!(read, [1]);
         assert_eq!(remaining, ["same"]);
         assert!(unread.is_empty());
@@ -167,7 +211,7 @@ mod tests {
     #[test]
     fn consecutive_messages_cannot_share_an_echo_part() {
         let mut unread = [(1, "same".into()), (2, "same".into()), (3, "other".into())].into();
-        let (read, remaining) = split_text_receipt(&mut unread, vec!["same".into(), "other".into()]);
+        let (read, remaining) = split_text_receipt(&mut unread, &HashMap::new(), vec!["same".into(), "other".into()]);
         assert_eq!(read, [1]);
         assert_eq!(remaining, ["other"]);
         assert_eq!(unread, [(2, String::from("same")), (3, String::from("other"))]);

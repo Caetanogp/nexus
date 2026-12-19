@@ -22,14 +22,28 @@ for old in nexus-desktop xyz.nexus.desktop; do
     rm -f "$apps/$old.desktop" && echo "Removed the older Nexus install's $apps/$old.desktop"
   fi
 done
+register() {
+  if output="$("$@" 2>&1)"; then
+    return 0
+  fi
+  printf '%s failed: %s\n' "$1" "$output" >&2
+  return 1
+}
+
+registration_status=0
 if command -v update-desktop-database > /dev/null 2>&1; then
-  update-desktop-database -q "$apps" > /dev/null 2>&1 || true
+  register update-desktop-database -q "$apps" || registration_status=1
 fi
 if command -v xdg-mime > /dev/null 2>&1; then
-  xdg-mime default "$id.desktop" x-scheme-handler/nexus > /dev/null 2>&1 || true
+  register xdg-mime default "$id.desktop" x-scheme-handler/nexus || registration_status=1
 fi
 
 autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/Nexus.desktop"
 if [ -f "$autostart" ]; then
-  sed -i "s|^Exec=.*|Exec=$here/nexus-desktop-gpui --autostart|" "$autostart" && echo "Pointed the login item at $here"
+  if sed -i "s|^Exec=.*|Exec=$here/nexus-desktop-gpui --autostart|" "$autostart"; then
+    echo "Pointed the login item at $here"
+  else
+    registration_status=1
+  fi
 fi
+exit "$registration_status"

@@ -11,9 +11,9 @@ import type { CoreClient } from "@nexus/kit";
 import { sign } from "@nexus/kit/e2e";
 import { gatewayOrigin } from "@nexus/kit/link/protocol";
 import { SessionServerClient } from "@nexus/kit/session-server";
-import { sessionServerLiveHeaders } from "@nexus/kit/session-server-protocol";
+import { isCloudComputer, sessionServerLiveHeaders } from "@nexus/kit/session-server-protocol";
 import { addNetworkStateListener } from "expo-network";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { useAuth } from "./auth";
 import type { LinkCarrier } from "./computer-links";
@@ -21,6 +21,7 @@ import { openServerSocket } from "./link-socket";
 import { gatewayNow } from "./remote-cache";
 import { consentHeaders } from "./server-consent";
 import { phoneIdentity, type ServerIdentity } from "./server-identity";
+import { NOTHING_SERVED, servedCloud, type ServedCloud } from "./server-sessions";
 import { serverCarrier } from "./session-server-carrier";
 import { remoteControlConsent, remoteControlOn } from "./remote-control-consent-store";
 
@@ -127,7 +128,39 @@ export function useServedSession(sessionId: string): { server: SessionServer; co
   );
   // A session the list does not name yet (a link, a notification): read the list once more.
   useEffect(() => {
-    if (server && serves && !computerId) void server.connection.refreshSessions().catch(() => undefined);
+    if (server && serves && sessionId && !computerId) void server.connection.refreshSessions().catch(() => undefined);
   }, [server, serves, computerId, sessionId]);
   return server && computerId ? { server, computerId } : undefined;
+}
+
+/** Whether the session's computer is a cloud machine: Gateway runs it, and no device link or computer request reaches it. */
+export function useCloudMachine(served: { server: SessionServer; computerId: string } | undefined): boolean {
+  const connection = served?.server.connection;
+  return useSyncExternalStore(
+    (listener) => (connection ? connection.subscribe(listener) : () => {}),
+    () => !!connection && !!served && isCloudComputer(connection.computer(served.computerId)),
+    () => false,
+  );
+}
+
+/**
+ * Whether the session server serves `sessionId` (a cloud session's `cs_…`) on a cloud machine: it then opens on the
+ * served screen, as a computer's session does. `undefined` asks nothing.
+ */
+export function useServedCloudSession(sessionId: string | undefined): boolean {
+  const served = useServedSession(sessionId ?? "");
+  return useCloudMachine(sessionId ? served : undefined);
+}
+
+/** What the session server serves of the person's cloud sessions now (`servedCloud`); nothing while it does not serve. */
+export function useServedCloud(): ServedCloud {
+  const server = useSessionServer();
+  const [revision, setRevision] = useState(0);
+  useEffect(() => server?.connection.subscribe(() => setRevision((n) => n + 1)), [server]);
+  return useMemo(() => {
+    const connection = server?.connection;
+    return connection ? servedCloud(connection.serves, connection.computers(), connection.threads()) : NOTHING_SERVED;
+    // `revision` says when the server's computers or sessions changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [server, revision]);
 }

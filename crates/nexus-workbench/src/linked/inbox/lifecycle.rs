@@ -60,19 +60,23 @@ impl Workbench {
         }
     }
 
-    /// Every message whose time ran out expires, and bounces.
+    /// Every message whose time ran out expires, and bounces. Rows that ended longer than the time to live ago go.
     pub(crate) fn expire_inbox(&self) {
-        match self.reader().inbox_expired(now_ms()) {
+        let now = now_ms();
+        match self.reader().inbox_expired(now) {
             Ok(rows) => rows.iter().for_each(|row| self.inbox_expire(row, Expiry::Ttl)),
             Err(error) => eprintln!("nexus-workbench: inbox: {error}"),
         }
+        if let Err(error) = self.store().inbox_prune(now - super::TTL_MS) {
+            eprintln!("nexus-workbench: inbox: {error}");
+        }
     }
 
-    /// Session `thread_id` was archived: every message waiting for it expires, and bounces.
-    pub(crate) fn expire_inbox_of(&self, thread_id: &str) {
+    /// Session `thread_id` was archived or is being deleted: every message waiting for it expires, and bounces.
+    pub(crate) fn expire_inbox_of(&self, thread_id: &str, expiry: Expiry) {
         let rows = self.store().inbox_pending(thread_id, usize::MAX);
         match rows {
-            Ok(rows) => rows.iter().for_each(|row| self.inbox_expire(row, Expiry::Archived)),
+            Ok(rows) => rows.iter().for_each(|row| self.inbox_expire(row, expiry)),
             Err(error) => eprintln!("nexus-workbench: {thread_id}: {error}"),
         }
     }
@@ -94,11 +98,15 @@ impl Workbench {
         if row.relation == InboxRelation::Notice || !matches!(self.reader().thread(&row.sender_id), Ok(Some(_))) {
             return;
         }
-        let title = match self.reader().thread(&row.thread_id) {
-            Ok(Some(record)) => record.summary.title,
-            _ => String::new(),
-        };
-        let bounce = frame::bounce(row.id, &title, expiry);
+        let record = self.reader().thread(&row.thread_id).ok().flatten();
+        let title = record.as_ref().map(|r| r.summary.title.clone()).unwrap_or_default();
+        let mut bounce = frame::bounce(row.id, &title, expiry);
+        // A handed-off session's successor is named, so the sender can send it there.
+        if expiry == Expiry::Archived
+            && let Some(next) = record.and_then(|r| self.reader().successor(&row.thread_id, &r.scope).ok().flatten())
+        {
+            bounce = format!("{bounce} {}", frame::handed_off(&next));
+        }
         match self.inbox_accept(
             &row.thread_id,
             &title,

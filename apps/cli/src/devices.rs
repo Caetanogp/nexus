@@ -50,8 +50,16 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
         "A reset of your devices that an owner or an admin started. On a trusted device, `cancel` stops it. On a new computer, `claim` makes it your trusted device with your admin's one-time code, after a one-hour wait",
     ),
     (
+        "recover --code C [--name N] [--json]",
+        "Make this computer trusted with a one-time device reset code after the waiting period",
+    ),
+    (
         "control [on|off] [--json]",
         "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",
+    ),
+    (
+        "control same-network [on|off] [--json]",
+        "Whether phones on this computer's network connect to it directly, not through the encrypted relay. It is off until you turn it on",
     ),
     (
         "trust [gateway] [--json]",
@@ -162,7 +170,7 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
             if cmd.json {
                 return Ok(cmd.print(&json!({
                     "usage": "nexus devices <command>",
-                    "commands": ["list", "pair", "revoke", "org-key", "notices", "reset", "control", "trust", "serve", "phone", "folders"],
+                    "commands": ["list", "pair", "revoke", "org-key", "notices", "reset", "recover", "control", "trust", "serve", "phone", "folders"],
                 })));
             }
             cmd.lines(devices_help(cmd.style));
@@ -174,6 +182,7 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         "org-key" => org_key_command(cmd),
         "notices" => crate::devices_reset::notices_command(cmd),
         "reset" => crate::devices_reset::reset_command(args, cmd),
+        "recover" => crate::devices_reset::reset_claim(cmd),
         "control" => crate::phone_control::control_command(args, cmd),
         "trust" => trust_command(args, cmd),
         "serve" => crate::devices_serve::serve_command(cmd),

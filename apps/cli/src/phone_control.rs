@@ -20,6 +20,9 @@ use crate::this_computer::{self, Trust};
 pub const WHAT: &str = "Your phone can send a message to a `nexus claude` or `nexus codex` session, stop its turn and answer its approvals and questions.";
 
 pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
+    if args.get(1).map(String::as_str) == Some(SAME_NETWORK) {
+        return same_network_command(args.get(2).map(String::as_str), cmd);
+    }
     let wanted = match args.get(1).map(String::as_str) {
         None | Some("status") => None,
         Some("on") => Some(true),
@@ -79,6 +82,49 @@ pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         cmd.out(style.dim(&line));
     }
     cmd.lines(serve.lines(style));
+    Ok(0)
+}
+
+const SAME_NETWORK: &str = "same-network";
+
+/// `nexus devices control same-network [on|off]`: whether phones on this computer's network reach it straight, without
+/// the relay. Off by default. It is kept in the session log; `nexus devices serve` and the runs that host the link
+/// follow it, as the desktop app's Devices page switch is the app's.
+fn same_network_command(wanted: Option<&str>, cmd: &Cmd) -> Result<i32> {
+    let wanted = match wanted {
+        None | Some("status") => None,
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        Some(other) => {
+            return usage(
+                format!("Unknown same-network setting: {other}."),
+                Some("Run `nexus devices control same-network on`, `… off` or `nexus devices control same-network`."),
+            );
+        }
+    };
+    let store = Store::open(&crate::session_log::log_path(cmd.ctx)).map_err(CliError::new)?;
+    if let Some(on) = wanted {
+        nexus_workbench::device_link::set_same_network_in(&store, on).map_err(CliError::new)?;
+    }
+    let on = nexus_workbench::device_link::same_network_in(&store);
+    if cmd.json {
+        return Ok(cmd.print(&json!({ "sameNetwork": on })));
+    }
+    let style = cmd.style;
+    if on {
+        cmd.out(format!(
+            "{} Phones on this computer's network connect to it directly while Remote control is on.",
+            style.ok
+        ));
+    } else {
+        cmd.out(format!(
+            "{} Phones connect to this computer through the encrypted relay.",
+            style.info
+        ));
+        cmd.out(
+            style.dim("Run `nexus devices control same-network on` to let phones on this network connect directly."),
+        );
+    }
     Ok(0)
 }
 

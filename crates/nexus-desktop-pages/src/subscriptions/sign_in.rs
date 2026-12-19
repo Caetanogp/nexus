@@ -42,7 +42,9 @@ pub enum Step {
     Duplicate(String),
     /// Signed in with nothing to pay with (its name). It stays.
     NoPlan(String),
-    /// The login ended without signing in, with the last line it said.
+    /// The provider reported that the person stopped the sign-in.
+    Cancelled,
+    /// The login ended without signing in, with its diagnostic.
     Failed(Option<String>),
     /// Nexus could not start the provider.
     NotStarted(String),
@@ -55,6 +57,23 @@ enum SignInSource {
     Account,
     NewAccount,
     Checklist,
+}
+
+/// Both agents can report an interrupted login as an ordinary nonzero exit.
+fn unsuccessful(status: Option<i32>, reason: Option<String>) -> Step {
+    let text = reason.as_deref().unwrap_or_default().to_ascii_lowercase();
+    if status == Some(130)
+        || text.contains("cancelled")
+        || text.contains("canceled")
+        || text.contains("access_denied")
+        || text.contains("user denied")
+    {
+        Step::Cancelled
+    } else if text.contains("timed out") || text.contains("timeout") {
+        Step::TimedOut
+    } else {
+        Step::Failed(reason)
+    }
 }
 
 /// The sign-in on the page.
@@ -77,7 +96,7 @@ pub struct SignIn {
     pub link: Option<String>,
     /// Codex's one-time code, and when it expires.
     pub code: Option<(String, Instant)>,
-    /// The last line the login said: why it failed, or why a pasted code was refused.
+    /// The agent’s diagnostic about sign-in or a pasted code.
     pub last_line: Option<String>,
     /// A code was pasted: the next line the login says is about it.
     pub code_sent: bool,
@@ -97,6 +116,18 @@ pub struct SignIn {
 }
 
 impl SignIn {
+    fn reset_attempt(&mut self, mode: Mode) {
+        self.step = Step::Starting;
+        self.mode = mode;
+        self.link = None;
+        self.code = None;
+        self.last_line = None;
+        self.code_sent = false;
+        self.terminal = false;
+        self.paste_open = false;
+        self.terminal_open = false;
+    }
+
     pub fn key(&self) -> String {
         login_key(self.agent, self.account.as_deref())
     }
@@ -188,7 +219,7 @@ impl Ops {
 
 /// The login to run, found on the runner's thread.
 fn options(request: Request) -> Result<login::Options, String> {
-    let program = super::find(request.agent).ok_or("The agent is not installed on this computer.")?;
+    let program = super::find(request.agent).ok_or_else(|| crate::setup::agent::not_installed(request.agent))?;
     login::check_login_storage(request.agent)?;
     Ok(login::Options {
         agent: request.agent,
@@ -205,7 +236,7 @@ fn options(request: Request) -> Result<login::Options, String> {
 
 /// One login's reading, as a check reads it.
 fn read_login(agent: SessionAgent, account: Option<String>) -> Result<PlanUsage, String> {
-    let program = super::find(agent).ok_or("The agent is not installed on this computer.")?;
+    let program = super::find(agent).ok_or_else(|| crate::setup::agent::not_installed(agent))?;
     let env = super::plan_env(agent);
     let root = super::accounts_root();
     let dir = match (&account, &root) {
@@ -375,13 +406,8 @@ impl Plans {
         let Some(run) = self.next_run() else { return };
         let start = self.backend.sign_in.start.clone();
         let Some(sign_in) = self.sign_in.as_mut() else { return };
-        sign_in.step = Step::Starting;
-        sign_in.mode = mode;
-        sign_in.link = None;
-        sign_in.code = None;
-        sign_in.last_line = None;
-        sign_in.code_sent = false;
-        sign_in.terminal = false;
+        self.copied = None;
+        sign_in.reset_attempt(mode);
         let (runner, mut events) = start(Request {
             agent: sign_in.agent,
             account: sign_in.account.clone(),
@@ -442,7 +468,10 @@ impl Plans {
             return;
         };
         match event {
-            Event::Started(mode) => sign_in.mode = mode,
+            Event::Started(mode) => {
+                self.copied = None;
+                sign_in.reset_attempt(mode);
+            }
             Event::Link(link) => {
                 sign_in.link = Some(link);
                 if sign_in.step == Step::Starting {
@@ -450,6 +479,10 @@ impl Plans {
                 }
             }
             Event::Code { code, expires_at } => {
+                if !nexus_desktop_agents::ui(sign_in.agent).device_code() {
+                    return;
+                }
+                sign_in.mode = Mode::DeviceCode;
                 sign_in.code = Some((code, expires_at));
                 if sign_in.step == Step::Starting {
                     sign_in.step = Step::Waiting;
@@ -467,10 +500,10 @@ impl Plans {
                         sign_in.step = Step::Reading;
                         self.read_login(run, true, cx);
                     }
-                    Exit::Cancelled => {}
+                    Exit::Cancelled => self.fail(Step::Cancelled),
                     Exit::TimedOut => self.fail(Step::TimedOut),
                     Exit::NotStarted(error) => self.fail(Step::NotStarted(error)),
-                    Exit::Status(_) => self.fail(Step::Failed(said)),
+                    Exit::Status(status) => self.fail(unsuccessful(status, said)),
                 }
             }
         }
@@ -479,8 +512,11 @@ impl Plans {
 
     /// The sign-in ended without signing in: the card says why, and the page is free again.
     fn fail(&mut self, step: Step) {
+        self.copied = None;
         if let Some(sign_in) = self.sign_in.as_mut() {
             sign_in.runner = None;
+            sign_in.link = None;
+            sign_in.code = None;
             sign_in.step = step;
         }
         self.busy = false;
@@ -588,6 +624,7 @@ impl Plans {
     /// Signed in: the card folds, the row shows, and the agent's only account becomes the one sessions start on.
     fn signed_in(&mut self, plan: PlanUsage, cx: &mut Context<Self>) {
         let Some(sign_in) = self.sign_in.take() else { return };
+        self.copied = None;
         // Its login may still wait for the browser: it stops here.
         drop(sign_in.runner);
         let (agent, account) = (plan.agent, plan.account.clone());
@@ -643,6 +680,7 @@ impl Plans {
     /// Cancel, or Close: the login stops, and a new account that never signed in goes.
     pub fn close_sign_in(&mut self, cx: &mut Context<Self>) {
         let Some(sign_in) = self.sign_in.take() else { return };
+        self.copied = None;
         if sign_in.running() {
             self.busy = false;
         }
@@ -688,7 +726,7 @@ impl Plans {
         match &sign_in.runner {
             Some(runner) => {
                 runner.device_code();
-                sign_in.code = None;
+                sign_in.reset_attempt(Mode::DeviceCode);
             }
             None if !self.busy => {
                 self.busy = true;
@@ -726,9 +764,9 @@ impl Plans {
         let Some(run) = self.next_run() else { return };
         let Some(sign_in) = self.sign_in.as_mut() else { return };
         sign_in.runner = None;
+        sign_in.reset_attempt(Mode::Browser);
         sign_in.terminal = true;
         sign_in.step = Step::Waiting;
-        sign_in.last_line = None;
         self.busy = true;
         self.poll(run, cx);
     }

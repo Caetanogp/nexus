@@ -1,17 +1,15 @@
 use std::{path::Path, process::Stdio};
 
-use super::Start;
-use crate::{Result, process::Spawn};
+use super::{Start, memory_tools};
+use crate::{Result, orchestra::Toolsets, process::Spawn};
 use nix::unistd::{Uid, User};
 
-pub(super) fn spawn_spec(start: &Start<'_>, cwd: &Path) -> Result<Spawn> {
+pub(super) fn spawn_spec(start: &Start<'_>, cwd: &Path) -> Result<(Spawn, Toolsets)> {
     if !cwd.is_absolute() || cwd.to_str().is_none() {
         return Err("Choose an absolute UTF-8 project folder.".into());
     }
+    let toolsets = memory_tools::reviewed_toolsets(&start.profile)?;
     let declaration = start.profile.declaration();
-    if declaration.tools_enabled {
-        return Err("Turn off Nexus tools for this local ACP profile.".into());
-    }
     let home = User::from_uid(Uid::effective())
         .map_err(|_| "Could not determine the agent's local home folder.")?
         .and_then(|user| user.dir.to_str().filter(|_| user.dir.is_absolute()).map(String::from))
@@ -30,12 +28,15 @@ pub(super) fn spawn_spec(start: &Start<'_>, cwd: &Path) -> Result<Spawn> {
         }
         env.insert(name.clone(), value.clone());
     }
-    Ok(Spawn {
-        program: declaration.resolved.clone(),
-        args: declaration.args.clone(),
-        cwd: cwd.into(),
-        env,
-    })
+    Ok((
+        Spawn {
+            program: declaration.resolved.clone(),
+            args: declaration.args.clone(),
+            cwd: cwd.into(),
+            env,
+        },
+        toolsets,
+    ))
 }
 
 fn allowed_name(name: &str) -> bool {

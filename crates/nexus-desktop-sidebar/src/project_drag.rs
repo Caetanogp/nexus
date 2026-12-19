@@ -33,6 +33,9 @@ pub struct ProjectSlot {
     pub pinned: bool,
     /// Every project's key, in the order on screen.
     pub listed: Rc<[String]>,
+    /// The new design's one list (`project_groups::mixed`): `listed` holds the sections and projects together, and a
+    /// project or section lands anywhere in it, pinned or not.
+    pub mixed: bool,
 }
 
 /// Where a dropped project lands: before the project `key`, or `after` it.
@@ -68,14 +71,16 @@ impl ProjectDragState {
     }
 
     /// The pointer moved, `inside` the project `slot` or out of it, on the half that lands `after` it or before it.
-    /// Only the same kind of group, pinned as the lifted one is, takes it; never the lifted one itself. True when the spot
+    /// Only the same kind of group, pinned as the lifted one is, takes it (any group in the new design's one list); never
+    /// the lifted one itself. True when the spot
     /// changed. GPUI tells every project of each move, so leaving one never clears another's spot.
     pub fn moved(&mut self, slot: &ProjectSlot, inside: bool, after: bool) -> bool {
         let Some(lifted) = &self.lifted else {
             return false;
         };
         let same_kind = slot.key.starts_with("section:") == lifted.key.starts_with("section:");
-        let takes = inside && same_kind && slot.pinned == lifted.pinned && slot.key != lifted.key;
+        let alike = slot.mixed || (same_kind && slot.pinned == lifted.pinned);
+        let takes = inside && alike && slot.key != lifted.key;
         let next = if takes {
             Some(Spot {
                 key: slot.key.clone(),

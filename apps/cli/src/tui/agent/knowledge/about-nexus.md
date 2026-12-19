@@ -33,8 +33,18 @@ Read this page when someone asks what Nexus is, whether it is open source, or wh
 curl -fsSL nexus.inc/install | bash
 ```
 
+- The phone app is for iPhone and Android. `overview` says what it does and how to get it.
+
+## Pricing
+
 - Nexus is free to start: every feature is free for a person and their team.
-  People pay for more cloud hours and AI when they need them.
+- Nexus charges no fee for Claude Code or Codex on the person's own Claude or ChatGPT plan.
+  The plan pays its provider. Nexus records the session and does not bill it.
+- The organization's own provider keys are free too: no fee and no cap.
+- People pay only for what Nexus runs for them: AI on Nexus's provider accounts, and cloud machine hours.
+- Paid plans include a monthly allowance of AI and cloud hours. Past it, usage costs the provider's price plus Nexus's rate.
+- A new organization gets a one-time free start that pays for eligible models.
+- Owners run `nexus billing show` to see what the organization used, what is left and when it resets. `spend` says more.
 - Prices are on <https://nexus.inc/pricing>. Do not quote a price or a credit amount: send the person there.
 
 ## The site and the docs

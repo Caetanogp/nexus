@@ -28,6 +28,7 @@ use crate::frost::Transparency;
 use crate::motion;
 use crate::onboarding::{State, Step};
 use crate::palette::Palette;
+use crate::side::terminal::Terminal;
 
 /// The welcome mark, as the sign-in's.
 pub(super) const MARK: f32 = 56.;
@@ -51,6 +52,9 @@ struct Flow {
     run: usize,
     /// Plan's embedded Agents and plans page, built when the step opens.
     plans: Option<AnyView>,
+    /// Plan's install: its name and its terminal. Onboarding has no Workbench, so the install shows here, where the
+    /// person sees its output and answers a prompt (a password).
+    install: Option<(SharedString, Entity<Terminal>)>,
     /// Project's pick: a project id.
     pick: Option<String>,
 }
@@ -77,6 +81,26 @@ impl Onboarding {
         if let Some(flow) = &mut self.flow {
             flow.plans = None;
         }
+    }
+
+    /// An install started on Plan: show its terminal under the plans.
+    pub(super) fn show_install(&mut self, name: SharedString, shell: Entity<Terminal>) {
+        if let Some(flow) = &mut self.flow {
+            flow.install = Some((name, shell));
+        }
+    }
+
+    /// The install ended well: its terminal goes. A failed one stays, with its output.
+    pub(super) fn hide_install(&mut self) {
+        if let Some(flow) = &mut self.flow {
+            flow.install = None;
+        }
+    }
+
+    /// The terminal of the install on screen, if any.
+    #[cfg(test)]
+    pub(super) fn install_terminal(&self) -> Option<&Entity<Terminal>> {
+        self.flow.as_ref()?.install.as_ref().map(|(_, shell)| shell)
     }
 
     pub(super) fn new(cx: &mut Context<Workspace>) -> Onboarding {
@@ -165,6 +189,7 @@ impl Workspace {
             revisit,
             run: self.onboarding.runs,
             plans: None,
+            install: None,
             pick: None,
         });
     }
@@ -712,6 +737,30 @@ impl Workspace {
                 0,
             ))
             .child(rise(panel, "plans", 1))
+            .children(
+                self.onboarding
+                    .flow
+                    .as_ref()
+                    .and_then(|flow| flow.install.clone())
+                    .map(|(name, shell)| {
+                        v_flex()
+                            .id("onboarding-install")
+                            .debug_selector(|| "onboarding-install".into())
+                            .w_full()
+                            .gap(px(6.))
+                            .child(div().text_size(px(12.5)).text_color(palette.muted).child(name))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(180.))
+                                    .overflow_hidden()
+                                    .rounded(px(crate::tokens::radius::CARD))
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .child(shell),
+                            )
+                    }),
+            )
             .child(rise(
                 div()
                     .text_size(px(12.5))

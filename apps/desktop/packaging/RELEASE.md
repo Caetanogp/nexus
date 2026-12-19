@@ -141,9 +141,9 @@ the live keys once they are set. Their version, `0.0.0-test.<N>`, passes as an u
 
 ## What the release needs
 
-The `release` environment holds every secret, for every channel. Only the `release` job reads them, except
-`BRAND_ASSETS_KEY`, which a publishing run's Linux and Windows builds read too. The `release` job has no cloud
-identity. The `publish` job writes the bucket and reads no signing secret: for beta and stable it runs in `release`
+The `release` environment holds every signing secret, for every channel. Only the `release` job reads them. The
+`release` job has no cloud identity. The `build` and `host` jobs run in `release-build` instead ("The build cache"
+below). The `publish` job writes the bucket and reads no signing secret: for beta and stable it runs in `release`
 too, and reads the bucket variables and the Slack notice's values. `release` has no reviewer, so a release waits for
 no approval.
 
@@ -184,6 +184,41 @@ it is a repository variable, not an environment one. Without it, a build signs i
 from source, so the `plan` job refuses a beta or stable run while it is not set. A rehearsal goes on without it.
 
 The `release` job installs minisign 0.12 from its GitHub release and checks the archive's SHA-256 before it runs it.
+
+## The build cache
+
+The `build` and `host` jobs keep each compiled crate in a GCS bucket with sccache, so a release recompiles only what
+changed. Without the cache, each run compiles every crate: about 45 to 60 minutes for each Mac build.
+
+The jobs run in the environment `release-build`, not `release`. They run every dependency's build script. The
+publishers trust the identity of `release`, so a build job there could write the downloads bucket.
+
+Set it up once, in this order, before you merge a workflow that names `release-build`:
+
+1. Create a private GCS bucket for the cache only, not the downloads bucket. Add a lifecycle rule that deletes objects
+   30 days old.
+2. Create a service account, and give it `roles/storage.objectUser` on that bucket only.
+3. Give it a workload identity pool of its own, not the publishers' pool, and let that pool impersonate it only from
+   `repo:nexus-xyz/nexus:environment:release-build`.
+4. Make sure that the publishers' accounts (`GCP_SERVICE_ACCOUNT`, `GCP_STABLE_SERVICE_ACCOUNT`) do not trust
+   `release-build`.
+5. Create the GitHub environment `release-build`. Let it take only the branch `main`, with no reviewer.
+6. Put these values in it:
+
+| Name | Kind | What it is |
+| --- | --- | --- |
+| `BRAND_ASSETS_KEY` | secret | A read-only deploy key on nexus-xyz/nexus-brand, separate from the one in `release`. A publishing run's Linux and Windows builds read it. |
+| `BUILD_CACHE_BUCKET` | variable | The cache bucket's name. |
+| `GCP_BUILD_CACHE_SERVICE_ACCOUNT` | variable | The account from step 2. |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The provider from step 3. |
+
+Without the three variables, a build compiles every crate and says so in a notice. Without `BRAND_ASSETS_KEY`, a
+publishing run stops before it builds. A cache that fails during a build makes that build slower, never failed.
+
+Each build's summary shows sccache's statistics: hits, misses, and what it could not cache. It cannot cache the app's
+binaries, proc macros, or the thin LTO at the final link. Those compile in every run.
+
+The cache adds the bucket's storage, a few GB, and no runner minutes.
 
 The Windows installer is not signed yet. `package.ps1` signs it when the `AZURE_SIGNING_*` values exist.
 
