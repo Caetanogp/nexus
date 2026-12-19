@@ -11,6 +11,7 @@ use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
 use crate::model_detail::DetailPick;
+use crate::panel_state::PanelEvent;
 use crate::workspace_menu::WorkspacePick;
 
 /// What the model panel (`model_panel.rs`, `model_row.rs`, `model_detail.rs`) asks of the view that shows it: New
@@ -18,12 +19,11 @@ use crate::workspace_menu::WorkspacePick;
 pub trait ModelPanelHost: Sized + 'static {
     /// Close the model panel, on a click outside it.
     fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// The model panel's cursor: the row Enter picks.
+    /// The model panel's cursor: the row its pane shows, and the one Enter uses. The pointer never moves it
+    /// (`panel_state.rs`).
     fn picker_cursor(&self, cx: &App) -> usize;
-    /// The pointer is over the panel's row `ix`: the cursor moves there.
-    fn hover_panel_row(&mut self, ix: usize, cx: &mut Context<Self>);
-    /// Pick the model panel's model `row`.
-    fn pick_panel_model(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>);
+    /// Something happened in the panel: run it through [`crate::panel_state::step`] and do what it says.
+    fn panel_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>);
     /// A control in the model panel's detail pane picked `pick` for `row`.
     fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>);
 }

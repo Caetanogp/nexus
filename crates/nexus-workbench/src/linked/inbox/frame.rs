@@ -69,6 +69,8 @@ pub fn frame(items: &[Item<'_>]) -> String {
 pub enum Expiry {
     /// Its recipient was archived.
     Archived,
+    /// Its recipient was deleted.
+    Deleted,
     /// Its recipient did not take it within the time to live.
     Ttl,
 }
@@ -77,6 +79,7 @@ impl Expiry {
     pub fn reason(self) -> &'static str {
         match self {
             Self::Archived => "target_archived",
+            Self::Deleted => "target_deleted",
             Self::Ttl => "ttl",
         }
     }
@@ -86,9 +89,15 @@ impl Expiry {
 pub fn bounce(id: i64, title: &str, expiry: Expiry) -> String {
     let why = match expiry {
         Expiry::Archived => "that session was archived",
+        Expiry::Deleted => "that session was deleted",
         Expiry::Ttl => "that session did not take it within 24 hours",
     };
     format!("Your message {} to \"{title}\" expired: {why}.", label(id))
+}
+
+/// What a sender reads about a session that handed its work to session `next`.
+pub fn handed_off(next: &str) -> String {
+    format!("That session handed off its work. Send to its successor, session {next}.")
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ mod bot_mention;
 mod busy_model_tests;
 #[cfg(test)]
 mod chat_authority_tests;
+mod device_code;
 pub mod identity;
 mod queries;
 #[cfg(test)]
@@ -28,6 +29,7 @@ use theme_save::theme_saved;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use device_code::{CODE_LIMIT, CodeFailed, SLOW_CODE, start_device_code};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use nexus_client::device::{self, LoginError};
 use nexus_client::{Client, ClientOptions, config, sse};
@@ -1859,13 +1861,14 @@ impl Gateway {
                 });
                 gateway.clear_device_attempt(&cancelled);
             };
-            let started = device::start(&client, &label, client_id, &gateway.inner.ui_url).await;
+            let started = start_device_code(&client, &label, client_id, &gateway.inner.ui_url, CODE_LIMIT).await;
             if cancelled.load(Ordering::SeqCst) {
                 return;
             }
             let code = match started {
                 Ok(code) => code,
-                Err(error) => {
+                Err(CodeFailed::Slow) => return failed(SLOW_CODE.into()),
+                Err(CodeFailed::Answered(error)) => {
                     nexus_desktop_core::signals::sign_in_failed(&LoginError::Failed(error.clone()));
                     return failed(friendly(&error));
                 }

@@ -40,7 +40,7 @@ const MODES: [PermissionMode; 4] = [
 ];
 
 static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
-    prepare: super::opencode_launch::check,
+    prepare: Some(super::opencode_launch::check),
     tool_access: |_| crate::orchestra::AppToolAccess::Full,
     shell: "Bash",
     shell_aliases: &[],

@@ -684,7 +684,7 @@ fn sign_out_original(agent: SessionAgent) -> Result<(), String> {
     let args = nexus_desktop_agents::ui(agent)
         .sign_out_args()
         .ok_or("This agent has no sign-out command.")?;
-    let program = find(agent).ok_or("The agent is not installed on this computer.")?;
+    let program = find(agent).ok_or_else(|| crate::setup::agent::not_installed(agent))?;
     let logout = Spawn {
         program,
         args: args.iter().map(|arg| arg.to_string()).collect(),
@@ -1328,7 +1328,8 @@ pub fn spend_reset(
     crate::plan_book::begin_reset(login.0, &login.1, boundary);
     Ok(async move {
         let used = off_thread(move || {
-            let program = find(SessionAgent::Codex).ok_or("Codex is not on this computer.")?;
+            let program =
+                find(SessionAgent::Codex).ok_or_else(|| crate::setup::agent::not_installed(SessionAgent::Codex))?;
             runtime()?.block_on(plans::use_codex_reset(
                 program,
                 plan_env(SessionAgent::Codex),

@@ -67,6 +67,7 @@ pub mod codes;
 pub mod commit_trailer;
 pub mod computers;
 pub mod config;
+pub mod connector_reads;
 pub mod connectors;
 pub mod countries;
 pub mod design_systems;

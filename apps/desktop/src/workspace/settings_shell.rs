@@ -1635,7 +1635,9 @@ impl Workspace {
 
     pub(super) fn device_page_ctx(&self, cx: &mut Context<Self>) -> crate::pages::DeviceCtx {
         let this = cx.entity().downgrade();
+        let device_fixer = Some(self.fixer(cx));
         crate::pages::DeviceCtx {
+            device_fixer,
             local_workspace: self.is_local(),
             settings_fields: self.settings.shell.fields.clone(),
             gateway_url: self.gateway.url().into(),

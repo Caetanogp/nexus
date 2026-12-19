@@ -10,6 +10,7 @@ use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
 use crate::model_detail::DetailPick;
+use crate::panel_state::PanelEvent;
 use crate::workspace_menu::WorkspacePick;
 
 /// What a test's window shows: one piece of New session, drawn through the host.
@@ -28,7 +29,7 @@ pub struct FakeHost {
     pub cursor: usize,
     pub any_agent: usize,
     pub browsed: usize,
-    pub picked_models: Vec<LaunchRow>,
+    pub events: Vec<PanelEvent>,
     pub detail_picks: Vec<(LaunchRow, DetailPick)>,
 }
 
@@ -62,12 +63,8 @@ impl ModelPanelHost for FakeHost {
         self.cursor
     }
 
-    fn hover_panel_row(&mut self, ix: usize, _: &mut Context<Self>) {
-        self.cursor = ix;
-    }
-
-    fn pick_panel_model(&mut self, row: LaunchRow, _: &mut Window, _: &mut Context<Self>) {
-        self.picked_models.push(row);
+    fn panel_event(&mut self, event: PanelEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.events.push(event);
     }
 
     fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, _: &mut Context<Self>) {

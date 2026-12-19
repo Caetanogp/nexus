@@ -140,10 +140,11 @@ pub enum AppToolAccess {
     /// stay, under the agent's own permission check.
     NoTerminal,
     ReportOnly,
+    MemoryOnly,
 }
 
 impl AppToolAccess {
-    fn restrict(self, tools: Toolsets) -> Toolsets {
+    pub(crate) fn restrict(self, tools: Toolsets) -> Toolsets {
         match self {
             Self::Full => tools,
             Self::NoTerminal => Toolsets {
@@ -152,6 +153,10 @@ impl AppToolAccess {
             },
             Self::ReportOnly => Toolsets {
                 report: tools.report,
+                ..Toolsets::default()
+            },
+            Self::MemoryOnly => Toolsets {
+                memory: tools.memory,
                 ..Toolsets::default()
             },
         }
@@ -204,6 +209,9 @@ pub(crate) fn definitions(
     if toolsets.awake {
         listed.push(keep_awake::definition());
     }
+    if toolsets.memory {
+        listed.extend(nexus_agent_memory::tools::definitions());
+    }
     listed
 }
 
@@ -215,7 +223,7 @@ pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) 
 }
 
 fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: &Grant, port: u16) -> Option<Value> {
-    let url = format!("http://127.0.0.1:{port}/mcp/{}", grant.agent_id);
+    let url = server_url(port, &grant.agent_id);
     let timeout = TOOL_TIMEOUT.as_secs();
     let entry = match tools {
         AppTools::ClaudeOptions {
@@ -295,12 +303,7 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             None
         }
         // ACP registers the server directly, independently of OpenCode's merged configuration.
-        AppTools::AcpHttp(_) => Some(json!({
-            "type": "http",
-            "name": SERVER,
-            "url": url,
-            "headers": [{"name": "Authorization", "value": format!("Bearer {}", grant.token)}],
-        })),
+        AppTools::AcpHttp(_) => Some(acp_http_server(grant, port)),
         AppTools::NotOffered => return None,
     };
     if entry.is_none() {
@@ -317,6 +320,19 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
         spawn.env.insert(name.into(), with_loopback(value.as_deref()));
     }
     entry
+}
+
+fn server_url(port: u16, agent_id: &str) -> String {
+    format!("http://127.0.0.1:{port}/mcp/{agent_id}")
+}
+
+pub(crate) fn acp_http_server(grant: &Grant, port: u16) -> Value {
+    json!({
+        "type": "http",
+        "name": SERVER,
+        "url": server_url(port, &grant.agent_id),
+        "headers": [{"name": "Authorization", "value": format!("Bearer {}", grant.token)}],
+    })
 }
 
 /// `MCP_TOOL_TIMEOUT` for a Claude run: the inherited value when it is longer than [`TOOL_TIMEOUT`], else that.
@@ -540,7 +556,8 @@ impl Workbench {
             }
         }
         if let AppTools::AcpHttp(profile) = tools {
-            let probe = match (profile.prepare)(self.inner.host.as_ref(), spawn).await {
+            let Some(prepare) = profile.prepare else { return };
+            let probe = match prepare(self.inner.host.as_ref(), spawn).await {
                 Ok(probe) => probe,
                 Err(text) => {
                     notice(text);

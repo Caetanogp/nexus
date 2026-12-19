@@ -1,5 +1,6 @@
 import type { CoreClient, DeviceNotice, DeviceReset } from "@nexus/kit";
 import { revokeWith, thisDevice, webCryptoSigner } from "@nexus/kit/pairing";
+import { router } from "expo-router";
 import { useEffect } from "react";
 import { Alert, AppState } from "react-native";
 import { useAuth } from "./auth";
@@ -88,7 +89,12 @@ function showNotice(core: CoreClient, notice: DeviceNotice, signer: PhoneSigner 
 
 function showReset(core: CoreClient, reset: DeviceReset, signer: PhoneSigner | undefined) {
   const text = resetText(reset);
-  if (!signer) return Alert.alert("Device reset", `${text}\n\n${CANCEL_ELSEWHERE}`);
+  if (!signer) {
+    return Alert.alert("Device reset", `${text}\n\n${CANCEL_ELSEWHERE}`, [
+      { text: "Later", style: "cancel" },
+      { text: "Recover device access", onPress: () => router.push("/recover-device") },
+    ]);
+  }
   Alert.alert("Device reset", text, [
     { text: "Later", style: "cancel" },
     { text: "Cancel reset", style: "destructive", onPress: () => void act("Couldn't cancel the reset", async () => core.cancelE2eDeviceReset(await cancelResetBody(signer, reset.id))) },

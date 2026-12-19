@@ -1628,6 +1628,14 @@ const MAX_BASES: usize = 300;
 /// default base first ([`default_base`], `origin/main`), then the checked-out branch, then the local branches and the
 /// remote ones, each most recent first. No `<remote>/HEAD`, and no name twice.
 pub fn worktree_bases(repo: &Path) -> Result<Vec<String>, String> {
+    // A repository with no commit has nothing to start a worktree from, though git names its unborn branch: an
+    // empty list tells the form to offer the project folder.
+    let born = git(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_ok();
+    if !born
+        && git(repo, &["for-each-ref", "--count=1", "refs/heads", "refs/remotes"]).is_ok_and(|refs| refs.is_empty())
+    {
+        return Ok(Vec::new());
+    }
     let refs = git(
         repo,
         &[
@@ -2256,6 +2264,15 @@ mod tests {
         let mut rest = bases[1..].to_vec();
         rest.sort();
         assert_eq!(rest, ["main", "older"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_repository_with_no_commit_lists_no_base() {
+        let root = std::env::temp_dir().join(format!("nexus-workbench-bases-empty-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+        git(&root, &["init", "--quiet", "--initial-branch", "main"]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(worktree_bases(&root), Ok(Vec::new()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

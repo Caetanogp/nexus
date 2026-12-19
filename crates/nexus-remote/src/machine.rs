@@ -501,13 +501,19 @@ impl Remote {
         self.call_if_current(call, args, || true).await
     }
 
-    /// Verify the caller's authority after capturing the connection the request would use.
-    pub async fn call_if_current(
+    /// Ask the host to resend its current drafts without marking any transcript events as read.
+    pub async fn refresh_reply_if_current(
         &self,
-        call: &str,
-        args: Value,
+        thread: &str,
         current: impl FnOnce() -> bool,
-    ) -> std::result::Result<Value, CallError> {
+    ) -> std::result::Result<(), CallError> {
+        self.connection_if_current(current)?
+            .call("wb_thread_page", json!({ "threadId": thread, "limit": 1 }))
+            .await?;
+        Ok(())
+    }
+
+    fn connection_if_current(&self, current: impl FnOnce() -> bool) -> std::result::Result<Arc<Connection>, CallError> {
         let connection = self.connection().ok_or_else(|| {
             CallError::NotSent(match self.status() {
                 Status::NeedsUpdate { .. } => "This machine runs an older Nexus host: update it first.".to_string(),
@@ -521,6 +527,17 @@ impl Remote {
                 "This command's original source authority expired.".into(),
             ));
         }
+        Ok(connection)
+    }
+
+    /// Verify the caller's authority after capturing the connection the request would use.
+    pub async fn call_if_current(
+        &self,
+        call: &str,
+        args: Value,
+        current: impl FnOnce() -> bool,
+    ) -> std::result::Result<Value, CallError> {
+        let connection = self.connection_if_current(current)?;
         if call == "host_sign_in" {
             connection.active.clear();
         }

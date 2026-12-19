@@ -16,7 +16,7 @@ fn with_card(cx: &mut TestAppContext, exercise: impl FnOnce(Entity<Workspace>, &
     with_runner(cx, false, |workspace, cx, _| exercise(workspace, cx))
 }
 
-fn with_runner(
+pub(in crate::workspace) fn with_runner(
     cx: &mut TestAppContext,
     hold: bool,
     exercise: impl FnOnce(Entity<Workspace>, &mut VisualTestContext, &dyn Fn() -> Vec<Value>),
@@ -53,7 +53,10 @@ fn with_runner(
         let runs = super::super::runs::Runs::deferred(
             "test-machine",
             Arc::new(move |command, args| {
-                if matches!(command, "wb_app_action_answer" | "wb_session_start_answer") {
+                if matches!(
+                    command,
+                    "wb_app_action_answer" | "wb_session_start_answer" | "wb_interrupt"
+                ) {
                     calls.lock().unwrap().push(args);
                 }
                 let (send, receive) = futures::channel::oneshot::channel();
@@ -109,7 +112,7 @@ fn with_runner(
     answers()
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(in crate::workspace) fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     dirty(cx);
     present(cx);
