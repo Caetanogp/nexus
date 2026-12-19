@@ -24,9 +24,9 @@ pub(crate) fn refusal(halt: Halt) -> &'static str {
     }
 }
 
-/// Whether `start`'s error is a halt's refusal.
+/// Whether `start`'s error is a halt's refusal, or a dormant session's (archived or settled, `snooze.rs`).
 pub(crate) fn is_refusal(error: &str) -> bool {
-    error == HALTED_BY_PERSON || error == HALTED_ABOVE
+    error == HALTED_BY_PERSON || error == HALTED_ABOVE || crate::snooze::is_dormant_refusal(error)
 }
 
 /// `start_session`'s refusal under a halt above the parent.
@@ -283,11 +283,13 @@ impl Workbench {
     }
 
     /// `begin_turn`'s check for a linked session's message or a result to a running agent, under its run's state lock
-    /// (where Interrupt writes its halt): why the halted session takes no such message. A halt that can't be read
-    /// counts as the person's.
+    /// (where Interrupt writes its halt): why the halted or dormant session takes no such message. Nexus's own notices
+    /// count too: a dormant session hears no watched command's exit. A halt that can't be read counts as the person's.
     pub(crate) fn message_refusal(&self, thread_id: &str) -> Option<&'static str> {
         match self.reader().thread(thread_id) {
-            Ok(record) => record.as_ref().and_then(Halt::of).map(refusal),
+            Ok(record) => record.as_ref().and_then(|record| {
+                crate::snooze::dormant_refusal(&record.summary).or_else(|| Halt::of(record).map(refusal))
+            }),
             Err(_) => Some(refusal(Halt::Fault)),
         }
     }

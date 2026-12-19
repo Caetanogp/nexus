@@ -424,7 +424,8 @@ impl Workbench {
         Ok(Vec::new())
     }
 
-    /// Whether the session may take its inbox now: not halted, archived, stopping or starting, and idle.
+    /// Whether the session may take its inbox now: not halted, dormant (archived or settled), stopping or starting, and
+    /// idle.
     fn inbox_open(&self, thread_id: &str) -> crate::Result<bool> {
         if self.shutting_down() {
             return Ok(false);
@@ -432,7 +433,7 @@ impl Workbench {
         let Some(record) = self.reader().thread(thread_id)? else {
             return Ok(false);
         };
-        if record.summary.archived || Halt::of(&record).is_some() {
+        if record.summary.dormant() || Halt::of(&record).is_some() {
             return Ok(false);
         }
         Ok(match self.live(thread_id) {

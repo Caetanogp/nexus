@@ -124,7 +124,7 @@ pub(crate) fn next(error: &str, tries: usize) -> (Option<Duration>, String) {
 
 impl Workbench {
     /// After a turn that a passing fault ended at log row `ended`: waits, then sends Continue. Not when the session
-    /// moved on meanwhile: the person wrote or stopped it, or archived it.
+    /// moved on meanwhile: the person wrote or stopped it, or archived or settled it.
     pub(crate) fn retry_busy_turn(&self, thread_id: &str, ended: i64, wait: Duration) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -159,7 +159,7 @@ impl Workbench {
         let Ok(record) = self.record(thread_id) else {
             return false;
         };
-        if record.summary.archived || crate::linked::Halt::of(&record).is_some() {
+        if record.summary.dormant() || crate::linked::Halt::of(&record).is_some() {
             return false;
         }
         if let Some(live) = self.live(thread_id) {

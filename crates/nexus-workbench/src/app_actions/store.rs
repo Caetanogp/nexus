@@ -120,7 +120,12 @@ fn session_row(record: &ThreadRecord) -> Value {
         "status": summary.status,
         "agent": summary.agent,
     });
-    for (key, on) in [("pinned", summary.pinned), ("archived", summary.archived)] {
+    let settled = summary.aside.settled_at.is_some();
+    for (key, on) in [
+        ("pinned", summary.pinned),
+        ("archived", summary.archived),
+        ("settled", settled),
+    ] {
         if on {
             row[key] = Value::Bool(true);
         }
@@ -248,12 +253,46 @@ pub(super) fn session_archive(
     archive_sessions(workbench, targets, args, true)
 }
 
+/// Brings archived or settled sessions back to the active list: the way an agent reaches a dormant session
+/// (`snooze.rs`), which takes no message until then. It starts nothing; the next message does. Undo archives again the
+/// ones that were archived; a settled one has no settle action to go back with.
 pub(super) fn session_restore(
     workbench: &Workbench,
     targets: &dyn Targets,
     args: &Map<String, Value>,
 ) -> Result<Outcome, OrchError> {
-    archive_sessions(workbench, targets, args, false)
+    let records = sessions(targets, args)?;
+    let was_archived: Vec<&str> = records
+        .iter()
+        .filter(|record| record.summary.archived)
+        .map(|record| record.summary.id.as_str())
+        .collect();
+    let changed = patch_each(
+        workbench,
+        &records,
+        |record| record.summary.dormant(),
+        |record| ThreadPatch {
+            archived: record.summary.archived.then_some(false),
+            settled: record.summary.aside.settled_at.is_some().then_some(false),
+            ..ThreadPatch::default()
+        },
+    )?;
+    let archived_again: Vec<&String> = changed
+        .iter()
+        .filter(|id| was_archived.contains(&id.as_str()))
+        .collect();
+    let undo = if archived_again.is_empty() {
+        Vec::new()
+    } else {
+        vec![Step {
+            id: "session.archive",
+            args: json!({ "session_ids": archived_again }),
+        }]
+    };
+    Ok(Outcome {
+        result: json!({ "restored": changed }),
+        undo,
+    })
 }
 
 pub(super) fn session_pin(

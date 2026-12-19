@@ -255,7 +255,7 @@ pub const CATALOG: &[Action] = &[
     },
     Action {
         id: "session.restore",
-        summary: "Bring archived sessions back.",
+        summary: "Bring archived or settled sessions back. Do it before messaging one: they take no messages.",
         args: store::session_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_restore),

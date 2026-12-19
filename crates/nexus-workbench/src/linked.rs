@@ -288,6 +288,9 @@ pub enum OrchCode {
     OrgMismatch,
     /// The host has no list prices at all, so the tree's spend can't be counted.
     UnpricedModel,
+    /// The session is archived or settled: it takes no message until the app action `session.restore` brings it
+    /// back (`snooze.rs`).
+    Dormant,
     UnknownModel,
     /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
     /// the agent off for subsessions ([`SubsessionAgents`]).

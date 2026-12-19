@@ -555,6 +555,11 @@ impl Workbench {
             if let Some(limit) = confined {
                 return refuse(OrchCode::ProjectUntrusted, limit);
             }
+            // Said only once the caller may reach the session: archived or settled, it takes no message until the
+            // app action `session.restore` brings it back (`snooze.rs`).
+            if let Some(refusal) = crate::snooze::dormant_refusal(&target.summary) {
+                return refuse(OrchCode::Dormant, refusal);
+            }
             return Ok(target);
         }
         refuse(OrchCode::BadInput, UNAVAILABLE)

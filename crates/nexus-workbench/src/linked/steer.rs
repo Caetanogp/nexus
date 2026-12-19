@@ -14,10 +14,6 @@ use crate::event::{Sender, ThreadStatus, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{Live, LiveState, SteerSource, Workbench};
 
-/// Refusal text when `message_child` targets an archived child session.
-pub(crate) const ARCHIVED: &str = "That session is archived and cannot take messages. Restore it first, or start a \
-                                   new session.";
-
 /// Whether a session is idle, in a live turn, or unavailable for a message.
 pub(super) enum BusyState {
     /// No active turn, no pending input, not stopping, and not starting.
@@ -308,7 +304,7 @@ impl Workbench {
             if this
                 .reader()
                 .thread(&child_id)?
-                .is_some_and(|record| record.summary.archived)
+                .is_some_and(|record| record.summary.dormant())
             {
                 this.expire_inbox_of(&child_id, super::inbox::frame::Expiry::Archived);
             }

@@ -371,29 +371,35 @@ async fn halted_session_records_the_undelivered_notice_without_clearing_halt() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// Archiving leaves the agent running, so an archived session still gets the notice, and it stays archived.
+/// An archived or settled session hears no watched command's exit, even while its agent still runs: no turn starts,
+/// the transcript says the agent was not told, and the session stays dormant.
 #[tokio::test]
-async fn an_archived_session_gets_the_notice_and_stays_archived() {
-    let s = setup_terminal("watch-archived");
-    let thread = idle_session(&s).await;
-    s.workbench
-        .update(
-            &thread.id,
-            ThreadPatch {
-                archived: Some(true),
-                ..Default::default()
-            },
-        )
-        .expect("archive");
+async fn a_dormant_session_gets_no_notice_and_stays_dormant() {
+    let patches = [
+        ThreadPatch {
+            archived: Some(true),
+            ..Default::default()
+        },
+        ThreadPatch {
+            settled: Some(true),
+            ..Default::default()
+        },
+    ];
+    for (n, patch) in patches.into_iter().enumerate() {
+        let s = setup_terminal(&format!("watch-dormant-{n}"));
+        let thread = idle_session(&s).await;
+        s.workbench.update(&thread.id, patch).expect("put it to rest");
+        assert!(s.workbench.is_live(&thread.id), "the agent still runs");
 
-    let notices = marker(&s.workbench, &thread.id, "archived-marker").await;
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    let events = wait_for(&s.workbench, &thread.id, |e| turn_ends(e).len() == 2).await;
-    assert!(undelivered(&events).is_empty());
-    assert!(shown(&s, &thread.id).expect("shown").archived);
+        run_watched(&s.workbench, &thread.id, "d-1", "exit 0").await;
+        let events = wait_for(&s.workbench, &thread.id, |e| !undelivered(e).is_empty()).await;
+        assert!(watch_notices(&events).is_empty(), "{events:#?}");
+        assert_eq!(turn_ends(&events).len(), 1, "a turn started");
+        assert!(shown(&s, &thread.id).expect("shown").dormant());
 
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
 }
 
 /// The idle stop keeps a session while its watched command runs, past the background-work time, so the exit notice

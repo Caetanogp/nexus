@@ -5,7 +5,7 @@
 //! person sets one ([`WatchNoticeLimit`]). A set limit applies to each session until the person types a message, or
 //! the session's parent sends it one. The terminal tool reports when the limit leaves no room for a watch.
 //! When the session's agent stopped meanwhile, the notice starts it again as a turn Nexus logs in its own
-//! name, unless the session is halted or archived.
+//! name, unless the session is halted or dormant (archived or settled).
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -633,13 +633,13 @@ impl Workbench {
     }
 
     /// The agent stopped while its watched command ran: the notice starts it again, as the watch promised. A halted,
-    /// archived or closing session is not woken. False when it was not woken.
+    /// dormant (archived or settled) or closing session is not woken. False when it was not woken.
     fn wake_for_watch(&self, exit: &WatchExit, epoch: u64) -> bool {
         let Ok(Some(record)) = self.reader().thread(&exit.thread) else {
             return false;
         };
         let wakes = !self.shutting_down()
-            && !record.summary.archived
+            && !record.summary.dormant()
             && crate::linked::Halt::of(&record).is_none()
             && self.in_scope(&record.scope);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {

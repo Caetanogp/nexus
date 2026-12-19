@@ -3538,7 +3538,8 @@ impl Workbench {
     fn continue_elsewhere(&self, thread_id: &str) {
         let (this, id) = (self.clone(), thread_id.to_string());
         tokio::spawn(async move {
-            if this.shutting_down() {
+            // Archived or settled meanwhile: it never continues by itself (`snooze.rs`).
+            if this.shutting_down() || this.is_dormant(&id) {
                 return;
             }
             if let Err(error) = this.resume(&id).await {
@@ -3573,7 +3574,8 @@ impl Workbench {
             let cleared = self.change_at(&thread_id, false, |record| {
                 if record.summary.limited.is_some_and(|stop| stop.scheduled) {
                     record.summary.limited = None;
-                    taken = true;
+                    // A dormant session never continues by itself (`snooze.rs`): its stop just goes.
+                    taken = !record.summary.dormant();
                 }
             });
             if cleared.is_err() || !taken {
@@ -5323,6 +5325,13 @@ impl Workbench {
         }
         self.settle(thread_id).await?;
         let record = self.record(thread_id)?;
+        // A dormant session (archived or settled) takes only the person's own message, which brings it back below.
+        // Anything else is refused before it is logged: an agent brings the session back first (`session.restore`).
+        if !(person && from.is_none())
+            && let Some(refusal) = snooze::dormant_refusal(&record.summary)
+        {
+            return Err(refusal.into());
+        }
         if self
             .worktree_of(&record)
             .as_ref()
@@ -5423,8 +5432,12 @@ impl Workbench {
         if typed_by_person || from_parent {
             self.inner.terminals.reset_watch_budget(thread_id);
         }
-        if record.summary.archived {
-            self.change(thread_id, |record| record.summary.archived = false)?;
+        // The person's own message brings a dormant session back to the active list (`snooze.rs`).
+        if owed && record.summary.dormant() {
+            self.change(thread_id, |record| {
+                record.summary.archived = false;
+                record.summary.aside.settled_at = None;
+            })?;
         }
         if person && let Some(live) = self.live(thread_id) {
             self.arm_live_result_resume(thread_id, &live);
@@ -6327,6 +6340,11 @@ impl Workbench {
         let thread_id = record.summary.id.clone();
         if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
             return Err(linked::inbox::QUIT.into());
+        }
+        // Read now, not from `record`: the person's message brought the session back after its caller read it, and an
+        // archive or a settle may have come since. A dormant session starts nothing (`snooze.rs`); a result waits.
+        if let Some(refusal) = snooze::dormant_refusal(&self.record(&thread_id)?.summary) {
+            return if idle_result { Ok(false) } else { Err(refusal.into()) };
         }
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
         // A linked session's message or a result to a halted one is refused there, and its row taken back.
@@ -9554,6 +9572,12 @@ impl Workbench {
                 self.stop_live(&live, StopReason::Idle, None);
             }
         }
+    }
+
+    /// Whether the session is archived or settled ([`ThreadSummary::dormant`]). Nexus sends a dormant session nothing on
+    /// the person's behalf (Continue at reset, a pull request's news); a session it can't read counts as dormant.
+    pub fn is_dormant(&self, thread_id: &str) -> bool {
+        self.record(thread_id).map_or(true, |record| record.summary.dormant())
     }
 
     /// Whether an agent process is running for the session.
