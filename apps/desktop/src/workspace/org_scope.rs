@@ -433,11 +433,11 @@ impl Workspace {
     /// `org` chose, and an agent it chose none for is asked for on New session. A personal organization never takes
     /// over a work login.
     pub(super) fn enter_org_accounts(&mut self, org: &str, cx: &mut Context<Self>) {
-        // Tests never write the settings file, and `off_thread` is an OS thread the test scheduler cannot follow.
+        // Tests never write the organization account choices.
         if cfg!(test) {
             return;
         }
-        let entering = crate::pages::subscriptions::enter_org(org.to_string());
+        let entering = crate::pages::subscriptions::enter_org(org.to_string(), cx.background_executor());
         cx.spawn(async move |this, cx| {
             let saved = entering.await;
             let _ = this.update(cx, |this, cx| {

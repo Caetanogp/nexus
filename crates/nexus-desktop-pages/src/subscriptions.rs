@@ -502,11 +502,12 @@ pub fn leave_org() {
 /// none for is asked for on New session.
 pub fn enter_org(
     org: String,
-) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
+    executor: &BackgroundExecutor,
+) -> Task<Result<nexus_desktop_core::settings::Settings, String>> {
     if let Ok(mut current) = ORG.lock() {
         *current = Some(org.clone());
     }
-    off_thread(move || {
+    executor.spawn(async move {
         crate::desktop_settings::update(move |settings| {
             settings.enter_org(
                 &org,
@@ -529,8 +530,9 @@ pub fn enter_org(
 pub fn choose(
     agent: SessionAgent,
     account: Option<String>,
-) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
-    save_choice(move |settings| {
+    executor: &BackgroundExecutor,
+) -> Task<Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(executor, move |settings| {
         let root = accounts_root().ok_or("This computer has no app data folder.")?;
         account_controls::select(settings, &root, agent, account)?;
         nexus_desktop_agents::ui(agent).set_switches_accounts(settings, false);
@@ -543,8 +545,9 @@ pub fn choose(
 pub fn pick(
     agent: SessionAgent,
     account: Option<String>,
-) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
-    save_choice(move |settings| {
+    executor: &BackgroundExecutor,
+) -> Task<Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(executor, move |settings| {
         let root = accounts_root().ok_or("This computer has no app data folder.")?;
         account_controls::select(settings, &root, agent, account)
     })
@@ -554,8 +557,9 @@ pub fn pick(
 pub fn set_switching(
     agent: SessionAgent,
     on: bool,
-) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
-    save_choice(move |settings| {
+    executor: &BackgroundExecutor,
+) -> Task<Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(executor, move |settings| {
         nexus_desktop_agents::ui(agent).set_switches_accounts(settings, on);
         Ok(())
     })
@@ -563,9 +567,10 @@ pub fn set_switching(
 
 /// Saves a change to the account choices off the UI thread, and keeps what drawing reads of them.
 fn save_choice(
+    executor: &BackgroundExecutor,
     change: impl FnOnce(&mut nexus_desktop_core::settings::Settings) -> Result<(), String> + Send + 'static,
-) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
-    off_thread(move || {
+) -> Task<Result<nexus_desktop_core::settings::Settings, String>> {
+    executor.spawn(async move {
         crate::desktop_settings::update(change).map(|(settings, ())| {
             note_chosen(&settings);
             settings
@@ -1083,8 +1088,9 @@ impl Plans {
         self.problem = None;
         self.removed_note = None;
         cx.spawn(async move |this, cx| {
-            let saved =
-                off_thread(move || crate::desktop_settings::update(change).map(|(settings, ())| settings)).await;
+            let saved = cx
+                .background_spawn(async move { crate::desktop_settings::update(change).map(|(settings, ())| settings) })
+                .await;
             let _ = this.update(cx, |page, cx| {
                 page.busy = false;
                 match saved {
@@ -1412,6 +1418,17 @@ mod tests {
         login_command, plan_name, plan_payer, plans, resets_in, row_folds, starts_open, tightest, used_pct,
         window_label,
     };
+
+    #[gpui_kit::test]
+    fn picking_an_account_queues_the_save_on_the_background_executor(cx: &mut gpui_kit::TestAppContext) {
+        use futures::FutureExt as _;
+
+        // This test does not own the settings store, so the save must report that it is read-only.
+        let pick = super::pick(SessionAgent::Claude, None, &cx.executor());
+        assert!(cx.dispatcher.tick(true), "the save must be queued on the test executor");
+        let result = pick.now_or_never().expect("the save finished");
+        assert_eq!(result.err().as_deref(), Some(crate::desktop_settings::READ_ONLY));
+    }
 
     #[cfg(feature = "grok")]
     #[test]

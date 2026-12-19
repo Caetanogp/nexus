@@ -133,18 +133,8 @@ fn the_chip_offers_the_accounts_and_a_pick_moves_the_check(cx: &mut gpui_kit::Te
         let active: Vec<_> = plans.iter().map(|plan| plan.active).collect();
         assert_eq!(active, [false, true], "the check moves before the save lands");
     });
-    // `a_9` has no folder on this computer: the save refuses it, says so, and the accounts are read again. The save runs
-    // on its own OS thread (`subscriptions::off_thread`), which `run_until_parked` does not wait for, so wait for its
-    // answer here: a slow disk on a CI runner otherwise checks before the save has answered.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        cx.run_until_parked();
-        let answered = workspace.update(cx, |workspace, cx| workspace.composer.state(cx).note.is_some());
-        if answered || std::time::Instant::now() > deadline {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    // The failed save reports the error and clears the old reading.
+    cx.run_until_parked();
     workspace.update(cx, |workspace, cx| {
         assert!(workspace.composer.state(cx).note.is_some());
         assert!(workspace.plan_probe.reading().is_none());

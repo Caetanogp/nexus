@@ -722,7 +722,7 @@ impl Workspace {
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
             }
             Fix::UseAccount(agent, account) => {
-                let saving = crate::pages::subscriptions::choose(agent, account);
+                let saving = crate::pages::subscriptions::choose(agent, account, cx.background_executor());
                 cx.spawn(async move |this, cx| {
                     let saved = saving.await;
                     let _ = this.update(cx, |this, cx| {

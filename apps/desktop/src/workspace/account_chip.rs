@@ -163,7 +163,7 @@ impl Workspace {
                 plan.active = plan.account == account;
             }
         }
-        let saving = subscriptions::pick(agent, account);
+        let saving = subscriptions::pick(agent, account, cx.background_executor());
         cx.spawn(async move |this, cx| {
             let saved = saving.await;
             let applied = this.update(cx, |this, cx| {
@@ -192,7 +192,7 @@ impl Workspace {
     /// moves back when the save fails.
     fn set_account_switching(&mut self, agent: SessionAgent, on: bool, cx: &mut Context<Self>) {
         subscriptions::note_switching(agent, on);
-        let saving = subscriptions::set_switching(agent, on);
+        let saving = subscriptions::set_switching(agent, on, cx.background_executor());
         cx.spawn(async move |this, cx| {
             let saved = saving.await;
             let applied = this.update(cx, |this, cx| {
