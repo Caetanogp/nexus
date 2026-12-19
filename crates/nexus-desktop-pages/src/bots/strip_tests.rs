@@ -23,7 +23,7 @@ fn patches(gateway: &Gateway) -> Vec<Value> {
         .collect()
 }
 
-/// The chip names the bot's model and level; a row of the panel saves that model and nothing else.
+/// The chip names the bot's model and level; a click on a row of the panel saves that model and nothing else.
 #[gpui_kit::test]
 fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut TestAppContext) {
     let mut sonnet = bot(None);
@@ -40,8 +40,6 @@ fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut Tes
         "the session's panel opens"
     );
     assert!(cx.debug_bounds("launch-mode-default").is_none(), "no permission modes");
-    // The panel leaves at once, rather than over its exit animation.
-    cx.update(|_, cx| cx.set_reduce_motion(true));
     click(cx, "launch-row-0");
     assert_eq!(patches(&gateway), [json!({ "model": "claude-opus-5-5" })]);
     let model = page.read_with(cx, |page, cx| {
@@ -52,8 +50,11 @@ fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut Tes
         Some("claude-opus-5-5"),
         "Gateway's answer keeps the pick"
     );
-    // The panel leaves over `motion::MENU_OUT` on the wall clock: its state says it closed.
-    assert!(!page.read_with(cx, |page, _| page.models.open), "a pick closes it");
+    // The panel's state machine (`panel_state.rs`): a click uses the model and keeps the panel open on it.
+    assert!(
+        cx.debug_bounds("launch-model-menu").is_some(),
+        "a click keeps the panel open"
+    );
 }
 
 /// The panel lists every agent's models, as New bot's does: a row of another agent saves that agent and its model in

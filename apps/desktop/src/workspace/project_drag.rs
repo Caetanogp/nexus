@@ -87,7 +87,10 @@ impl Workspace {
                 if let Some(order) = sb.project_drag.dropped(&dropped) {
                     // Keeping the order is the window's (`on_sidebar_event`). Gateway projects keep an order of their
                     // own, so Local mode's stays as it was.
-                    cx.emit(if dropped.key.starts_with("section:") {
+                    // The new design's one list keeps one order for its sections and projects together.
+                    cx.emit(if dropped.mixed {
+                        SidebarEvent::ReorderMixed(order)
+                    } else if dropped.key.starts_with("section:") {
                         SidebarEvent::ReorderSections(
                             order
                                 .into_iter()

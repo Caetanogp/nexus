@@ -179,11 +179,7 @@ impl SetupLine {
             Some(Run::Running) => resolved.running = true,
             Some(Run::Failed { code, last }) => {
                 resolved.tone = Tone::Failed;
-                resolved.why = Some(
-                    last.or_else(|| code.map(|code| format!("It exited with code {code}.")))
-                        .unwrap_or_else(|| "It didn't finish.".into())
-                        .into(),
-                );
+                resolved.why = Some(crate::failure::explain(last.as_deref(), code).into());
                 for action in &mut resolved.actions {
                     if matches!(action.fix, Fix::RunInTerminal(_)) {
                         action.label = "Try again".into();
@@ -422,7 +418,7 @@ mod tests {
             let line = SetupLine::new("narrow", Lucide::Info, "Codex isn't installed on this computer.")
                 .why("npm error path /usr/lib/node_modules/@openai/codex")
                 .fix("Try again", Fix::run("npm install -g @openai/codex"))
-                .fix("Coding agents", Fix::open(PageId::Agents));
+                .fix(crate::agent::SETTINGS_PAGE, Fix::open(PageId::Agents));
             let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, WindowAppearance::Dark);
             div().w(px(self.width)).child(line.render(&fixer, palette, cx))
         }

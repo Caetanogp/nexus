@@ -97,6 +97,7 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-desktop-mcp` | The MCP servers that each Code session's agent gets, and outside access. | `nexus-workbench`, `nexus-remote`, `nexus-desktop-core`, `nexus-pull-requests`, `nexus-agent-memory` |
 | `nexus-browser` | The session browser's rules: allowed addresses, dev-server checks, cookie import. | `nexus-client` |
 | `nexus-desktop-record` | Screen recordings for agents (macOS). | none |
+| `nexus-theme-rules` | The colour theme and layout rules every app shares, with fixtures for other languages. No UI, no I/O; builds for wasm. | none |
 | `nexus-desktop-gpui` (`apps/desktop`) | The desktop app. | almost every crate above |
 | `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory` |
 

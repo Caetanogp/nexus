@@ -15,15 +15,19 @@ import { SessionHandoffView } from "./session-handoff-view";
 import { Sheet, SheetRow, SheetTitle } from "./sheet";
 import { SessionChanges, SessionTerminal } from "./session-workbench";
 import type { TerminalCommand } from "./read-only-workbench";
+import type { CommandModel } from "./use-command-model";
+import { CommandModelPage, CommandModelRow } from "./command-model-ui";
 
 export type SessionSettingsPage = "summary" | "handoff" | "model" | "effort" | "payer" | "transcript" | "changes" | "terminal" | "report";
-export function SessionSettingsSheet({ page, onPage, onClose, session, state, error, title, origin, project, agent, transcriptView, onTranscriptView, workbench, terminal, running, handoff, report }: {
+export function SessionSettingsSheet({ page, onPage, onClose, session, state, error, title, origin, project, agent, transcriptView, onTranscriptView, workbench, terminal, running, handoff, report, command }: {
   page: SessionSettingsPage | null; onPage: (page: SessionSettingsPage) => void; onClose: () => void;
   session?: ComputerSession; state?: ComputerState; error?: string; title: string; origin: string; project?: string; agent?: string | null;
   transcriptView: TranscriptView; onTranscriptView: (view: TranscriptView) => void;
   workbench?: boolean; terminal?: readonly TerminalCommand[]; running?: boolean; handoff?: { prompt: string; onOpen: (threadId: string) => void };
   /** A teammate's session: Report it, and hide its author (App Review 1.2, `team-sessions.ts`). Never on your own. */
   report?: { target: ReportTarget; hide?: HiddenAuthor };
+  /** The model by command, for a session the computer's settings do not describe (`use-command-model.ts`). */
+  command?: CommandModel;
 }) {
   const { height } = useWindowDimensions();
   const reporting = useContentReport();
@@ -42,6 +46,8 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
   }
   const settings = state?.settings;
   const edit = state?.edit;
+  // The computer's settings do not describe this session (a run in a terminal): its model changes by command.
+  const byCommand = settings ? undefined : command;
   const displayed = settings?.pending ? requestedSettings(settings) : edit;
   const computer = state?.computers.find((c) => c.computerId === session?.computerId);
   const awake = !!computer && !!session?.awake(computer);
@@ -63,7 +69,7 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
       </ScrollView>
     </Sheet>;
   }
-  const status = error ?? state?.error ?? (busy ? state?.notice ?? "Checking settings…" : !session ? "Settings need a verified origin computer. Open this older session on its computer to update it." : !computer ? "Checking the computer…" : !supports ? "Update Nexus on this computer to change models from your phone." : !awake ? "The computer is offline. Open Nexus there to change settings." : settings?.reason ?? (edit && settings && !validSettings(settings.models, edit) ? "This model or effort is no longer available. Choose another before applying." : changed && blocked ? "This session's reasoning effort is set on the computer. Choose a reasoning effort before applying." : state?.notice));
+  const status = byCommand ? undefined : error ?? state?.error ?? (busy ? state?.notice ?? "Checking settings…" : !session ? "Settings need a verified origin computer. Open this older session on its computer to update it." : !computer ? "Checking the computer…" : !supports ? "Update Nexus on this computer to change models from your phone." : !awake ? "The computer is offline. Open Nexus there to change settings." : settings?.reason ?? (edit && settings && !validSettings(settings.models, edit) ? "This model or effort is no longer available. Choose another before applying." : changed && blocked ? "This session's reasoning effort is set on the computer. Choose a reasoning effort before applying." : state?.notice));
   if (page === "transcript") return <Sheet visible onClose={onClose}><SheetTitle>Transcript view</SheetTitle>
     {TRANSCRIPT_VIEWS.map(({ id, label, detail }) => (
       <RemoteChoice key={id} label={label} detail={detail} selected={id === transcriptView} onPress={() => onTranscriptView(id)} />
@@ -95,6 +101,10 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
             onPress={() => void session?.compact()} />
         ) : null}
       </> : null}
+      {byCommand ? <>
+        <RemoteDivider />
+        <CommandModelRow command={byCommand} onPress={() => onPage("model")} />
+      </> : null}
       {report ? <>
         <SheetRow label="Report" tone="danger" onPress={() => { haptic("tap"); onPage("report"); }} />
         {report.hide ? <SheetRow label="Hide content from this person" tone="danger" onPress={() => {
@@ -108,13 +118,14 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
     ) : page === "payer" ? <>
       <SettingsNote>{settings?.payer.label ?? "Payment route has not been reported by the computer."}{settings?.payer.detail ? `\n${settings.payer.detail}` : ""}</SettingsNote>
       <SettingsNote>This session keeps the payment route it started with. Choose a different route in a new session.</SettingsNote>
-    </> : page === "model" && settings && edit ? <RemoteModels models={settings.models} selected={displayed?.model ?? null} disabled={disabled} onPick={(model) => { session?.edit({ model, effort: settings.models.find((m) => m.id === model)?.efforts.some((effort) => effort === edit.effort) ? edit.effort : null }); onPage("summary"); }} />
+    </> : page === "model" && byCommand ? <CommandModelPage command={byCommand} onPicked={() => onPage("summary")} />
+      : page === "model" && settings && edit ? <RemoteModels models={settings.models} selected={displayed?.model ?? null} disabled={disabled} onPick={(model) => { session?.edit({ model, effort: settings.models.find((m) => m.id === model)?.efforts.some((effort) => effort === edit.effort) ? edit.effort : null }); onPage("summary"); }} />
       : page === "effort" && edit ? <RemoteEfforts efforts={model?.efforts ?? []} selected={kept ? undefined : displayed?.effort ?? null} disabled={disabled} onPick={(effort) => { session?.edit({ ...edit, effort }, true); onPage("summary"); }} /> : null}
     {settings?.pending ? <SettingsNote>{`Effective: ${settings.models.find((m) => m.id === settings.model)?.name ?? settings.model ?? "Computer default"} · ${settings.effortUnknown ? COMPUTER_EFFORT : effortLabel(settings.effort)}\nWaiting for the agent to apply the saved change.`}</SettingsNote> : null}
     <SettingsNote danger={!!(error ?? state?.error)} icon={status ? (error ?? state?.error ? "warning" : "info") : undefined}>{status ?? " "}</SettingsNote>
     {page !== "summary" ? <SettingsAction icon="back" label="Back to session settings" onPress={() => onPage("summary")} /> : null}
     {page !== "handoff" && changed && edit && settings && !settings.pending ? <SettingsAction icon="check" label={busy ? "Saving…" : "Apply model settings"} disabled={disabled || blocked || !validSettings(settings.models, edit)} onPress={() => void session?.apply()} /> : null}
-    {page !== "handoff" && session ? <SettingsAction icon="refresh" label="Refresh settings" disabled={busy || !awake || !supports} onPress={() => void session.describe()} /> : null}
+    {page !== "handoff" && session && !byCommand ? <SettingsAction icon="refresh" label="Refresh settings" disabled={busy || !awake || !supports} onPress={() => void session.describe()} /> : null}
     </ScrollView>
   </Sheet>;
 }

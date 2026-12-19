@@ -102,14 +102,7 @@ fn keeps_a_json_error_whole_not_its_closing_brace() {
          \"Invalid authorization code.\",\n    \"code\": \"invalid_grant\"\n  }\n}\n",
         Instant::now(),
     );
-    assert_eq!(
-        said.last(),
-        Some(&Event::Line(
-            "Error logging in: token endpoint returned status 400 Bad Request: { \"error\": { \"message\": \
-             \"Invalid authorization code.\", \"code\": \"invalid_grant\" } }"
-                .into()
-        ))
-    );
+    assert_eq!(said, [Event::Line("Invalid authorization code.".into())]);
     // After the close, the next line is a message of its own; a lone bracket is none.
     let mut parser = Parser::default();
     parser.feed("Error: {", Instant::now());
@@ -119,6 +112,24 @@ fn keeps_a_json_error_whole_not_its_closing_brace() {
         parser.feed("Login server error: x", Instant::now()),
         [Event::Line("Login server error: x".into())]
     );
+}
+
+#[test]
+fn a_non_json_opening_brace_does_not_swallow_later_output() {
+    let now = Instant::now();
+    for opener in ["{not JSON", "{", r#"{"message": "unfinished"#] {
+        let mut parser = Parser::default();
+        parser.feed(opener, now);
+        assert_eq!(
+            parser.feed("Login server error: x", now),
+            [Event::Line("Login server error: x".into())]
+        );
+        assert_eq!(parser.feed(CODEX_LINK, now), [Event::Link(vetted(CODEX_LINK).unwrap())]);
+        assert_eq!(
+            parser.feed("Login cancelled", now),
+            [Event::Line("Login cancelled".into())]
+        );
+    }
 }
 
 #[test]
@@ -151,6 +162,80 @@ fn offers_only_https_links_on_the_sign_in_hosts() {
             .feed("visit: https://evil.test/cai/oauth", Instant::now())
             .is_empty()
     );
+}
+
+// Codex 0.177.4, with a simulated error_description on its local OAuth callback.
+#[test]
+fn reads_the_reason_from_a_multiline_callback_instead_of_the_closing_brace() {
+    let callback = r#"Error logging in: Sign-in failed: Token exchange failed: {
+  "error": {
+    "message": "The authorization code has expired.",
+    "type": "invalid_grant"
+  }
+}"#;
+    assert_eq!(
+        feed(callback, Instant::now()),
+        [Event::Line("The authorization code has expired.".into())]
+    );
+    assert_eq!(
+        feed(
+            r#"[{"error":"invalid_grant","error_description":"Please sign in again."}]"#,
+            Instant::now()
+        ),
+        [Event::Line("Please sign in again.".into())]
+    );
+}
+
+#[test]
+fn empty_and_successful_output_have_no_failure_reason() {
+    for text in [
+        "",
+        " \n}\n]\n",
+        "Successfully logged in",
+        "Reading API key from stdin...\nAPI key saved. Authentication is checked when you send a request.",
+        "Login successful.",
+        "Continue only if you started this login in Codex. If a website or another person gave you this code, cancel.",
+    ] {
+        assert!(feed(text, Instant::now()).is_empty());
+    }
+}
+
+#[test]
+fn a_rejected_exchange_keeps_the_reason_without_the_request_id() {
+    let text = "Error logging in: Token exchange failed: token endpoint returned status 401 Unauthorized: Could not validate your token. Please try signing in again. (request id: omitted)";
+    assert_eq!(
+        feed(text, Instant::now()),
+        [Event::Line("Could not validate your token".into())]
+    );
+}
+
+#[test]
+fn a_browser_open_failure_still_offers_the_link() {
+    assert_eq!(
+        feed(&format!("Failed to open browser. Visit {CLAUDE_LINK}"), Instant::now()),
+        [Event::Link(vetted(CLAUDE_LINK).unwrap())]
+    );
+}
+
+#[test]
+fn a_network_error_never_replaces_the_browser_link_with_a_token_endpoint() {
+    let timeout = "Error logging in: Sign-in failed: Login timed out";
+    assert_eq!(feed(timeout, Instant::now()), [Event::Line("Login timed out".into())]);
+    let text = "Error logging in: request timed out (https://auth.openai.com/oauth/token)";
+    assert_eq!(feed(text, Instant::now()), [Event::Line("request timed out".into())]);
+}
+
+#[test]
+fn diagnostics_do_not_expose_credentials_or_overflow_the_card() {
+    let now = Instant::now();
+    assert!(feed("{\n\"access_token\": \"private\"\n}", now).is_empty());
+    assert!(feed("Error: Bearer secret", now).is_empty());
+    let events = feed(&"例".repeat(200), now);
+    let [Event::Line(reason)] = &events[..] else {
+        panic!("expected a bounded reason")
+    };
+    assert_eq!(reason.chars().count(), 160);
+    assert!(reason.ends_with('…'));
 }
 
 #[test]
@@ -400,17 +485,35 @@ echo 'Login successful.'
     }
 
     #[test]
-    fn codex_browser_that_fails_early_restarts_and_a_code_can_be_asked_for() {
+    fn a_fast_cancellation_does_not_launch_another_login() {
+        let fake = Fake::new("cancel", "echo 'Error logging in: Login cancelled' >&2\nexit 1\n");
+        let (_runner, mut events) =
+            Runner::start(fake.options(SessionAgent::Codex, Mode::Browser, Duration::from_secs(30)));
+        assert_eq!(
+            until(&mut events, exited),
+            [
+                Event::Started(Mode::Browser),
+                Event::Line("Login cancelled".into()),
+                Event::Exited(Exit::Status(Some(1)))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bind_failure_right_before_exit_still_requests_a_code() {
         let fake = Fake::new(
-            "codex-early",
-            &format!("case \"$2\" in\n--device-auth) {DEVICE_SCRIPT} ;;\n*) exit 3 ;;\nesac\n"),
+            "port-fast",
+            &format!(
+                "case \"$2\" in\n--device-auth) {DEVICE_SCRIPT} ;;\n*) echo 'Error logging in: Port 127.0.0.1:1457 is already in use' >&2; exit 1 ;;\nesac\n"
+            ),
         );
         let (_runner, mut events) =
             Runner::start(fake.options(SessionAgent::Codex, Mode::Browser, Duration::from_secs(30)));
-        let seen = until(&mut events, exited);
-        assert!(seen.contains(&Event::Started(Mode::DeviceCode)));
-        assert_eq!(seen.last(), Some(&Event::Exited(Exit::Status(Some(0)))));
+        assert!(until(&mut events, exited).contains(&Event::Started(Mode::DeviceCode)));
+    }
 
+    #[test]
+    fn a_code_can_be_asked_for() {
         // "Use a code instead" while the browser login waits.
         let fake = Fake::new(
             "codex-ask",

@@ -1,5 +1,6 @@
 //! A Code session's attention mark in the sidebar: a filled dot when a turn ended that the person has not seen ("Finished, unread"), or when the
-//! plan's usage limit stopped the turn and nothing runs ("Limited", `CodeSession::limited`).
+//! plan's usage limit stopped the turn and nothing runs ("Limited", `CodeSession::limited`) and the person has not seen it since: the limit bar
+//! over the composer already says so then, so the dot does not ask until the reset.
 //!
 //! The rule is `nexus_workbench::attention`'s. Looking at a session reads it:
 //! the open session is marked seen at each refresh, and its row never shows "Finished, unread". The first read counts
@@ -293,6 +294,7 @@ mod tests {
             resets_at: None,
             scheduled: false,
         });
-        assert_eq!(mark(&finished, stop, Some(20)), Status::NeedsYou);
+        assert_eq!(mark(&finished, stop, Some(10)), Status::NeedsYou);
+        assert_eq!(mark(&finished, stop, Some(20)), Status::Idle);
     }
 }

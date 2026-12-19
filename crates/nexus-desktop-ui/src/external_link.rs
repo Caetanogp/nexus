@@ -1,6 +1,7 @@
 //! Links that leave the app for the operating system's handler.
 //!
-//! Every link the app hands to the OS goes through [`open`] or [`open_popup`]. Much of what the app shows comes from
+//! Every link the app hands to the OS goes through [`open`], [`open_popup`] or [`open_in_browser`]. The last one says
+//! whether the browser opened, for a page the person must reach. Much of what the app shows comes from
 //! outside it: a model's answer, a web page, a shared chat, a file or a Gateway answer. The OS opens any scheme it gets,
 //! so a `file:`, `search-ms:` or `smb:` link, a UNC path or another app's scheme would run on one click. Only the
 //! schemes below open. A refused link does what a dead link does: nothing. The log names its scheme, never the link.
@@ -78,6 +79,56 @@ fn open_with(link: &str, schemes: &[&str], cx: &App) {
         Ok(url) => cx.open_url(url.as_str()),
         Err(refused) => eprintln!("nexus-desktop-gpui: a link was refused: {refused}"),
     }
+}
+
+/// How opening a page in the browser went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    Yes,
+    /// It did not open: a short reason for the log, never the link. The screen says one plain sentence of its own.
+    Failed(String),
+}
+
+/// What opens a page and says whether it worked. The app installs the system's ([`Opener::system`]); a test installs
+/// its own. Without one (a GPUI test), pages go to the test platform, as [`open`]'s links do, and count as opened.
+#[derive(Clone)]
+pub struct Opener(pub OpenFn);
+
+/// Opens a link; the error is a short reason for the log.
+pub type OpenFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+impl gpui_kit::Global for Opener {}
+
+impl Opener {
+    /// `open`, `xdg-open` or ShellExecuteW, with their result (`system_opener.rs`).
+    pub fn system() -> Opener {
+        Opener(Arc::new(crate::system_opener::open))
+    }
+}
+
+/// Open a web page the person must reach, such as a sign-in's approval page, and say whether it opened. Its screen
+/// shows the link to copy either way, and says so when it did not open. `http` and `https` only.
+pub fn open_in_browser(link: &str, cx: &App) -> gpui_kit::Task<Opened> {
+    let url = match checked(link, POPUP) {
+        Ok(url) => url,
+        Err(refused) => {
+            eprintln!("nexus-desktop-gpui: a link was refused: {refused}");
+            return gpui_kit::Task::ready(Opened::Failed(format!("the link was refused: {refused}")));
+        }
+    };
+    let Some(opener) = cx.try_global::<Opener>().cloned() else {
+        cx.open_url(url.as_str());
+        return gpui_kit::Task::ready(Opened::Yes);
+    };
+    cx.background_executor().spawn(async move {
+        match (opener.0)(url.as_str()) {
+            Ok(()) => Opened::Yes,
+            Err(reason) => {
+                eprintln!("nexus-desktop-gpui: the browser did not open: {reason}");
+                Opened::Failed(reason)
+            }
+        }
+    })
 }
 
 /// A text view whose links open through [`open`]. It opens on the clicks gpui-base's own fallback opens on: a left

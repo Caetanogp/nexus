@@ -538,6 +538,30 @@ impl CodeForm {
         self.api_once = false;
     }
 
+    /// A first run starts on Claude Code. When Claude Code is known to be missing and another coding agent is
+    /// installed, move to that agent so the form does not ask for an install the person may not need. Nothing
+    /// moves when the person, a project or a saved pick chose an agent. `installed` answers `None` until the
+    /// agents are read.
+    pub fn take_installed_default(&mut self, installed: impl Fn(SessionAgent) -> Option<bool>) -> bool {
+        let first = CodeForm::default().agent;
+        let chosen = self.defaults.agent.is_some()
+            || self.remembered["agent"]
+                .as_str()
+                .and_then(SessionAgent::parse)
+                .is_some();
+        if chosen || self.agent != first || self.provider.is_some() || installed(first) != Some(false) {
+            return false;
+        }
+        let ready = SessionAgent::ALL
+            .into_iter()
+            .filter(|agent| !matches!(agent, SessionAgent::Claude | SessionAgent::Nexus))
+            .filter(|agent| agent.supported_on_current_platform())
+            .find(|agent| installed(*agent) == Some(true));
+        let Some(agent) = ready else { return false };
+        self.take_agent(agent);
+        true
+    }
+
     pub fn saved_mode(&self, agent: SessionAgent) -> PermissionMode {
         let saved = match mode_preference_agent(agent) {
             Some(agent) => &self.remembered["agentModes"][agent.as_str()],
@@ -963,6 +987,28 @@ mod local_acp_tests {
         assert_eq!(form.agent, SessionAgent::Codex);
         assert_eq!(form.model, None);
         assert_eq!(form.via, None);
+    }
+
+    fn only(ready: &'static [SessionAgent]) -> impl Fn(SessionAgent) -> Option<bool> {
+        move |agent| Some(ready.contains(&agent))
+    }
+
+    #[test]
+    fn a_first_run_without_claude_starts_on_the_agent_that_is_installed() {
+        let mut form = CodeForm::default();
+        assert!(form.take_installed_default(only(&[SessionAgent::Codex])));
+        assert_eq!(form.agent, SessionAgent::Codex);
+    }
+
+    #[test]
+    fn the_default_stays_while_claude_is_installed_or_unknown_or_chosen() {
+        let mut form = CodeForm::default();
+        assert!(!form.take_installed_default(only(&[SessionAgent::Claude, SessionAgent::Codex])));
+        assert!(!form.take_installed_default(|_| None));
+        assert!(!form.take_installed_default(only(&[])));
+        form.remembered = json!({ "agent": "claude" });
+        assert!(!form.take_installed_default(only(&[SessionAgent::Codex])));
+        assert_eq!(form.agent, SessionAgent::Claude);
     }
 
     /// Settings › Cloud's "Use Team API instead" saves Codex's payer whichever agent the form has.

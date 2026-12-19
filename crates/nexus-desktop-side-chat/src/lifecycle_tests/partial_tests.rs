@@ -49,10 +49,7 @@ fn ready(rpc: &Rpc) {
     rpc.take("wb_thread_events").answer.send(Ok(json!([]))).unwrap();
     let mut running = summary("qualified", "parent");
     running.status = ThreadStatus::Running;
-    rpc.take("wb_overview")
-        .answer
-        .send(Ok(json!({"threads":[running]})))
-        .unwrap();
+    rpc.take("wb_threads").answer.send(Ok(json!([running]))).unwrap();
 }
 #[gpui_kit::test]
 fn qualified_partial_reply_updates_fresh_ui_and_preserves_unchanged_text_entity(cx: &mut TestAppContext) {
@@ -142,10 +139,7 @@ fn qualified_partial_older_than_durable_completion_never_resurrects(cx: &mut Tes
         .unwrap();
     let mut running = summary("qualified", "parent");
     running.status = ThreadStatus::Running;
-    rpc.take("wb_overview")
-        .answer
-        .send(Ok(json!({"threads":[running]})))
-        .unwrap();
+    rpc.take("wb_threads").answer.send(Ok(json!([running]))).unwrap();
     cx.run_until_parked();
     old.answer
         .send(Ok(serde_json::to_value(snapshot("run-a", 1, "old partial")).unwrap()))

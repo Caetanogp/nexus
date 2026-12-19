@@ -164,9 +164,9 @@ pub trait Review: Send + Sync {
     /// The human decision path checks the owner again before saving.
     fn propose(&self, submission: Submission, proposal: Proposal) -> Outcome;
 
-    /// Read the latest outcome for this exact session, run and authority.
-    /// Recheck the owner. Keep the final outcome until this origin submits another proposal.
-    /// Return Unavailable if that origin has no proposal.
+    /// Recheck the owner and report this origin's latest accepted submission.
+    /// A rejected conflict leaves the previous receipt intact.
+    /// Return Pending until the run records the outcome, or Unavailable for a missing receipt.
     fn status(&self, owner: Owner) -> Outcome;
 }
 

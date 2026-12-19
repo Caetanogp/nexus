@@ -49,6 +49,8 @@ import { useCloudSessionFiles } from "@/use-cloud-session-files";
 import { useCloudSteer } from "@/use-cloud-steer";
 import { useCloudTasks } from "@/use-cloud-tasks";
 import { useNow } from "@/use-now";
+import { sessionHref } from "@/session-history";
+import { useServedCloudSession } from "@/use-session-server";
 import { usePushAsk } from "@/use-push";
 import { useEarlierForSummary, useSessionOutput } from "@/use-session-output";
 import { useSwitchOrg } from "@/use-switch-org";
@@ -62,20 +64,32 @@ const noSubscription = () => () => undefined;
  * always there. Send, Allow or Deny, and Stop go to the session (`cloud-steer.ts`). `id` is a
  * session Gateway started (`cs_…`) or a desktop session's machine (`cm_…`, with `thread`). `ask` (from a push) opens the
  * waiting requests as a sheet.
+ *
+ * When Gateway's session server serves the session, it opens on the served screen (`/session/[id]`), read and steered
+ * as a computer's session is; this screen is then only for its files, changes and machine (`manage`). Otherwise (an
+ * end-to-end organization, the server or Remote control off) this screen reads and steers it, as before.
  */
 export default function CloudSession() {
-  const { id, thread, ask } = useLocalSearchParams<{ id: string; thread?: string; ask?: string }>();
+  const { id, thread, ask, manage } = useLocalSearchParams<{ id: string; thread?: string; ask?: string; manage?: string }>();
   const core = useCore();
-  return <CloudTranscript key={`${clientIdentity(core)}:${id}:${thread ?? ""}`} id={id} thread={thread} ask={ask === "1"} />;
+  const kept = manage === "1";
+  // A `cm_…` id names a machine: its session's id is known once the cloud list read it (`CloudTranscript`).
+  const served = useServedCloudSession(kept || thread ? undefined : id);
+  useEffect(() => { if (served) router.replace(sessionHref({ id, source: "synced" })); }, [served, id]);
+  if (served) return <Loading alone />;
+  return <CloudTranscript key={`${clientIdentity(core)}:${id}:${thread ?? ""}`} id={id} thread={thread} ask={ask === "1"} kept={kept} />;
 }
 
-function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask: boolean }) {
+function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: string; ask: boolean; kept: boolean }) {
   const core = useCore();
   const navigation = useNavigation();
   const toast = useToast();
   const theme = useTheme();
   const models = useModels(core);
   const view = useCloudSession(core, id, thread);
+  const servedId = view.row?.sessionId ?? undefined;
+  const served = useServedCloudSession(kept || !thread ? undefined : servedId);
+  useEffect(() => { if (served && servedId) router.replace(sessionHref({ id: servedId, source: "synced" })); }, [served, servedId]);
   const steer = useCloudSteer(core, `${id}:${thread ?? ""}`);
   const { refresh: refreshCloud } = useCloud(core, false);
   const flow = cloudEnd(core);
