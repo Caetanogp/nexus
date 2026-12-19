@@ -46,6 +46,10 @@ impl Host {
             };
             return accepted.link.close(reason).await;
         }
+        let client = accepted.auth.client.clone();
+        if let Some(refused) = self.admits(&state, &accepted.device, client.as_deref()).await {
+            return accepted.link.close(refused).await;
+        }
         let hello = self.hello(&state);
         let Some(App {
             device,
@@ -89,9 +93,13 @@ impl Host {
                     if looks.is_multiple_of(RECHECK_LOOKS) {
                         seen(&wb);
                         if self.phone_key(&device, None).await.is_none() {
-                            // Revoked, no longer granted, or the directory could not be read for too long: the link
-                            // ends.
+                            // Revoked, or the directory could not be read for too long: the link ends.
                             outbox.close(Bye::Revoked);
+                            break;
+                        }
+                        // Removed here, a lapsed browser grant, or browsers turned off for the organization.
+                        if let Some(refused) = self.admits(&state, &device, client.as_deref()).await {
+                            outbox.close(refused);
                             break;
                         }
                     }

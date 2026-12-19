@@ -278,6 +278,12 @@ async fn paired_device_actions_reach_an_idle_agent_approvals_and_stop_once_even_
     assert_eq!(backend.reads.load(Ordering::SeqCst), 0, "off by default");
     assert!(!s.workbench.code_control().expect("settings").enabled);
     s.workbench.set_code_control(true).expect("enable locally");
+    s.workbench
+        .answer_controller(
+            "dev_phone",
+            nexus_workbench::session_sync::control_ask::ControllerAnswer::Allow,
+        )
+        .expect("the person allowed the phone here");
     s.workbench.control_sessions_once().await;
     let request = approval(&s.workbench, &thread.id).await;
     let approve = backend.push(
@@ -386,6 +392,13 @@ async fn controlled(s: &Setup, backend: &Arc<Mailbox>) -> (String, String) {
     let thread = root(s, new_root(&s.project, "Hello")).await;
     assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
     s.workbench.set_code_control(true).expect("enable locally");
+    // The person allowed the phone on this computer: a device without that yes is refused `not_allowed`.
+    s.workbench
+        .answer_controller(
+            "dev_phone",
+            nexus_workbench::session_sync::control_ask::ControllerAnswer::Allow,
+        )
+        .expect("allowed");
     let sync = backend
         .heads
         .lock()

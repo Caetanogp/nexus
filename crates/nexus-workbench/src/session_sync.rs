@@ -52,6 +52,7 @@ pub(crate) mod archive;
 mod contract;
 pub use contract::*;
 pub mod control;
+pub mod control_ask;
 pub mod control_loop;
 pub mod control_records;
 mod explain;

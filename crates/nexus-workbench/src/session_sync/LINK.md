@@ -93,15 +93,21 @@ Each WebSocket binary frame is exactly one Noise message (≤ 65 535 bytes). Tex
 - Then both sides take the handshake hash `h` (32 bytes, the final Noise `h`).
 - First transport message each way is `auth` (JSON, section 5 framing). The phone sends its own right after message
   2; the computer reads and verifies it before it sends its own, so a peer that does not verify learns nothing:
-  - phone: `{"type":"auth","device":"<phoneDeviceId>","sig":"<b64>"}`
+  - phone: `{"type":"auth","device":"<phoneDeviceId>","sig":"<b64>"}`, with `"client":"browser"` added when the
+    controller is a browser. The field is outside `sig`: it tells the computer which rules apply, and a browser that
+    drops it stays one, because the computer keeps what the device said before.
   - computer: `{"type":"auth","device":"<runnerDeviceId>","computer":"<computerId>","sig":"<b64>"}`
   - `sig` = Ed25519 over `"nexus-link-auth-v1\n" + role + "\n"` (UTF-8) followed by the 32 raw bytes of `h`,
     `role` = `phone` or `computer`. Base64 is standard with padding.
 - Verification:
-  - Computer: the phone device must be a verified holder in its trust directory (same rules the code-command path
-    uses today, including the per-phone grant under approvals trust: `control_allows_in`). Unknown device → refresh
-    the directory once, then refuse. Those refreshes are limited per source (a remote address, a relay stream's
-    device), so one peer cannot spend another's.
+  - Computer: the phone device must be a verified holder in its trust directory. Unknown device → refresh the
+    directory once, then refuse. Those refreshes are limited per source (a remote address, a relay stream's device),
+    so one peer cannot spend another's.
+  - Computer, then: the holder must have a grant given on this computer (`control_allows_in`), in every trust mode.
+    Only the person's answer on the computer writes one: Gateway, the directory and the trust mode never do. A holder
+    without one gets its `auth` answer, then `bye` `not_allowed`, and the computer asks its person
+    "Allow this device to control this computer?" (`session_sync/control_asks.rs`). A browser also needs the
+    organization's "Open sessions in a browser" (`webSessionViewer`): off, or unreadable, is `bye` `policy`.
   - Phone: the device must be the computer's runner device from the computer's signed record (verified as today)
     and trusted; `computer` must equal the computer id it dialed.
   - Nothing but `auth` is accepted before both verify; deadline 10 s from the WebSocket open. Failure: close 1008.
@@ -243,9 +249,10 @@ Both sides must offer the feature to use it; with either side lacking it, sectio
 
 - `{"type":"bye","reason":"<code>"}` is sent (authenticated, inside the link) right before an intentional close.
   Reasons: `replaced` (a newer link from this phone took over), `revoked` (this phone was removed), `remote_control_off`,
-  `policy`, `computer_sleeping` (sent on the OS will-sleep notice), `shutting_down`, `signed_out`.
+  `policy`, `computer_sleeping` (sent on the OS will-sleep notice), `shutting_down`, `signed_out`, `not_allowed` (no
+  grant on this computer yet: it asks its person, and the device may dial again to see the answer).
 - WebSocket close codes from the computer as a fallback: 4000 protocol, 4001 replaced, 4002 revoked,
-  4003 remote_control_off, 4004 policy, 4005 computer_sleeping, 4006 shutting_down. Relay codes keep their meaning
+  4003 remote_control_off, 4004 policy, 4005 computer_sleeping, 4006 shutting_down, 4007 not_allowed. Relay codes keep their meaning
   (1000 `replaced` = another link host took over the computer, 1008 access ended, 1012 Gateway restart, 1013 host did
   not open in time). The phone trusts `bye` over a close code (the relay could forge a close code, not a `bye`).
 - `computer_sleeping` and `shutting_down` end the link session, not only the link: the phone's next link starts a new
@@ -448,7 +455,8 @@ host loads it when the direct listener starts and fills `hello.directTls` from t
 
 The host says `bye` before each close it chooses: `signed_out` when the account changes or signs out, `revoked` when the
 directory no longer trusts this computer or a linked phone, `remote_control_off` and `policy` when the switch or the
-content policy turns Remote control off, `computer_sleeping` on the OS will-sleep notice, and `shutting_down` when it
+content policy turns Remote control off, `not_allowed` when a phone's grant here is removed or lapses,
+`policy` also when a browser's organization turns browsers off, `computer_sleeping` on the OS will-sleep notice, and `shutting_down` when it
 stops. When Gateway does not answer the check of this computer's device, or fails it, the host's state is `network`,
 not `signed_out`. Its phones get `shutting_down`, so they show the computer offline and dial again. It writes its state to `host.state` in its link folder when it changes (`device_link/state.rs`); readers in
 other processes read `off` while no host holds the folder's lock. `control::Settings::link` carries it to the desktop's

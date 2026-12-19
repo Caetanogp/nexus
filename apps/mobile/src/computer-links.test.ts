@@ -429,6 +429,8 @@ describe("reconnect timing and reasons", () => {
     expect(end({ bye: "remote_control_off", code: 1008 })).toMatchObject({ problem: "remote_control_off" });
     expect(end({ code: 4005 })).toEqual({ asleep: true });
     expect(end({ code: 4003 })).toMatchObject({ problem: "remote_control_off", stop: true });
+    expect(end({ bye: "not_allowed", code: 1008 })).toEqual({ problem: "not_allowed" });
+    expect(end({ code: 4007 })).toEqual({ problem: "not_allowed" });
     expect(end({ code: 4004 })).toMatchObject({ problem: "policy" });
     expect(end({ code: 4006 })).toEqual({ offline: true });
     expect(end({ code: 1000 })).toEqual({ problem: "taken_over" });

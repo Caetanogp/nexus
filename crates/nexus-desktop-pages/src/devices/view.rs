@@ -2,6 +2,8 @@
 //! requests and the keys; this file only draws them.
 
 use super::*;
+use nexus_workbench::session_sync::control::CONTROL_ASK_DETAIL;
+use nexus_workbench::session_sync::control_ask::ControllerAnswer;
 
 /// This device's group, as a fix opens it: Team sessions' "Connect it ›" (`workspace/team_sessions/view.rs`).
 const THIS_DEVICE: &str = "this-device";
@@ -922,9 +924,9 @@ impl DevicesPage {
             )
     }
 
-    /// The person's other trusted devices that can send this computer commands, whether each can now, and Revoke.
-    /// Shown once this computer can take commands at all.
-    fn render_controllers(&self, devices: &[Device], can_revoke: bool, cx: &mut Context<Self>) -> Option<Div> {
+    /// The devices that ask to control this computer, with Allow; then the person's other trusted devices, whether each
+    /// can control it now, and Remove or Allow. Shown once this computer can take commands at all.
+    fn render_controllers(&self, devices: &[Device], cx: &mut Context<Self>) -> Option<Div> {
         let Load::Ready(settings) = &self.phone_control else {
             return None;
         };
@@ -979,12 +981,21 @@ impl DevicesPage {
                     match (settings.enabled, held) {
                         (false, _) => "Remote control is off",
                         (true, true) => "See Remote control above",
-                        (true, false) => "Not connected to this computer",
+                        (true, false) => "Not allowed on this computer",
                     }
                     .into(),
                 );
             }
+            if controller.browser {
+                detail.push("Browser".into());
+            }
             let id = device.id.clone();
+            // Remove takes control away on this computer only; Revoke in All devices removes the device everywhere.
+            let (label, answer) = if controller.allowed {
+                ("Remove", ControllerAnswer::Remove)
+            } else {
+                ("Allow", ControllerAnswer::Allow)
+            };
             card = card.child(
                 ui::card_row()
                     .child(device_tile(&device.name, p))
@@ -995,21 +1006,78 @@ impl DevicesPage {
                         p,
                     ))
                     .child(ui::status(mark, dot, p))
-                    .when(can_revoke, |row| {
+                    .when(settings.enabled && !held, |row| {
                         row.child(
                             ui::ghost_button(
-                                SharedString::from(format!("devices-control-revoke-{}", device.id)),
-                                "Revoke",
+                                SharedString::from(format!("devices-control-answer-{}", device.id)),
+                                label,
                                 p,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| this.revoke(id.clone(), cx))),
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.answer_controller(id.clone(), answer, cx)),
+                            ),
                         )
                     }),
             );
         }
         Some(
             v_flex()
+                .children(self.render_control_asks(settings, devices, cx))
                 .child(ui::group_head("Devices that can control this computer", p))
+                .child(card),
+        )
+    }
+
+    /// "Allow Chrome on macOS to control this computer?" for each device that asked here, with Don't allow and Allow.
+    fn render_control_asks(
+        &self,
+        settings: &nexus_workbench::session_sync::control::Settings,
+        devices: &[Device],
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if settings.asks.is_empty() {
+            return None;
+        }
+        let p = palette(cx);
+        let mut card = ui::card_frame(p);
+        for (ix, ask) in settings.asks.iter().enumerate() {
+            if ix > 0 {
+                card = card.child(deep_rule(p));
+            }
+            let mut ask = ask.clone();
+            if let Some(device) = devices.iter().find(|device| device.id == ask.device_id) {
+                ask.name = Some(device.name.clone());
+            }
+            let (allow, decline) = (ask.device_id.clone(), ask.device_id.clone());
+            card = card.child(
+                ui::card_row()
+                    .child(ui::icon_tile(Lucide::Smartphone, p))
+                    .child(ui::setting_lines(ask.title(), CONTROL_ASK_DETAIL, p).flex_1())
+                    .child(
+                        ui::ghost_button(
+                            SharedString::from(format!("devices-ask-decline-{}", ask.device_id)),
+                            "Don't allow",
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.answer_controller(decline.clone(), ControllerAnswer::Decline, cx)
+                        })),
+                    )
+                    .child(
+                        ui::primary_button(
+                            SharedString::from(format!("devices-ask-allow-{}", ask.device_id)),
+                            "Allow",
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.answer_controller(allow.clone(), ControllerAnswer::Allow, cx)
+                        })),
+                    ),
+            );
+        }
+        Some(
+            v_flex()
+                .child(ui::group_head("Asks to control this computer", p))
                 .child(card),
         )
     }
@@ -1334,7 +1402,7 @@ impl Render for DevicesPage {
         let mut column = column
             .children(self.render_reset(trusted_here, cx))
             .child(self.render_phone(cx))
-            .children(self.render_controllers(&devices, trusted_here, cx))
+            .children(self.render_controllers(&devices, cx))
             .children(self.remote_computers().cloned());
         column = column.children(self.render_trust_gateway(cx));
         if self.link_invitation.is_none() {
@@ -1487,6 +1555,7 @@ mod tests {
             allowed: true,
             last_used: None,
             last_linked: None,
+            browser: false,
         };
         let controllers = [
             controller("phone"),

@@ -560,8 +560,9 @@ async fn slept_through(every: Duration) -> bool {
     walled.saturating_sub(monotonic.elapsed()) >= SLEPT
 }
 
-/// Whether a phone may link: one of the person's verified holders that this computer lets control it. The source (an
-/// address, or a relay stream) limits how often an unknown device makes the directory be read.
+/// Whether a phone may finish the identity step: one of the person's verified holders. Whether it may control this
+/// computer is the link's next check ([`Host::admits`]), so a holder without a grant here hears `not_allowed` inside
+/// the link. The source (an address, or a relay stream) limits how often an unknown device makes the directory be read.
 struct PhoneCheck(Arc<Host>, String);
 
 impl Verifier for PhoneCheck {
@@ -571,19 +572,32 @@ impl Verifier for PhoneCheck {
 }
 
 impl Host {
-    /// The phone's signing key when it may control this computer now. `source` is where a new link came from; a linked
-    /// phone's recheck has none.
+    /// The phone's signing key when it is one of the person's verified holders now. `source` is where a new link came
+    /// from; a linked phone's recheck has none.
     pub(super) async fn phone_key(&self, device: &str, source: Option<&str>) -> Option<[u8; 32]> {
         let state = self.state().filter(|state| state.enabled)?;
-        let key = state.backend.link_phone(device, source).await?;
+        state.backend.link_phone(device, source).await
+    }
+
+    /// Why a verified holder may not control this computer now, or None when it may: no grant given here
+    /// ([`Bye::NotAllowed`], and the computer asks the person), or a browser while the organization keeps sessions out
+    /// of browsers ([`Bye::Policy`]). `client`: what the device said it is in its `auth`.
+    pub(super) async fn admits(&self, state: &State, device: &str, client: Option<&str>) -> Option<Bye> {
+        let wb = self.computer.workbench();
         let (identity, trust) = (state.backend.identity(), state.backend.device_trust());
-        let allowed = self
-            .computer
-            .workbench()
-            .store()
-            .control_allows_in(identity, trust, device)
-            .unwrap_or(false);
-        allowed.then_some(key)
+        if client.is_some() {
+            // Kept so a browser stays one here, even if it stops saying so.
+            let _ = wb.store().control_note_client(identity, device, client);
+        }
+        let granted = wb.store().control_allows_in(identity, trust, device).unwrap_or(false);
+        if !granted {
+            wb.control_asked(state.backend.as_ref(), device, client);
+            return Some(Bye::NotAllowed);
+        }
+        if !wb.controller_kind_allowed(state.backend.as_ref(), device, client).await {
+            return Some(Bye::Policy);
+        }
+        None
     }
 }
 

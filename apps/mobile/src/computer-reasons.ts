@@ -19,7 +19,7 @@ const POLICY_TEXT = new Map([
 /** The computer's control state reasons on the device link (`control.reason`). */
 const CONTROL_TEXT = new Map([
   ["control_off", CONTROL_OFF],
-  ["not_allowed", "This computer doesn't take commands from this phone. Allow it in Settings › Devices on the computer."],
+  ["not_allowed", "Allow this phone on the computer first: it asks you there now."],
   ["policy", "Your organization's session policy doesn't allow Remote control. An org admin can change it."],
   ["ended", "This session ended on the computer. Start a new one to keep going."],
   ["not_ready", "This session isn't ready for commands yet. Try again in a moment."],
