@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;
-use nexus_desktop_models::slash::{SlashAt, SlashCommand, slash_at};
+use nexus_desktop_models::slash::{SlashAt, SlashCommand, mcp_prompt, slash_at};
 use nexus_workbench::code_skills::Source;
 
 use crate::mention::MentionState;
@@ -59,9 +59,20 @@ pub struct SlashState {
     pub discovery: discovery::Discovery,
 }
 
-/// A row's group, in the menu's order: Nexus's commands, then the agent's.
+/// A row's group, in the menu's order: Nexus's commands, then the agent's, then its MCP servers' prompts.
 fn rank(row: &SlashCommand) -> u8 {
-    if row.action.is_some() { 0 } else { 1 }
+    if row.action.is_some() {
+        0
+    } else if mcp_prompt(&row.name).is_some() {
+        2
+    } else {
+        1
+    }
+}
+
+/// The MCP group's header. Prompts read from an earlier session say so: they may have changed since.
+fn mcp_group(saved: bool) -> &'static str {
+    if saved { "MCP · from your last session" } else { "MCP" }
 }
 
 /// The open menu's rows, given the names it `shown` last for the same query: groups keep their order, rows already
@@ -200,14 +211,26 @@ impl SlashState {
     }
 }
 
-/// The slash menu's rows as the popup draws them: "Commands" then "Skills", each "/name" and its hint (or why it can't
-/// run, dimmed). A row marked arrived fades in as it lands. A source still on its first read holds two still
-/// placeholder rows under its group (`placeholders`).
-pub fn menu_rows(rows: &[(SlashCommand, bool)], placeholders: bool) -> Vec<MenuRow> {
+/// The slash menu's rows as the popup draws them: "Commands", "Skills", then "MCP", each "/name" and its hint (or why
+/// it can't run, dimmed). An MCP prompt shows as "/prompt" with its server as the hint; `mcp_saved` says the prompts
+/// come from the project's last session, not this one. A row marked arrived fades in as it lands. A source still on
+/// its first read holds two still placeholder rows under its group (`placeholders`).
+pub fn menu_rows(rows: &[(SlashCommand, bool)], placeholders: bool, mcp_saved: bool) -> Vec<MenuRow> {
     let mut out: Vec<MenuRow> = rows
         .iter()
         .map(|(row, arrived)| {
             let command = row.action.is_some();
+            if let Some((server, prompt)) = mcp_prompt(&row.name).filter(|_| !command) {
+                return MenuRow {
+                    group: mcp_group(mcp_saved),
+                    icon: Lucide::Server.into(),
+                    name: format!("/{prompt}").into(),
+                    hint: row.reason.unwrap_or(server).to_owned().into(),
+                    dim: row.reason.is_some(),
+                    arrived: *arrived,
+                    ..Default::default()
+                };
+            }
             MenuRow {
                 group: if command { "Commands" } else { "Skills" },
                 icon: if command {

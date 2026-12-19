@@ -119,7 +119,7 @@ fn the_foot_says_what_still_loads_then_what_failed_then_nothing() {
 
 #[test]
 fn a_first_read_holds_two_placeholders_under_skills_until_a_skill_row_lands() {
-    let held = menu_rows(&[(nexus("restart"), false)], true);
+    let held = menu_rows(&[(nexus("restart"), false)], true, false);
     let kinds: Vec<_> = held.iter().map(|row| (row.group, row.kind)).collect();
     assert_eq!(
         kinds,
@@ -129,9 +129,32 @@ fn a_first_read_holds_two_placeholders_under_skills_until_a_skill_row_lands() {
             ("Skills", RowKind::Placeholder)
         ]
     );
-    let landed = menu_rows(&[(nexus("restart"), false), (agent("review"), true)], true);
+    let landed = menu_rows(&[(nexus("restart"), false), (agent("review"), true)], true, false);
     assert!(landed.iter().all(|row| row.kind == RowKind::Pick));
     assert!(landed[1].arrived);
+}
+
+#[test]
+fn mcp_prompts_follow_skills_under_their_own_group_named_by_prompt_with_the_server_as_hint() {
+    let rows = settle(
+        None,
+        vec![agent("mcp__fixture__summarize"), agent("review"), nexus("restart")],
+    );
+    assert_eq!(
+        names(&rows),
+        [
+            ("restart", false),
+            ("review", false),
+            ("mcp__fixture__summarize", false)
+        ]
+    );
+    let live = menu_rows(&rows, false, false);
+    assert_eq!(
+        (live[2].group, live[2].name.as_ref(), live[2].hint.as_ref()),
+        ("MCP", "/summarize", "fixture")
+    );
+    let saved = menu_rows(&rows, false, true);
+    assert_eq!(saved[2].group, "MCP · from your last session");
 }
 
 #[test]

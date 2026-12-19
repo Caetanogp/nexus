@@ -66,6 +66,16 @@ impl Workspace {
         let inventory = self.slash.discovery.inventory(key.as_ref(), Source::Harness);
         let skills = inventory.map(|found| found.skills.as_slice()).unwrap_or_default();
         let probed = inventory.and_then(|found| found.commands.as_deref());
+        // A new or stopped session's MCP prompts, from the project's last live session (`code_mcp` on the host). They
+        // join the reported commands, so they run as typed and the harness's own rules apply to them.
+        let mcp = self.slash.discovery.inventory(key.as_ref(), Source::Mcp);
+        let mcp = mcp.map(|found| found.mcp.as_slice()).unwrap_or_default();
+        let with_mcp = |base: Option<&[String]>| -> Option<Vec<String>> {
+            if mcp.is_empty() {
+                return base.map(<[String]>::to_vec);
+            }
+            Some(base.unwrap_or_default().iter().chain(mcp).cloned().collect())
+        };
         match &self.view {
             View::Code(view) if !view.is_draft() => {
                 let agent = self
@@ -73,7 +83,12 @@ impl Workspace {
                     .map_or(SessionAgent::Claude, |session| session.agent);
                 let session = self.code_session();
                 let reported = session.and_then(|session| session.native_commands.as_deref());
-                let mut commands = commands_with_skills(agent, reported.or(probed), skills, self.code_running());
+                let mut commands = commands_with_skills(
+                    agent,
+                    with_mcp(reported.or(probed)).as_deref(),
+                    skills,
+                    self.code_running(),
+                );
                 session_rules(
                     &mut commands,
                     self.code_session().is_some_and(|session| session.compact),
@@ -81,7 +96,8 @@ impl Workspace {
                 commands
             }
             View::Code(_) | View::NewCode => {
-                let mut commands = commands_with_skills(self.code_form.agent, probed, skills, false);
+                let mut commands =
+                    commands_with_skills(self.code_form.agent, with_mcp(probed).as_deref(), skills, false);
                 for command in &mut commands {
                     if matches!(
                         command.action,
@@ -610,7 +626,16 @@ impl Workspace {
                     placeholders,
                 };
                 self.slash.remember(query, rows, chrome);
-                Some((menu_rows(&marked, placeholders), self.slash_active(query, rows), foot))
+                let mcp_saved = self
+                    .slash
+                    .discovery
+                    .inventory(context.as_ref(), Source::Mcp)
+                    .is_some_and(|found| found.mcp_saved);
+                Some((
+                    menu_rows(&marked, placeholders, mcp_saved),
+                    self.slash_active(query, rows),
+                    foot,
+                ))
             }
             None => {
                 self.slash.forget();

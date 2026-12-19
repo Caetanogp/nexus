@@ -229,7 +229,11 @@ impl SideChat {
         let open = self.slash_rows(window, cx);
         let shown = open.as_ref().map(|(at, rows)| {
             (
-                menu_rows(&rows.iter().map(|row| (row.clone(), false)).collect::<Vec<_>>(), false),
+                menu_rows(
+                    &rows.iter().map(|row| (row.clone(), false)).collect::<Vec<_>>(),
+                    false,
+                    false,
+                ),
                 self.menus.active_for(&at.at.query, rows),
             )
         });
