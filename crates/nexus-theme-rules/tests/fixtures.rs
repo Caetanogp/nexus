@@ -3,8 +3,8 @@
 use std::fs;
 use std::path::Path;
 
-use nexus_theme_rules::{Refusal, Theme, account, layout, theme, tokens};
-use serde_json::Value;
+use nexus_theme_rules::{Refusal, Theme, account, account_theme, layout, theme, tokens};
+use serde_json::{Map, Value};
 
 fn modes(theme: &Theme) -> Vec<&'static str> {
     let mut modes = Vec::new();
@@ -17,37 +17,59 @@ fn modes(theme: &Theme) -> Vec<&'static str> {
     modes
 }
 
-/// What a case's input gives, in the fixture's terms.
-fn outcome(suite: &str, input: &Value) -> Result<Value, Refusal> {
-    let mut out = serde_json::Map::new();
+/// A theme's fields a case may check: its modes, whether it has a layout, each mode as stored, the layout as stored.
+fn theme_fields(theme: &Theme, out: &mut Map<String, Value>) {
+    out.insert("modes".into(), modes(theme).into());
+    out.insert("layout".into(), theme.layout.is_some().into());
+    out.insert(
+        "light".into(),
+        theme.light.as_ref().map_or(Value::Null, theme::mode_json),
+    );
+    out.insert("dark".into(), theme.dark.as_ref().map_or(Value::Null, theme::mode_json));
+    out.insert(
+        "layoutJson".into(),
+        theme.layout.as_ref().map_or(Value::Null, layout::to_json),
+    );
+}
+
+/// What a case's input gives, in the fixture's terms, or every refusal.
+fn outcome(suite: &str, input: &Value) -> Result<Value, Vec<Refusal>> {
+    let mut out = Map::new();
     match suite {
-        "account_theme" | "catalog_manifest" => {
-            let set = if suite == "account_theme" {
-                &tokens::ACCOUNT
-            } else {
-                &tokens::CATALOG
-            };
-            let theme = theme::parse(input, set)?;
-            out.insert("modes".into(), modes(&theme).into());
-            out.insert("layout".into(), theme.layout.is_some().into());
+        "account_theme" => {
+            let checked = account_theme::check(input)?;
+            theme_fields(&checked.theme, &mut out);
+            out.insert("name".into(), checked.name.into());
+        }
+        "catalog_manifest" => {
+            let theme = theme::parse(input, &tokens::CATALOG).map_err(|refusal| vec![refusal])?;
+            theme_fields(&theme, &mut out);
         }
         "layout" => {
-            let layout = layout::parse(input)?;
+            let layout = layout::parse(input).map_err(|refusal| vec![refusal])?;
             out.insert(
                 "focus".into(),
-                layout.focus.map_or(Value::Null, |focus| focus.tool.into()),
+                layout
+                    .focus
+                    .as_ref()
+                    .map_or(Value::Null, |focus| focus.tool.clone().into()),
             );
-            out.insert("tools".into(), layout.tools.map_or(Value::Null, Value::from));
+            out.insert("tools".into(), layout.tools.clone().map_or(Value::Null, Value::from));
+            out.insert("json".into(), layout::to_json(&layout));
         }
-        "account" => match account::read(input)?.resolve()? {
-            None => {
-                out.insert("worn".into(), Value::Null);
+        "account" => {
+            let record = account::check(input)?;
+            out.insert("imported".into(), record.imported.len().into());
+            match record.resolve().map_err(|refusal| vec![refusal])? {
+                None => {
+                    out.insert("worn".into(), Value::Null);
+                }
+                Some(worn) => {
+                    out.insert("worn".into(), worn.id.into());
+                    out.insert("modes".into(), modes(&worn.theme).into());
+                }
             }
-            Some(worn) => {
-                out.insert("worn".into(), worn.id.into());
-                out.insert("modes".into(), modes(&worn.theme).into());
-            }
-        },
+        }
         other => panic!("unknown suite {other}"),
     }
     Ok(Value::Object(out))
@@ -75,7 +97,7 @@ fn every_fixture_case_holds() {
             let expect = &case["expect"];
             let got = outcome(suite, &case["input"]);
             if expect["ok"] == true {
-                let got = got.unwrap_or_else(|refusal| panic!("{suite}: {name}: refused ({refusal})"));
+                let got = got.unwrap_or_else(|refusals| panic!("{suite}: {name}: refused ({refusals:?})"));
                 // Each field the case names must match; fields it leaves out are not checked.
                 for (field, want) in expect
                     .as_object()
@@ -87,14 +109,23 @@ fn every_fixture_case_holds() {
                 }
             } else {
                 let code = expect["code"].as_str().expect("a code");
-                match got {
+                let refusals = match got {
                     Ok(value) => panic!("{suite}: {name}: accepted ({value}), expected {code}"),
-                    Err(refusal) => assert_eq!(refusal.code, code, "{suite}: {name}: {refusal}"),
+                    Err(refusals) => refusals,
+                };
+                assert_eq!(refusals[0].code, code, "{suite}: {name}: {refusals:?}");
+                // `codes`: every refusal, in any order.
+                if let Some(codes) = expect.get("codes").and_then(Value::as_array) {
+                    let mut want: Vec<&str> = codes.iter().filter_map(Value::as_str).collect();
+                    let mut got: Vec<&str> = refusals.iter().map(|refusal| refusal.code).collect();
+                    want.sort_unstable();
+                    got.sort_unstable();
+                    assert_eq!(got, want, "{suite}: {name}: every refusal");
                 }
             }
         }
     }
-    assert!(cases >= 40, "only {cases} cases ran");
+    assert!(cases >= 60, "only {cases} cases ran");
 }
 
 #[test]

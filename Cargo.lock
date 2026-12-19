@@ -6581,6 +6581,7 @@ dependencies = [
 name = "nexus-theme-rules"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "serde_json",
  "url",
 ]

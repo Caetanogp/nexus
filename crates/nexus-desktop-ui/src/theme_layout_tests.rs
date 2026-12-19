@@ -13,7 +13,7 @@ fn a_research_layout_focuses_the_browser_and_hides_what_the_palette_still_opens(
     let focus = layout.focus.expect("a focus");
     assert_eq!(focus.tool, "browser");
     assert_eq!(focus.width, Some(0.6));
-    assert!(focus.open_on_start, "on by default");
+    assert!(focus.opens_on_start(), "on by default");
     assert_eq!(
         https_domain(focus.url.as_deref().expect("a page")).as_deref(),
         Some("arxiv.org")

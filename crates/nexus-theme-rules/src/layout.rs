@@ -34,19 +34,27 @@ pub const PLACES: &[&str] = &["assistant", "new-session", "search", "inbox", "ar
 pub const HIDEABLE_PLACES: &[&str] = &["artifacts"];
 
 /// The narrowest and widest share of the window the focused tool may take, so the main area always keeps room.
-pub const WIDTH_MIN: f32 = 0.3;
-pub const WIDTH_MAX: f32 = 0.7;
+pub const WIDTH_MIN: f64 = 0.3;
+pub const WIDTH_MAX: f64 = 0.7;
 
-/// The tool the theme opens on start.
+/// The tool the theme opens on start. Each field is what the layout wrote, so [`to_json`] gives back the same JSON.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Focus {
     /// One of [`FOCUS_TOOLS`].
     pub tool: String,
     /// Its share of the window's width, from [`WIDTH_MIN`] to [`WIDTH_MAX`].
-    pub width: Option<f32>,
-    pub open_on_start: bool,
+    pub width: Option<f64>,
+    /// `openOnStart` as written; [`Focus::opens_on_start`] reads it.
+    pub open_on_start: Option<bool>,
     /// For the browser: an `https` page.
     pub url: Option<String>,
+}
+
+impl Focus {
+    /// Whether the tool opens on start: yes unless the layout says `"openOnStart": false`.
+    pub fn opens_on_start(&self) -> bool {
+        self.open_on_start.unwrap_or(true)
+    }
 }
 
 /// A theme's arrangement of the workspace. A part it leaves out keeps Nexus's own.
@@ -111,16 +119,16 @@ fn focus(value: &Value) -> Result<Focus, Refusal> {
         Some(width) => Some(
             width
                 .as_f64()
-                .map(|width| width as f32)
                 .filter(|width| (WIDTH_MIN..=WIDTH_MAX).contains(width))
                 .ok_or_else(|| Refusal::new("bad_width", "width"))?,
         ),
     };
     let open_on_start = match object.get("openOnStart") {
-        None => true,
-        Some(open) => open
-            .as_bool()
-            .ok_or_else(|| Refusal::new("bad_open_on_start", "openOnStart"))?,
+        None => None,
+        Some(open) => Some(
+            open.as_bool()
+                .ok_or_else(|| Refusal::new("bad_open_on_start", "openOnStart"))?,
+        ),
     };
     let url = match object.get("url") {
         None => None,
@@ -163,6 +171,36 @@ pub fn parse(value: &Value) -> Result<Layout, Refusal> {
         return Err(Refusal::new("focus_hidden", focus.tool.clone()));
     }
     Ok(Layout { focus, tools, places })
+}
+
+/// The layout as the server stores it, rebuilt from the parsed values: only the parts and fields it was given, in the
+/// order `focus` (`tool`, `width`, `openOnStart`, `url`), `sidePane`, `sidebar`. A layout read back and written again
+/// is the same JSON.
+pub fn to_json(layout: &Layout) -> Value {
+    let mut out = Map::new();
+    if let Some(focus) = &layout.focus {
+        let mut part = Map::new();
+        part.insert("tool".into(), Value::from(focus.tool.clone()));
+        if let Some(width) = focus.width {
+            part.insert("width".into(), Value::from(width));
+        }
+        if let Some(open) = focus.open_on_start {
+            part.insert("openOnStart".into(), Value::from(open));
+        }
+        if let Some(url) = &focus.url {
+            part.insert("url".into(), Value::from(url.clone()));
+        }
+        out.insert("focus".into(), Value::Object(part));
+    }
+    if let Some(tools) = &layout.tools {
+        let mut pane = Map::new();
+        pane.insert("tabs".into(), Value::from(tools.clone()));
+        out.insert("sidePane".into(), Value::Object(pane));
+    }
+    if let Some(places) = &layout.places {
+        out.insert("sidebar".into(), Value::from(places.clone()));
+    }
+    Value::Object(out)
 }
 
 fn tabs(value: &Value) -> Result<Vec<String>, Refusal> {

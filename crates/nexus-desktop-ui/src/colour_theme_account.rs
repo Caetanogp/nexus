@@ -3,8 +3,8 @@
 //! wears it at once and sends the same record back. With theme sync off, the same record is kept on this computer
 //! instead, and the account is neither read nor written.
 //!
-//! Every imported theme is kept as the account sent it, so a save never drops one the app cannot wear: the picker only
-//! lists the ones that pass `colour_theme::parse`. Reading the record and the id rules are `nexus_theme_rules`'s.
+//! The record is read as the server checks it (`nexus_theme_rules::account`): a record the server would refuse is not
+//! read at all, and each imported theme is kept in the form the server stores, so a save sends back what was read.
 
 #[cfg(not(any(test, feature = "test-support")))]
 use std::sync::RwLock;

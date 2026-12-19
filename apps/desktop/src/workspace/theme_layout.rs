@@ -83,7 +83,7 @@ fn open_focus(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
         return;
     };
     if let Some(share) = focus.width {
-        ws.share_side_width(share, window);
+        ws.share_side_width(share as f32, window);
     }
     let allowed = focus
         .url
