@@ -84,6 +84,10 @@ pub struct Groups {
     /// In Gateway mode, the Gateway projects' order (`gw:<id>` keys), kept apart so Local mode's stays as it was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     gateway_order: Vec<String>,
+    /// The new design's one list of sections and projects, in the order the person dragged them, top first, by their
+    /// keys ([`section_key`] and the projects' keys). Empty: the sections, then the projects ([`mixed`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mixed_order: Vec<String>,
     /// A Gateway project pinned or unpinned on this computer, by its id. One not here takes the pin of its folders
     /// here, so a pinned folder's project starts pinned.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -347,6 +351,17 @@ impl Groups {
         self.gateway_order = order;
     }
 
+    /// The new design's order of sections and projects together, by their keys, top first; empty when the person gave
+    /// none ([`mixed`]).
+    pub fn mixed_order(&self) -> &[String] {
+        &self.mixed_order
+    }
+
+    /// Keeps `order` as the new design's order of sections and projects.
+    pub fn set_mixed_order(&mut self, order: Vec<String>) {
+        self.mixed_order = order;
+    }
+
     /// Whether Gateway project `id` was pinned or unpinned here; None when it never was.
     pub fn gateway_pin(&self, id: &str) -> Option<bool> {
         self.gateway_pins.get(id).copied()
@@ -429,6 +444,27 @@ impl Groups {
         let key = Home::Plain(id.to_string()).key();
         self.filed.retain(|_, home| *home != key);
     }
+}
+
+/// The new design's one list: `sections` and `projects` (keys, each in its own order) in the `saved` mixed order. With
+/// none saved, the sections come first and then the projects, as the old sidebar drew them. A key saved but gone (a
+/// deleted section or project) drops out; one not saved yet (a new one) goes to the end, sections before projects.
+pub fn mixed(saved: &[String], sections: &[String], projects: &[String]) -> Vec<String> {
+    let all = || sections.iter().chain(projects);
+    if saved.is_empty() {
+        return all().cloned().collect();
+    }
+    let here: std::collections::HashSet<&str> = all().map(String::as_str).collect();
+    let mut seen = std::collections::HashSet::new();
+    let kept = saved
+        .iter()
+        .filter(|key| here.contains(key.as_str()) && seen.insert(key.as_str()));
+    let kept: Vec<String> = kept.cloned().collect();
+    let new = all()
+        .filter(|key| !seen.contains(key.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    kept.into_iter().chain(new).collect()
 }
 
 /// The key a section's sessions keep their order under, beside the projects' (`Groups::session_order`).
@@ -526,6 +562,50 @@ mod tests {
         );
         std::fs::write(&file, r#"{"org":{"projects":[],"filed":{}}}"#).unwrap();
         assert!(load_at(&file, "org").unwrap().project_order().is_empty());
+    }
+
+    fn keys(keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|key| key.to_string()).collect()
+    }
+
+    #[test]
+    fn with_no_mixed_order_saved_the_sections_come_first_then_the_projects() {
+        let sections = keys(&["section:a", "section:b"]);
+        let projects = keys(&["plain:p", "code:r"]);
+        assert_eq!(
+            super::mixed(&[], &sections, &projects),
+            ["section:a", "section:b", "plain:p", "code:r"]
+        );
+    }
+
+    #[test]
+    fn a_saved_mixed_order_keeps_and_reads_back_and_an_older_file_reads_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("project-groups.json");
+        let mut groups = Groups::default();
+        assert!(groups.mixed_order().is_empty());
+        groups.set_mixed_order(keys(&["plain:p", "section:a"]));
+        save_at(&file, "org", &groups).unwrap();
+        assert_eq!(load_at(&file, "org").unwrap().mixed_order(), ["plain:p", "section:a"]);
+        let sections = keys(&["section:a"]);
+        let projects = keys(&["plain:p"]);
+        assert_eq!(
+            super::mixed(load_at(&file, "org").unwrap().mixed_order(), &sections, &projects),
+            ["plain:p", "section:a"]
+        );
+        std::fs::write(&file, r#"{"org":{"projects":[],"filed":{}}}"#).unwrap();
+        assert!(load_at(&file, "org").unwrap().mixed_order().is_empty());
+    }
+
+    #[test]
+    fn in_the_mixed_order_new_sections_and_projects_go_to_the_end_and_deleted_ones_drop_out() {
+        let saved = keys(&["plain:p", "section:gone", "section:a", "code:gone"]);
+        let sections = keys(&["section:a", "section:new"]);
+        let projects = keys(&["code:new", "plain:p"]);
+        assert_eq!(
+            super::mixed(&saved, &sections, &projects),
+            ["plain:p", "section:a", "section:new", "code:new"]
+        );
     }
 
     #[test]

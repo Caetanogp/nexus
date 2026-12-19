@@ -198,17 +198,22 @@ pub(super) fn countdown_bar(share: f32, palette: Palette) -> AnyElement {
 }
 
 /// The sign-in's approval link, for when the browser did not open: a hint, then the link on one line with Copy. A
-/// long link ends in an ellipsis; hover shows all of it then.
-pub(super) fn approval_link(link: SharedString, palette: Palette) -> AnyElement {
+/// long link ends in an ellipsis; hover shows all of it then. `failed`: the browser is known not to have opened.
+pub(super) fn approval_link(link: SharedString, failed: bool, palette: Palette) -> AnyElement {
     v_flex()
         .w_full()
         .mt(px(24.))
         .gap(px(6.))
         .child(
             div()
+                .debug_selector(|| "sign-in-link-hint".into())
                 .text_xs()
-                .text_color(palette.faint)
-                .child("Browser didn't open? Copy this link into it."),
+                .text_color(if failed { palette.foreground } else { palette.faint })
+                .child(if failed {
+                    "Copy this link into a browser."
+                } else {
+                    "Browser didn't open? Copy this link into it."
+                }),
         )
         .child(
             h_flex()

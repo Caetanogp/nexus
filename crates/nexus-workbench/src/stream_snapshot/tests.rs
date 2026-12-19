@@ -2,6 +2,7 @@
 
 mod codex_child_stop;
 mod receipts;
+mod send_now;
 
 use super::Partial;
 use crate::driver::{Out, Protocol, Say};
@@ -20,6 +21,7 @@ struct Owner {
     identity: Mutex<String>,
     ended: Mutex<Vec<String>>,
     emitted: Mutex<Vec<Emit>>,
+    delta_published: tokio::sync::Notify,
     locked_delta_producer: OnceLock<Weak<Live>>,
     delta_registry: OnceLock<Weak<crate::Inner>>,
 }
@@ -54,7 +56,11 @@ impl Host for Owner {
                 "the host can access the registry on emission"
             );
         }
+        let delta = matches!(emit, Emit::Delta(_));
         self.emitted.lock().expect("fixture emissions").push(emit);
+        if delta {
+            self.delta_published.notify_one();
+        }
     }
 }
 struct Silent;
@@ -719,3 +725,6 @@ fn a_published_word_satisfies_its_reconnect_resend() {
         .collect();
     assert_eq!(deltas, [("reply", "One more", None)]);
 }
+
+#[path = "service_page_tests.rs"]
+mod service_page;

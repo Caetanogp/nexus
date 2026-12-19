@@ -102,6 +102,8 @@ export interface LinkPeerInfo {
 export interface LinkCarrier {
   /** Gateway serves sessions and knows this computer. */
   serves(computerId: string): boolean;
+  /** Gateway serves this computer, and no device link reaches it (a cloud machine): the phone opens none to it. */
+  linkless?(computerId: string): boolean;
   /** Gateway says the computer's own socket is up. */
   online(computerId: string): boolean;
   /** The computer as the session server sees it, or why Gateway refused this phone; `undefined` when it says nothing. */
@@ -274,6 +276,8 @@ export class ComputerLinks {
 
   /** Keeps a link to `computerId` open (or opening) until the returned release. */
   acquire(computerId: string): () => void {
+    // The session server is the only way to it: nothing to open.
+    if (this.deps.carrier?.linkless?.(computerId)) return () => undefined;
     const slot = this.slot(computerId);
     slot.users++;
     clearTimeout(slot.linger);

@@ -63,9 +63,10 @@ impl Activity {
 }
 
 /// The one state a row shows, or None when there is nothing to tell. `limited`: the person's plan stopped the last turn
-/// at its usage limit (`ThreadSummary::limited`); the row says so while nothing runs (`limit_stop::shown`). `seen_at`: None
-/// when never looked at. `pull_needs_you`: the session's pull request has a failed check, a review asking for changes
-/// or a conflict the person has not looked at yet.
+/// at its usage limit (`ThreadSummary::limited`); the row says so while nothing runs (`limit_stop::shown`) and the person
+/// has not seen the session since: once seen, the limit bar over its composer already says so, so the row rests instead of
+/// asking until the reset. `seen_at`: None when never looked at, which still asks. `pull_needs_you`: the session's pull
+/// request has a failed check, a review asking for changes or a conflict the person has not looked at yet.
 pub fn attention_of(
     activity: &Activity,
     limited: Option<LimitStop>,
@@ -76,7 +77,10 @@ pub fn attention_of(
         return Some(Attention::Needs);
     }
     if crate::limit_stop::shown(limited, activity.status).is_some() {
-        return Some(Attention::Limited);
+        let moved = activity.listed_at.unwrap_or(activity.updated_at);
+        if !seen_at.is_some_and(|seen| moved <= seen) {
+            return Some(Attention::Limited);
+        }
     }
     match activity.status {
         ThreadStatus::Approval => Some(Attention::Needs),
@@ -375,14 +379,22 @@ mod tests {
     }
 
     #[test]
-    fn is_limited_while_the_plans_limit_holds_the_stopped_turn_read_or_not() {
+    fn is_limited_until_the_person_sees_the_stopped_turn() {
         assert_eq!(
             attention_of(&act(Idle, 20), STOP, Some(10), false),
             Some(Attention::Limited)
         );
+        // Never seen still asks.
         assert_eq!(
-            attention_of(&act(Idle, 20), STOP, Some(20), false),
+            attention_of(&act(Idle, 20), STOP, None, false),
             Some(Attention::Limited)
+        );
+        // Seen: the limit bar already says so, so the row rests until a new turn moves it.
+        assert_eq!(attention_of(&act(Idle, 20), STOP, Some(20), false), None);
+        assert_eq!(attention_of(&act(Interrupted, 20), STOP, Some(20), false), None);
+        assert_eq!(
+            attention_of(&act(Error, 20), STOP, Some(20), false),
+            Some(Attention::Error)
         );
         assert_eq!(
             attention_of(&act(Running, 20), STOP, Some(10), false),

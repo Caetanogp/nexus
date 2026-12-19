@@ -3,18 +3,46 @@ use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, Window};
 use nexus_workbench::session_choice::{ChoiceKey, Preference, shortcut};
 use std::{cell::Cell, rc::Rc};
 
-pub(super) struct CardInput {
+#[derive(Clone)]
+pub(crate) struct CardInput {
     native: Rc<Cell<bool>>,
-    pub(super) presenting: bool,
-    keys: Keys,
+    presenting: Rc<Cell<bool>>,
+    keys: Rc<Cell<Keys>>,
     pub(super) repeat: Repeat,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Keys {
-    fresh: bool,
+    fresh: Option<Key>,
     enter: bool,
     escape: bool,
+    space: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Key {
+    Enter,
+    Escape,
+    Space,
+}
+
+impl Key {
+    fn from(stroke: &Keystroke) -> Option<Self> {
+        match stroke.key.as_str() {
+            "enter" => Some(Self::Enter),
+            "escape" => Some(Self::Escape),
+            "space" => Some(Self::Space),
+            _ => None,
+        }
+    }
+
+    fn down(self, keys: &mut Keys) -> &mut bool {
+        match self {
+            Self::Enter => &mut keys.enter,
+            Self::Escape => &mut keys.escape,
+            Self::Space => &mut keys.space,
+        }
+    }
 }
 
 fn next_draw(window: &Window, flag: Rc<Cell<bool>>) {
@@ -27,45 +55,56 @@ impl CardInput {
         next_draw(window, Rc::clone(&native));
         Self {
             native,
-            presenting: false,
-            keys: Keys::default(),
+            presenting: Rc::default(),
+            keys: Rc::default(),
             repeat: Repeat::for_window(window),
         }
     }
 
     // GPUI also draws during key dispatch. Only a native draw presents before input resumes.
     pub(super) fn begin_draw(&mut self, window: &Window) {
-        self.presenting = self.native.take();
-        if self.presenting {
+        self.presenting.set(self.native.take());
+        if self.presenting() {
             next_draw(window, self.native.clone());
         }
     }
 
-    pub(super) fn blur(&mut self) {
-        // Blur does not prove a release. On X11 a release elsewhere can cost the first press back.
-        self.keys.fresh = false;
-        if self.repeat == Repeat::Native {
-            self.keys = Keys::default();
-        }
+    pub(super) fn presenting(&self) -> bool {
+        self.presenting.get()
     }
 
-    // Observe physical keys before the composer or a menu handles them. Modifiers may change mid-press.
+    pub(super) fn blur(&mut self) {
+        let mut keys = self.keys.get();
+        // Blur does not prove a release. On X11 a release elsewhere can cost the first press back.
+        keys.fresh = None;
+        if self.repeat == Repeat::Native {
+            keys = Keys::default();
+        }
+        self.keys.set(keys);
+    }
+
+    // Observe physical keys before a menu or a field handles them.
     pub(super) fn press(&mut self, keystroke: &Keystroke) {
-        let down = match keystroke.key.as_str() {
-            "enter" => &mut self.keys.enter,
-            "escape" => &mut self.keys.escape,
-            _ => return,
-        };
-        let repeated = std::mem::replace(down, true);
-        self.keys.fresh = !repeated || self.repeat != Repeat::UntilRelease;
+        let Some(key) = Key::from(keystroke) else { return };
+        let mut keys = self.keys.get();
+        let repeated = std::mem::replace(key.down(&mut keys), true);
+        keys.fresh = (!repeated || self.repeat != Repeat::UntilRelease).then_some(key);
+        self.keys.set(keys);
     }
 
     pub(super) fn release(&mut self, event: &KeyUpEvent) {
-        match event.keystroke.key.as_str() {
-            "enter" => self.keys.enter = false,
-            "escape" => self.keys.escape = false,
-            _ => {}
+        if let Some(key) = Key::from(&event.keystroke) {
+            let mut keys = self.keys.get();
+            *key.down(&mut keys) = false;
+            self.keys.set(keys);
         }
+    }
+
+    pub(super) fn take_fresh(&self, event: &KeyDownEvent) -> bool {
+        let mut keys = self.keys.get();
+        let fresh = keys.fresh.take();
+        self.keys.set(keys);
+        !event.is_held && fresh.is_some() && fresh == Key::from(&event.keystroke)
     }
 
     pub(super) fn answer(&mut self, event: &KeyDownEvent, cx: &mut gpui_kit::App) -> Option<Preference> {
@@ -79,7 +118,7 @@ impl CardInput {
             ..Default::default()
         })?;
         cx.stop_propagation();
-        (std::mem::take(&mut self.keys.fresh) && !event.is_held).then_some(choice)
+        self.take_fresh(event).then_some(choice)
     }
 }
 
@@ -103,5 +142,32 @@ impl Repeat {
     #[cfg(not(target_os = "linux"))]
     fn for_window(_: &Window) -> Self {
         Self::Native
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_new_card_requires_a_fresh_window_press_even_when_x11_does_not_mark_repeat() {
+    let mut window_input = CardInput {
+        native: Rc::default(),
+        presenting: Rc::default(),
+        keys: Rc::default(),
+        repeat: Repeat::UntilRelease,
+    };
+    for key in ["enter", "space"] {
+        let key = Keystroke::parse(key).unwrap();
+        let event = KeyDownEvent {
+            keystroke: key.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window_input.press(&key);
+        let new_card = window_input.clone();
+        window_input.press(&key);
+        assert!(!new_card.take_fresh(&event));
+        window_input.release(&KeyUpEvent { keystroke: key.clone() });
+        window_input.press(&key);
+        assert!(new_card.take_fresh(&event));
+        assert!(!new_card.take_fresh(&event));
     }
 }

@@ -99,7 +99,8 @@ pub struct SideChat {
     history: history::History,
     dock_height: crate::ui::floating_dock::DockHeight,
     models: Vec<Model>,
-    model_input: Entity<InputState>,
+    /// Gateway's models the Nexus agent can't run now: the model menu lists them dim, with the reason.
+    unusable: Vec<crate::model::ModelChoice>,
     models_loading: bool,
     catalog_problem: Option<String>,
     rewrite: Option<composer::Rewrite>,
@@ -210,7 +211,6 @@ impl SideChat {
                 _ => {}
             }
         });
-        let model_input = cx.new(|cx| InputState::new(window, cx).placeholder("Model identifier"));
         let (replies, mut subscriptions) = replies::Replies::new(window, cx);
         subscriptions.push(subscription);
         let mut chat = Self {
@@ -228,7 +228,7 @@ impl SideChat {
             history: Default::default(),
             dock_height: Default::default(),
             models: vec![],
-            model_input,
+            unusable: vec![],
             models_loading: false,
             catalog_problem: None,
             rewrite: None,
@@ -308,23 +308,24 @@ impl SideChat {
                     }
                     let id = &this.summary.id;
                     let after = this.events.last().map_or(0, |e| e.seq);
+                    // The sessions straight from the store (`wb_threads`), not `wb_overview`: the overview waits for
+                    // every agent's model discovery, which can outlast the call's time limit on every read.
                     Some((
                         this.runs
                             .call("wb_thread_events", json!({"threadId":id,"afterSeq":after})),
-                        this.runs.call("wb_overview", json!({})),
+                        this.runs.call("wb_threads", json!({})),
                     ))
                 });
-                let Ok(Some((events, overview))) = reads else {
+                let Ok(Some((events, threads))) = reads else {
                     break;
                 };
                 let result = async {
                     let events = events.await.map_err(|_| "The side chat read was lost.".to_string())??;
                     let events: Vec<StoredEvent> = serde_json::from_value(events).map_err(|e| e.to_string())?;
-                    let overview = overview
+                    let threads = threads
                         .await
                         .map_err(|_| "The side chat state was lost.".to_string())??;
-                    let summaries: Vec<ThreadSummary> =
-                        serde_json::from_value(overview["threads"].clone()).map_err(|e| e.to_string())?;
+                    let summaries: Vec<ThreadSummary> = serde_json::from_value(threads).map_err(|e| e.to_string())?;
                     Ok::<_, String>((events, summaries))
                 }
                 .await;

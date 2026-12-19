@@ -1,12 +1,15 @@
 """Launch 'load --stdio' or 'fresh'. Send a script name in the final user text block.
 
 Set ACP_TRACE to a temporary JSONL path for ordered input and key presence.
-No tool runs. Each prompt that asks for permission waits for its matching reply.
+The memory script calls the loopback MCP endpoint.
+Each prompt that asks for permission waits for its matching reply.
 The descendant script starts a child before the first delta and ignores cancel.
 The child records orphaned if the peer dies without stopping its process group.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import http.client
 import json
 import os
 from pathlib import Path
@@ -15,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 
 def send(**message):
@@ -233,10 +237,27 @@ def flood(session):
         os.write(sys.stdout.fileno(), batch)
 
 
+def memory_request(server, method, params):
+    url = urlsplit(server["url"])
+    assert url.scheme == "http" and url.hostname == "127.0.0.1"
+    headers = {entry["name"]: entry["value"] for entry in server["headers"]}
+    headers["Content-Type"] = "application/json"
+    client = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
+    try:
+        client.request("POST", url.path, json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)), headers)
+        response = client.getresponse()
+        body = response.read()
+        return response.status, json.loads(body) if response.status == 200 else None
+    finally:
+        client.close()
+
+
 def serve(load, stack):
     session = "sample"
     turn = 0
     pending = None
+    servers = []
+    memory = bool(os.getenv("ACP_MEMORY"))
     signal.alarm(30)
     for line in sys.stdin:
         signal.alarm(30)
@@ -251,7 +272,8 @@ def serve(load, stack):
                     "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
                 }
             if method in ("session/new", "session/load"):
-                assert params["mcpServers"] == []
+                if not memory:
+                    assert params["mcpServers"] == []
                 assert "_meta" not in params
         if method == "initialize":
             if os.getenv("ACP_REFUSE_OPEN"):
@@ -260,9 +282,13 @@ def serve(load, stack):
             if gate := os.getenv("ACP_OPEN_GATE"):
                 while not os.path.exists(gate):
                     time.sleep(0.01)
-            send(id=request, result=dict(protocolVersion=1, agentCapabilities=dict(loadSession=load)))
+            capabilities = dict(loadSession=load)
+            if memory:
+                capabilities["mcpCapabilities"] = {"http": True}
+            send(id=request, result=dict(protocolVersion=1, agentCapabilities=capabilities))
         elif method == "session/new":
-            session = "sample"
+            servers = params["mcpServers"]
+            session = f"sample-{os.getpid()}" if os.getenv("ACP_UNIQUE_NATIVE") else "sample"
             send(id=request, result=dict(sessionId=session))
             if os.getenv("ACP_FLOOD_OUTPUT"):
                 threading.Thread(target=flood, args=(session,), daemon=True).start()
@@ -274,6 +300,41 @@ def serve(load, stack):
         elif method == "session/prompt":
             turn += 1
             script = params["prompt"][-1].get("text")
+            actions = {
+                "session-find": ("find_app_action", {"query": "current session"}),
+                "session-find-unrelated": ("find_app_action", {"query": "publish widget"}),
+                "session-find-null": ("find_app_action", {"query": None}),
+                "session-find-number": ("find_app_action", {"query": 1}),
+                "session-current": ("do_app_action", {"id": "session.current"}),
+                "session-other": ("do_app_action", {"id": "session.rename"}),
+                "session-target": ("do_app_action", {"id": "session.current", "args": {"id": "another-session"}}),
+            }
+            if script in actions:
+                assert len(servers) == 1
+                name, args = actions[script]
+                status, body = memory_request(servers[0], "tools/call", {"name": name, "arguments": args})
+                trace(memory_status=status, memory_response=body)
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
+            if script in ("memory-list", "memory-remember", "memory-unknown", "memory-parallel"):
+                assert len(servers) == 1
+                server = servers[0]
+                assert server["name"] == "nexus_app" and server["type"] == "http"
+                if script == "memory-parallel":
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        listed = pool.submit(memory_request, server, "tools/list", {})
+                        recalled = pool.submit(memory_request, server, "tools/call", {"name": "recall"})
+                        status, body = 200, [listed.result()[0], recalled.result()[0]]
+                elif script == "memory-list":
+                    status, body = memory_request(server, "tools/list", {})
+                else:
+                    name = "start_session" if script == "memory-unknown" else "remember"
+                    status, body = memory_request(server, "tools/call", {
+                        "name": name, "arguments": {"text": "Memory from the local ACP peer"},
+                    })
+                trace(memory_status=status, memory_response=body)
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
             if script == "descendant":
                 start_child(stack)
             pending = prompt(session, request, script, turn)

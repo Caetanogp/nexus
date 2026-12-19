@@ -18,6 +18,7 @@ use crate::ui::tooltip::Tip as _;
 pub(super) use nexus_desktop_new_session::missing_agents::{
     MissingRow, MissingView, Runs, fold_label, install_label, matched_model, missing_rows, runs_label, terminal_command,
 };
+use nexus_desktop_new_session::panel_state::PanelEvent;
 
 /// How dim an agent that can't run is, beside the models that can.
 const DIM: f32 = 0.55;
@@ -142,13 +143,16 @@ impl Workspace {
             .when(ix == self.composer.state(cx).picker.cursor, |item| {
                 item.bg(palette.menu_hover)
             })
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.composer.state(cx).picker.cursor != ix {
-                    this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
-                    cx.notify();
+            // The pointer only lightens the row; a click shows it in the pane (`panel_state.rs`), and the fold opens.
+            .when(ix != self.composer.state(cx).picker.cursor, |item| {
+                item.hover(|style| style.bg(palette.hover))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_panel_event(PanelEvent::Click(ix), window, cx);
+                if matches!(row, MissingRow::Fold(_)) {
+                    this.pick_missing_row(row, window, cx);
                 }
-            }))
-            .on_click(cx.listener(move |this, _, window, cx| this.pick_missing_row(row, window, cx)));
+            }));
         let element = match row {
             MissingRow::Fold(count) => {
                 let marks = (!open).then(|| {
@@ -215,7 +219,7 @@ impl Workspace {
         element.into_any_element()
     }
 
-    /// The way to Settings › Coding agents, after the rows under the models.
+    /// The way to Settings › Agents and plans, after the rows under the models.
     pub(super) fn render_missing_settings(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("missing-agents-settings")
@@ -226,7 +230,7 @@ impl Workspace {
             .text_color(palette.muted)
             .cursor_pointer()
             .hover(|style| style.text_color(palette.foreground))
-            .child("Coding agents settings")
+            .child(crate::setup::agent::SETTINGS_PAGE)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
             }))

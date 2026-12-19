@@ -46,6 +46,8 @@ pub enum SidebarEvent {
     ReorderSections(Vec<String>),
     /// A dragged Gateway project landed: the Gateway projects' new order.
     ReorderGatewayProjects(Vec<String>),
+    /// A section or project dragged in the new design's one list landed: the list's new order, by keys.
+    ReorderMixed(Vec<String>),
     /// An action on the sidebar: a refused Gateway write's line goes (`ProjectsMode::clear_errors`).
     ClearProjectErrors,
     /// A project's head was clicked: a project just made or imported is no longer the one picked.
@@ -124,6 +126,8 @@ pub struct Sidebar {
     pub more: crate::more::MoreMenu,
     /// The folds as last kept for the next start (`folds.rs`).
     pub saved_folds: crate::folds::Folds,
+    /// The new design's rail tab whose list shows (`rail.rs`). Work at each start.
+    pub rail: crate::rail::RailTab,
 }
 
 impl Sidebar {
@@ -168,6 +172,7 @@ impl Sidebar {
             history_hover_motion: Default::default(),
             more: Default::default(),
             saved_folds: Default::default(),
+            rail: Default::default(),
         };
         // The folds the person left at the last quit.
         sidebar.apply_folds(&saved_folds);

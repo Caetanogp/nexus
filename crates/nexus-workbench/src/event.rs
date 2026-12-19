@@ -1070,7 +1070,7 @@ pub enum WbEvent {
         text: String,
     },
     /// Inbox message `inbox_id` changed state. `reason` says why it was cancelled or expired (`sender`,
-    /// `target_archived`, `ttl`). `delivered_seq`: the `User` row that carried it, once delivered.
+    /// `target_archived`, `target_deleted`, `ttl`). `delivered_seq`: the `User` row that carried it, once delivered.
     InboxState {
         inbox_id: i64,
         state: InboxStatus,
