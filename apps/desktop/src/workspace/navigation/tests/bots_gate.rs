@@ -124,7 +124,7 @@ fn a_bot_row_opens_its_page_and_rows_read_their_state(cx: &mut TestAppContext) {
     });
     let mut reads = bot_reads(&backend);
     reads.sort();
-    let runs = |id| nexus_client::bots::runs(id, None);
+    let runs = |id| nexus_client::bots::runs(id, None, None);
     assert_eq!(
         reads,
         [nexus_client::bots::BOTS.to_string(), runs("bot_c"), runs("bot_p")]

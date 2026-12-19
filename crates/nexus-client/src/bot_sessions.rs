@@ -114,12 +114,37 @@ pub enum RunReasonCode {
     Unknown,
 }
 
-/// A run as a chat shows it.
+/// What woke a run: its trigger's kind, a message in a chat, another bot, or a person by hand. A value this client
+/// does not know reads as `Unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunSource {
+    /// A schedule.
+    Time,
+    Github,
+    Slack,
+    Linear,
+    Webhook,
+    /// An @-mention, or a message in the bot's chat.
+    Mention,
+    Chat,
+    /// A message from another bot.
+    Bot,
+    /// Run now.
+    Manual,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A run as a chat shows it, and as the bot's runs list it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunCard {
     #[serde(flatten)]
     pub run: BotRun,
+    /// What woke it. None from a Gateway that does not say, or a value that does not read.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub source: Option<RunSource>,
     #[serde(default)]
     pub message: Option<String>,
     #[serde(default)]
