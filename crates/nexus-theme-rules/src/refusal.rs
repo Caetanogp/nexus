@@ -5,8 +5,9 @@ use std::fmt;
 /// A refusal: a stable `code` (the fixtures compare it) and where it applies (`dark.nx-bg`, `layout.focus.width`).
 ///
 /// Codes: `not_object`, `unknown_field`, `no_mode`, `empty_mode`, `unknown_token`, `bad_colour`, `translucent_text`,
-/// `low_contrast`, `bad_list`, `unknown_id`, `duplicate_id`, `essential_hidden`, `bad_focus_tool`, `bad_width`,
-/// `bad_open_on_start`, `bad_url`, `url_not_browser`, `focus_hidden`, `bad_account`, `unknown_choice`.
+/// `low_contrast`, `bad_version`, `bad_name`, `bad_description`, `bad_list`, `unknown_id`, `duplicate_id`,
+/// `essential_hidden`, `bad_focus_tool`, `bad_width`, `bad_open_on_start`, `bad_url`, `url_not_browser`,
+/// `focus_hidden`, `bad_account`, `too_many_imported`, `bad_import_id`, `duplicate_import`, `unknown_choice`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     pub code: &'static str,

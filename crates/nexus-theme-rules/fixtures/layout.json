@@ -11,7 +11,13 @@
       },
       "expect": { "ok": true, "focus": "browser", "tools": ["browser", "files", "artifacts", "agents", "side-chat"] }
     },
-    { "name": "a focus that does not open on start", "input": { "focus": { "tool": "terminal", "openOnStart": false } }, "expect": { "ok": true, "focus": "terminal" } },
+    { "name": "a focus that does not open on start", "input": { "focus": { "tool": "terminal", "openOnStart": false } }, "expect": { "ok": true, "focus": "terminal", "json": { "focus": { "tool": "terminal", "openOnStart": false } } } },
+    {
+      "name": "read back, a layout is the same JSON: no openOnStart added, the width unchanged",
+      "input": { "focus": { "tool": "browser", "width": 0.6, "url": "https://arxiv.org/list/cs.AI/recent" }, "sidebar": ["assistant", "new-session", "search", "inbox", "more"] },
+      "expect": { "ok": true, "json": { "focus": { "tool": "browser", "width": 0.6, "url": "https://arxiv.org/list/cs.AI/recent" }, "sidebar": ["assistant", "new-session", "search", "inbox", "more"] } }
+    },
+    { "name": "a width of exactly the narrowest share", "input": { "focus": { "tool": "files", "width": 0.3 } }, "expect": { "ok": true, "json": { "focus": { "tool": "files", "width": 0.3 } } } },
     { "name": "an empty layout keeps Nexus's own", "input": {}, "expect": { "ok": true } },
     { "name": "CSS", "input": { "css": "body { display: none }" }, "expect": { "ok": false, "code": "unknown_field" } },
     { "name": "inbox is essential", "input": { "sidebar": ["assistant", "new-session", "search", "artifacts", "more"] }, "expect": { "ok": false, "code": "essential_hidden" } },

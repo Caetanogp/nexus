@@ -1,36 +1,119 @@
 {
   "suite": "account_theme",
-  "about": "A theme as the account keeps it: web token names, light and/or dark. Other keys (name, version, layout) are not part of this check.",
+  "about": "A theme as the account keeps it: version 1, a name, an optional description, light and/or dark in the web app's token names, an optional layout. `light`/`dark` are the colours as stored (lower-case hex), `layoutJson` the layout as stored. `codes` lists every refusal, in any order.",
   "cases": [
     {
       "name": "a dark-only theme with a translucent fill",
       "input": { "version": 1, "name": "Mine", "dark": { "nx-bg": "#101820", "nx-fg": "#E8E8E8", "nx-hover": "#ffffff14" } },
-      "expect": { "ok": true, "modes": ["dark"] }
+      "expect": { "ok": true, "modes": ["dark"], "dark": { "nx-bg": "#101820", "nx-fg": "#e8e8e8", "nx-hover": "#ffffff14" } }
     },
     {
       "name": "both modes",
-      "input": { "light": { "nx-bg": "#ffffff", "nx-fg": "#111111" }, "dark": { "nx-bg": "#000000", "nx-fg": "#eeeeee" } },
-      "expect": { "ok": true, "modes": ["light", "dark"] }
+      "input": { "version": 1, "name": "Both", "light": { "nx-bg": "#ffffff", "nx-fg": "#111111" }, "dark": { "nx-bg": "#000000", "nx-fg": "#eeeeee" } },
+      "expect": { "ok": true, "modes": ["light", "dark"], "layout": false }
     },
     {
-      "name": "a layout key is left to the layout's own check",
-      "input": { "dark": { "nx-bg": "#101820" }, "layout": { "css": "anything" } },
+      "name": "short hex is stored in full",
+      "input": { "version": 1, "name": "Short", "light": { "nx-bg": "#FFF", "nx-edge": "#0008" } },
+      "expect": { "ok": true, "light": { "nx-bg": "#ffffff", "nx-edge": "#00000088" } }
+    },
+    {
+      "name": "rgb() and rgba() are stored as hex",
+      "input": { "version": 1, "name": "Rgb", "light": { "nx-fg": "rgb(10 10 10)", "nx-edge": "rgba(0, 0, 0, 0.5)", "nx-hover": "rgb(100% 0% 0% / 10%)" } },
+      "expect": { "ok": true, "light": { "nx-fg": "#0a0a0a", "nx-edge": "#00000080", "nx-hover": "#ff00001a" } }
+    },
+    {
+      "name": "oklch() in range is a colour",
+      "input": { "version": 1, "name": "Okl", "dark": { "nx-bg": "oklch(20% 0.01 90)" } },
       "expect": { "ok": true, "modes": ["dark"] }
     },
+    {
+      "name": "spaces around a colour are ignored",
+      "input": { "version": 1, "name": "Spaced", "light": { "nx-bg": "  #ffffff  " } },
+      "expect": { "ok": true, "light": { "nx-bg": "#ffffff" } }
+    },
+    {
+      "name": "a name with letters of any language",
+      "input": { "version": 1, "name": "  Café Noir  ", "dark": { "nx-bg": "#101820" } },
+      "expect": { "ok": true, "name": "Café Noir" }
+    },
+    {
+      "name": "a blank description is dropped",
+      "input": { "version": 1, "name": "Quiet", "description": "   ", "dark": { "nx-bg": "#101820" } },
+      "expect": { "ok": true, "modes": ["dark"] }
+    },
+    {
+      "name": "a layout is kept as written, with no field added",
+      "input": { "version": 1, "name": "Reader", "dark": { "nx-bg": "#101820" }, "layout": { "focus": { "tool": "browser", "width": 0.6 } } },
+      "expect": { "ok": true, "layout": true, "layoutJson": { "focus": { "tool": "browser", "width": 0.6 } } }
+    },
+    {
+      "name": "a surface with no alpha left is laid over white, so white text on it cannot be read",
+      "input": { "version": 1, "name": "Clear", "dark": { "nx-bg": "#00000000", "nx-fg": "#ffffff" } },
+      "expect": { "ok": false, "code": "low_contrast" }
+    },
+    {
+      "name": "a see-through surface over white keeps dark text readable",
+      "input": { "version": 1, "name": "Clear light", "light": { "nx-bg": "#00000000" } },
+      "expect": { "ok": true, "modes": ["light"] }
+    },
     { "name": "not an object", "input": [], "expect": { "ok": false, "code": "not_object" } },
-    { "name": "no mode", "input": { "name": "No colours" }, "expect": { "ok": false, "code": "no_mode" } },
-    { "name": "an empty mode", "input": { "dark": {} }, "expect": { "ok": false, "code": "empty_mode" } },
-    { "name": "a mode that is not an object", "input": { "dark": "#000000" }, "expect": { "ok": false, "code": "not_object" } },
-    { "name": "a token no theme may set", "input": { "dark": { "font": "#000000" } }, "expect": { "ok": false, "code": "unknown_token" } },
-    { "name": "a colour name", "input": { "dark": { "nx-bg": "red" } }, "expect": { "ok": false, "code": "bad_colour" } },
-    { "name": "five hex digits", "input": { "dark": { "nx-bg": "#12345" } }, "expect": { "ok": false, "code": "bad_colour" } },
-    { "name": "a number", "input": { "dark": { "nx-bg": 255 } }, "expect": { "ok": false, "code": "bad_colour" } },
-    { "name": "CSS smuggled in a colour", "input": { "dark": { "nx-bg": "#000000; background: red" } }, "expect": { "ok": false, "code": "bad_colour" } },
-    { "name": "grey text on grey", "input": { "light": { "nx-bg": "#777777", "nx-fg": "#888888" } }, "expect": { "ok": false, "code": "low_contrast" } },
+    { "name": "no version", "input": { "name": "No version", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_version", "codes": ["bad_version"] } },
+    { "name": "version 2", "input": { "version": 2, "name": "Next", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_version" } },
+    { "name": "no name", "input": { "version": 1, "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "markup in the name", "input": { "version": 1, "name": "<b>", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    {
+      "name": "a name too long",
+      "input": { "version": 1, "name": "A name of more than forty characters in all", "dark": { "nx-bg": "#101820" } },
+      "expect": { "ok": false, "code": "bad_name" }
+    },
+    { "name": "markup in the description", "input": { "version": 1, "name": "Desc", "description": "<script>", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    { "name": "a key a theme may not hold", "input": { "version": 1, "name": "Css", "css": "a{}", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "unknown_field" } },
+    { "name": "no mode", "input": { "version": 1, "name": "No colours" }, "expect": { "ok": false, "code": "no_mode" } },
+    {
+      "name": "a mode written as null is refused, not left out",
+      "input": { "version": 1, "name": "Null", "light": null },
+      "expect": { "ok": false, "code": "not_object", "codes": ["not_object", "no_mode"] }
+    },
+    {
+      "name": "a null mode beside a real one is refused",
+      "input": { "version": 1, "name": "Null dark", "light": { "nx-bg": "#ffffff" }, "dark": null },
+      "expect": { "ok": false, "code": "not_object", "codes": ["not_object"] }
+    },
+    { "name": "an empty mode", "input": { "version": 1, "name": "Empty", "dark": {} }, "expect": { "ok": false, "code": "empty_mode" } },
+    { "name": "a mode that is not an object", "input": { "version": 1, "name": "Str", "dark": "#000000" }, "expect": { "ok": false, "code": "not_object" } },
+    { "name": "a token no theme may set", "input": { "version": 1, "name": "Font", "dark": { "font": "#000000" } }, "expect": { "ok": false, "code": "unknown_token" } },
+    { "name": "a colour name", "input": { "version": 1, "name": "Red", "dark": { "nx-bg": "red" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "five hex digits", "input": { "version": 1, "name": "Five", "dark": { "nx-bg": "#12345" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a number", "input": { "version": 1, "name": "Num", "dark": { "nx-bg": 255 } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "CSS smuggled in a colour", "input": { "version": 1, "name": "Smuggle", "dark": { "nx-bg": "#000000; background: red" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "oklch() chroma out of range", "input": { "version": 1, "name": "Wide", "dark": { "nx-bg": "oklch(20% 0.9 90)" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "var() is not a colour", "input": { "version": 1, "name": "Var", "dark": { "nx-bg": "var(--x)" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "grey text on grey", "input": { "version": 1, "name": "Mud", "light": { "nx-bg": "#777777", "nx-fg": "#888888" } }, "expect": { "ok": false, "code": "low_contrast" } },
     {
       "name": "one side of a pair checks against Nexus's own other side",
-      "input": { "light": { "nx-fg": "#ffffff" } },
+      "input": { "version": 1, "name": "Pale", "light": { "nx-fg": "#ffffff" } },
       "expect": { "ok": false, "code": "low_contrast" }
+    },
+    {
+      "name": "every refusal is named at once",
+      "input": { "version": 2, "name": "", "extra": 1, "dark": { "font": "#000000", "nx-bg": "red" } },
+      "expect": { "ok": false, "code": "unknown_field", "codes": ["unknown_field", "bad_version", "bad_name", "unknown_token", "bad_colour"] }
+    },
+    {
+      "name": "contrast is measured only once nothing else is wrong",
+      "input": { "version": 2, "name": "Mud", "light": { "nx-bg": "#777777", "nx-fg": "#888888" } },
+      "expect": { "ok": false, "code": "bad_version", "codes": ["bad_version"] }
+    },
+    {
+      "name": "a wrong layout is refused after the colours pass",
+      "input": { "version": 1, "name": "Layout", "dark": { "nx-bg": "#101820" }, "layout": { "css": "anything" } },
+      "expect": { "ok": false, "code": "unknown_field" }
+    },
+    {
+      "name": "a layout written as null is refused",
+      "input": { "version": 1, "name": "Layout null", "dark": { "nx-bg": "#101820" }, "layout": null },
+      "expect": { "ok": false, "code": "not_object" }
     }
   ]
 }
