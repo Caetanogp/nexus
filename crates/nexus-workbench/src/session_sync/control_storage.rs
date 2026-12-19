@@ -317,8 +317,9 @@ impl Store {
             .map_err(sql)
     }
 
-    /// Calls `changed` after each write to a table the desktop's consent snapshot reads (`consent_snapshot.rs`), from
-    /// any writer of this store. None stops it.
+    /// Calls `changed` after each write to a table the desktop's consent snapshot reads (`consent_snapshot.rs`), made
+    /// through this connection. SQLite tells a connection only of its own writes: a write through another connection
+    /// reaches the snapshot at its next timed refresh. None stops it.
     pub(crate) fn watch_consent(&mut self, changed: Option<Box<dyn Fn() + Send>>) -> Result<()> {
         const READ: &[&str] = &[
             "code_control_settings",
