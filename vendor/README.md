@@ -185,7 +185,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
     frame without a blur draws to the surface directly, as before. `WgpuRendererCore::target_format` is kept in every build for the
     snapshot and the copyable frame, not only in tests. Upstream draws opaque quads first, in a depth
     pre-pass. With blurs, that pre-pass runs once per segment between two blurs, and each continued pass clears the
-    depth, so an opaque quad above the glass is not in the blurred copy.
+    depth, so an opaque quad above the glass is not in the blurred copy. 0.3.0 dropped `distance_from_clip_rect`, so the
+    composite takes its clip distances from the device position with `distance_from_clip_rect_impl`.
   - `gpui_renderer_d3d11/src/directx_renderer/backdrop.rs` (new), `directx_renderer.rs`, `shaders.hlsl` and `build.rs`:
     the same on D3D11, from zui's D3D11 port. `backdrop_tests.rs` holds zui's WARP pixel tests.
   - `gpui_platform_apple/src/metal_renderer.rs`, `shaders.metal` and `build.rs`: the same on Metal, with two MSL passes

@@ -1625,7 +1625,8 @@ fn vs_backdrop_blur(@builtin(vertex_index) vertex_id: u32) -> BackdropBlurVaryin
     var out = BackdropBlurVarying();
     out.position = to_device_position(unit_vertex, params.bounds);
     out.device_position = unit_vertex * vec2<f32>(params.bounds.size) + params.bounds.origin;
-    out.clip_distances = distance_from_clip_rect(unit_vertex, params.bounds, params.clip_bounds);
+    // Nexus: gpui 0.3.0 dropped `distance_from_clip_rect`; the untransformed position gives the same distances.
+    out.clip_distances = distance_from_clip_rect_impl(out.device_position, params.clip_bounds);
     return out;
 }
 
