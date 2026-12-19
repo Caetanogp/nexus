@@ -14,8 +14,6 @@ use crate::{tokens, ui};
 /// Which of New bot's selects has its menu open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Select {
-    Agent,
-    Model,
     WorksIn,
     Audience,
 }
@@ -25,8 +23,6 @@ impl Selects for NewBotForm {
 
     fn select_key(which: Select) -> &'static str {
         match which {
-            Select::Agent => "agent",
-            Select::Model => "model",
             Select::WorksIn => "works-in",
             Select::Audience => "audience",
         }

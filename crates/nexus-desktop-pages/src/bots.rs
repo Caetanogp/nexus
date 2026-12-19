@@ -27,8 +27,8 @@ mod closed_line;
 mod composer;
 #[cfg(test)]
 mod fixture;
-mod model_panel;
-mod model_words;
+pub(crate) mod model_panel;
+pub(crate) mod model_words;
 mod pay_strip;
 mod plan_claim;
 mod queue;

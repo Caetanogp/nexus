@@ -43,7 +43,7 @@ impl NewBotOpen {
             admin: false,
             projects: Vec::new(),
             timezone: "UTC".into(),
-            models: Vec::new(),
+            catalog: std::rc::Rc::new(|_, _| Vec::new()),
             first_name: None,
         };
         Self {
@@ -352,7 +352,7 @@ impl Workspace {
             admin,
             projects: self.bot_projects(cx),
             timezone: crate::pages::bot_new::local_timezone(),
-            models: self.models.clone(),
+            catalog: super::bot_pay::catalog(cx.entity().downgrade()),
             first_name,
         };
         let entity = cx.new(|cx| crate::pages::bot_new::NewBotForm::new(bots, setup, window, cx));
