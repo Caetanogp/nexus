@@ -439,7 +439,7 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
         .message_session(&lead.id, &c.id, "Redirect")
         .await
         .expect_err("archived child refuses");
-    assert_eq!(err.code, OrchCode::BadInput);
+    assert_eq!(err.code, OrchCode::Dormant);
     s.workbench
         .update(
             &c.id,
@@ -528,7 +528,8 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
 }
 
 /// An idle direct child still receives a normal `User` row with `from` and no steer `Notice` row,
-/// an archived idle child is unarchived and runs, and an archived parent with orchestration on can message its child.
+/// an archived child refuses the message until it is restored, and an archived parent with orchestration on can
+/// message its child.
 #[tokio::test]
 async fn an_idle_child_keeps_its_existing_user_row_delivery() {
     let s = setup("steer-idle-unchanged", bounded());
@@ -554,23 +555,29 @@ async fn an_idle_child_keeps_its_existing_user_row_delivery() {
     );
     assert!(notices(&events).is_empty());
 
-    // An archived idle child is unarchived and runs, matching the pre-existing idle path.
-    s.workbench
-        .update(
-            &c.id,
-            ThreadPatch {
-                archived: Some(true),
-                ..ThreadPatch::default()
-            },
-        )
-        .expect("archive idle child");
-    assert!(thread(&s.workbench, &c.id).archived);
+    // An archived child takes no message, its parent's either: the parent restores it first (`session.restore`).
+    let archive = |archived| ThreadPatch {
+        archived: Some(archived),
+        ..ThreadPatch::default()
+    };
+    s.workbench.update(&c.id, archive(true)).expect("archive idle child");
+    let refused = s
+        .workbench
+        .message_session(&lead.id, &c.id, "Wake up")
+        .await
+        .expect_err("an archived child takes no message");
+    assert_eq!(refused.code, nexus_workbench::OrchCode::Dormant, "{}", refused.message);
+    assert!(refused.message.contains("session.restore"), "{}", refused.message);
+    assert!(
+        thread(&s.workbench, &c.id).archived,
+        "the refused message brought it back"
+    );
+    s.workbench.update(&c.id, archive(false)).expect("restore the child");
     s.workbench
         .message_session(&lead.id, &c.id, "Wake up")
         .await
-        .expect("message archived idle child");
+        .expect("message the restored child");
     wait_for(&s.workbench, &c.id, |events| turn_ends(events).len() == 3).await;
-    assert!(!thread(&s.workbench, &c.id).archived);
 
     // An archived parent with orchestration on can still message its child (idle and running steer).
     s.workbench

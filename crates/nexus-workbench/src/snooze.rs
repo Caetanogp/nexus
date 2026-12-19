@@ -48,6 +48,37 @@ pub fn snoozed(summary: &ThreadSummary, now: i64) -> bool {
     summary.aside.snoozed_until.is_some_and(|until| until > now)
 }
 
+/// Why a dormant session takes no message from an agent: it is archived or settled ([`ThreadSummary::dormant`]).
+pub(crate) const ARCHIVED_REFUSAL: &str = "That session is archived, so it takes no messages. Bring it back with the \
+                                           app action session.restore, then message it.";
+pub(crate) const SETTLED_REFUSAL: &str = "That session is settled, so it takes no messages. Bring it back with the \
+                                          app action session.restore, then message it.";
+
+impl ThreadSummary {
+    /// Archived or settled: the session is put to rest. It runs nothing, and only the person's own message starts a
+    /// turn in it. An agent or Nexus first brings it back with the app action `session.restore`. A snoozed session is
+    /// not dormant: it still works.
+    pub fn dormant(&self) -> bool {
+        self.archived || self.aside.settled_at.is_some()
+    }
+}
+
+/// Why `summary`'s session takes no message or automatic turn: None while it is active.
+pub(crate) fn dormant_refusal(summary: &ThreadSummary) -> Option<&'static str> {
+    if summary.archived {
+        Some(ARCHIVED_REFUSAL)
+    } else if summary.aside.settled_at.is_some() {
+        Some(SETTLED_REFUSAL)
+    } else {
+        None
+    }
+}
+
+/// Whether `start`'s error is a dormant session's refusal.
+pub(crate) fn is_dormant_refusal(error: &str) -> bool {
+    error == ARCHIVED_REFUSAL || error == SETTLED_REFUSAL
+}
+
 /// Whether the merge of pull request `number` settles the session: not busy, not archived, not settled yet, not opted
 /// out, and not settled by that merge before.
 pub fn settles(summary: &ThreadSummary, number: u64) -> bool {

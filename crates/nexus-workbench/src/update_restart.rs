@@ -109,8 +109,8 @@ impl Workbench {
         if record.scope != session.scope {
             return Err("This session belongs to another organization.".into());
         }
-        if record.summary.archived {
-            return Err("This session is archived. Open it to continue.".into());
+        if record.summary.dormant() {
+            return Err("This session is archived or settled. Open it to continue.".into());
         }
         if self.is_live(&session.id) {
             return Ok(());
