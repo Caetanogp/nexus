@@ -24,7 +24,12 @@ use super::settings_view::SettingsSection;
 use super::side_pane::Tool;
 use super::{View, Workspace};
 use crate::palette::Palette;
+use nexus_desktop_composer::slash_menu::Chrome;
+use nexus_desktop_composer::slash_menu::discovery::SourceState;
+use nexus_desktop_composer::slash_menu::foot as slash_foot;
 pub(super) use nexus_desktop_composer::slash_menu::{SlashState, menu_rows};
+use nexus_workbench::code_skills::Source;
+use nexus_workbench::harness::{SkillProbe, harness};
 
 // Declared here, not in `workspace/mod.rs`.
 #[path = "slash_discovery.rs"]
@@ -35,6 +40,7 @@ pub(super) use crate::models::slash::{
     Action, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules, slash_at, submission,
 };
 use crate::models::slash::{commands_with_skills, native_prompt, no_session};
+use nexus_desktop_composer::menu::render_menu_with;
 pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, render_menu};
 
 /// What `/context` says: the share of the window the session uses, as the top bar's meter reads it.
@@ -57,7 +63,7 @@ impl Workspace {
     /// The commands the composer on screen offers: the open session's agent's, or the new session's.
     fn slash_list(&self, cx: &App) -> Vec<SlashCommand> {
         let key = discovery::skill_context(self, cx);
-        let inventory = self.slash.discovery.inventory(key.as_ref());
+        let inventory = self.slash.discovery.inventory(key.as_ref(), Source::Harness);
         let skills = inventory.map(|found| found.skills.as_slice()).unwrap_or_default();
         let probed = inventory.and_then(|found| found.commands.as_deref());
         match &self.view {
@@ -97,8 +103,9 @@ impl Workspace {
         Some((slash.at.query, rows))
     }
 
-    /// The "/" word at the caret and the rows for it. Inside a message the rows are the agent's commands only, and none
-    /// is refused: the word goes to the agent as text, not as a command.
+    /// The "/" word at the caret and the rows for it, in the order the open menu keeps (`SlashState::order`). Inside a
+    /// message the rows are the agent's commands only, and none is refused: the word goes to the agent as text, not as a
+    /// command. With nothing matching, the menu stays open only while a source is still being read, to say so.
     fn slash_rows(&self, cx: &App) -> Option<(SlashAt, Vec<SlashCommand>)> {
         if !self.composer.state(cx).focused || !matches!(self.view, View::Code(_) | View::NewCode) {
             return None;
@@ -109,17 +116,33 @@ impl Workspace {
             composer.cursor(),
             !composer.selected_range().is_empty(),
         )?;
-        let rows = rows_for(&slash, self.slash_list(cx));
-        (!rows.is_empty()).then_some((slash, rows))
+        let rows: Vec<SlashCommand> = self
+            .slash
+            .order(&slash.at.query, rows_for(&slash, self.slash_list(cx)))
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect();
+        (!rows.is_empty() || self.slash_loading(cx)).then_some((slash, rows))
     }
 
-    fn slash_active(&self, query: &str, rows: usize) -> usize {
+    /// A source of the composer's context is still being read.
+    fn slash_loading(&self, cx: &App) -> bool {
+        let context = discovery::skill_context(self, cx);
+        self.slash
+            .discovery
+            .states(context.as_ref())
+            .iter()
+            .any(|(_, state)| *state == SourceState::Loading)
+    }
+
+    fn slash_active(&self, query: &str, rows: &[SlashCommand]) -> usize {
         self.slash.active_for(query, rows)
     }
 
-    /// Up or Down while the menu is open: the next row, wrapping. False when it is closed (the key keeps its meaning).
+    /// Up or Down while the menu is open: the next row, wrapping. False when it is closed or holds no row yet (the key
+    /// keeps its meaning).
     pub(super) fn slash_move(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
-        let Some((query, rows)) = self.slash_matches(cx) else {
+        let Some((query, rows)) = self.slash_matches(cx).filter(|(_, rows)| !rows.is_empty()) else {
             return false;
         };
         self.slash.step(query, &rows, down);
@@ -140,10 +163,10 @@ impl Workspace {
     /// Enter or Tab while the menu is open: the highlighted command goes in the composer. Enter on a command already
     /// typed in full sends it instead (`menuKeyAction`), so it is false then.
     pub(super) fn slash_complete_active(&mut self, enter: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((query, rows)) = self.slash_matches(cx) else {
+        let Some((query, rows)) = self.slash_matches(cx).filter(|(_, rows)| !rows.is_empty()) else {
             return false;
         };
-        let command = rows[self.slash_active(&query, rows.len())].clone();
+        let command = rows[self.slash_active(&query, &rows)].clone();
         if enter && command.name.to_lowercase() == query {
             return false;
         }
@@ -554,9 +577,12 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let context = discovery::skill_context(self, cx);
         if self.composer.state(cx).focused
             && discovery::skill_word(self, cx)
-            && discovery::skill_context(self, cx).is_some_and(|context| self.slash.discovery.needs_read(&context))
+            && context.as_ref().is_some_and(|context| {
+                discovery::sources(context).any(|source| self.slash.discovery.needs_read(context, source))
+            })
         {
             let this = cx.entity().downgrade();
             cx.defer(move |cx| {
@@ -565,13 +591,36 @@ impl Workspace {
             });
         }
         let open = self.slash_matches(cx);
-        let shown = open
-            .as_ref()
-            .map(|(query, rows)| (menu_rows(rows), self.slash_active(query, rows.len())));
+        let shown = match &open {
+            Some((query, rows)) => {
+                // Rows already in order: `order` only marks the ones that just landed, before `remember` takes them in.
+                let marked = self.slash.order(query, rows.clone());
+                let agent = context.as_ref().map(|context| context.agent);
+                let foot = agent.and_then(|agent| {
+                    let skills = matches!(harness(agent).session_features().skill_probe, Some(SkillProbe::Codex));
+                    slash_foot(
+                        &self.slash.discovery.states(context.as_ref()),
+                        harness(agent).label(),
+                        skills,
+                    )
+                });
+                let placeholders = self.slash.discovery.first_read(context.as_ref(), Source::Harness);
+                let chrome = Chrome {
+                    foot: foot.is_some(),
+                    placeholders,
+                };
+                self.slash.remember(query, rows, chrome);
+                Some((menu_rows(&marked, placeholders), self.slash_active(query, rows), foot))
+            }
+            None => {
+                self.slash.forget();
+                None
+            }
+        };
         // A closed menu leaves with the rows it showed last (`motion::presence_of`); it takes no picks then.
-        let (phase, (menu_rows, active)) = crate::motion::presence_of("slash-menu", shown, cx)?;
+        let (phase, (menu_rows, active, foot)) = crate::motion::presence_of("slash-menu", shown, cx)?;
         let rows = open.map(|(_, rows)| rows).unwrap_or_default();
-        Some(render_menu(
+        Some(render_menu_with(
             "slash-menu",
             self.slash.scroll(),
             menu_rows,
@@ -580,7 +629,12 @@ impl Workspace {
             phase,
             palette,
             MenuLook::SLASH,
+            foot,
             move |this: &mut Workspace, ix, window, cx| {
+                // Rows that just landed may have slid under the pointer: a press then picks nothing.
+                if !this.slash.settled() {
+                    return;
+                }
                 if let Some(picked) = rows.get(ix) {
                     this.slash_complete(picked, window, cx);
                 }

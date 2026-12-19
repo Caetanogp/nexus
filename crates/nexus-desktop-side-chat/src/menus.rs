@@ -136,7 +136,7 @@ impl SideChat {
     /// in full sends it instead, so it is false then.
     pub(super) fn menu_pick(&mut self, enter: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some((at, rows)) = self.slash_rows(window, cx) {
-            let command = rows[self.menus.active_for(&at.at.query, rows.len())].clone();
+            let command = rows[self.menus.active_for(&at.at.query, &rows)].clone();
             if enter && command.name.to_lowercase() == at.at.query {
                 return false;
             }
@@ -227,9 +227,12 @@ impl SideChat {
     pub(super) fn render_menus(&self, window: &Window, p: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut menus = Vec::new();
         let open = self.slash_rows(window, cx);
-        let shown = open
-            .as_ref()
-            .map(|(at, rows)| (menu_rows(rows), self.menus.active_for(&at.at.query, rows.len())));
+        let shown = open.as_ref().map(|(at, rows)| {
+            (
+                menu_rows(&rows.iter().map(|row| (row.clone(), false)).collect::<Vec<_>>(), false),
+                self.menus.active_for(&at.at.query, rows),
+            )
+        });
         // A closed menu leaves with the rows it showed last (`motion::presence_of`); it takes no picks then.
         if let Some((phase, (rows, active))) = crate::motion::presence_of("side-slash-menu", shown, cx) {
             menus.push(render_menu(

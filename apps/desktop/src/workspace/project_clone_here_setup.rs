@@ -88,16 +88,7 @@ pub(super) fn setup_row(step: &SetupStep, palette: Palette) -> Stateful<Div> {
 
 /// A turning mark, as other waits in the window show it: the setup step's, and each repository's while it clones.
 pub(super) fn spinner(id: impl Into<ElementId>, palette: Palette) -> impl IntoElement {
-    gpui_kit::component::Icon::new(Lucide::LoaderCircle)
-        .size(px(14.))
-        .text_color(palette.muted)
-        .with_animation(
-            id,
-            Animation::new(std::time::Duration::from_millis(1000))
-                .repeat()
-                .with_max_fps(crate::motion::LOOP_FPS),
-            |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
-        )
+    crate::motion::loader(id, px(14.), palette.muted)
 }
 
 /// "Setup failed: see the log", with View log, and the log under it while shown.

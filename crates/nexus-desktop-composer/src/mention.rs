@@ -816,6 +816,7 @@ pub fn menu_rows(rows: &[Choice], query: &str) -> Vec<MenuRow> {
                 opens: choice.open.is_some(),
                 dim: false,
                 kind,
+                arrived: false,
             }
         })
         .collect()

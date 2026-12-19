@@ -1,9 +1,9 @@
 //! Read skills from the selected Code execution host as soon as the slash word opens.
 
 use gpui_kit::{App, Context};
-use nexus_desktop_composer::slash_menu::discovery::Context as SkillContext;
+use nexus_desktop_composer::slash_menu::discovery::{Context as SkillContext, SOURCES};
 use nexus_desktop_new_session::place::RunPlace;
-use nexus_workbench::code_skills::{CALL, FEATURE, Inventory, Target};
+use nexus_workbench::code_skills::{CALL, FEATURE, Inventory, MCP_FEATURE, Request, Source, Target};
 use nexus_workbench::harness::harness;
 
 use super::{View, Workspace};
@@ -127,9 +127,26 @@ pub(super) fn skill_word(workspace: &Workspace, cx: &App) -> bool {
         .is_some()
 }
 
-/// Start a read for the composer's context when its kept answer is missing or stale
-/// ([`FRESH`](nexus_desktop_composer::slash_menu::discovery::FRESH)). The menu draws at once with what is kept; the
-/// answer redraws it. A closed menu leaves a running read alone, so its answer is ready for the next "/".
+/// The sources `context` reads. MCP prompts come only from a harness that reports native commands, and a live session
+/// reports its own with them (`CodeSession::native_commands`), so only a new or stopped session reads the saved list.
+pub(super) fn sources(context: &SkillContext) -> impl Iterator<Item = Source> + '_ {
+    SOURCES.into_iter().filter(|source| match source {
+        Source::Harness => true,
+        Source::Mcp => !context.live && harness(context.agent).session_features().native_commands.is_some(),
+    })
+}
+
+/// The host feature a source's read needs: a host without it either cannot answer or would run its full read again.
+fn feature(source: Source) -> &'static str {
+    match source {
+        Source::Harness => FEATURE,
+        Source::Mcp => MCP_FEATURE,
+    }
+}
+
+/// Start a read for each of the composer context's sources whose kept answer is missing or stale
+/// ([`FRESH`](nexus_desktop_composer::slash_menu::discovery::FRESH)). The menu draws at once with what is kept; each
+/// answer redraws it as it lands. A closed menu leaves running reads alone, so their answers are ready for the next "/".
 pub(in crate::workspace) fn refresh(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     if !skill_word(workspace, cx) {
         return;
@@ -137,36 +154,46 @@ pub(in crate::workspace) fn refresh(workspace: &mut Workspace, cx: &mut Context<
     let Some(context) = skill_context(workspace, cx) else {
         return;
     };
-    if !workspace.slash.discovery.needs_read(&context) {
-        return;
-    }
     let id = match &context.target {
-        Target::Project { project_id, .. } => project_id,
-        Target::Session { thread_id } => thread_id,
+        Target::Project { project_id, .. } => project_id.clone(),
+        Target::Session { thread_id } => thread_id.clone(),
     };
-    let Some(runs) = workspace.runs(id) else { return };
-    if context
-        .machine
-        .as_ref()
-        .is_some_and(|machine| !crate::machines::get().has_feature(machine, FEATURE))
-    {
-        return;
-    }
-    let Ok(args) = serde_json::to_value(&context.target) else {
-        return;
-    };
-    let serial = workspace.slash.discovery.begin(context);
-    let read = runs.call(CALL, args);
-    workspace.slash.discovery.task = Some(cx.spawn(async move |this, cx| {
-        let inventory = read
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|value| serde_json::from_value::<Inventory>(value).ok());
-        let _ = this.update(cx, |this: &mut Workspace, cx: &mut Context<Workspace>| {
-            let current = skill_context(this, cx);
-            this.slash.discovery.finish(serial, current.as_ref(), inventory);
-            cx.notify();
+    let Some(runs) = workspace.runs(&id) else { return };
+    let due: Vec<Source> = sources(&context)
+        .filter(|source| workspace.slash.discovery.needs_read(&context, *source))
+        .filter(|source| {
+            context
+                .machine
+                .as_ref()
+                .is_none_or(|machine| crate::machines::get().has_feature(machine, feature(*source)))
+        })
+        .collect();
+    for source in due {
+        let request = Request {
+            target: context.target.clone(),
+            source,
+        };
+        let Ok(args) = serde_json::to_value(&request) else {
+            continue;
+        };
+        let serial = workspace.slash.discovery.begin(context.clone(), source);
+        let read = runs.call(CALL, args);
+        let task = cx.spawn(async move |this, cx| {
+            let answer = read
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|value| serde_json::from_value::<Inventory>(value).ok())
+                .ok_or(());
+            let landed = this.update(cx, |this: &mut Workspace, cx: &mut Context<Workspace>| {
+                let current = skill_context(this, cx);
+                this.slash.discovery.finish(serial, source, current.as_ref(), answer);
+                cx.notify();
+            });
+            if let Err(error) = landed {
+                eprintln!("nexus-desktop-gpui: slash menu read: {error}");
+            }
         });
-    }));
+        workspace.slash.discovery.hold(source, task);
+    }
 }
