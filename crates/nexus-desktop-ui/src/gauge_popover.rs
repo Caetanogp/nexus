@@ -125,8 +125,21 @@ pub struct PayAdd {
     pub click: Click,
 }
 
+/// One option of the two-option switch: its mark and name, on a segment of the track.
+pub struct PaySegment {
+    pub choice: PayChoice,
+    pub icon: Lucide,
+}
+
 /// Who pays, at the top of the popover.
 pub enum WhoPays {
+    /// Two choices and no Auto (a bot, design board P4a): a track with one segment each, picked in one click. A locked
+    /// segment stays, greyed out; a long name truncates inside it, and its tooltip has the full name.
+    Switch {
+        options: Vec<PaySegment>,
+        /// Why a choice is locked, then what a pick changes: always lines, never a tooltip only.
+        reasons: Vec<AnyElement>,
+    },
     /// The person can pick: the pick's name and what it means, and the choices while it is open.
     Select {
         name: SharedString,
@@ -235,6 +248,20 @@ fn who_pays(who: WhoPays, palette: Palette) -> Div {
         .gap(px(6.))
         .child(div().text_size(px(11.5)).text_color(palette.faint).child("Who pays"));
     match who {
+        WhoPays::Switch { options, reasons } => div().child(
+            section
+                .child(
+                    h_flex()
+                        .id("gauge-pay-switch")
+                        .debug_selector(|| "gauge-pay-switch".into())
+                        .p(px(2.))
+                        .gap(px(2.))
+                        .rounded(px(8.))
+                        .bg(palette.hover)
+                        .children(options.into_iter().map(|option| segment(option, palette))),
+                )
+                .children(reasons),
+        ),
         WhoPays::Fact { name, note, reasons } => div().child(
             section
                 .child(
@@ -319,6 +346,39 @@ fn who_pays(who: WhoPays, palette: Palette) -> Div {
             div().child(section.child(select).children(list).children(reasons))
         }
     }
+}
+
+/// One segment of the switch: picked, quiet with a hover, or greyed out and still when locked.
+fn segment(option: PaySegment, palette: Palette) -> Stateful<Div> {
+    let PaySegment { choice, icon } = option;
+    let on = choice.on;
+    let id = choice.id.clone();
+    let tip = choice.name.clone();
+    h_flex()
+        .id(choice.id)
+        .debug_selector(move || id.to_string())
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(26.))
+        .px(px(8.))
+        .gap(px(6.))
+        .justify_center()
+        .rounded(px(6.))
+        .text_size(px(12.5))
+        .map(|segment| match (on, choice.locked) {
+            (true, _) => segment.bg(palette.selected).text_color(palette.foreground),
+            (false, true) => segment.text_color(palette.muted).opacity(crate::menu::UNAVAILABLE),
+            (false, false) => segment.text_color(palette.muted),
+        })
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .child(Icon::new(icon).size(px(13.)).flex_none())
+        .child(div().min_w(px(0.)).truncate().child(choice.name))
+        .when_some(choice.click.filter(|_| !choice.locked && !on), |segment, click| {
+            segment
+                .cursor_pointer()
+                .hover(|style| menu_item_hover(style, palette))
+                .on_click(move |event, window, cx| click(event, window, cx))
+        })
 }
 
 /// One choice in the open select: a radio, a lock when it can't run, and its full name.

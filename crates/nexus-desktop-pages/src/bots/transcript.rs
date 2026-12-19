@@ -467,7 +467,7 @@ impl BotPage {
 
     fn act(&mut self, act: Act, run: &str, window: &mut Window, cx: &mut Context<Self>) {
         match act {
-            Act::SwitchAccount => return self.open_accounts(cx),
+            Act::SwitchAccount => return self.open_accounts(window, cx),
             Act::Connect => return self.open_page(crate::PageId::Cloud, window, cx),
             Act::UsePlan => return self.use_plan(cx),
             Act::TakeBack | Act::SendAgain => {}

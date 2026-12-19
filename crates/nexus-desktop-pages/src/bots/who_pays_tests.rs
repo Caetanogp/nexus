@@ -1,5 +1,6 @@
 use nexus_client::bots::{Bot, BotOwnerKind, BotPays, BotRunsOn};
-use nexus_cloud::desktop::BotAccounts;
+use nexus_workbench::event::SessionAgent;
+use nexus_workbench::plans::PlanUsage;
 
 use super::*;
 
@@ -13,7 +14,7 @@ fn claude_bot(pays: BotPays) -> Bot {
     }
 }
 
-/// The strip before the bot's accounts are read.
+/// The gauge before the bot's account is read.
 fn strip(bot: &Bot, facts: &PayFacts) -> Option<Strip> {
     super::strip(bot, facts, None)
 }
@@ -21,42 +22,52 @@ fn strip(bot: &Bot, facts: &PayFacts) -> Option<Strip> {
 fn budget(used_share: Option<f32>) -> PayFacts {
     PayFacts {
         plans_allowed: Some(true),
+        org: "Acme".into(),
         budget: Some(BudgetWords {
             figure: "$4.10".into(),
             rest: "used of $20.00".into(),
             used_share,
             caption: "Your budget".into(),
         }),
-        plan: None,
+        logins: None,
+    }
+}
+
+/// A login on this computer, its cloud state and its 5-hour share used.
+fn login(account: Option<&str>, cloud: OnCloud, percent: i64) -> BotLogin {
+    BotLogin {
+        plan: PlanUsage {
+            signed_in: true,
+            ..PlanUsage::signed_out(SessionAgent::Claude, account.map(String::from))
+        },
+        cloud,
+        gauge: Some(PlanWords { percent, low: false }),
     }
 }
 
 #[test]
-fn a_plan_bot_shows_this_computers_plan_only_on_the_main_account() {
+fn a_plan_bot_shows_its_own_logins_usage() {
     let facts = PayFacts {
-        plan: Some(PlanWords {
-            percent: 85,
-            low: true,
-            detail: "Session 85% used".into(),
-        }),
+        logins: Some(vec![
+            login(None, OnCloud::Ready(String::new()), 46),
+            login(Some("a_2"), OnCloud::Ready("c_2".into()), 4),
+            login(Some("a_3"), OnCloud::NotSetUp, 90),
+        ]),
         ..budget(Some(0.1))
     };
     let bot = claude_bot(BotPays::Plan);
     let gauge = |picked| super::strip(&bot, &facts, picked).unwrap().gauge;
-    let used = Some(Gauge::Used { percent: 85, low: true });
-    assert_eq!(gauge(None), used, "accounts not read yet: the main one");
-    assert_eq!(gauge(Some("")), used);
+    let used = |percent| Some(Gauge::Used { percent, low: false });
+    assert_eq!(gauge(None), used(46), "not read yet: the one every machine gets");
+    assert_eq!(gauge(Some("")), used(46));
+    assert_eq!(gauge(Some("c_2")), used(4), "another login: its own usage");
     assert_eq!(
-        gauge(Some("c_1")),
+        gauge(Some("c_9")),
         Some(Gauge::Empty),
-        "another account has no sign-in here"
+        "an account no login here was approved for: never a guess"
     );
-    let signed_out = super::strip(&bot, &budget(Some(0.1)), Some("")).unwrap();
-    assert_eq!(
-        signed_out.gauge,
-        Some(Gauge::Empty),
-        "no sign-in here: never the budget's number"
-    );
+    let unread = super::strip(&bot, &budget(Some(0.1)), Some("")).unwrap();
+    assert_eq!(unread.gauge, Some(Gauge::Empty), "never the budget's number");
 }
 
 #[test]
@@ -96,20 +107,43 @@ fn the_choice_locks_on_the_budget_with_its_reason() {
         ..facts.clone()
     };
     let locked = |bot: &Bot, facts: &PayFacts| strip(bot, facts).map(|strip| (strip.payer, strip.locked));
-    assert_eq!(locked(&company, &facts), Some((Payer::Budget, Some(COMPANY))));
+    assert_eq!(locked(&company, &facts), Some((Payer::Budget, Some(Lock::Company))));
     assert_eq!(
         strip(&company, &facts).unwrap().gauge,
         None,
         "a company bot has no gauge"
     );
-    assert_eq!(locked(&codex, &facts), Some((Payer::Budget, Some(OTHER_AGENT))));
-    assert_eq!(
-        locked(&claude_bot(BotPays::Plan), &plans_off),
-        Some((Payer::Budget, Some(PLANS_OFF)))
-    );
+    assert_eq!(locked(&codex, &facts), Some((Payer::Budget, Some(Lock::Agent))));
+    let claude = claude_bot(BotPays::Plan);
+    assert_eq!(locked(&claude, &plans_off), Some((Payer::Budget, Some(Lock::PlansOff))));
     // Not known yet: the choice stays open, and Gateway refuses what the organization does not allow.
-    let unknown = PayFacts::default();
-    assert_eq!(locked(&claude_bot(BotPays::Plan), &unknown), Some((Payer::Plan, None)));
+    assert_eq!(locked(&claude, &PayFacts::default()), Some((Payer::Plan, None)));
+}
+
+#[test]
+fn a_locked_choice_says_why_in_the_organizations_words() {
+    let codex = Bot {
+        agent: "codex".into(),
+        ..claude_bot(BotPays::Plan)
+    };
+    let claude = claude_bot(BotPays::Plan);
+    assert_eq!(
+        lock_reason(Lock::Agent, &codex, "Acme"),
+        "A bot can't run on a ChatGPT plan yet."
+    );
+    assert_eq!(
+        lock_reason(Lock::PlansOff, &claude, "Acme"),
+        "Claude plan is off for Acme."
+    );
+    assert_eq!(
+        lock_reason(Lock::PlansOff, &claude, ""),
+        "Claude plan is off for your organization."
+    );
+    assert_eq!(
+        lock_reason(Lock::Company, &claude, "Acme"),
+        "A company bot runs on Acme's budget."
+    );
+    assert_eq!(budget_name(""), "Team budget");
 }
 
 #[test]
@@ -142,21 +176,4 @@ fn the_budget_gauge_turns_low_at_eighty_percent_and_stays_empty_unread() {
     assert_eq!(gauge(None), Some(Gauge::Empty), "a budget with no limit");
     let unread = strip(&claude_bot(BotPays::Credits), &PayFacts::default()).unwrap();
     assert_eq!(unread.gauge, Some(Gauge::Empty));
-}
-
-#[test]
-fn the_accounts_list_the_main_one_first_and_check_the_pick() {
-    let accounts = BotAccounts {
-        main: true,
-        extra: vec![("c_1".into(), "Work".into())],
-        picked: "c_1".into(),
-    };
-    let rows = account_rows(&accounts);
-    let names: Vec<_> = rows.iter().map(|row| (row.name.as_str(), row.picked)).collect();
-    assert_eq!(names, [(MAIN_ACCOUNT, false), ("Work", true)]);
-    let no_main = BotAccounts {
-        main: false,
-        ..accounts
-    };
-    assert_eq!(account_rows(&no_main).len(), 1);
 }

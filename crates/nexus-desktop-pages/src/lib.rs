@@ -104,6 +104,7 @@ mod members;
 pub mod members_presence;
 mod outside_access;
 mod overview;
+pub mod plan_rows;
 mod policy;
 mod privacy;
 mod project_editor;

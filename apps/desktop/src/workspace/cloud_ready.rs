@@ -24,12 +24,19 @@ pub(super) enum OnCloud {
 
 /// Whether plan account `local` (None: the agent's own login) works on Cloud.
 pub(super) fn works_on_cloud(account: &CloudAccount, local: Option<&str>) -> bool {
+    cloud_id(account, local).is_some()
+}
+
+/// The cloud account plan account `local` (None: the agent's own login) runs as on Cloud: `""` for the one every
+/// machine gets, else the saved account approved for it. None with no cloud approval yet.
+pub(super) fn cloud_id(account: &CloudAccount, local: Option<&str>) -> Option<String> {
     match local {
-        None => account.claude.connected,
+        None => account.claude.connected.then(String::new),
         Some(local) => account
             .claude_accounts
             .iter()
-            .any(|extra| extra.local.as_deref() == Some(local)),
+            .find(|extra| extra.local.as_deref() == Some(local))
+            .map(|extra| extra.id.clone()),
     }
 }
 
@@ -61,9 +68,26 @@ pub(super) fn held(workspace: &Workspace, cx: &App) -> Option<(Option<String>, b
     Some((approving.account.clone(), matches!(approving.step, Step::Failed(_))))
 }
 
+/// The approval held now, when it failed: its plan account and why.
+pub(super) fn failed(workspace: &Workspace, cx: &App) -> Option<(Option<String>, String)> {
+    let approving = &workspace.cloud_ui.approval.as_ref()?.approval.read(cx).approving;
+    match &approving.step {
+        Step::Failed(why) => Some((approving.account.clone(), why.clone())),
+        _ => None,
+    }
+}
+
 /// Set up: asks for `plan`'s cloud approval now. The menu stays open, and the row waits until the person approves.
 pub(super) fn set_up(workspace: &mut Workspace, plan: &PlanUsage, window: &mut Window, cx: &mut Context<Workspace>) {
-    super::cloud_start_account::hold(workspace, plan.account.clone(), plan.email.clone(), true, window, cx);
+    use super::cloud_start_account::{Asked, hold};
+    hold(
+        workspace,
+        plan.account.clone(),
+        plan.email.clone(),
+        Asked::SetUp,
+        window,
+        cx,
+    );
 }
 
 #[cfg(test)]

@@ -833,7 +833,7 @@ impl Workspace {
             Some(StartOn::Ready(account)) => account,
             // Held: the composer keeps the text, and it goes once the person approves.
             Some(StartOn::Ask { account, email }) => {
-                cloud_start_account::hold(self, account, email, false, window, cx);
+                cloud_start_account::hold(self, account, email, cloud_start_account::Asked::Start, window, cx);
                 return false;
             }
             Some(StartOn::Reading | StartOn::Missing) | None => None,
