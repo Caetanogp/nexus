@@ -1000,7 +1000,7 @@ mod tests {
             });
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: Some(std::time::Duration::from_secs(30)),
             })
             .map_err(|error| anyhow::anyhow!("failed to wait for the readback: {error}"))?;

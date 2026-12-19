@@ -9294,8 +9294,13 @@ mod tests {
                 window
                     .update_image(&painted, 0, rect, &[0; 15])
                     .expect_err("bytes for less than the rect");
+                // Nexus: since 0.3.0 a drop waits while the image is on screen, so its entry stays writable until
+                // `reap_dropped_images` frees it. A write lands only where the atlas still holds the image.
                 window.drop_image(painted.clone()).unwrap();
-                assert!(!window.update_image(&painted, 0, rect, &[0; 16]).unwrap());
+                assert_eq!(
+                    window.update_image(&painted, 0, rect, &[0; 16]).unwrap(),
+                    window.has_image_atlas_entry(&painted)
+                );
             })
             .unwrap();
     }

@@ -1601,6 +1601,7 @@ mod tests {
 #[cfg(test)]
 mod backdrop_blur_tests {
     use super::*;
+    use crate::point;
 
     fn bounds() -> Bounds<ScaledPixels> {
         Bounds::new(
@@ -1617,9 +1618,9 @@ mod backdrop_blur_tests {
             corner_radii: Corners::default(),
             content_mask: ContentMask { bounds: bounds() },
             color,
-            element_bounds: bounds(),
-            element_corner_radii: Corners::default(),
-            inset: 0,
+            shape_bounds: bounds(),
+            shape_corner_radii: Corners::default(),
+            inset: false.into(),
             pad: 0,
         }
     }
@@ -1644,10 +1645,10 @@ mod backdrop_blur_tests {
     fn batches_split_shadows_at_nested_backdrop_blurs() {
         let mut scene = Scene::default();
         scene.insert_primitive(shadow(crate::black()));
-        scene.push_layer(bounds());
+        scene.push_layer();
         paint_blur(&mut scene);
         scene.insert_primitive(shadow(crate::black()));
-        scene.push_layer(bounds());
+        scene.push_layer();
         paint_blur(&mut scene);
         scene.insert_primitive(shadow(crate::black()));
         scene.pop_layer();
@@ -1704,7 +1705,9 @@ mod backdrop_blur_tests {
         scene.finish();
 
         assert!(scene.quads[0].order < scene.backdrop_blurs[0].order);
-        assert!(scene.quads[1].order > scene.backdrop_blurs[0].order);
+        // Nexus: 0.3.0 lets a quad share the blur's order. A blur runs before the primitives at its order, so the
+        // quad still draws over it.
+        assert!(scene.quads[1].order >= scene.backdrop_blurs[0].order);
         let batches: Vec<_> = scene.batches().collect();
         assert!(
             matches!(&batches[..], [PrimitiveBatch::Quads(before), PrimitiveBatch::Quads(after)]
@@ -1754,7 +1757,7 @@ mod backdrop_blur_tests {
         for index in [0, 0, 1, 1, 0] {
             scene.insert_primitive(MonochromeSprite {
                 order: 0,
-                pad: 0,
+                animation: SpriteAnimationId::default(),
                 tile: AtlasTile {
                     texture_id: AtlasTextureId {
                         index,

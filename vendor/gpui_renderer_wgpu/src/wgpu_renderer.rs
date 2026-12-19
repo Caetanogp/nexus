@@ -1555,6 +1555,11 @@ impl WgpuRendererCore {
             Some(order) => scene.quads.partition_point(|quad| quad.order < order),
             None => scene.quads.len(),
         };
+        // Nexus: `vs_opaque_quad` walks the quads back to front (`quad_count - 1 - instance`), so the quads
+        // `start..end` are the instances `len - end..len - start`.
+        let opaque_instances = |quads: Range<usize>| {
+            instance_range(scene.quads.len() - quads.end..scene.quads.len() - quads.start)
+        };
 
         let mut encoder =
             self.resources()
@@ -1597,7 +1602,7 @@ impl WgpuRendererCore {
             self.draw_instances(
                 &instance_bindings.quads,
                 &self.resources().pipelines.opaque_quads,
-                instance_range(0..first_segment_end),
+                opaque_instances(0..first_segment_end),
                 &mut pass,
             );
 
@@ -1624,7 +1629,7 @@ impl WgpuRendererCore {
                     self.draw_instances(
                         &instance_bindings.quads,
                         &self.resources().pipelines.opaque_quads,
-                        instance_range(segment_start..segment_end),
+                        opaque_instances(segment_start..segment_end),
                         &mut pass,
                     );
                 }};
@@ -3384,9 +3389,9 @@ mod tests {
             corner_radii,
             content_mask: quad.content_mask,
             color: gpui::transparent_black(),
-            element_bounds: quad.bounds,
-            element_corner_radii: corner_radii,
-            inset: 0,
+            shape_bounds: quad.bounds,
+            shape_corner_radii: corner_radii,
+            inset: false.into(),
             pad: 0,
         });
         scene.insert_backdrop_blur(gpui::BackdropBlur {
