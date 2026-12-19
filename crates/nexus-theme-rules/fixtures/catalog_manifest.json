@@ -29,6 +29,27 @@
       "name": "a layout that hides an essential refuses the manifest",
       "input": { "dark": { "main": "#000000" }, "layout": { "sidebar": ["assistant", "new-session", "search", "more"] } },
       "expect": { "ok": false, "code": "essential_hidden" }
-    }
+    },
+    {
+      "name": "colours are stored in lower case",
+      "input": { "dark": { "main": "#0F1115", "hover": "#FFFFFF14" } },
+      "expect": { "ok": true, "dark": { "main": "#0f1115", "hover": "#ffffff14" } }
+    },
+    {
+      "name": "the layout is stored as written, with no field added",
+      "input": { "dark": { "main": "#000000" }, "layout": { "focus": { "tool": "terminal" }, "sidebar": ["assistant", "new-session", "search", "inbox", "more"] } },
+      "expect": { "ok": true, "layoutJson": { "focus": { "tool": "terminal" }, "sidebar": ["assistant", "new-session", "search", "inbox", "more"] } }
+    },
+    { "name": "a light mode written as null", "input": { "light": null, "dark": { "main": "#000000" } }, "expect": { "ok": false, "code": "not_object" } },
+    { "name": "a dark mode written as null", "input": { "light": { "main": "#ffffff" }, "dark": null }, "expect": { "ok": false, "code": "not_object" } },
+    { "name": "a layout written as null", "input": { "dark": { "main": "#000000" }, "layout": null }, "expect": { "ok": false, "code": "not_object" } },
+    { "name": "text with an opaque alpha pair is still refused", "input": { "dark": { "text": "#ececebff" } }, "expect": { "ok": false, "code": "translucent_text" } },
+    { "name": "a surface with an opaque alpha pair is still refused", "input": { "light": { "main": "#ffffffff" } }, "expect": { "ok": false, "code": "translucent_text" } },
+    { "name": "a token in no pair may be translucent", "input": { "dark": { "swipe-1": "#ff000080" } }, "expect": { "ok": true, "modes": ["dark"] } },
+    { "name": "short hex is not a manifest colour", "input": { "dark": { "main": "#000" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "rgb() is not a manifest colour", "input": { "dark": { "main": "rgb(0 0 0)" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "just above the line: #767676 on white is 4.54:1", "input": { "light": { "raised": "#ffffff", "main": "#ffffff", "text": "#767676", "sidebar": "#ffffff", "window": "#ffffff", "input": "#ffffff" } }, "expect": { "ok": true, "modes": ["light"] } },
+    { "name": "just below the line: #777777 on white is 4.48:1", "input": { "light": { "main": "#ffffff", "text": "#777777" } }, "expect": { "ok": false, "code": "low_contrast" } },
+    { "name": "a pair neither side of which the theme sets is not measured", "input": { "dark": { "hover": "#2a2a2c" } }, "expect": { "ok": true, "modes": ["dark"] } }
   ]
 }

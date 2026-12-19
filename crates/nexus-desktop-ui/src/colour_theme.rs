@@ -1,8 +1,9 @@
 //! The person's colour theme: the one on their account (`GET /v1/theme`), the same copy web wears.
 //!
-//! A theme is colours only: per mode, web's brand v5 token names to `#rrggbb` or `#rrggbbaa`. The rules that check
-//! it (known tokens, colour format, readable text) are `nexus_theme_rules`'s, the same every app follows; the app
-//! checks the account's copy again and refuses the whole theme on any doubt, so Nexus's own colours stay. This module
+//! A theme is colours per mode, in web's brand v5 token names, as the account stores them (lower-case hex). The rules
+//! that check it (version and name, known tokens, colour syntax, readable text) are `nexus_theme_rules`'s, the server's
+//! own, the same every app follows; the app checks the account's copy again and refuses the whole theme on any doubt,
+//! so Nexus's own colours stay. This module
 //! keeps what draws: the palette fields a token paints and the theme the windows wear.
 //! A mode the theme leaves out keeps Nexus's look. While a theme covers a mode, its surfaces are flat: Transparency
 //! does not apply, as web turns Frost off under a theme.
@@ -12,7 +13,7 @@
 #[cfg(not(any(test, feature = "test-support")))]
 use std::sync::RwLock;
 
-use gpui_kit::{Hsla, Rgba};
+use gpui_kit::Hsla;
 use serde_json::Value;
 
 use crate::palette::Palette;
@@ -45,9 +46,12 @@ pub fn force_enabled(on: Option<bool>) {
     FORCED.set(on);
 }
 
-/// A theme from untrusted JSON (`{ light?, dark? }`), or `None` when any part of it is not a readable theme.
+/// A theme as the account keeps it (`{ version: 1, name, light?, dark? }`), or `None` when the server would refuse any
+/// part of it.
 pub fn parse(value: &Value) -> Option<ColourTheme> {
-    nexus_theme_rules::theme::parse(value, &nexus_theme_rules::tokens::ACCOUNT).ok()
+    nexus_theme_rules::account_theme::check(value)
+        .ok()
+        .map(|checked| checked.theme)
 }
 
 /// The theme the account's answer (`{ selected, imported }`) puts on: a built-in or one of the imported, or `None` for
@@ -91,8 +95,11 @@ pub fn paint(mut palette: Palette, theme: &ColourTheme) -> Palette {
     };
     for (token, field) in FIELDS {
         if let Some(colour) = colours.get(*token) {
+            // Whole bytes, as the theme was stored, so a colour paints exactly as `gpui_kit::rgba` writes it.
+            let byte = |channel: f64| (channel * 255.).round().clamp(0., 255.) as u32;
             let nexus_theme_rules::Rgba { r, g, b, a } = *colour;
-            *field(&mut palette) = Rgba { r, g, b, a }.into();
+            let hex = (byte(r) << 24) | (byte(g) << 16) | (byte(b) << 8) | byte(a);
+            *field(&mut palette) = gpui_kit::rgba(hex).into();
         }
     }
     palette

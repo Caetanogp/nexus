@@ -3,6 +3,26 @@
 //! text and surface that must read well, and Nexus's own value of each token in a pair, for a theme that sets only one
 //! side of it.
 
+/// How a set writes a colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Syntax {
+    /// `#rrggbb` or `#rrggbbaa` only ([`crate::colour::parse`]).
+    Hex,
+    /// The account form's syntaxes too: short hex, `rgb()`, `oklch()` ([`crate::colour::parse_css`]).
+    Css,
+}
+
+/// How a set measures a pair's contrast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measure {
+    /// Every pair, each colour as written (a pair's tokens are opaque); a pair neither side of which the theme sets is
+    /// left out.
+    WhenSet,
+    /// Every pair, the surface laid over white and the text over that surface
+    /// ([`crate::colour::contrast_over_white`]).
+    OverWhite,
+}
+
 /// A set of token names and the rules that go with it.
 pub struct TokenSet {
     pub tokens: &'static [&'static str],
@@ -10,11 +30,12 @@ pub struct TokenSet {
     pub pairs: &'static [(&'static str, &'static str)],
     /// `(token, light, dark)`: Nexus's own value of each token in a pair.
     defaults: &'static [(&'static str, u32, u32)],
-    /// The surface a translucent colour is laid over before its contrast is measured.
-    pub base: &'static str,
-    /// Whether a token in a pair must be opaque (`#rrggbb`).
+    pub syntax: Syntax,
+    pub measure: Measure,
+    /// Whether a token in a pair must be written `#rrggbb` (no alpha pair at all, even `ff`).
     pub opaque_pairs: bool,
-    /// The keys a theme may hold, when the set refuses any other; `None`: other keys are kept out of the check.
+    /// The keys a theme may hold, when the set refuses any other; `None`: the account form checks its own keys
+    /// ([`crate::account_theme`]).
     pub top_level: Option<&'static [&'static str]>,
 }
 
@@ -31,8 +52,8 @@ impl TokenSet {
     }
 }
 
-/// The account's themes: the web app's token names. A theme may carry other keys (its name, version, a layout),
-/// which this check leaves to their own rules.
+/// The account's themes: the web app's token names. A theme's other keys (version, name, description, layout) are
+/// checked by [`crate::account_theme`].
 pub const ACCOUNT: TokenSet = TokenSet {
     tokens: &[
         "background",
@@ -107,7 +128,8 @@ pub const ACCOUNT: TokenSet = TokenSet {
         ("primary-foreground", 0xfbfbfc, 0x18181a),
         ("nx-on-primary", 0xfbfbfc, 0x18181a),
     ],
-    base: "nx-bg",
+    syntax: Syntax::Css,
+    measure: Measure::OverWhite,
     opaque_pairs: false,
     top_level: None,
 };
@@ -169,7 +191,8 @@ pub const CATALOG: TokenSet = TokenSet {
         ("terminal", 0xf4f4f5, 0x0b0b0c),
         ("terminal-text", 0x1d1d1f, 0xd1d1d6),
     ],
-    base: "main",
+    syntax: Syntax::Hex,
+    measure: Measure::WhenSet,
     opaque_pairs: true,
     top_level: Some(&["light", "dark", "layout"]),
 };

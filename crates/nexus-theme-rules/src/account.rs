@@ -1,17 +1,21 @@
 //! The account's colour theme choice: `{ selected, imported: [{ id, theme }], version }`. `selected` names Nexus's own
-//! look ([`NEXUS`]), a built-in ([`crate::builtin`]) or one of the imported themes.
+//! look ([`NEXUS`]), one of the imported themes, or the slug of a built-in or catalog theme. Checked as the server
+//! checks it, so an app accepts exactly the records the server keeps.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use serde_json::Value;
 
+use crate::account_theme;
 use crate::builtin;
 use crate::refusal::Refusal;
-use crate::theme::{self, Theme};
-use crate::tokens::ACCOUNT;
+use crate::theme::Theme;
 
 /// The id of Nexus's own look: no theme.
 pub const NEXUS: &str = "nexus";
 
-/// The most imported themes an account keeps.
+/// The most imported themes an account keeps. More is refused, never cut.
 pub const MAX_IMPORTED: usize = 8;
 
 /// Nexus's look and the themes that ship with it, with their names, in the order Settings lists them.
@@ -32,8 +36,14 @@ pub fn is_custom_id(id: &str) -> bool {
     })
 }
 
-/// The account's record. Each imported theme is kept as the account sent it, so a save never drops one an app cannot
-/// wear.
+/// A built-in or catalog theme's id: a lower-case slug of 1 to 64, starting with a letter.
+pub fn is_slug(id: &str) -> bool {
+    static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]{0,63}$").expect("a valid pattern"));
+    SLUG.is_match(id)
+}
+
+/// The account's record. Each imported theme is kept in the form the server stores ([`account_theme::to_json`]), so a
+/// save sends back exactly what was read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
     pub selected: String,
@@ -48,45 +58,86 @@ pub struct Worn {
     pub theme: Theme,
 }
 
-/// The record from the account's answer. An imported entry without a custom id or a theme is left out; past
-/// [`MAX_IMPORTED`], the rest are.
+/// The record from the account's answer, or every reason it is not one the server would keep. The answer may carry
+/// its `version` (the record's ETag); a body for `PUT /v1/theme` holds `selected` and `imported` only.
+pub fn check(answer: &Value) -> Result<Record, Vec<Refusal>> {
+    let one = |code: &'static str, at: &str| Err(vec![Refusal::new(code, at)]);
+    let Some(object) = answer.as_object() else {
+        return one("bad_account", "");
+    };
+    if let Some(extra) = object
+        .keys()
+        .find(|key| !["selected", "imported", "version"].contains(&key.as_str()))
+    {
+        return one("unknown_field", extra);
+    }
+    let Some(selected) = object.get("selected").and_then(Value::as_str) else {
+        return one("bad_account", "selected");
+    };
+    let list: &[Value] = match object.get("imported") {
+        None => &[],
+        Some(Value::Array(list)) => list,
+        Some(_) => return one("bad_account", "imported"),
+    };
+    if list.len() > MAX_IMPORTED {
+        return one("too_many_imported", "imported");
+    }
+    let mut imported: Vec<(String, Value)> = Vec::new();
+    for entry in list {
+        let Some(id) = entry.get("id").and_then(Value::as_str).filter(|id| is_custom_id(id)) else {
+            return one("bad_import_id", "imported");
+        };
+        if imported.iter().any(|(known, _)| known == id) {
+            return one("duplicate_import", id);
+        }
+        if entry
+            .as_object()
+            .is_some_and(|fields| fields.keys().any(|key| key != "id" && key != "theme"))
+        {
+            return one("unknown_field", "imported");
+        }
+        let checked = account_theme::check(entry.get("theme").unwrap_or(&Value::Null)).map_err(|refusals| {
+            refusals
+                .into_iter()
+                .map(|refusal| refusal.under(id))
+                .collect::<Vec<_>>()
+        })?;
+        imported.push((id.to_string(), account_theme::to_json(&checked)));
+    }
+    let known = selected == NEXUS
+        || imported.iter().any(|(id, _)| id == selected)
+        || (is_slug(selected) && !is_custom_id(selected));
+    if !known {
+        return one("unknown_choice", selected);
+    }
+    Ok(Record {
+        selected: selected.to_string(),
+        imported,
+    })
+}
+
+/// [`check`], with only its first refusal.
 pub fn read(answer: &Value) -> Result<Record, Refusal> {
-    let selected = answer
-        .get("selected")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Refusal::new("bad_account", "selected"))?
-        .to_string();
-    let imported = answer
-        .get("imported")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|entry| {
-                    let id = entry.get("id")?.as_str()?;
-                    let theme = entry.get("theme")?;
-                    is_custom_id(id).then(|| (id.to_string(), theme.clone()))
-                })
-                .take(MAX_IMPORTED)
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(Record { selected, imported })
+    check(answer).map_err(|mut refusals| refusals.swap_remove(0))
 }
 
 impl Record {
-    /// The theme `selected` puts on: `None` for Nexus's own look. Refused when the account offers no such theme, or
-    /// when the imported theme it names does not check out.
+    /// The theme `selected` puts on: `None` for Nexus's own look, and for a built-in or catalog slug this app does not
+    /// hold (an app falls back to Nexus's look for one it does not have). Refused when it names an imported theme the
+    /// record lacks, or one that does not check out.
     pub fn resolve(&self) -> Result<Option<Worn>, Refusal> {
         let id = self.selected.as_str();
         if id == NEXUS {
             return Ok(None);
         }
-        if builtin::IDS.contains(&id) {
-            let theme = builtin::find(id).ok_or_else(|| Refusal::new("unknown_choice", id))?;
+        if let Some(theme) = builtin::find(id) {
             return Ok(Some(Worn {
                 id: id.to_string(),
                 theme,
             }));
+        }
+        if !is_custom_id(id) {
+            return Ok(None);
         }
         let raw = self
             .imported
@@ -94,10 +145,10 @@ impl Record {
             .find(|(imported, _)| imported == id)
             .map(|(_, raw)| raw)
             .ok_or_else(|| Refusal::new("unknown_choice", id))?;
-        let theme = theme::parse(raw, &ACCOUNT).map_err(|refusal| refusal.under(id))?;
+        let checked = account_theme::check(raw).map_err(|mut refusals| refusals.swap_remove(0).under(id))?;
         Ok(Some(Worn {
             id: id.to_string(),
-            theme,
+            theme: checked.theme,
         }))
     }
 }

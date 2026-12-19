@@ -59,7 +59,7 @@ pub fn active() -> Option<ThemeLayout> {
 
 /// The focus to open now: the first call in this launch that has one, when it opens on start.
 pub fn take_focus() -> Option<Focus> {
-    let focus = active()?.focus.filter(|focus| focus.open_on_start)?;
+    let focus = active()?.focus.filter(|focus| focus.opens_on_start())?;
     (!FOCUSED.swap(true, Ordering::Relaxed)).then_some(focus)
 }
 
