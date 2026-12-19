@@ -20,9 +20,11 @@ use nexus_desktop_ui::menu::MenuTrigger as _;
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{Effort, SessionAgent, Via};
 
-use super::{AGENTS, DIALOG_PRIORITY, NewBotForm};
+pub(super) use crate::bots::model_words::agent_key;
+
+use super::{DIALOG_PRIORITY, NewBotForm};
 use crate::bots::model_panel::{step_rows, with_note};
-use crate::bots::model_words::{self, bot_agent};
+use crate::bots::model_words::{self, agent_label};
 use crate::palette::Palette;
 
 /// The panel's state: open, its search and the highlighted row.
@@ -40,21 +42,6 @@ pub(super) struct Picked {
     pub agent: SessionAgent,
     pub effort: Option<Effort>,
     pub fast: bool,
-}
-
-/// The agent's key as Gateway names it, for `agent`. None for an agent a bot cannot run.
-pub(super) fn agent_key(agent: SessionAgent) -> Option<&'static str> {
-    AGENTS
-        .iter()
-        .map(|(key, _)| *key)
-        .find(|key| bot_agent(key) == Some(agent))
-}
-
-fn agent_label(agent: SessionAgent) -> Option<&'static str> {
-    AGENTS
-        .iter()
-        .find(|(key, _)| bot_agent(key) == Some(agent))
-        .map(|(_, label)| *label)
 }
 
 impl NewBotForm {
@@ -79,9 +66,7 @@ impl NewBotForm {
             .as_ref()
             .map(|search| search.read(cx).value().to_string())
             .unwrap_or_default();
-        AGENTS
-            .iter()
-            .filter_map(|(key, _)| bot_agent(key))
+        model_words::bot_agents()
             .flat_map(|agent| model_words::rows(agent, &self.catalog(agent, cx), &query))
             .collect()
     }

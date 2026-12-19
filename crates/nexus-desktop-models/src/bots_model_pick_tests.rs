@@ -105,6 +105,38 @@ fn a_model_the_agent_cannot_run_says_so_plainly(cx: &mut TestAppContext) {
     });
 }
 
+/// A Gateway older than the agent change refuses the whole PATCH as an unknown field: the bot stays on its agent and
+/// the line says so plainly, not as Gateway's parse error.
+#[gpui_kit::test]
+fn an_older_gateway_that_cannot_change_the_agent_says_so_plainly(cx: &mut TestAppContext) {
+    let f = opened(cx, vec![super::chat::card("r1", "done", "fix it")]);
+    let before = model_of(&f, cx);
+    let change = ModelChange::Model {
+        agent: Some("codex".into()),
+        model: Some("gpt-6".into()),
+    };
+    f.bots.update(cx, |bots, cx| bots.pick_model("bot_a", change, cx));
+    f.gateway.answer(
+        BOT,
+        Err(nexus_client::error::CoreError {
+            status: 400,
+            message: "a change is { name?, job?, model? }: unknown field `agent`, expected one of `name`, `job`".into(),
+            code: Some("bad_request".into()),
+            interval: None,
+            details: None,
+        }
+        .into()),
+    );
+    cx.run_until_parked();
+    assert_eq!(model_of(&f, cx), before);
+    f.bots.read_with(cx, |bots, _| {
+        assert_eq!(
+            bots.picking("bot_a"),
+            &WriteState::Failed("Nexus can't change a bot's coding agent yet.".into())
+        );
+    });
+}
+
 #[gpui_kit::test]
 fn a_move_with_its_reasoning_is_one_patch_and_one_refusal_undoes_both(cx: &mut TestAppContext) {
     let f = opened(cx, vec![super::chat::card("r1", "done", "fix it")]);

@@ -170,7 +170,8 @@ fn model(id: &str, name: &str) -> Model {
     }
 }
 
-/// [`open`] with the window's links: Claude Code lists Opus 5.5 and Sonnet 5.5, and nothing is stashed.
+/// [`open`] with the window's links: Claude Code lists Opus 5.5 and Sonnet 5.5, Codex lists GPT-6.3-Astra, and
+/// nothing is stashed.
 pub fn linked(
     cx: &mut TestAppContext,
     bot: Value,
@@ -184,6 +185,7 @@ pub fn linked(
                 model("claude-opus-5-5", "Opus 5.5"),
                 model("claude-sonnet-5-5", "Sonnet 5.5"),
             ],
+            SessionAgent::Codex => vec![model("gpt-6.3-astra", "GPT-6.3-Astra")],
             _ => Vec::new(),
         }),
         stash: StashLinks {

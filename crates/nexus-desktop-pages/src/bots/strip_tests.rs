@@ -1,10 +1,14 @@
 //! The bot's strip is the session's: the model chip opens the session's model panel, and the gauge says who pays.
 
 use gpui_kit::TestAppContext;
+use nexus_desktop_new_session::form::LaunchRow;
+use nexus_desktop_new_session::host::ModelPanelHost as _;
+use nexus_desktop_new_session::model_detail::DetailPick;
 use nexus_desktop_services::gateway_call::Verb;
+use nexus_workbench::event::SessionAgent;
 use serde_json::{Value, json};
 
-use super::super::fixture::{Gateway, bot, card, click, linked};
+use super::super::fixture::{Gateway, bot, card, click, draw, linked};
 
 const BOT: &str = "/v1/bots/bot_a";
 
@@ -51,6 +55,57 @@ fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut Tes
         cx.debug_bounds("launch-model-menu").is_some(),
         "a click keeps the panel open"
     );
+}
+
+/// The panel lists every agent's models, as New bot's does: a row of another agent saves that agent and its model in
+/// one PATCH, and the bot runs on that agent from then on.
+#[gpui_kit::test]
+fn a_row_of_another_agent_moves_the_bot_to_that_agent(cx: &mut TestAppContext) {
+    let (page, gateway, cx) = linked(cx, bot(None), vec![]);
+    let mut on_codex = bot(None);
+    on_codex["agent"] = json!("codex");
+    on_codex["model"] = json!("gpt-6.3-astra");
+    gateway.set(BOT, on_codex);
+    click(cx, "bot-model-chip");
+    // Claude Code's two models, then Codex's one.
+    click(cx, "launch-row-2");
+    assert_eq!(
+        patches(&gateway),
+        [json!({ "agent": "codex", "model": "gpt-6.3-astra" })]
+    );
+    let agent = page.read_with(cx, |page, cx| {
+        page.bots.read(cx).bot("bot_a").map(|bot| bot.agent.clone())
+    });
+    assert_eq!(agent.as_deref(), Some("codex"), "the chip follows the agent");
+}
+
+/// Speed picked on another agent's row moves the bot to that agent and model in the same PATCH, so one answer keeps
+/// or undoes all three.
+#[gpui_kit::test]
+fn speed_on_another_agents_row_moves_the_bot_in_one_patch(cx: &mut TestAppContext) {
+    let (page, gateway, cx) = linked(cx, bot(None), vec![]);
+    let mut on_codex = bot(None);
+    on_codex["agent"] = json!("codex");
+    on_codex["model"] = json!("gpt-6.3-astra");
+    on_codex["fast"] = json!(true);
+    gateway.set(BOT, on_codex);
+    let row = LaunchRow {
+        agent: SessionAgent::Codex,
+        model: Some("gpt-6.3-astra".into()),
+    };
+    page.update(cx, |page, cx| page.pick_detail(row, DetailPick::Fast(true), cx));
+    draw(cx);
+    assert_eq!(
+        patches(&gateway),
+        [json!({ "agent": "codex", "model": "gpt-6.3-astra", "fast": true })]
+    );
+    let saved = page.read_with(cx, |page, cx| {
+        page.bots
+            .read(cx)
+            .bot("bot_a")
+            .map(|bot| (bot.agent.clone(), bot.model.clone(), bot.fast))
+    });
+    assert_eq!(saved, Some(("codex".into(), Some("gpt-6.3-astra".into()), Some(true))));
 }
 
 /// Who pays sits at the top of the gauge's popover, with the session panel's track; a pick saves it.

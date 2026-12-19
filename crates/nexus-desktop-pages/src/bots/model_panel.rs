@@ -1,5 +1,6 @@
 //! The bot's model chip in the strip under its message box, and the session's model panel over it (boards C1 to C3).
-//! The panel lists the bot's agent's models; Reasoning and Speed are the bot's. A pick saves at once
+//! The panel lists every agent's models, as New bot's does: a row of another agent moves the bot to that agent and
+//! its model in one PATCH, and the chip's mark follows. Reasoning and Speed are the bot's. A pick saves at once
 //! (`Bots::pick_model`); a refused one puts the chip back and says why in the box's note line. A run at work keeps its
 //! model: the chat marks where the next runs change.
 
@@ -46,11 +47,7 @@ struct Shown {
 impl BotPage {
     fn shown(&self, bot: &Bot, cx: &App) -> Option<Shown> {
         let agent = bot_agent(&bot.agent)?;
-        let catalog = self
-            .composer_links
-            .as_ref()
-            .map(|links| (links.catalog)(agent, cx))
-            .unwrap_or_default();
+        let catalog = self.catalog(agent, cx);
         Some(Shown { agent, catalog })
     }
 
@@ -67,20 +64,37 @@ impl BotPage {
             .collect()
     }
 
+    /// `agent`'s models, as the session panel lists them.
+    fn catalog(&self, agent: SessionAgent, cx: &App) -> Vec<Model> {
+        self.composer_links
+            .as_ref()
+            .map(|links| (links.catalog)(agent, cx))
+            .unwrap_or_default()
+    }
+
+    /// Every agent's models whose name or id holds the search, as New bot lists them: a row of another agent moves
+    /// the bot to that agent.
     fn panel_rows(&self, cx: &App) -> Vec<(LaunchRow, String)> {
-        let Some(bot) = self.bots.read(cx).bot(&self.id).cloned() else {
-            return Vec::new();
-        };
-        let Some(shown) = self.shown(&bot, cx) else {
-            return Vec::new();
-        };
         let query = self
             .models
             .search
             .as_ref()
             .map(|search| search.read(cx).value().to_string())
             .unwrap_or_default();
-        model_words::rows(shown.agent, &shown.catalog, &query)
+        model_words::bot_agents()
+            .flat_map(|agent| model_words::rows(agent, &self.catalog(agent, cx), &query))
+            .collect()
+    }
+
+    /// The change a pick of `row` makes: its model, and its agent where that is not the bot's.
+    fn model_change(bot: &Bot, row: &LaunchRow) -> ModelChange {
+        let agent = (bot_agent(&bot.agent) != Some(row.agent))
+            .then(|| model_words::agent_key(row.agent).map(String::from))
+            .flatten();
+        ModelChange::Model {
+            agent,
+            model: row.model.clone(),
+        }
     }
 
     fn toggle_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -165,7 +179,7 @@ impl BotPage {
             |this, window, cx| this.toggle_models(window, cx),
         );
         let panel = crate::motion::presence("bot-model-panel", open, cx).map(|phase| {
-            let panel = self.render_panel(bot, &shown, palette, window, cx);
+            let panel = self.render_panel(bot, palette, window, cx);
             menu_layer(phase.menu("bot-model-panel-pop", 4., panel), Anchor::BottomLeft)
         });
         Some(
@@ -179,14 +193,7 @@ impl BotPage {
         )
     }
 
-    fn render_panel(
-        &mut self,
-        bot: &Bot,
-        shown: &Shown,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_panel(&mut self, bot: &Bot, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.panel_rows(cx);
         self.models.cursor = self.models.cursor.min(rows.len().saturating_sub(1));
         let items: Vec<AnyElement> = rows
@@ -199,7 +206,7 @@ impl BotPage {
                     runs_by: Some(nexus_workbench::driver::label(row.agent).to_string()),
                     mark: Some(maker_mark(agent_maker(row.agent), 13., palette)),
                     favorite: false,
-                    picked: model_words::picked(row, bot.model.as_deref()),
+                    picked: is_picked(bot, row),
                 };
                 div()
                     .w_full()
@@ -215,7 +222,7 @@ impl BotPage {
             .children(items);
         let detail = rows
             .get(self.models.cursor)
-            .map(|(row, name)| self.render_detail(bot, shown, row.clone(), name.clone(), palette, cx));
+            .map(|(row, name)| self.render_detail(bot, row.clone(), name.clone(), palette, cx));
         let search = self
             .models
             .search
@@ -242,20 +249,15 @@ impl BotPage {
 
     /// The right pane: the model, its Reasoning and, on a model with one, its Speed. A bot has no permission modes
     /// here: those are the bot's own setting.
-    fn render_detail(
-        &self,
-        bot: &Bot,
-        shown: &Shown,
-        row: LaunchRow,
-        name: String,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn render_detail(&self, bot: &Bot, row: LaunchRow, name: String, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let catalog = self.catalog(row.agent, cx);
         let model = row.model.as_deref();
-        let picked = model_words::picked(&row, bot.model.as_deref());
-        let has_fast =
-            nexus_desktop_models::effort::has_fast(shown.agent, model_words::bot_via(bot), &shown.catalog, model);
-        let using = (!picked).then(|| model_words::model_name(shown.agent, &shown.catalog, bot.model.as_deref()));
+        let picked = is_picked(bot, &row);
+        let has_fast = nexus_desktop_models::effort::has_fast(row.agent, model_words::bot_via(bot), &catalog, model);
+        let using = (!picked)
+            .then(|| self.shown(bot, cx))
+            .flatten()
+            .map(|shown| model_words::model_name(shown.agent, &shown.catalog, bot.model.as_deref()));
         let look = DetailLook {
             mark: maker_mark(agent_maker(row.agent), 16., palette),
             name,
@@ -264,12 +266,12 @@ impl BotPage {
             providers: Vec::new(),
             plan: None,
             who_pays: None,
-            efforts: model_words::efforts(shown.agent, &shown.catalog, model),
+            efforts: model_words::efforts(row.agent, &catalog, model),
             // Another row's level starts at Default: a pick there moves the bot to that model.
             effort: picked.then(|| model_words::session_effort(bot.effort)).flatten(),
             speed: has_fast.then(|| {
                 let fast = picked && bot.fast.unwrap_or(false);
-                (fast, fast_hint(shown.agent, None))
+                (fast, fast_hint(row.agent, None))
             }),
             modes: Vec::new(),
             mode_words: ("", ""),
@@ -322,24 +324,17 @@ impl ModelPanelHost for BotPage {
     fn panel_event(&mut self, event: PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.panel_rows(cx);
         let bot = self.bots.read(cx).bot(&self.id).cloned();
-        let in_use = bot.as_ref().and_then(|bot| {
-            rows.iter()
-                .position(|(row, _)| model_words::picked(row, bot.model.as_deref()))
-        });
+        let in_use = bot
+            .as_ref()
+            .and_then(|bot| rows.iter().position(|(row, _)| is_picked(bot, row)));
         let (cursor, effect) = step_rows(self.models.cursor, event, rows.len(), in_use);
         self.models.cursor = cursor;
         let used = match effect {
             Some(PanelEffect::Use(ix) | PanelEffect::UseAndClose(ix)) => rows.get(ix),
             _ => None,
         };
-        if let (Some(_), Some((row, _))) = (bot, used) {
-            self.pick(
-                ModelChange::Model {
-                    agent: None,
-                    model: row.model.clone(),
-                },
-                cx,
-            );
+        if let (Some(bot), Some((row, _))) = (bot, used) {
+            self.pick(BotPage::model_change(&bot, row), cx);
         }
         if matches!(effect, Some(PanelEffect::UseAndClose(_) | PanelEffect::Close)) {
             self.dismiss_model_panel(window, cx);
@@ -351,24 +346,23 @@ impl ModelPanelHost for BotPage {
     /// the same PATCH, so one answer keeps or undoes both.
     fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
         let bot = self.bots.read(cx).bot(&self.id).cloned();
-        let moved = bot.is_some_and(|bot| !model_words::picked(&row, bot.model.as_deref()));
         let change = match pick {
             DetailPick::Effort { effort, .. } => ModelChange::Effort(effort.and_then(model_words::bot_effort)),
             DetailPick::Fast(on) => ModelChange::Fast(on),
             _ => return,
         };
-        let change = if moved {
-            let model = ModelChange::Model {
-                agent: None,
-                model: row.model,
-            };
-            ModelChange::Both(Box::new(model), Box::new(change))
-        } else {
-            change
+        let change = match bot.filter(|bot| !is_picked(bot, &row)) {
+            Some(bot) => ModelChange::Both(Box::new(BotPage::model_change(&bot, &row)), Box::new(change)),
+            None => change,
         };
         self.pick(change, cx);
         cx.notify();
     }
+}
+
+/// Whether `row` is what `bot` runs: its agent and its model.
+fn is_picked(bot: &Bot, row: &LaunchRow) -> bool {
+    bot_agent(&bot.agent) == Some(row.agent) && model_words::picked(row, bot.model.as_deref())
 }
 
 /// One step of the panel's state machine (`panel_state.rs`) on a bot panel's list: `count` model rows, the one at
