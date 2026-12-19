@@ -161,6 +161,12 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
     let thread = root(&s, new_root(&s.project, "Hello")).await;
     assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
     s.workbench.set_code_control(true).expect("enable");
+    s.workbench
+        .answer_controller(
+            "dev_phone",
+            nexus_workbench::session_sync::control_ask::ControllerAnswer::Allow,
+        )
+        .expect("the person allowed the phone here");
     let sync = sync_id(&backend);
 
     // This test is the link host: it holds the lock and serves the socket.
