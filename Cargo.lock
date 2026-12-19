@@ -6048,6 +6048,7 @@ dependencies = [
  "nexus-desktop-keep-awake",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
+ "nexus-desktop-new-session",
  "nexus-desktop-record",
  "nexus-desktop-services",
  "nexus-desktop-sessions",

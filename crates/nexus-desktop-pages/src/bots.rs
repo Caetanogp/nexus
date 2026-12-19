@@ -27,15 +27,20 @@ mod closed_line;
 mod composer;
 #[cfg(test)]
 mod fixture;
+mod model_panel;
+mod model_words;
 mod pay_strip;
 mod plan_claim;
 mod queue;
 mod run_blocks;
+mod stash;
+mod strip;
 mod transcript;
 mod who_pays;
 use composer::BotComposer;
-pub use composer::{BotMic, ComposerLinks};
+pub use composer::{BotMic, Catalog, ComposerLinks};
 pub use pay_strip::{OpenPage, PayLinks};
+pub use stash::{StashLinks, StashedText};
 use transcript::BotChat;
 pub use who_pays::{BudgetWords, PayFacts, PlanWords};
 
@@ -67,8 +72,12 @@ pub struct BotPage {
     /// The waiting message under the pointer, which shows whole.
     queue_hovered: Option<String>,
     plan_asks: plan_claim::Asks,
-    /// Who pays: the strip under the message box (`pay_strip.rs`).
+    /// The usage gauge in the strip and who pays (`pay_strip.rs`).
     pay: pay_strip::PayState,
+    /// The model chip's panel (`model_panel.rs`).
+    models: model_panel::ModelPanel,
+    /// The stash's menu is open (`stash.rs`).
+    stash_open: bool,
     /// The window's dictation, for the message box (`composer.rs`).
     composer_links: Option<composer::ComposerLinks>,
     /// Overview's When it runs, made on its first draw (`bots_overview.rs`).
@@ -117,6 +126,8 @@ impl BotPage {
             queue_hovered: None,
             plan_asks: plan_claim::Asks::default(),
             pay: pay_strip::PayState::default(),
+            models: model_panel::ModelPanel::default(),
+            stash_open: false,
             composer_links: None,
             schedules: None,
             history: None,
@@ -333,7 +344,7 @@ impl BotPage {
             .pb(px(28.))
             .child(self.render_queue(palette, cx))
             .child(self.render_composer(palette, window, cx))
-            .children(self.render_pay_strip(bot, palette, cx));
+            .child(self.render_strip(bot, palette, window, cx));
         let dock = floating_dock(dock, self.dock_height.clone(), palette, cx, |_, cx| cx.notify());
         v_flex()
             .relative()

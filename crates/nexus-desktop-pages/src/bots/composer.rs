@@ -32,11 +32,18 @@ pub enum BotMic {
     On(MicLook, MicActions),
 }
 
-/// What the message box reads from the window that shows the page.
+/// The models an agent lists, as the session's model panel lists them.
+pub type Catalog = Rc<dyn Fn(nexus_workbench::event::SessionAgent, &App) -> Vec<nexus_workbench::agent_models::Model>>;
+
+/// What the message box and its strip read from the window that shows the page.
 #[derive(Clone)]
 pub struct ComposerLinks {
     /// The dictation into this textarea. None while the window is gone.
     pub mic: Rc<dyn Fn(&Entity<TextareaState>, &App) -> Option<BotMic>>,
+    /// The model chip's catalog (`model_panel.rs`).
+    pub catalog: Catalog,
+    /// The stash (`stash.rs`).
+    pub stash: super::stash::StashLinks,
 }
 
 /// The box's placeholder: a run at work or waiting takes the next message after it.
@@ -78,9 +85,12 @@ impl BotComposer {
         let events = cx.subscribe(&input, |this: &mut BotPage, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { shift: false, .. } => this.send(cx),
             InputEvent::Change => {
-                // A failed line goes once the person edits the message.
+                // A failed line, of a send or of a model pick, goes once the person edits the message.
                 let id = this.id.clone();
-                this.bots.update(cx, |bots, cx| bots.clear_sending(&id, cx));
+                this.bots.update(cx, |bots, cx| {
+                    bots.clear_sending(&id, cx);
+                    bots.clear_picking(&id, cx);
+                });
                 cx.notify();
             }
             InputEvent::Focus | InputEvent::Blur => cx.notify(),
@@ -252,8 +262,9 @@ impl BotPage {
         let has_text = !input.read(cx).value().trim().is_empty();
         let enabled = state.ready && has_text;
         let minimal = crate::paths::minimal_composer();
-        let note: Option<SharedString> = match self.bots.read(cx).sending(&self.id) {
-            WriteState::Failed(line) => Some(line.clone().into()),
+        let bots = self.bots.read(cx);
+        let note: Option<SharedString> = match (bots.sending(&self.id), bots.picking(&self.id)) {
+            (WriteState::Failed(line), _) | (_, WriteState::Failed(line)) => Some(line.clone().into()),
             // While a pause holds messages, the queue over the box says so.
             _ => self.stop_failed(cx).or_else(|| {
                 let blocked = state.blocked.filter(|_| self.queued(cx).is_empty());

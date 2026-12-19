@@ -264,7 +264,11 @@ pub fn render_model_detail<H: ModelPanelHost>(
         );
     }
 
-    // Permissions: one icon per mode, and the picked one's name and meaning under them.
+    // Permissions: one icon per mode, and the picked one's name and meaning under them. None where the pane's owner
+    // has no modes to pick here (a bot's are its own setting).
+    if look.modes.is_empty() {
+        return pane;
+    }
     let buttons = look
         .modes
         .into_iter()

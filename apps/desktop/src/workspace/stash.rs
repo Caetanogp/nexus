@@ -123,6 +123,45 @@ fn entries(cx: &App) -> &[prompt_stash::Entry<StashedDraft>] {
         .map_or(&[], |global| global.stash.entries())
 }
 
+/// The drafts a bot's message box can take: those with text and nothing else, newest first (`pages::bots::stash`).
+pub(super) fn bot_drafts(cx: &App) -> Vec<crate::pages::bots::StashedText> {
+    let now = now_ms();
+    entries(cx)
+        .iter()
+        .filter(|entry| {
+            let draft = &entry.draft;
+            !draft.text.trim().is_empty()
+                && draft.images.is_empty()
+                && draft.files.is_empty()
+                && draft.comments.is_empty()
+        })
+        .enumerate()
+        .map(|(ix, entry)| crate::pages::bots::StashedText {
+            id: entry.id.clone(),
+            look: StashRowLook {
+                snippet: prompt_stash::snippet(&entry.draft, SNIPPET),
+                extra: None,
+                ago: prompt_stash::ago(entry.at, now),
+                active: ix == 0,
+            },
+        })
+        .collect()
+}
+
+/// Takes the draft `id` out for a bot's box, stashing `here` in its place: its text, if it is still there.
+pub(super) fn bot_take(id: &str, here: String, cx: &mut App) -> Option<String> {
+    let mut back = None;
+    update(cx, |stash| {
+        back = stash.restore(id, StashedDraft::from_text(here), now_ms())
+    });
+    back.map(|draft| draft.text)
+}
+
+/// Deletes the draft `id`.
+pub(super) fn bot_drop(id: &str, cx: &mut App) {
+    update(cx, |stash| stash.drop_entry(id));
+}
+
 /// The menu's state in a window; whether it is open is `Overlay::StashMenu`.
 #[derive(Debug, Default)]
 pub(super) struct StashMenu {
