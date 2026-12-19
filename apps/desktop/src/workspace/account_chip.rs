@@ -102,6 +102,7 @@ impl Workspace {
                     hint: None,
                     end,
                     state,
+                    warn: false,
                     off,
                     dim: false,
                     meters: meters(plan),

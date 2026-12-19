@@ -253,3 +253,63 @@ fn a_company_bot_has_no_choice_of_payer(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("gauge-pay-switch").is_none(), "a fact, not a switch");
     assert!(cx.debug_bounds("bot-pays-plan").is_none(), "no choice");
 }
+
+/// A run waiting for a plan on Cloud: its note's Set up asks for the approval of the login the run takes, in place
+/// (board N2). With no Claude login here, it reads Sign in.
+#[gpui_kit::test]
+fn a_run_with_no_plan_on_cloud_sets_up_its_login_in_place(cx: &mut TestAppContext) {
+    let mut on_plan = bot(None);
+    on_plan["pays"] = json!("plan");
+    let mut waiting = card("r1", "queued", Some("check CI"));
+    waiting["reason"] = json!({ "code": "no_plan" });
+    let (page, _, cx) = linked(cx, on_plan, vec![waiting]);
+    let (_, set_up) = paid(&page, cx, vec![login(None, OnCloud::NotSetUp)]);
+    assert!(
+        cx.debug_bounds("bot-run-connect").is_none(),
+        "no detour to Settings › Cloud"
+    );
+    click(cx, "bot-run-set-up");
+    assert_eq!(*set_up.borrow(), [None]);
+    paid(&page, cx, Vec::new());
+    assert!(cx.debug_bounds("bot-run-sign-in").is_some(), "no Claude login here");
+}
+
+/// The budget refused a run: Use Claude plan shows once the bot's login works on Cloud, else Set up (board N3).
+#[gpui_kit::test]
+fn use_claude_plan_shows_only_when_the_login_is_ready(cx: &mut TestAppContext) {
+    let mut refused = card("r1", "failed", Some("check CI"));
+    refused["reason"] = json!({ "code": "budget_limit" });
+    let (page, _, cx) = linked(cx, bot(None), vec![refused]);
+    paid(&page, cx, vec![login(None, OnCloud::NotSetUp)]);
+    assert!(cx.debug_bounds("bot-run-use-plan").is_none());
+    assert!(cx.debug_bounds("bot-run-set-up").is_some());
+    paid(&page, cx, vec![login(None, OnCloud::Ready(String::new()))]);
+    assert!(cx.debug_bounds("bot-run-use-plan").is_some());
+}
+
+/// A used-up login says so in amber in the bot's list, so a run's "Switch account" shows which one to leave (board N1).
+#[gpui_kit::test]
+fn a_used_up_login_says_so_in_the_list(cx: &mut TestAppContext) {
+    use nexus_workbench::plans::Limit;
+    let mut on_plan = bot(None);
+    on_plan["pays"] = json!("plan");
+    let (page, _, cx) = linked(cx, on_plan, vec![]);
+    let limit = |used_percent, resets_at| Limit {
+        models: Vec::new(),
+        label: "Session".into(),
+        used_percent,
+        resets_at,
+    };
+    let mut spent = login(None, OnCloud::Ready(String::new()));
+    spent.plan.limits = vec![limit(100., None)];
+    assert_eq!(
+        crate::plan_rows::used_up_line(&spent.plan, 0).as_deref(),
+        Some("Used up")
+    );
+    let mut left = spent.plan.clone();
+    left.limits = vec![limit(99., Some(1))];
+    assert_eq!(crate::plan_rows::used_up_line(&left, 0), None, "some left");
+    paid(&page, cx, vec![spent, login(Some("a_2"), OnCloud::Ready("c_2".into()))]);
+    click(cx, "bot-pay-gauge");
+    assert!(cx.debug_bounds("bot-account-0").is_some(), "the list shows");
+}

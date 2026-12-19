@@ -154,6 +154,19 @@ impl BotPage {
         self.pick_payer(Payer::Plan, cx);
     }
 
+    /// What a run note offers for the login the bot's run takes (boards N2 and N3).
+    pub(super) fn plan_fix(&self, cx: &App) -> who_pays::PlanFix {
+        who_pays::plan_fix(&self.pay_facts(cx), self.picked())
+    }
+
+    /// A run note's Set up: the login's cloud approval, in the browser. The note waits while it does.
+    pub(super) fn set_up_login(&mut self, login: PlanUsage, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(set_up) = self.pay.links.as_ref().map(|links| links.set_up.clone()) {
+            set_up(login, window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn open_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
         self.pay.open = false;
         if let Some(open) = self.pay.links.as_ref().map(|links| links.open_page.clone()) {
@@ -280,8 +293,11 @@ impl BotPage {
                     (OnCloud::SettingUp, _) => RowEnd::SettingUp,
                     _ => RowEnd::Check(checked),
                 };
+                // A used-up login says so in amber: a run's "Switch account" opens this list (board N1).
+                let used_up = plan_rows::used_up_line(plan, now);
+                let warn = matches!(cloud, OnCloud::Ready(_)) && used_up.is_some();
                 let state = match cloud {
-                    OnCloud::Ready(_) => None,
+                    OnCloud::Ready(_) => used_up.map(Into::into),
                     OnCloud::NotSetUp => Some("Not set up on Cloud".into()),
                     OnCloud::SettingUp => Some("Approve in your browser…".into()),
                     OnCloud::Failed(why) => Some(format!("Not set up on Cloud. {why}").into()),
@@ -297,6 +313,7 @@ impl BotPage {
                     hint: None,
                     end,
                     state,
+                    warn,
                     off: ready.is_none(),
                     dim: false,
                     meters: plan_rows::meters(plan),

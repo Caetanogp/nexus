@@ -59,6 +59,8 @@ pub struct PlanRow {
     pub end: RowEnd,
     /// Why it can't be picked yet ("Not set up on Cloud").
     pub state: Option<SharedString>,
+    /// The state line is a warning, in amber: the login is used up.
+    pub warn: bool,
     /// Greyed out: it needs a setup first.
     pub off: bool,
     /// Faded: it can't be picked here.
@@ -180,6 +182,7 @@ fn plan_row(row: PlanRow, palette: Palette) -> Stateful<Div> {
         }
     };
     let off = row.off;
+    let state_ink = color(row.warn, palette);
     let selector = row.id.to_string();
     v_flex()
         .id(row.id)
@@ -224,7 +227,7 @@ fn plan_row(row: PlanRow, palette: Palette) -> Stateful<Div> {
         )
         .children(
             row.state
-                .map(|state| div().text_size(px(12.)).text_color(palette.muted).child(state)),
+                .map(|state| div().text_size(px(12.)).text_color(state_ink).child(state)),
         )
         .when(!row.meters.is_empty() && !off, |column| {
             column.child(

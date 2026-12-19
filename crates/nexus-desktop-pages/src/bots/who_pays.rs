@@ -158,6 +158,59 @@ pub(super) fn bot_login<'a>(facts: &'a PayFacts, picked: Option<&str>) -> Option
         .find(|login| matches!(&login.cloud, OnCloud::Ready(id) if id == picked))
 }
 
+/// What a run note's plan button does for the login the bot's run takes (boards N2 and N3).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum PlanFix {
+    /// The logins are not read yet: the note keeps its old button.
+    Unread,
+    /// No Claude login on this computer: Sign in, in Settings › Agents.
+    SignIn,
+    /// The login works on Cloud: the run can take it now.
+    Ready(String),
+    /// The login has no cloud approval yet: Set up asks for it in the browser.
+    SetUp { login: PlanUsage, name: String },
+    /// Its approval waits in the browser.
+    SettingUp,
+}
+
+/// The login a run of the bot takes: the bot's own, or, while that one is not set up on Cloud, the one it stands for
+/// (`""`: the agent's own login) or the one new sessions start on.
+pub(super) fn run_login<'a>(facts: &'a PayFacts, picked: Option<&str>) -> Option<&'a BotLogin> {
+    let logins = facts.logins.as_deref()?;
+    bot_login(facts, picked)
+        .or_else(|| {
+            picked
+                .unwrap_or_default()
+                .is_empty()
+                .then(|| logins.iter().find(|login| login.plan.account.is_none()))
+                .flatten()
+        })
+        .or_else(|| logins.iter().find(|login| login.plan.active))
+        .or_else(|| logins.first())
+}
+
+/// What a run note offers for the bot's plan: Set up in place, Sign in, or the plan when its login is ready.
+pub(super) fn plan_fix(facts: &PayFacts, picked: Option<&str>) -> PlanFix {
+    let Some(logins) = facts.logins.as_deref() else {
+        return PlanFix::Unread;
+    };
+    if logins.is_empty() {
+        return PlanFix::SignIn;
+    }
+    let Some(login) = run_login(facts, picked) else {
+        return PlanFix::SignIn;
+    };
+    let name = crate::subscriptions::login_name(&login.plan);
+    match login.cloud {
+        OnCloud::Ready(_) => PlanFix::Ready(name),
+        OnCloud::NotSetUp | OnCloud::Failed(_) => PlanFix::SetUp {
+            login: login.plan.clone(),
+            name,
+        },
+        OnCloud::SettingUp => PlanFix::SettingUp,
+    }
+}
+
 /// A plan bot's gauge: the bot's own login's usage, never this computer's default login's.
 pub(super) fn plan_gauge(login: Option<&BotLogin>) -> Gauge {
     match login.and_then(|login| login.gauge.as_ref()) {

@@ -32,10 +32,12 @@ use nexus_desktop_sessions::transcript_reading::Receipt;
 use nexus_desktop_ui::buttons::ghost_button;
 use nexus_desktop_ui::motion;
 use nexus_workbench::event::SessionAgent;
+use nexus_workbench::plans::PlanUsage;
 
 use super::BotPage;
 use super::closed_line::closed_line;
 use super::run_blocks::{ChatBlocks, chat_blocks, ms};
+use super::who_pays::PlanFix;
 use crate::palette::Palette;
 use crate::ui;
 
@@ -419,18 +421,25 @@ impl BotPage {
         } else {
             (Lucide::Clock, p.faint)
         };
-        let act = note.act.filter(|act| self.offers(*act, run, cx)).map(|act| {
-            let (id, label) = match act {
-                Act::TakeBack => ("bot-run-take-back", "Take back"),
-                Act::SendAgain => ("bot-run-send-again", "Send again"),
-                Act::SwitchAccount => ("bot-run-switch-account", "Switch account"),
-                Act::Connect => ("bot-run-connect", "Connect"),
-                Act::UsePlan => ("bot-run-use-plan", "Use Claude plan"),
-            };
-            let target = run.to_string();
-            ghost_button(SharedString::from(format!("{id}-{run}")), label, p)
-                .debug_selector(move || id.into())
-                .on_click(cx.listener(move |this, _, window, cx| this.act(act, &target, window, cx)))
+        let act = note.act.filter(|act| self.offers(*act, run, cx));
+        let (press, detail) = match act {
+            Some(act) => self.press(act, note.detail, cx),
+            None => (None, note.detail),
+        };
+        let act = press.map(|press| {
+            let (id, label) = press.words();
+            let button =
+                ghost_button(SharedString::from(format!("{id}-{run}")), label, p).debug_selector(move || id.into());
+            match press {
+                // Its approval waits in the browser: the button stays, greyed, until the person approves.
+                Press::Waiting => button.opacity(nexus_desktop_ui::menu::UNAVAILABLE),
+                press => {
+                    let target = run.to_string();
+                    button.on_click(
+                        cx.listener(move |this, _, window, cx| this.press_note(press.clone(), &target, window, cx)),
+                    )
+                }
+            }
         });
         h_flex()
             .debug_selector(|| "bot-run-note".into())
@@ -444,7 +453,7 @@ impl BotPage {
                     .min_w_0()
                     .text_size(px(13.))
                     .child(div().text_color(p.foreground).child(note.title))
-                    .children(note.detail.map(|line| div().text_color(p.muted).child(line))),
+                    .children(detail.map(|line| div().text_color(p.muted).child(line))),
             )
             .children(act)
             .into_any_element()
@@ -462,6 +471,48 @@ impl BotPage {
                 .bot(&self.id)
                 .and_then(|bot| self.pay_strip(bot, cx))
                 .is_some_and(|strip| strip.locked.is_none()),
+        }
+    }
+
+    /// The note's button for `act`, and its detail line. Connect and Use Claude plan read the login the bot's run takes:
+    /// Set up in place while it has no cloud approval, Sign in with no Claude login here (boards N2 and N3).
+    fn press(&self, act: Act, detail: Option<String>, cx: &App) -> (Option<Press>, Option<String>) {
+        let fix = match act {
+            Act::Connect | Act::UsePlan => self.plan_fix(cx),
+            _ => return (Some(Press::Act(act)), detail),
+        };
+        let waiting = Some("Approve in your browser…".to_string());
+        match (act, fix) {
+            (_, PlanFix::SignIn) => (Some(Press::SignIn), detail),
+            (_, PlanFix::SettingUp) => (Some(Press::Waiting), waiting),
+            (Act::Connect, PlanFix::SetUp { login, name }) => (
+                Some(Press::SetUp(login)),
+                Some(format!(
+                    "{name} is not set up on Cloud. Or change who pays in the gauge."
+                )),
+            ),
+            (Act::Connect, PlanFix::Ready(_)) => (None, Some("It starts on your Claude plan soon.".into())),
+            (_, PlanFix::SetUp { login, name }) => (
+                Some(Press::SetUp(login)),
+                Some(join(
+                    detail,
+                    format!("Set up {name} on Cloud to run it on your Claude plan."),
+                )),
+            ),
+            (_, PlanFix::Ready(name)) => (
+                Some(Press::Act(act)),
+                Some(join(detail, format!("Your Claude plan ({name}) can run it now."))),
+            ),
+            (_, PlanFix::Unread) => (Some(Press::Act(act)), detail),
+        }
+    }
+
+    fn press_note(&mut self, press: Press, run: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match press {
+            Press::Act(act) => self.act(act, run, window, cx),
+            Press::SetUp(login) => self.set_up_login(login, window, cx),
+            Press::SignIn => self.open_page(crate::PageId::Agents, window, cx),
+            Press::Waiting => {}
         }
     }
 
@@ -559,6 +610,41 @@ fn render_marks(run: &str, marks: Vec<String>, p: Palette) -> Vec<AnyElement> {
             motion::fade_in(row, id).into_any_element()
         })
         .collect()
+}
+
+/// What a run note's button does.
+#[derive(Clone)]
+enum Press {
+    Act(Act),
+    /// Ask for the login's cloud approval in the browser.
+    SetUp(PlanUsage),
+    /// No Claude login here: Settings › Agents, where one signs in.
+    SignIn,
+    /// The approval waits in the browser: the button greys out.
+    Waiting,
+}
+
+impl Press {
+    /// The button's selector and its label.
+    fn words(&self) -> (&'static str, &'static str) {
+        match self {
+            Press::Act(Act::TakeBack) => ("bot-run-take-back", "Take back"),
+            Press::Act(Act::SendAgain) => ("bot-run-send-again", "Send again"),
+            Press::Act(Act::SwitchAccount) => ("bot-run-switch-account", "Switch account"),
+            Press::Act(Act::Connect) => ("bot-run-connect", "Connect"),
+            Press::Act(Act::UsePlan) => ("bot-run-use-plan", "Use Claude plan"),
+            Press::SetUp(_) | Press::Waiting => ("bot-run-set-up", "Set up"),
+            Press::SignIn => ("bot-run-sign-in", "Sign in"),
+        }
+    }
+}
+
+/// A note's detail with one more sentence after it.
+fn join(detail: Option<String>, more: String) -> String {
+    match detail {
+        Some(detail) => format!("{detail} {more}"),
+        None => more,
+    }
 }
 
 fn live_status(card: &RunCard) -> bool {
