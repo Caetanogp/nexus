@@ -8,11 +8,27 @@ use nexus_desktop_models::code_blocks::Block;
 use nexus_workbench::event::{TurnStatus, WbEvent};
 use serde_json::{Value, json};
 
-use super::super::fixture::{Gateway, bot, draw, open_on};
+use super::super::fixture::{self, Gateway, bot, draw, open_on};
 
 const CS: &str = "cs_0123456789abcdef0123456789abcdef01234567";
 const RUN_SESSION: &str = "/v1/sessions/cs_0123456789abcdef0123456789abcdef01234567";
 const EVENTS: &str = "/v1/cloud/machines/cm_1/history/t_1/events?after=0&limit=500";
+
+/// A model picked while a run works: the run keeps its model, and a line under it says what the next runs use.
+#[gpui_kit::test]
+fn a_pick_while_a_run_works_marks_where_the_next_runs_change(cx: &mut TestAppContext) {
+    let cards = vec![fixture::card("brun_1", "running", Some("check CI"))];
+    let (_, gateway, cx) = fixture::linked(cx, bot(None), cards);
+    let mut sonnet = bot(None);
+    sonnet["model"] = json!("claude-sonnet-5-5");
+    gateway.set("/v1/bots/bot_a", sonnet);
+    assert!(cx.debug_bounds("bot-model-mark").is_none(), "no mark before a pick");
+    fixture::click(cx, "bot-model-chip");
+    fixture::click(cx, "launch-row-1");
+    let mark = cx.debug_bounds("bot-model-mark").expect("the mark shows");
+    let live = cx.debug_bounds("bot-live-line").expect("the run still works");
+    assert!(mark.top() >= live.bottom(), "the mark sits under the run at work");
+}
 
 /// Run `id` with its own session `CS`.
 fn card(id: &str, status: &str, message: &str, outcome: Option<&str>) -> Value {

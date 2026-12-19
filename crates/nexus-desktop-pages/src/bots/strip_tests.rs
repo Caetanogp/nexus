@@ -1,58 +1,12 @@
 //! The bot's strip is the session's: the model chip opens the session's model panel, and the gauge says who pays.
 
-use std::rc::Rc;
-
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::TestAppContext;
 use nexus_desktop_services::gateway_call::Verb;
-use nexus_workbench::agent_models::Model;
-use nexus_workbench::event::{Effort, SessionAgent};
 use serde_json::{Value, json};
 
-use super::super::composer::ComposerLinks;
-use super::super::fixture::{Gateway, bot, draw, open};
-use super::super::stash::StashLinks;
+use super::super::fixture::{Gateway, bot, click, linked};
 
 const BOT: &str = "/v1/bots/bot_a";
-
-fn model(id: &str, name: &str) -> Model {
-    Model {
-        id: id.into(),
-        name: name.into(),
-        efforts: vec![Effort::Low, Effort::High],
-        synthetic_default: false,
-        resolved_id: None,
-        fast: false,
-    }
-}
-
-/// The page with the window's links: Claude Code lists two models, and nothing is stashed.
-fn linked(cx: &mut TestAppContext, bot: Value) -> (Rc<Gateway>, &mut VisualTestContext) {
-    let (page, gateway, cx) = open(cx, bot, vec![]);
-    let links = ComposerLinks {
-        mic: Rc::new(|_, _| None),
-        catalog: Rc::new(|agent, _| match agent {
-            SessionAgent::Claude => vec![
-                model("claude-opus-5-5", "Opus 5.5"),
-                model("claude-sonnet-5-5", "Sonnet 5.5"),
-            ],
-            _ => Vec::new(),
-        }),
-        stash: StashLinks {
-            list: Rc::new(|_| Vec::new()),
-            take: Rc::new(|_, _, _| None),
-            drop: Rc::new(|_, _| {}),
-        },
-    };
-    page.update(cx, |page, cx| page.set_composer_links(links, cx));
-    draw(cx);
-    (gateway, cx)
-}
-
-fn click(cx: &mut VisualTestContext, selector: &'static str) {
-    let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows"));
-    cx.simulate_click(bounds.center(), Default::default());
-    draw(cx);
-}
 
 /// What the page PATCHed on the bot.
 fn patches(gateway: &Gateway) -> Vec<Value> {
@@ -71,8 +25,10 @@ fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut Tes
     let mut sonnet = bot(None);
     sonnet["model"] = json!("claude-sonnet-5-5");
     sonnet["effort"] = json!("high");
-    let (gateway, cx) = linked(cx, sonnet.clone());
-    gateway.set(BOT, json!({ "bot": sonnet }));
+    let (page, gateway, cx) = linked(cx, sonnet.clone(), vec![]);
+    let mut opus = sonnet.clone();
+    opus["model"] = json!("claude-opus-5-5");
+    gateway.set(BOT, opus);
     assert!(cx.debug_bounds("bot-model-chip-effort").is_some(), "the level shows");
     click(cx, "bot-model-chip");
     assert!(
@@ -82,6 +38,14 @@ fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut Tes
     assert!(cx.debug_bounds("launch-mode-default").is_none(), "no permission modes");
     click(cx, "launch-row-0");
     assert_eq!(patches(&gateway), [json!({ "model": "claude-opus-5-5" })]);
+    let model = page.read_with(cx, |page, cx| {
+        page.bots.read(cx).bot("bot_a").and_then(|bot| bot.model.clone())
+    });
+    assert_eq!(
+        model.as_deref(),
+        Some("claude-opus-5-5"),
+        "Gateway's answer keeps the pick"
+    );
     // The panel's state machine (`panel_state.rs`): a click uses the model and keeps the panel open on it.
     assert!(
         cx.debug_bounds("launch-model-menu").is_some(),
@@ -92,8 +56,10 @@ fn the_model_chip_opens_the_session_panel_and_a_row_saves_the_model(cx: &mut Tes
 /// Who pays sits at the top of the gauge's popover, with the session panel's track; a pick saves it.
 #[gpui_kit::test]
 fn the_gauge_says_who_pays_and_a_pick_saves_it(cx: &mut TestAppContext) {
-    let (gateway, cx) = linked(cx, bot(None));
-    gateway.set(BOT, json!({ "bot": bot(None) }));
+    let (_, gateway, cx) = linked(cx, bot(None), vec![]);
+    let mut on_plan = bot(None);
+    on_plan["pays"] = json!("plan");
+    gateway.set(BOT, on_plan);
     click(cx, "bot-pay-gauge");
     assert!(cx.debug_bounds("bot-who-pays").is_some(), "who pays shows");
     click(cx, "bot-pays-plan");
@@ -112,7 +78,7 @@ fn the_gauge_says_who_pays_and_a_pick_saves_it(cx: &mut TestAppContext) {
 fn a_company_bot_has_no_choice_of_payer(cx: &mut TestAppContext) {
     let mut company = bot(None);
     company["ownerKind"] = json!("company");
-    let (_, cx) = linked(cx, company);
+    let (_, _, cx) = linked(cx, company, vec![]);
     click(cx, "bot-pay-gauge");
     assert!(cx.debug_bounds("bot-who-pays").is_some());
     assert!(cx.debug_bounds("bot-pays-plan").is_none(), "no choice");

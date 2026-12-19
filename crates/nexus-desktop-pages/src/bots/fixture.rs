@@ -9,9 +9,13 @@ use gpui_kit::{
 };
 use nexus_desktop_models::bots::{Bots, BotsGateway};
 use nexus_desktop_services::gateway_call::{DetailedRequest, Verb};
+use nexus_workbench::agent_models::Model;
+use nexus_workbench::event::{Effort, SessionAgent};
 use serde_json::{Value, json};
 
 use super::BotPage;
+use super::composer::ComposerLinks;
+use super::stash::StashLinks;
 
 pub const CHAT: &str = "/v1/bots/bot_a/sessions/bss_1";
 pub const MESSAGES: &str = "/v1/bots/bot_a/sessions/bss_1/messages";
@@ -153,6 +157,50 @@ pub fn press(cx: &mut VisualTestContext, key: &'static str) {
         window.dispatch_event(PlatformInput::KeyDown(down), cx);
         window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
     });
+}
+
+fn model(id: &str, name: &str) -> Model {
+    Model {
+        id: id.into(),
+        name: name.into(),
+        efforts: vec![Effort::Low, Effort::High],
+        synthetic_default: false,
+        resolved_id: None,
+        fast: false,
+    }
+}
+
+/// [`open`] with the window's links: Claude Code lists Opus 5.5 and Sonnet 5.5, and nothing is stashed.
+pub fn linked(
+    cx: &mut TestAppContext,
+    bot: Value,
+    cards: Vec<Value>,
+) -> (Entity<BotPage>, Rc<Gateway>, &mut VisualTestContext) {
+    let (page, gateway, cx) = open(cx, bot, cards);
+    let links = ComposerLinks {
+        mic: Rc::new(|_, _| None),
+        catalog: Rc::new(|agent, _| match agent {
+            SessionAgent::Claude => vec![
+                model("claude-opus-5-5", "Opus 5.5"),
+                model("claude-sonnet-5-5", "Sonnet 5.5"),
+            ],
+            _ => Vec::new(),
+        }),
+        stash: StashLinks {
+            list: Rc::new(|_| Vec::new()),
+            take: Rc::new(|_, _, _| None),
+            drop: Rc::new(|_, _| {}),
+        },
+    };
+    page.update(cx, |page, cx| page.set_composer_links(links, cx));
+    draw(cx);
+    (page, gateway, cx)
+}
+
+pub fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows"));
+    cx.simulate_click(bounds.center(), Default::default());
+    draw(cx);
 }
 
 pub fn draw(cx: &mut VisualTestContext) {
