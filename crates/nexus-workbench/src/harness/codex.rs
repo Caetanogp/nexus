@@ -95,7 +95,7 @@ impl Harness for Codex {
             compact_instructions_refusal: Some(LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL),
             live_rename: false,
             reads_account: true,
-            discovers_skills: true,
+            skill_probe: Some(super::SkillProbe::Codex),
             effort_selection: true,
             cursor_starts_turn: true,
             local_only: false,

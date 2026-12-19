@@ -33,17 +33,20 @@ impl Harness for Acp {
         None
     }
 
-    fn live_capabilities(&self, _version: Option<&str>, _reported_commands: Option<&[String]>) -> AgentCapabilities {
-        AgentCapabilities::default()
+    fn live_capabilities(&self, _version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
+        AgentCapabilities {
+            commands: commands.map(<[_]>::to_vec),
+            ..AgentCapabilities::default()
+        }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: None,
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
             effort_selection: false,
             cursor_starts_turn: false,
             local_only: true,

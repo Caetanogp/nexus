@@ -651,6 +651,10 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
+    fn skill_environment(&self) -> HashMap<String, String> {
+        agent_env(&self.shell)
+    }
+
     /// Hands it to the connected app's windows ([`crate::app_relay::AppRelay::window`]). On a server or a cloud
     /// machine, the app runs it for the sessions and projects it knows there (`machines/window_ids.rs` in the
     /// desktop), and refuses any other. A server with no app connected says so.

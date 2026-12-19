@@ -35,8 +35,9 @@ pub const NO_WAKE: [&str; 15] = [
 /// a sleeping machine either: people often open a session only to read it, so "anything else" above means a call in
 /// neither list ([`wakes`]). Unlike [`NO_WAKE`], they still count as the person using an awake machine (all but the
 /// log's catch-up, `wb_thread_events`).
-pub const READS: [&str; 22] = [
+pub const READS: [&str; 23] = [
     // A transcript's trust notice and the project menu read these by themselves.
+    nexus_workbench::code_skills::CALL,
     "wb_project_claude_trust",
     "wb_project_memory_sharing",
     "wb_project_setup",

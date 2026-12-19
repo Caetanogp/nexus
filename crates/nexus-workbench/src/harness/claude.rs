@@ -187,7 +187,7 @@ impl Harness for Claude {
             compact_instructions_refusal: None,
             live_rename: true,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: Some(super::SkillProbe::Claude),
             effort_selection: true,
             cursor_starts_turn: false,
             local_only: false,

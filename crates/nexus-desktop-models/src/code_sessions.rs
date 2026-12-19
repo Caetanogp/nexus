@@ -68,6 +68,7 @@ pub struct CodeSession {
     pub via: nexus_workbench::event::Via,
     pub account: Option<String>,
     pub connection: Option<Box<nexus_workbench::event::SessionConnection>>,
+    pub native_commands: Option<Vec<String>>,
     /// The server it runs on (its machine id, `machines.rs`); None on this computer.
     pub machine: Option<String>,
     /// What its sidebar mark reads: its status and its last completion (`workspace/seen.rs`).
@@ -246,6 +247,7 @@ impl CodeSession {
             context: thread.context_tokens.zip(thread.context_window),
             pending: thread.pending,
             account: thread.account,
+            native_commands: thread.capabilities.as_ref().and_then(|caps| caps.commands.clone()),
             connection: thread.capabilities.and_then(|caps| caps.connection),
             via: thread.via,
         }

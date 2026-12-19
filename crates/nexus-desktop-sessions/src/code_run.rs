@@ -2538,6 +2538,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn skill_environment(&self) -> HashMap<String, String> {
+        agent_env()
+    }
+
     fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {
         self.acp_proposals.clone().map(|review| review as _)
     }

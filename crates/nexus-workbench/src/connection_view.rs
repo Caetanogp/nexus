@@ -339,7 +339,7 @@ pub fn inventories(
             ),
         ),
         (
-            if harness(thread.agent).session_features().discovers_skills {
+            if harness(thread.agent).session_features().skill_probe == Some(crate::harness::SkillProbe::Codex) {
                 "Discovered skills"
             } else {
                 "Reported skills"
