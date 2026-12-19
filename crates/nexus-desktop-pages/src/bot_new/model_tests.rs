@@ -81,7 +81,8 @@ fn a_row_of_another_agent_picks_the_agent_and_its_model(cx: &mut TestAppContext)
     form.read_with(cx, |form, cx| {
         let draft = form.draft(cx);
         assert_eq!((draft.agent.as_str(), draft.model.as_deref()), ("codex", Some("gpt-6")));
-        assert!(!form.panel_open(), "a pick closes the panel");
+        // The panel's state machine (`panel_state.rs`): a click uses the model and keeps the panel open on it.
+        assert!(form.panel_open(), "a click keeps the panel open");
     });
 }
 

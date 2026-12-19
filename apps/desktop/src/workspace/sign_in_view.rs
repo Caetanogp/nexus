@@ -27,6 +27,7 @@ use gpui_kit::*;
 
 use super::Auth;
 use super::sign_in_parts::{self as parts, Button};
+use crate::external_link::Opened;
 use crate::motion;
 use crate::palette::Palette;
 
@@ -97,8 +98,20 @@ pub(super) struct SignIn {
     /// The countdown's tick runs while a code waits.
     counting: bool,
     _tick: Option<Task<()>>,
+    /// The approval page last sent to the browser, and how that went (None while it opens).
+    browser: Option<(SharedString, Option<Opened>)>,
+    /// That open. A new one drops it, so a late answer from an earlier link never shows.
+    _opening: Option<Task<()>>,
     screen: Option<Screen>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What the waiting screen says about the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Browser {
+    Opening,
+    Opened,
+    Failed,
 }
 
 impl EventEmitter<SignInEvent> for SignIn {}
@@ -134,7 +147,34 @@ impl SignIn {
             collapses: 0,
             counting: false,
             _tick: None,
+            browser: None,
+            _opening: None,
             screen: None,
+        }
+    }
+
+    /// Open the approval page in the browser. The waiting screen says how that went, and shows the link either way.
+    pub(super) fn open_page(&mut self, link: SharedString, cx: &mut Context<Self>) {
+        self.browser = Some((link.clone(), None));
+        let opening = crate::external_link::open_in_browser(&link, cx);
+        self._opening = Some(cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.browser.as_ref().is_some_and(|(shown, _)| *shown == link) {
+                    this.browser = Some((link, Some(opened)));
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// How opening `link` went: still opening until the opener answers.
+    pub(super) fn browser(&self, link: &SharedString) -> Browser {
+        match &self.browser {
+            Some((shown, Some(Opened::Failed(_)))) if shown == link => Browser::Failed,
+            Some((shown, Some(Opened::Yes))) if shown == link => Browser::Opened,
+            _ => Browser::Opening,
         }
     }
 
@@ -249,6 +289,18 @@ impl Step {
     }
 }
 
+/// The line under "Approve in your browser": what happened to the browser, and what to do.
+pub(super) fn waiting_lede(expired: bool, browser: Browser) -> &'static str {
+    match (expired, browser) {
+        (true, _) => "Codes last ten minutes. Get a new one and approve it in your browser.",
+        (false, Browser::Failed) => {
+            "Your browser didn't open. Copy the link below into a browser, then approve this code."
+        }
+        (false, Browser::Opening) => "Opening your browser. Check that it shows this code, then approve.",
+        (false, Browser::Opened) => "We opened your browser. Check that it shows this code, then approve.",
+    }
+}
+
 impl Render for SignIn {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(screen) = self.screen.clone() else {
@@ -350,6 +402,28 @@ impl Render for SignIn {
     }
 }
 
+/// The line under the heading. The browser step is also how a new person makes an account: nexus.inc's sign-in page
+/// says "New to Nexus? Signing in creates your personal organization."
+fn lede(key_mode: bool) -> &'static str {
+    if key_mode {
+        "Paste a personal API key. It stays in this computer's keychain."
+    } else {
+        "Sign in with your browser. New to Nexus? Signing in there creates your account. Your token stays in this \
+         computer's keychain."
+    }
+}
+
+#[cfg(test)]
+mod lede_tests {
+    use super::lede;
+
+    #[test]
+    fn the_browser_step_says_it_also_creates_an_account_and_the_key_step_does_not() {
+        assert!(lede(false).contains("creates your account"));
+        assert!(!lede(true).contains("account"));
+    }
+}
+
 impl SignIn {
     /// At rest: the heading and its line or error, the Gateway field when open, the key or the browser button.
     fn render_rest(
@@ -374,11 +448,7 @@ impl SignIn {
             "heading",
             0,
         )];
-        let lede = if key_mode {
-            "Paste a personal API key. It stays in this computer's keychain."
-        } else {
-            "Sign in with your browser. Your token stays in this computer's keychain."
-        };
+        let lede = lede(key_mode);
         column.push(match error {
             Some(error) => parts::error_line(error, palette),
             None => rise(parts::lede(lede, palette), "lede", 1),
@@ -398,7 +468,8 @@ impl SignIn {
         let label = match (key_mode, busy) {
             (true, true) => "Checking the key…",
             (true, false) => "Sign in",
-            (false, true) => "Opening your browser…",
+            // Nexus gives the code and its page first; the browser opens once they arrive.
+            (false, true) => "Getting a sign-in code…",
             (false, false) if byo => "Sign in",
             (false, false) => "Continue with your browser",
         };
@@ -436,9 +507,11 @@ impl SignIn {
                 .gap(px(10.))
                 .items_center()
                 .child(primary)
-                .when(busy && screen.signing_in, |actions| {
+                // A slow or silent Nexus never holds the page: the browser sign-in can stop while its code is on the way.
+                .when(busy && (screen.signing_in || !key_mode), |actions| {
                     actions.child(
                         parts::button("sign-in-cancel", Button::Ghost, "Cancel", None, palette)
+                            .debug_selector(|| "sign-in-cancel".into())
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SignInEvent::Cancel))),
                     )
                 })
@@ -484,6 +557,7 @@ impl SignIn {
         let left = deadline.saturating_duration_since(Instant::now());
         let expired = left.is_zero();
         let seconds = left.as_secs_f64().ceil() as u64;
+        let browser = self.browser(&link);
         let mut column = vec![
             rise(
                 parts::heading(
@@ -497,18 +571,7 @@ impl SignIn {
                 "heading",
                 0,
             ),
-            rise(
-                parts::lede(
-                    if expired {
-                        "Codes last ten minutes. Get a new one and approve it in your browser."
-                    } else {
-                        "We opened your browser. Check that it shows this code, then approve."
-                    },
-                    palette,
-                ),
-                "lede",
-                1,
-            ),
+            rise(parts::lede(waiting_lede(expired, browser), palette), "lede", 1),
             parts::code_tiles(&user_code, expired, palette),
         ];
         if !expired {
@@ -573,10 +636,7 @@ impl SignIn {
                 Some(Lucide::ExternalLink),
                 palette,
             )
-            .on_click(cx.listener(move |_, _, _, cx| {
-                crate::external_link::open(&reopen, cx);
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_page(reopen.clone(), cx)))
         };
         column.push(rise(
             v_flex()
@@ -591,7 +651,11 @@ impl SignIn {
             5,
         ));
         if !expired {
-            column.push(rise(parts::approval_link(link, palette), "link", 6));
+            column.push(rise(
+                parts::approval_link(link, browser == Browser::Failed, palette),
+                "link",
+                6,
+            ));
         }
         column
     }

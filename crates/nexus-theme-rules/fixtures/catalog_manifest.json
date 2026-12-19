@@ -1,0 +1,34 @@
+{
+  "suite": "catalog_manifest",
+  "about": "A catalog item's manifest: app token names, light and/or dark, an optional layout, and nothing else.",
+  "cases": [
+    {
+      "name": "a dark theme",
+      "input": { "dark": { "main": "#0F1115", "text": "#E6E6E6", "hover": "#ffffff14" } },
+      "expect": { "ok": true, "modes": ["dark"], "layout": false }
+    },
+    {
+      "name": "colours and a research layout",
+      "input": {
+        "light": { "main": "#f6f7f9", "text": "#1b2430" },
+        "layout": {
+          "focus": { "tool": "browser", "width": 0.6, "url": "https://arxiv.org/list/cs.AI/recent" },
+          "sidePane": { "tabs": ["browser", "files", "artifacts", "agents", "side-chat"] }
+        }
+      },
+      "expect": { "ok": true, "modes": ["light"], "layout": true }
+    },
+    { "name": "a key a manifest may not hold", "input": { "dark": { "main": "#000000" }, "fonts": [] }, "expect": { "ok": false, "code": "unknown_field" } },
+    { "name": "a web token name", "input": { "dark": { "nx-bg": "#000000" } }, "expect": { "ok": false, "code": "unknown_token" } },
+    { "name": "translucent text", "input": { "dark": { "text": "#ffffff80" } }, "expect": { "ok": false, "code": "translucent_text" } },
+    { "name": "translucent surface under text", "input": { "dark": { "main": "#00000080" } }, "expect": { "ok": false, "code": "translucent_text" } },
+    { "name": "unreadable", "input": { "dark": { "main": "#777777", "text": "#808080" } }, "expect": { "ok": false, "code": "low_contrast" } },
+    { "name": "a URL as a colour", "input": { "dark": { "main": "url(https://example.test/x.png)" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "no mode", "input": { "layout": { "focus": { "tool": "terminal" } } }, "expect": { "ok": false, "code": "no_mode" } },
+    {
+      "name": "a layout that hides an essential refuses the manifest",
+      "input": { "dark": { "main": "#000000" }, "layout": { "sidebar": ["assistant", "new-session", "search", "more"] } },
+      "expect": { "ok": false, "code": "essential_hidden" }
+    }
+  ]
+}

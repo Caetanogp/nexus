@@ -62,7 +62,7 @@ impl Workspace {
             return;
         };
         let base = &mut self.code_form.base;
-        if base.project.as_ref() == Some(&project) && matches!(base.bases, Some(Ok(_))) {
+        if !base.needs_read(&project) {
             return;
         }
         if base.project.as_ref() != Some(&project) {
@@ -73,8 +73,12 @@ impl Workspace {
             return;
         };
         let base = &mut self.code_form.base;
+        // An empty list stays while it is read again, so a repository with no commit does not flicker back to a worktree.
+        let keep_empty = base.no_commits(&project);
         base.project = Some(project.clone());
-        base.bases = None;
+        if !keep_empty {
+            base.bases = None;
+        }
         let read = runs.call("wb_worktree_bases", json!({ "projectId": project }));
         base.read = Some(cx.spawn(async move |this, cx| {
             let result = read

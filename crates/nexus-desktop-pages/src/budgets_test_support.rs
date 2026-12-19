@@ -30,6 +30,7 @@ pub fn ctx(window: &Window, gateway: Arc<BackendFixture>) -> Ctx {
             restart_for_service: Rc::new(|_| Ok(())),
             code: Rc::new(|_| crate::CodeAccess::default()),
             new_code_session: Rc::new(|_, _| {}),
+            device_fixer: None,
         },
         gateway: crate::gateway::account::AccountGateway::fixture(gateway),
         org: "example".into(),

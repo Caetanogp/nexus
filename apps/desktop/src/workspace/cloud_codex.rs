@@ -79,62 +79,82 @@ pub(super) fn render(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX));
-    let (copy, link) = (code.code.clone(), code.link.clone());
+    let on_team_api = cx.listener(|this, _, window, cx| {
+        let View::Code(view) = &mut this.view else { return };
+        let Some((draft, start)) = restart_on_team_api(view) else {
+            return;
+        };
+        this.run_cloud_start(draft, start, window, cx);
+        cx.notify();
+    });
+    Some(sign_in_card(code, codex_email(plans).as_deref(), now, palette, on_team_api).into_any_element())
+}
+
+fn sign_in_card(
+    code: Code,
+    email: Option<&str>,
+    now: i64,
+    palette: Palette,
+    on_team_api: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let copy = code.code.clone();
+    let link = code.link;
     let head = h_flex()
         .gap(px(10.))
         .items_start()
-        .child(glyph(Lucide::KeyRound, palette.icon))
+        .child(div().flex_none().child(glyph(Lucide::KeyRound, palette.icon)))
         .child(
             v_flex()
                 .flex_1()
+                .min_w(px(0.))
+                .whitespace_normal()
                 .gap(px(2.))
                 .child(title_line(words::TITLE, palette))
-                .child(note_line(words::note(codex_email(plans).as_deref()), palette)),
+                .child(note_line(words::note(email), palette).debug_selector(|| "codex-sign-in-note".into())),
         );
     let line = h_flex()
+        .flex_wrap()
         .gap(px(12.))
         .items_center()
         .pl(px(26.))
         .child(
             div()
+                .flex_none()
                 .debug_selector(|| "codex-sign-in-code".into())
                 .font_family(ui::MONO)
                 .text_size(px(20.))
                 .text_color(palette.strong)
-                .child(code.code.clone()),
+                .child(code.code),
         )
         .child(
             ui::button("codex-copy", words::COPY, palette)
+                .debug_selector(|| "codex-copy".into())
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
         )
-        .child(note_line(words::expires_line(code.expires_at, now), palette));
+        .child(
+            note_line(words::expires_line(code.expires_at, now), palette)
+                .flex_none()
+                .debug_selector(|| "codex-sign-in-expiry".into()),
+        );
     let actions = h_flex()
+        .flex_wrap()
         .gap(px(8.))
         .justify_end()
         .child(
-            ui::ghost_button("codex-team-api", words::TEAM_API, palette).on_click(cx.listener(
-                |this, _, window, cx| {
-                    let View::Code(view) = &mut this.view else { return };
-                    let Some((draft, start)) = restart_on_team_api(view) else {
-                        return;
-                    };
-                    this.run_cloud_start(draft, start, window, cx);
-                    cx.notify();
-                },
-            )),
+            ui::ghost_button("codex-team-api", words::TEAM_API, palette)
+                .debug_selector(|| "codex-team-api".into())
+                .on_click(on_team_api),
         )
         .child(
             ui::button("codex-open-again", words::OPEN_AGAIN, palette)
+                .debug_selector(|| "codex-open-again".into())
                 .on_click(move |_, _, cx| crate::external_link::open(&link, cx)),
         );
-    Some(
-        card(palette)
-            .debug_selector(|| "codex-sign-in-card".into())
-            .child(head)
-            .child(line)
-            .child(actions)
-            .into_any_element(),
-    )
+    card(palette)
+        .debug_selector(|| "codex-sign-in-card".into())
+        .child(head)
+        .child(line)
+        .child(actions)
 }
 
 /// "Use Team API instead": the start of `view` ends and its machine goes. Answers the draft and the same messages as a
@@ -188,6 +208,53 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    use gpui_kit::TestAppContext;
+
+    struct NarrowCard;
+
+    impl Render for NarrowCard {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+            let code = Code {
+                code: "AAAA-11111".into(),
+                link: "https://auth.openai.com/codex/device".into(),
+                expires_at: 900_000,
+            };
+            div().w(px(280.)).child(sign_in_card(
+                code,
+                Some("a.long.account.name@example.com"),
+                0,
+                palette,
+                |_, _, _| {},
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn instructions_and_controls_fit_a_narrow_sign_in_card(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| NarrowCard);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let card = cx.debug_bounds("codex-sign-in-card").unwrap();
+        let note = cx.debug_bounds("codex-sign-in-note").unwrap();
+        assert!(note.size.height > px(20.), "the instructions should wrap");
+        let code = cx.debug_bounds("codex-sign-in-code").unwrap();
+        let copy = cx.debug_bounds("codex-copy").unwrap();
+        let expiry = cx.debug_bounds("codex-sign-in-expiry").unwrap();
+        let team_api = cx.debug_bounds("codex-team-api").unwrap();
+        let open = cx.debug_bounds("codex-open-again").unwrap();
+        for bounds in [note, code, copy, expiry, team_api, open] {
+            assert!(
+                card.left() < bounds.left() && bounds.right() < card.right(),
+                "{bounds:?} extends outside {card:?}"
+            );
+        }
+        assert!(expiry.top() > code.bottom(), "the expiry should move to another line");
+        assert!(open.top() > team_api.bottom(), "the actions should stack");
+    }
 
     #[test]
     fn team_api_starts_again_on_nexus_with_the_waiting_messages() {

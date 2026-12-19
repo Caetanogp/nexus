@@ -100,36 +100,35 @@ impl Grants {
     }
 
     pub fn end_run(&self, run: &str) -> bool {
-        self.revoke_where(|f| f.owner.run == run).unwrap_or(true)
+        self.revoke_where(|f| f.owner.run == run)
+            .map_or(true, |count| count > 0)
     }
     pub fn retire_previous(&self, scope: &str, identity: &str) {
         let _ = self.revoke_where(|f| f.owner.scope != scope || f.owner.sign_in != identity);
     }
     pub fn expire(&self, now: Instant) -> bool {
         self.revoke_where(|f| now.saturating_duration_since(f.created) >= SECRET_TTL)
-            .unwrap_or(true)
+            .map_or(true, |count| count > 0)
     }
     pub fn clear(&self) {
         let _ = self.revoke_where(|_| true);
     }
     pub fn discard(&self, path: &Path) -> bool {
-        self.revoke_where(|f| f.path == path).unwrap_or(true)
+        self.revoke_where(|f| f.path == path).map_or(true, |count| count > 0)
     }
 
-    pub(super) fn release(&self, caller: &Grant, id: Option<&GrantId>) -> Result<(), String> {
+    pub(super) fn release(&self, caller: &Grant, id: Option<&GrantId>) -> Result<usize, String> {
         self.revoke_where(|file| &file.owner == caller && id.is_none_or(|id| id == &file.active.id))
-            .map(|_| ())
     }
 
-    fn revoke_where(&self, matches: impl Fn(&File) -> bool) -> Result<bool, String> {
-        let mut changed = false;
+    fn revoke_where(&self, matches: impl Fn(&File) -> bool) -> Result<usize, String> {
+        let mut removed = 0;
         let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
         let mut result = Ok(());
         files.retain_mut(|file| {
             if !matches(file) {
                 return true;
             }
-            changed = true;
             if let Err(error) = std::fs::remove_file(&file.path)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
@@ -143,9 +142,10 @@ impl Grants {
             {
                 let _ = std::fs::remove_dir(dir);
             }
+            removed += 1;
             false
         });
-        result.map(|()| changed)
+        result.map(|()| removed)
     }
 }
 impl Drop for Grants {

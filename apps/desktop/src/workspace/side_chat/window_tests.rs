@@ -351,7 +351,7 @@ fn side_chat_local_store_locator_requires_matching_data_path_and_scope(cx: &mut 
         workspace.side.side_chat_fixture_runs = Some(rpc.runs_at(source("/fixture/store-a", "gateway|another-org")));
         workspace.adopt_side_chats(window, cx);
         assert!(workspace.open_side_chat().is_none());
-        assert_eq!(rpc.count("wb_overview"), 0);
+        assert_eq!(rpc.count("wb_threads"), 0);
         workspace.side.side_chat_fixture_runs = Some(rpc.runs_at(original));
         workspace.side.open = true;
         workspace.sync_side_chat(window, cx);
@@ -363,7 +363,7 @@ fn side_chat_local_store_locator_requires_matching_data_path_and_scope(cx: &mut 
         });
     });
     cx.run_until_parked();
-    assert_eq!(rpc.count("wb_overview"), 1);
+    assert_eq!(rpc.count("wb_threads"), 1);
     rpc.poll("local-side", "parent");
     cx.run_until_parked();
     view.read_with(cx, |workspace, cx| {

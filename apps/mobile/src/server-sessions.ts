@@ -8,7 +8,7 @@
 import type { SyncedStatus, SyncedThread } from "@nexus/kit";
 import { readExecutionOrigin } from "@nexus/kit/computer-sessions";
 import { compareSessions, sessionKey, type UnifiedSession } from "@nexus/kit/session-history";
-import { omittedBytes, omittedText, type ServerThread } from "@nexus/kit/session-server-protocol";
+import { isCloudComputer, omittedBytes, omittedText, type ServerComputer, type ServerThread } from "@nexus/kit/session-server-protocol";
 import { type OpenedEvent, type PrivateThread, readLinkEvent } from "@nexus/kit/synced-sessions";
 import type { TitleState } from "./code-sessions";
 
@@ -70,6 +70,44 @@ export function withServed(rows: readonly UnifiedSession[], served: readonly Uni
   const byKey = new Map(rows.map((row) => [sessionKey(row), row]));
   for (const row of served) byKey.set(sessionKey(row), row);
   return [...byKey.values()].sort(compareSessions);
+}
+
+/**
+ * A cloud session's summary with its machine's name in its origin, as Gateway names the machine among the person's
+ * computers (`kind: "cloud"`). The list then says "Cloud · name", and groups by machine as it groups computers.
+ */
+export function withMachineName(thread: ServerThread, computers: readonly ServerComputer[]): ServerThread {
+  const origin = thread.origin as { kind?: unknown; machineId?: unknown; name?: unknown } | undefined;
+  if (!origin || origin.kind !== "cloud" || typeof origin.name === "string") return thread;
+  const name = computers.find((computer) => computer.computerId === thread.computerId && isCloudComputer(computer))?.name;
+  return name ? { ...thread, origin: { ...origin, name } } : thread;
+}
+
+/**
+ * What the session server serves of the person's cloud sessions. `all`: Gateway names a cloud machine among the
+ * computers, so it serves every cloud session, and the separate cloud list is not read. `sessionIds`: the cloud and
+ * computer sessions it lists now.
+ */
+export interface ServedCloud {
+  all: boolean;
+  sessionIds: ReadonlySet<string>;
+}
+
+export const NOTHING_SERVED: ServedCloud = { all: false, sessionIds: new Set() };
+
+export function servedCloud(serves: boolean, computers: readonly ServerComputer[], threads: readonly ServerThread[]): ServedCloud {
+  if (!serves) return NOTHING_SERVED;
+  return { all: computers.some(isCloudComputer), sessionIds: new Set(threads.map((thread) => thread.sessionId)) };
+}
+
+/**
+ * The cloud list's rows the session server does not serve: none once it serves every cloud session, else those it
+ * does not list. A session shows once, in the served list, and opens on the served screen.
+ */
+export function unservedCloudRows<Row extends { sessionId: string | null }>(rows: readonly Row[], served: ServedCloud): Row[] {
+  if (served.all) return [];
+  if (!served.sessionIds.size) return rows as Row[];
+  return rows.filter((row) => !row.sessionId || !served.sessionIds.has(row.sessionId));
 }
 
 /** An event from the server, opened; a placeholder becomes a notice that says how large the event was. */

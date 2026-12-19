@@ -51,9 +51,9 @@ impl Rpc {
     }
     pub fn poll(&self, id: &str, parent: &str) {
         self.take("wb_thread_events").answer.send(Ok(json!([]))).unwrap();
-        self.take("wb_overview")
+        self.take("wb_threads")
             .answer
-            .send(Ok(json!({"threads":[summary(id,parent)]})))
+            .send(Ok(json!([summary(id, parent)])))
             .unwrap();
     }
 }

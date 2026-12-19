@@ -17,6 +17,7 @@
 Unicode true
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
+!include "MUI2.nsh"
 SetCompressor /SOLID lzma
 SetCompressorDictSize 64
 
@@ -48,9 +49,21 @@ ShowInstDetails nevershow
 ShowUninstDetails nevershow
 
 ; No folder choice: install and uninstall remove the whole folder, which must only ever be the app's own.
-Page instfiles
-UninstPage uninstConfirm
-UninstPage instfiles
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdateFinish
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
+!define MUI_FINISHPAGE_RUN_TEXT "Run Nexus"
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+Function SkipUpdateFinish
+  ; /UPDATE already starts Nexus from the install section.
+  ${If} $Update == 1
+    Abort
+  ${EndIf}
+FunctionEnd
 
 Section "Install"
   StrCpy $Update 0

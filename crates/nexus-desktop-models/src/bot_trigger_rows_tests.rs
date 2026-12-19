@@ -25,24 +25,43 @@ fn now() -> DateTime<FixedOffset> {
 
 #[test]
 fn a_schedule_reads_in_plain_words_and_another_trigger_by_its_kind() {
-    assert_eq!(title(&schedule("0 9 * * 1-5", "UTC")), "Weekdays at 09:00");
+    assert_eq!(title(&schedule("0 9 * * 1-5", "UTC"), &[]), "Weekdays at 09:00");
     let github = BotTrigger {
         kind: TriggerKind::Github,
         ..Default::default()
     };
-    assert_eq!(title(&github), "A GitHub event");
+    assert_eq!(title(&github, &[]), "A GitHub event");
     let check = BotTrigger {
         kind: TriggerKind::Github,
         filter: Some(serde_json::json!({ "kind": "ci_failed", "branch": "main", "repo": "acme/web" })),
         ..Default::default()
     };
-    assert_eq!(title(&check), "A check fails on main");
+    assert_eq!(title(&check, &[]), "A check fails on main");
     let comment = BotTrigger {
         kind: TriggerKind::Github,
         filter: Some(serde_json::json!({ "kind": "comment" })),
         ..Default::default()
     };
-    assert_eq!(title(&comment), "A comment");
+    assert_eq!(title(&comment, &[]), "A comment");
+}
+
+#[test]
+fn a_slack_row_names_its_channel_from_the_list_and_else_as_saved() {
+    let slack = |filter| BotTrigger {
+        kind: TriggerKind::Slack,
+        filter: Some(filter),
+        ..Default::default()
+    };
+    let channels = [SlackChannel {
+        id: "C1".into(),
+        name: "eng".into(),
+        ..Default::default()
+    }];
+    let mention = slack(serde_json::json!({ "channel": "C1", "kind": "mention" }));
+    assert_eq!(title(&mention, &channels), "An @-mention in #eng");
+    assert_eq!(title(&mention, &[]), "An @-mention in #C1", "the list is not in yet");
+    let old = slack(serde_json::json!({ "channel": "eng-alerts" }));
+    assert_eq!(title(&old, &channels), "A message in #eng-alerts");
 }
 
 #[test]

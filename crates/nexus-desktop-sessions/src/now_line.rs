@@ -97,6 +97,18 @@ pub fn start_words(new: &NewSession, cloud: bool) -> String {
     }
 }
 
+/// What a message on its way to the session waits on, as the now line says it (`wb:send_step`).
+pub fn send_step_words(step: &nexus_workbench::send_step::Step) -> String {
+    use nexus_workbench::send_step::Step;
+    match step {
+        Step::Starting => "Waiting for the session to be ready…".into(),
+        Step::PlanUsage => "Checking plan usage…".into(),
+        Step::Stopping => "Stopping the previous agent…".into(),
+        Step::Subsessions { count: 1 } => "Waiting for 1 subsession…".into(),
+        Step::Subsessions { count } => format!("Waiting for {count} subsessions…"),
+    }
+}
+
 /// The command of the setup script still running at the end of the session's work, if one is.
 pub fn setup_running(blocks: &[Block]) -> Option<String> {
     blocks.iter().rev().find_map(|block| match block {

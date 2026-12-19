@@ -148,7 +148,7 @@ fn literal_paste_is_scoped_to_the_side_prompt_and_obeys_permission_guards(cx: &m
     chat.update_in(cx, |chat, window, cx| {
         chat.poll = None;
         chat.partial_poll = None;
-        chat.model_input.focus_handle(cx).focus(window, cx);
+        chat.permission_reason.focus_handle(cx).focus(window, cx);
         assert!(!chat.paste_as_text(&key, window, cx));
         chat.input.focus_handle(cx).focus(window, cx);
         chat.request = Some("approval".into());

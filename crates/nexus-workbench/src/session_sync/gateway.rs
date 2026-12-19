@@ -842,6 +842,14 @@ impl Backend for GatewayBackend {
         true
     }
 
+    fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        Box::pin(async move { Ok(self.read_control().await?.commands) })
+    }
+
+    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        Box::pin(async move { self.read_control().await })
+    }
+
     fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
         let thread = thread.to_string();
         Box::pin(async move { self.publish_control(&thread, enabled).await })
@@ -849,14 +857,6 @@ impl Backend for GatewayBackend {
 
     fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move { self.end_control(thread).await })
-    }
-
-    fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
-        Box::pin(async move { Ok(self.read_control().await?.commands) })
-    }
-
-    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
-        Box::pin(async move { self.read_control().await })
     }
 
     fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {

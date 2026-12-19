@@ -134,7 +134,7 @@ impl Api {
             let mut marker = None;
             // A host that yields to another runner here stays out of the list, after one presence that says so.
             let mut listed = false;
-            // Without the mailbox, the signed record goes out on start and when it changes, not as a heartbeat.
+            // The signed record goes out on start and when it changes, not as a heartbeat.
             let mut published: Option<(String, String, bool, String, i64)> = None;
             // Presences refused in a row: each doubles the wait, up to `PRESENCE_EVERY` times 4.
             let mut refused: u32 = 0;
@@ -148,7 +148,6 @@ impl Api {
                     let identity = backend.identity().clone();
                     let enabled = self.computer_enabled(backend.as_ref()).await;
                     let next = (identity.scope.clone(), identity.user.clone(), enabled);
-                    let legacy = self.workbench().legacy_mailbox();
                     let start = marker
                         .as_ref()
                         .is_none_or(|(scope, user, _)| scope != &identity.scope || user != &identity.user);
@@ -167,8 +166,7 @@ impl Api {
                             info.name.clone(),
                             generation,
                         );
-                        let due = legacy || published.as_ref() != Some(&record);
-                        if due
+                        if published.as_ref() != Some(&record)
                             && self.workbench().sync_current(backend.as_ref())
                             && let Some(transport) = backend.computer()
                         {
@@ -204,14 +202,9 @@ impl Api {
                 tokio::time::sleep(presence_wait(refused)).await;
             }
         };
-        // The mailbox's request inbox, while the switch keeps it.
-        let requests = async {
+        let pairings = async {
             loop {
-                if self.workbench().legacy_mailbox() {
-                    self.computer_pass().await;
-                } else {
-                    self.publish_pairings().await;
-                }
+                self.publish_pairings().await;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         };
@@ -219,7 +212,7 @@ impl Api {
             self.run_device_link_until_shutdown().await;
             std::future::pending::<()>().await
         };
-        tokio::select! {_=stop.changed()=>{},_=heartbeats=>{},_=requests=>{},_=link=>{}}
+        tokio::select! {_=stop.changed()=>{},_=heartbeats=>{},_=pairings=>{},_=link=>{}}
     }
     /// Whether Remote control is on here. The policy check is the one Phone control and the device link use: a brief
     /// read failure keeps the last policy read, so a network blip neither turns Remote control off nor moves its
@@ -235,7 +228,7 @@ impl Api {
             && wb.control_policy_allows(backend).await
     }
     /// Sends the decisions on phones' pairing that wait. A local read when none waits.
-    async fn publish_pairings(&self) {
+    pub(crate) async fn publish_pairings(&self) {
         let Ok(backend) = self.computer_backend() else { return };
         let wb = self.workbench();
         let identity = backend.identity().clone();
@@ -257,92 +250,8 @@ impl Api {
         }
     }
 
-    pub async fn computer_pass(&self) {
-        self.publish_pairings().await;
-        let Ok(backend) = self.computer_backend() else { return };
-        let Some(transport) = backend.computer() else { return };
-        let wb = self.workbench();
-        let identity = backend.identity().clone();
-        // A prior claim attempt is never executed again. Only a provable row or stored reply can recover it.
-        let pending = wb.store().computer_pending(&identity.scope, &identity.user);
-        if let Ok(pending) = pending {
-            for (target, reply) in pending {
-                if !wb.sync_current(backend.as_ref()) {
-                    return;
-                }
-                let reply = match reply {
-                    Some(reply) => reply,
-                    None => {
-                        let outcome = self.recovered_computer_result(&target);
-                        let Ok(reply) = bounded(transport.seal_reply(target.clone(), outcome)).await else {
-                            continue;
-                        };
-                        if wb
-                            .store()
-                            .computer_reply(&identity.scope, &identity.user, &target, &reply)
-                            .is_err()
-                        {
-                            continue;
-                        }
-                        reply
-                    }
-                };
-                if bounded(transport.deliver(reply.clone())).await.is_ok() {
-                    let _ = wb
-                        .store()
-                        .computer_ack(&identity.scope, &identity.user, &reply.request_id);
-                }
-            }
-        }
-        if !self.computer_enabled(backend.as_ref()).await {
-            return;
-        }
-        let Ok(info) = self.computer_info().await else { return };
-        let Ok(requests) = bounded(transport.requests(&info.computer_id)).await else {
-            return;
-        };
-        for request in requests {
-            let target = &request.target;
-            if target.computer_id != info.computer_id
-                || target.generation != info.generation
-                || target.expires_at <= crate::now_ms()
-                || !self.computer_enabled(backend.as_ref()).await
-            {
-                continue;
-            }
-            if !matches!(
-                wb.store().computer_reserve(&identity.scope, &identity.user, target),
-                Ok(true)
-            ) {
-                continue;
-            }
-            // The durable claim-attempt marker above precedes even the network claim. Lost acknowledgement is uncertain.
-            let Ok(true) = bounded(transport.claim(target.clone())).await else {
-                continue;
-            };
-            if wb
-                .store()
-                .computer_stage(&identity.scope, &identity.user, target, "executing")
-                .is_err()
-            {
-                continue;
-            }
-            let outcome = self.answer_request(&backend, &info, request.clone()).await;
-            let Ok(reply) = bounded(transport.seal_reply(target.clone(), outcome)).await else {
-                continue;
-            };
-            if wb
-                .store()
-                .computer_reply(&identity.scope, &identity.user, target, &reply)
-                .is_ok()
-                && bounded(transport.deliver(reply)).await.is_ok()
-            {
-                let _ = wb.store().computer_ack(&identity.scope, &identity.user, &target.id);
-            }
-        }
-    }
-    /// The outcome of a reserved request, whether it came through the mailbox or the device link: refused when this
-    /// computer stopped taking requests, it expired, or its sender may not control this computer; else it runs.
+    /// The outcome of a reserved request from the device link: refused when this computer stopped taking requests, it
+    /// expired, or its sender may not control this computer; else it runs.
     pub(super) async fn answer_request(&self, backend: &Arc<dyn Backend>, info: &Info, request: Request) -> Outcome {
         let wb = self.workbench();
         let identity = backend.identity().clone();

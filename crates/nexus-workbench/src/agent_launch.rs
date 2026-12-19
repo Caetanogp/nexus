@@ -695,6 +695,19 @@ pub struct OpenedSession {
     pub agent_token: AgentKey,
 }
 
+/// The longest conversation Gateway accepts when it opens a session.
+const MAX_CONVERSATION_BYTES: usize = 128;
+
+/// The thread a session names as its conversation: Gateway keys a provider's conversation token on it, so one thread
+/// keeps one conversation across launches. A thread ID Gateway would refuse is left out, and the session opens as
+/// before.
+fn conversation_of(thread_id: &str) -> Option<&str> {
+    (!thread_id.is_empty()
+        && thread_id.len() <= MAX_CONVERSATION_BYTES
+        && thread_id.bytes().all(|byte| byte.is_ascii_graphic()))
+    .then_some(thread_id)
+}
+
 /// Checks the payer and model, then opens the one Gateway session for this launch.
 pub async fn open_session(
     client: &Client,
@@ -715,6 +728,9 @@ pub async fn open_session(
         "via": request.via.as_str(),
         "model": model,
     });
+    if let Some(conversation) = conversation_of(&request.thread_id) {
+        body["conversation"] = json!(conversation);
+    }
     if facts.usage_data
         && (request.via == Via::Subscription || matches!(request.agent, SessionAgent::Claude | SessionAgent::Codex))
     {
@@ -910,6 +926,22 @@ pub async fn launch(
 #[cfg(all(test, unix))]
 #[path = "agent_launch/tools_key_tests.rs"]
 mod tools_key_tests;
+
+#[cfg(test)]
+mod conversation_tests {
+    use super::conversation_of;
+
+    #[test]
+    fn a_conversation_is_a_short_printable_thread_id() {
+        let longest = "x".repeat(128);
+        assert_eq!(conversation_of("t_a1"), Some("t_a1"));
+        assert_eq!(conversation_of(&longest), Some(longest.as_str()));
+        let longer = "x".repeat(129);
+        for refused in ["", "t a", "t\n", "t\u{e9}", longer.as_str()] {
+            assert_eq!(conversation_of(refused), None, "{refused:?}");
+        }
+    }
+}
 
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
