@@ -371,8 +371,64 @@ async fn halted_session_records_the_undelivered_notice_without_clearing_halt() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// An archived or settled session hears no watched command's exit, even while its agent still runs: no turn starts,
-/// the transcript says the agent was not told, and the session stays dormant.
+/// Archiving or settling a session puts it to rest: its agent stops, its watched command stops without a notice, and
+/// the transcript names both. The person's next message brings it back and starts a turn.
+#[tokio::test]
+async fn going_dormant_stops_the_agent_and_its_commands_without_a_notice() {
+    let patches = [
+        (
+            "archived",
+            ThreadPatch {
+                archived: Some(true),
+                ..Default::default()
+            },
+        ),
+        (
+            "settled",
+            ThreadPatch {
+                settled: Some(true),
+                ..Default::default()
+            },
+        ),
+    ];
+    for (n, (why, patch)) in patches.into_iter().enumerate() {
+        let s = setup_terminal(&format!("watch-rest-{n}"));
+        let thread = idle_session(&s).await;
+        let gate = s.root.join("never");
+        let command = run_watched(&s.workbench, &thread.id, "r-1", &gated(&gate, "exit 0")).await;
+
+        s.workbench.update(&thread.id, patch).expect("put it to rest");
+        wait_command_ended(&s.workbench, &thread.id, &command).await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while s.workbench.is_live(&thread.id) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!s.workbench.is_live(&thread.id), "the agent still runs");
+
+        let row = format!("This session was {why}, so Nexus stopped its agent and 1 command: ");
+        let events = wait_for(&s.workbench, &thread.id, |e| {
+            e.iter()
+                .any(|row_event| matches!(&row_event.event, WbEvent::Notice { text, .. } if text.starts_with(&row)))
+        })
+        .await;
+        assert!(watch_notices(&events).is_empty(), "{events:#?}");
+        assert!(undelivered(&events).is_empty(), "{events:#?}");
+        assert_eq!(turn_ends(&events).len(), 1, "a turn started");
+
+        s.workbench
+            .send(&thread.id, "back to it")
+            .await
+            .expect("the person's message");
+        wait_for(&s.workbench, &thread.id, |e| turn_ends(e).len() == 2).await;
+        assert!(!shown(&s, &thread.id).expect("shown").dormant());
+
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
+/// An archived or settled session hears no watched command's exit: a command the person starts there after it went
+/// dormant starts no turn, the transcript says the agent was not told, and the session stays dormant.
 #[tokio::test]
 async fn a_dormant_session_gets_no_notice_and_stays_dormant() {
     let patches = [
@@ -389,7 +445,6 @@ async fn a_dormant_session_gets_no_notice_and_stays_dormant() {
         let s = setup_terminal(&format!("watch-dormant-{n}"));
         let thread = idle_session(&s).await;
         s.workbench.update(&thread.id, patch).expect("put it to rest");
-        assert!(s.workbench.is_live(&thread.id), "the agent still runs");
 
         run_watched(&s.workbench, &thread.id, "d-1", "exit 0").await;
         let events = wait_for(&s.workbench, &thread.id, |e| !undelivered(e).is_empty()).await;

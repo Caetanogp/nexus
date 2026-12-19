@@ -152,6 +152,7 @@ mod receipt;
 mod reply_show;
 pub mod reply_stream;
 mod resource_actions;
+mod rest;
 pub mod restack;
 mod restart_resume;
 pub mod resume_recovery;
@@ -2955,9 +2956,14 @@ impl Workbench {
                 if snooze::settles(&record.summary, number) {
                     record.summary.aside.settled_at = Some(now);
                     record.summary.aside.settled_by = Some(number);
+                    record.summary.limited = None;
                 }
             })
             .map(|summary| summary.aside.settled_at.is_some().then_some(summary))?;
+        if let Some(summary) = &settled {
+            // Settled while idle: what is left of it, an idle agent or a command it left running, stops (`rest`).
+            self.put_to_rest(summary);
+        }
         // Keyed by when it settled: a settle seen again runs nothing (`hooks::Fire`'s claim).
         if let Some(at) = settled.as_ref().and_then(|summary| summary.aside.settled_at) {
             self.fire_hooks(hooks::Fire::settled(thread_id, at));
@@ -8635,8 +8641,13 @@ impl Workbench {
                     self.cancel_result_resume(thread_id, seq);
                 }
             }
-            let offer_after_idle = live.state().stop == Some(StopReason::Idle);
-            self.run_ended(thread_id, live, retry_result, offer_after_idle);
+            let stop = live.state().stop;
+            self.run_ended(thread_id, live, retry_result, stop == Some(StopReason::Idle));
+            // A message that came while the agent stopped waited in the inbox: a session restored meanwhile takes it
+            // now. A halted or dormant one does not (`inbox_open`).
+            if stop == Some(StopReason::Stop) {
+                self.poke_inbox(thread_id);
+            }
         }
         if let Some(session) = nexus_session {
             if let Err(error) = self.store().close_session(&session) {
@@ -9452,6 +9463,8 @@ impl Workbench {
                 Some(true) if record.summary.aside.settled_at.is_none() => {
                     record.summary.aside.settled_at = Some(now_ms());
                     record.summary.aside.keep_listed = false;
+                    // Settled, it never continues by itself either.
+                    record.summary.limited = None;
                 }
                 Some(false) => record.summary.aside.settled_at = None,
                 _ => {}
@@ -9474,6 +9487,10 @@ impl Workbench {
         self.mark_mode(thread_id, mode_was, &summary)?;
         if archiving {
             self.on_archived(&summary);
+        }
+        // Dormant now: nothing of it runs on (`rest`).
+        if (archiving || settling) && summary.dormant() {
+            self.put_to_rest(&summary);
         }
         // Keyed by when it settled, as a merge's settle (`settle_merged_at`).
         if let Some(at) = summary.aside.settled_at.filter(|_| settling) {
@@ -9628,6 +9645,12 @@ impl Workbench {
         // The machine's lease says which sessions work, as it says for the machine's sleep ([`lease`]).
         let lease = self.lease();
         for (id, live) in self.all_live() {
+            // Backstop: an idle agent still running for a dormant session (archived on another device and synced, or a
+            // turn that slipped past the gate) stops now, whatever it holds. One in a turn stops once the turn ends.
+            if live.state().turns.is_empty() && self.record(&id).is_ok_and(|record| record.summary.dormant()) {
+                self.stop_live(&live, StopReason::Stop, None);
+                continue;
+            }
             // The rule lives in `idle_hold`, so the Resources page's "stops in" reads the same one.
             if idle_hold::hold(self.facts(&id, &live, &lease), idle_after).stops_now() {
                 self.stop_live(&live, StopReason::Idle, None);

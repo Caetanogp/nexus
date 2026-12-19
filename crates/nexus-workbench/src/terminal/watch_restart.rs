@@ -52,7 +52,7 @@ impl Terminals {
         std::mem::take(&mut self.0.lock().unwrap_or_else(|p| p.into_inner()).restarted)
     }
 
-    fn owe_notice(&self, thread: &str, text: String) {
+    pub(crate) fn owe_notice(&self, thread: &str, text: String) {
         let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
         registry.owed_notices.entry(thread.into()).or_default().push(text);
     }

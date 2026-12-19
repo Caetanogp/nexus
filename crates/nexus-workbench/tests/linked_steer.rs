@@ -518,7 +518,12 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
 
     // None of the refusals spent budget or logged a steer notice.
     assert_eq!(turns_left(&s, &lead.id), Some(4));
-    assert!(notices(&s.workbench.events(&c.id, 0).expect("events")).is_empty());
+    // The archived child's only row says its agent stopped when it was archived (`rest`).
+    assert!(
+        notices(&s.workbench.events(&c.id, 0).expect("events"))
+            .iter()
+            .all(|row| row.starts_with("This session was archived, so Nexus stopped "))
+    );
     assert!(notices(&s.workbench.events(&stopped.id, 0).expect("events")).is_empty());
     assert!(notices(&s.workbench.events(&deaf.id, 0).expect("events")).is_empty());
     assert!(notices(&s.workbench.events(&active.id, 0).expect("events")).is_empty());

@@ -10,6 +10,7 @@ pub(crate) mod output_wait;
 #[cfg(all(test, unix))]
 pub(crate) mod pager_tests;
 pub(crate) mod process;
+mod rest;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
