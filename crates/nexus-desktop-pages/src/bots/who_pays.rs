@@ -111,7 +111,7 @@ pub(crate) enum Gauge {
 }
 
 /// The gauge for `bot`, or None where the bot runs on the person's own runner and its sign-in pays. `picked` is the
-/// cloud account the bot runs on, when read: `""` is the one every machine gets.
+/// login pinned for the bot (`""`: the agent's own); None: it follows the login new sessions start on.
 pub(crate) fn strip(bot: &Bot, facts: &PayFacts, picked: Option<&str>) -> Option<Strip> {
     if bot.runs_on != BotRunsOn::Cloud {
         return None;
@@ -147,15 +147,22 @@ pub(crate) fn strip(bot: &Bot, facts: &PayFacts, picked: Option<&str>) -> Option
     Some(strip)
 }
 
-/// The login the bot runs on: the one whose cloud account is `picked` (`""`, or not read yet: the one every machine
-/// gets). None while the logins are unread, or when the picked account came from no login on this computer.
-pub(crate) fn bot_login<'a>(facts: &'a PayFacts, picked: Option<&str>) -> Option<&'a BotLogin> {
-    let picked = picked.unwrap_or_default();
-    facts
-        .logins
-        .as_deref()?
-        .iter()
-        .find(|login| matches!(&login.cloud, OnCloud::Ready(id) if id == picked))
+/// A login's key, as a bot's pin keeps it: `""` is the agent's own login, else its plan account (`a_<digits>`).
+pub(crate) fn login_key(plan: &PlanUsage) -> &str {
+    plan.account.as_deref().unwrap_or_default()
+}
+
+/// The login the bot runs on: the one pinned for it (`pinned`), else the one new sessions start on (issue #1816).
+/// None while the logins are unread, or when the pinned login is not on this computer.
+pub(crate) fn bot_login<'a>(facts: &'a PayFacts, pinned: Option<&str>) -> Option<&'a BotLogin> {
+    let logins = facts.logins.as_deref()?;
+    match pinned {
+        Some(pinned) => logins.iter().find(|login| login_key(&login.plan) == pinned),
+        None => logins
+            .iter()
+            .find(|login| login.plan.active)
+            .or_else(|| logins.iter().find(|login| login.plan.account.is_none())),
+    }
 }
 
 /// What a run note's plan button does for the login the bot's run takes (boards N2 and N3).
@@ -173,20 +180,10 @@ pub(crate) enum PlanFix {
     SettingUp,
 }
 
-/// The login a run of the bot takes: the bot's own, or, while that one is not set up on Cloud, the one it stands for
-/// (`""`: the agent's own login) or the one new sessions start on.
-pub(crate) fn run_login<'a>(facts: &'a PayFacts, picked: Option<&str>) -> Option<&'a BotLogin> {
+/// The login a run of the bot takes: the bot's own, else, when that one left this computer, the first one here.
+pub(crate) fn run_login<'a>(facts: &'a PayFacts, pinned: Option<&str>) -> Option<&'a BotLogin> {
     let logins = facts.logins.as_deref()?;
-    bot_login(facts, picked)
-        .or_else(|| {
-            picked
-                .unwrap_or_default()
-                .is_empty()
-                .then(|| logins.iter().find(|login| login.plan.account.is_none()))
-                .flatten()
-        })
-        .or_else(|| logins.iter().find(|login| login.plan.active))
-        .or_else(|| logins.first())
+    bot_login(facts, pinned).or_else(|| logins.first())
 }
 
 /// What a run note offers for the bot's plan: Set up in place, Sign in, or the plan when its login is ready.

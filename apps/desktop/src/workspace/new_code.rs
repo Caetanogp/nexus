@@ -448,6 +448,7 @@ impl Workspace {
         if cloud {
             self.read_cloud_claude(cx);
         }
+        let local = host.is_none();
         let reading = cx.spawn(async move |this, cx| {
             let plans = match host {
                 Some(host) => {
@@ -488,6 +489,11 @@ impl Workspace {
                         .map(|()| last.map(|read| read.over(&[])).unwrap_or_default())
                 }
             };
+            // Bots run on this computer's logins: the claims pick one from this read (`bot_pay::plan_logins`).
+            if local && let (Ok(plans), Some(cloud)) = (&plans, crate::cloud::get()) {
+                let switching = crate::pages::subscriptions::switching(SessionAgent::Claude);
+                cloud.set_plan_logins(super::bot_pay::plan_logins(plans, switching, crate::code::now_ms()));
+            }
             let _ = this.update(cx, |this, cx| {
                 this.plan_probe.finish(plans);
                 this.refresh_auto_route(cx);

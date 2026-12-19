@@ -87,7 +87,11 @@ fn the_gauge_picks_who_pays_and_the_login(cx: &mut TestAppContext) {
     click(cx, "new-bot-pay-gauge");
     assert!(cx.debug_bounds("new-bot-account-0").is_some(), "This bot will run on");
     click(cx, "new-bot-account-1");
-    assert_eq!(form.read_with(cx, |form, _| form.pays.account.clone()), "c_2");
+    assert_eq!(
+        form.read_with(cx, |form, _| form.pays.account.clone()).as_deref(),
+        Some("a_2"),
+        "the login is pinned for the new bot"
+    );
     click(cx, "new-bot-pays-budget");
     assert_eq!(pays(&form, cx), Some(BotPays::Credits));
     assert!(
@@ -121,7 +125,7 @@ fn a_login_picked_then_company_is_not_saved(cx: &mut TestAppContext) {
         |form: &Entity<NewBotForm>, cx: &mut VisualTestContext| form.read_with(cx, |form, cx| form.account_to_save(cx));
     assert_eq!(
         saved(&form, cx).as_deref(),
-        Some("c_2"),
+        Some("a_2"),
         "the plan keeps the login picked"
     );
     form.update(cx, |form, cx| {

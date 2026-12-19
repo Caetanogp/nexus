@@ -752,7 +752,9 @@ pub struct CloudAccountSetting {
     /// The Claude accounts a cloud session can fork onto or switch to, beside the one above.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claude_accounts: Vec<CloudClaudeAccount>,
-    /// The account each of the person's bots runs on, by bot id, where they picked one of those above.
+    /// The Claude login each of the person's bots runs on, by bot id, where they picked one: `""` is the agent's own
+    /// login, else its plan account (`a_<digits>`). A bot with none follows the login new sessions start on. An entry
+    /// saved before was the id of one of the accounts above (`c_<digits>`): it reads as the login it was approved from.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bot_accounts: BTreeMap<String, String>,
     /// The GitHub login the saved token belongs to, and when it was saved.

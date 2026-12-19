@@ -154,6 +154,43 @@ fn logins(workspace: &Workspace, cx: &App) -> Option<Vec<BotLogin>> {
     Some(logins)
 }
 
+/// What the claims need of this computer's Claude logins (issue #1816): the one new sessions start on, whether sessions
+/// switch accounts near a limit, and how much each login has left. The app tells the cloud after each local read.
+pub(super) fn plan_logins(plans: &[PlanUsage], switching: bool, now: i64) -> nexus_cloud::desktop::PlanLogins {
+    use nexus_workbench::allowance::limiting_for;
+    let key = |plan: &PlanUsage| plan.account.clone().unwrap_or_default();
+    let choices = account_choices(plans, SessionAgent::Claude);
+    let active = choices
+        .iter()
+        .find(|plan| plan.active)
+        .map(|plan| key(plan))
+        .unwrap_or_default();
+    let logins = choices
+        .into_iter()
+        .map(|plan| {
+            let tightest = limiting_for(Some(plan), None, now);
+            let used_up_until = tightest.as_ref().filter(|tightest| tightest.left <= 0).and_then(|_| {
+                plan.limits
+                    .iter()
+                    .filter(|limit| limit.used_percent >= 100.)
+                    .filter_map(|limit| limit.resets_at)
+                    .filter(|at| *at > now)
+                    .max()
+            });
+            nexus_cloud::desktop::PlanLogin {
+                login: key(plan),
+                left: tightest.map(|tightest| tightest.left as f64),
+                used_up_until,
+            }
+        })
+        .collect();
+    nexus_cloud::desktop::PlanLogins {
+        active,
+        switching,
+        logins,
+    }
+}
+
 /// A login's usage, as the session's gauge reads it (`new_code::usage_parts`). None when it failed to read: the bot's
 /// ring then stays empty.
 fn plan_words(plan: &PlanUsage, now: i64) -> Option<PlanWords> {
@@ -167,4 +204,43 @@ fn plan_words(plan: &PlanUsage, now: i64) -> Option<PlanWords> {
         percent: shown.used(),
         low,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use nexus_workbench::plans::{PlanUsage, read_claude};
+    use serde_json::json;
+
+    use super::plan_logins;
+
+    fn login(account: Option<&str>, email: &str, session: f64) -> PlanUsage {
+        read_claude(
+            account.map(String::from),
+            &json!({"account": {"email": email, "subscriptionType": "Claude Max"}}),
+            Some(&json!({
+                "rate_limits_available": true,
+                "rate_limits": {"five_hour": {"utilization": session}, "seven_day": {"utilization": 10.}},
+            })),
+        )
+    }
+
+    #[test]
+    fn the_claims_learn_the_active_login_and_what_each_has_left() {
+        let now = 1_000;
+        let mut own = login(None, "ana@acme.dev", 100.);
+        let mut work = login(Some("a_2"), "ana@work.dev", 30.);
+        work.active = true;
+        for limit in &mut own.limits {
+            limit.resets_at = Some(now + 60_000);
+        }
+        let read = plan_logins(&[own, work], true, now);
+        assert_eq!(read.active, "a_2");
+        assert!(read.switching);
+        let said: Vec<(&str, Option<f64>, Option<i64>)> = read
+            .logins
+            .iter()
+            .map(|login| (login.login.as_str(), login.left, login.used_up_until))
+            .collect();
+        assert_eq!(said, [("", Some(0.), Some(now + 60_000)), ("a_2", Some(70.), None)]);
+    }
 }

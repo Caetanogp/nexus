@@ -3,8 +3,11 @@
 //! gives that machine the sign-in at its connect, as it does for every cloud machine.
 //!
 //! The app asks on each poll, and at once when a chat wants a run to start ([`Cloud::claim_bot_runs`]). It says which
-//! agents it has a sign-in for, never the sign-in. A bot runs on the account every machine gets, unless the person
-//! picked another one for it ([`Cloud::set_bot_account`]). That pick is kept in this computer's settings only.
+//! agents it has a sign-in for, never the sign-in. A bot runs on one of this computer's Claude logins, as a session
+//! does (issue #1816): the login the person pinned for it ([`Cloud::set_bot_login`]), else the one new sessions start
+//! on. With "Switch accounts automatically" on, a run takes the ready login with the most left. A login runs here
+//! through the cloud approval made from it (`CloudClaudeAccount.local`); the agent's own login through the token every
+//! machine gets. The pin is kept in this computer's settings only.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -39,15 +42,34 @@ struct ClaimedRun {
     bot_id: String,
 }
 
-/// The Claude accounts a bot can run on, for its who-pays strip.
+/// The login a bot runs on, for its gauge.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BotAccounts {
-    /// Whether the account every machine gets is saved (id `""`).
-    pub main: bool,
-    /// The other saved accounts: id and the person's label.
-    pub extra: Vec<(String, String)>,
-    /// The account the bot runs on from its next run: `""` is the main one.
-    pub picked: String,
+    /// The login the person pinned for the bot: `""` is the agent's own login, else its plan account (`a_<digits>`).
+    /// None: the bot follows the login new sessions start on.
+    pub pinned: Option<String>,
+}
+
+/// One of this computer's Claude logins, as the app last read its plan.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlanLogin {
+    /// `""` is the agent's own login, else its plan account (`a_<digits>`).
+    pub login: String,
+    /// The share of its tightest limit left, 0 to 100. None while unread.
+    pub left: Option<f64>,
+    /// Until when it has no allowance left (unix ms). None while it has some.
+    pub used_up_until: Option<i64>,
+}
+
+/// What the app knows of this computer's Claude logins: the one new sessions start on, whether sessions switch
+/// accounts near a limit, and each login's plan.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlanLogins {
+    /// The login new sessions start on: `""` is the agent's own login.
+    pub active: String,
+    /// "Switch accounts automatically" is on for Claude.
+    pub switching: bool,
+    pub logins: Vec<PlanLogin>,
 }
 
 /// What the claims keep while the app is open.
@@ -56,8 +78,8 @@ pub(super) struct BotRuns {
     /// The account of each machine a claim or a session's start made, until the machine is saved here. A start whose
     /// machine Gateway did not name yet keeps it by the session's id.
     accounts: Mutex<HashMap<String, String>>,
-    /// Until when each account has no allowance left (unix ms), as the app last read it.
-    used_up: Mutex<HashMap<String, i64>>,
+    /// This computer's Claude logins, as the app last read them.
+    logins: Mutex<PlanLogins>,
     /// The sign-in (its generation) whose Gateway has no claim route, and since when.
     no_route: Mutex<Option<(u64, Instant)>>,
 }
@@ -98,7 +120,7 @@ impl Cloud {
         self.inner.claim_bot_runs().await
     }
 
-    /// The Claude account bot `bot` runs on from its next run: `""` is the one every machine gets.
+    /// The cloud account bot `bot`'s next run takes: `""` is the one every machine gets.
     pub fn bot_account(&self, bot: &str) -> String {
         let owner = self.inner.owner().ok();
         owner
@@ -106,32 +128,28 @@ impl Cloud {
             .unwrap_or_default()
     }
 
-    /// The Claude accounts bot `bot` can run on, and the one it runs on from its next run. No secret leaves.
+    /// The login bot `bot` runs on, as the person pinned it. No secret leaves.
     pub fn bot_accounts(&self, bot: &str) -> BotAccounts {
-        let Some(owner) = self.inner.owner().ok() else {
-            return BotAccounts::default();
-        };
-        let Ok(secrets) = self.inner.secrets(owner) else {
-            return BotAccounts::default();
-        };
-        let extra = self.inner.claude_accounts(&secrets.account);
-        BotAccounts {
-            main: secrets.claude.is_some(),
-            extra: extra.into_iter().map(|account| (account.id, account.label)).collect(),
-            picked: self.inner.bot_account(owner, bot).unwrap_or_default(),
-        }
+        let pinned = self
+            .inner
+            .owner()
+            .ok()
+            .and_then(|owner| self.inner.secrets(owner).ok())
+            .and_then(|secrets| pinned_login(&secrets.account, bot));
+        BotAccounts { pinned }
     }
 
-    /// Bot `bot` runs on account `account` from its next run.
-    pub fn set_bot_account(&self, bot: &str, account: &str) -> Result<(), String> {
+    /// Bot `bot` runs on login `login` from its next run: `""` is the agent's own login. None: it follows the login
+    /// new sessions start on.
+    pub fn set_bot_login(&self, bot: &str, login: Option<&str>) -> Result<(), String> {
         let owner = self.inner.owner()?;
         self.inner.change_secret(
             owner,
             |_| Ok(()),
             |saved| {
-                match account {
-                    "" => saved.bot_accounts.remove(bot),
-                    _ => saved.bot_accounts.insert(bot.to_string(), account.to_string()),
+                match login {
+                    None => saved.bot_accounts.remove(bot),
+                    Some(login) => saved.bot_accounts.insert(bot.to_string(), login.to_string()),
                 };
             },
         )
@@ -143,43 +161,107 @@ impl Cloud {
         Some(cloud.claude_primary.unwrap_or_default())
     }
 
-    /// The accounts with no allowance left, and until when (unix ms): while every account the bots use is one of
-    /// them, their runs wait.
-    pub fn set_used_up(&self, accounts: HashMap<String, i64>) {
-        if let Ok(mut used_up) = self.inner.bot_runs.used_up.lock() {
-            *used_up = accounts;
+    /// What the app read of this computer's Claude logins: the claims pick a login and say when all are used up from
+    /// it. The app tells it after each read of the plans.
+    pub fn set_plan_logins(&self, logins: PlanLogins) {
+        if let Ok(mut known) = self.inner.bot_runs.logins.lock() {
+            *known = logins;
         }
     }
 }
 
+/// The login pinned for bot `bot`. An entry saved before logins were kept is a cloud account's id (`c_<digits>`): it
+/// reads as the login that account was approved from, and as none when it came from no login here.
+fn pinned_login(account: &CloudAccountSetting, bot: &str) -> Option<String> {
+    let saved = account.bot_accounts.get(bot)?;
+    if !saved.starts_with("c_") {
+        return Some(saved.clone());
+    }
+    let extra = account.claude_accounts.iter().find(|extra| extra.id == *saved)?;
+    extra.local.clone()
+}
+
 impl Inner {
-    /// The account bot `bot` runs on: the one picked for it while it is saved, else the one every machine gets, else
-    /// the first one saved. None with no account at all.
+    /// The cloud account login `login` runs on here: the token every machine gets for the agent's own login, else the
+    /// approval made from it. None while it has none.
+    fn cloud_of(&self, secrets: &Secrets, login: &str) -> Option<String> {
+        if login.is_empty() {
+            return secrets.claude.is_some().then(String::new);
+        }
+        let extras = self.claude_accounts(&secrets.account);
+        let extra = extras.iter().find(|extra| extra.local.as_deref() == Some(login))?;
+        Some(extra.id.clone())
+    }
+
+    /// The logins that run here, by cloud account, with what each has left and until when it is used up.
+    fn ready_logins(&self, secrets: &Secrets, known: &PlanLogins) -> Vec<(String, PlanLogin)> {
+        let logins = known.logins.iter();
+        logins
+            .filter_map(|login| Some((self.cloud_of(secrets, &login.login)?, login.clone())))
+            .collect()
+    }
+
+    /// The cloud account bot `bot`'s next run takes. Its login is the one pinned for it, else the one new sessions
+    /// start on. With switching on, a bot with no pin takes the ready login with the most left, while one has some.
+    /// A login with no cloud approval falls back to the token every machine gets, else the first account saved.
+    /// None with no account at all.
     fn bot_account(&self, owner: Owner, bot: &str) -> Option<String> {
         let secrets = self.secrets(owner).ok()?;
+        let known = self
+            .bot_runs
+            .logins
+            .lock()
+            .map(|known| known.clone())
+            .unwrap_or_default();
+        let pinned = pinned_login(&secrets.account, bot);
+        let login = pinned.as_deref().unwrap_or(&known.active);
+        let now = now_ms();
+        let most_left = (pinned.is_none() && known.switching)
+            .then(|| {
+                let ready = self.ready_logins(&secrets, &known).into_iter();
+                ready
+                    .filter(|(_, login)| login.used_up_until.is_none_or(|until| until <= now))
+                    .max_by(|(_, a), (_, b)| a.left.unwrap_or(0.).total_cmp(&b.left.unwrap_or(0.)))
+                    .map(|(cloud, _)| cloud)
+            })
+            .flatten();
         let extras = self.claude_accounts(&secrets.account);
-        let picked = secrets.account.bot_accounts.get(bot);
-        picked
-            .filter(|id| extras.iter().any(|extra| extra.id == **id))
-            .cloned()
+        most_left
+            .or_else(|| self.cloud_of(&secrets, login))
             .or_else(|| secrets.claude.is_some().then(String::new))
             .or_else(|| extras.first().map(|extra| extra.id.clone()))
     }
 
-    /// What this computer says when it asks: its id, the agents it has a sign-in for, and when the accounts the bots
-    /// use have allowance again.
+    /// What this computer says when it asks: its id, the agents it has a sign-in for, and when the logins the bots use
+    /// have allowance again. With switching on, a run can take any ready login, so it counts them all.
     fn claim_body(&self, owner: Owner) -> Result<Value, String> {
         let computer =
             ensure_install_id(&self.env.data_dir()).ok_or_else(|| "Could not save this computer's id.".to_string())?;
+        // No bot is pinned under "": this is the account a bot with no pin takes, the login new sessions start on.
         let default = self.bot_account(owner, "");
         let mut body = json!({
             "computerId": computer,
             "agents": default.iter().map(|_| CLAUDE).collect::<Vec<_>>(),
         });
-        let picks = self.secrets(owner)?.account.bot_accounts;
+        let secrets = self.secrets(owner)?;
+        let known = self
+            .bot_runs
+            .logins
+            .lock()
+            .map(|known| known.clone())
+            .unwrap_or_default();
+        let ready = self.ready_logins(&secrets, &known);
         let mut accounts: Vec<String> = default.into_iter().collect();
-        accounts.extend(picks.keys().filter_map(|bot| self.bot_account(owner, bot)));
-        let used_up = self.bot_runs.used_up.lock().map(|map| map.clone()).unwrap_or_default();
+        if known.switching {
+            accounts.extend(ready.iter().map(|(cloud, _)| cloud.clone()));
+        } else {
+            let bots = secrets.account.bot_accounts.keys();
+            accounts.extend(bots.filter_map(|bot| self.bot_account(owner, bot)));
+        }
+        let used_up: HashMap<String, i64> = ready
+            .into_iter()
+            .filter_map(|(cloud, login)| Some((cloud, login.used_up_until?)))
+            .collect();
         if !accounts.is_empty()
             && let Some(until) = used_up_until(&accounts, &used_up, now_ms())
         {
