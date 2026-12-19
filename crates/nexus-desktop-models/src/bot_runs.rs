@@ -360,16 +360,22 @@ pub enum WokeIcon {
 }
 
 /// What woke `card`'s run. `trigger` is the title of the trigger it names (`bot_trigger_rows::title`), when the bot's
-/// triggers were read and it is still there. A run from a Gateway that sends no `source` reads as its trigger's, a
-/// message's, or Run now.
+/// triggers were read and it is still there.
+///
+/// Gateway starts a run for a chat message by the same rules as Run now, so such a run may say `manual`, or no
+/// source. It names no trigger and carries the message or its chat (`botSessionId`), and reads as that message. A run
+/// from a Gateway that sends no `source` otherwise reads as its trigger's, or Run now.
 pub fn woke_by(card: &RunCard, trigger: Option<&str>) -> WokeBy {
     let message = card.message.as_deref().map(str::trim).filter(|text| !text.is_empty());
     let quoted = message.map(|text| format!("“{text}”"));
-    let source = card.source.unwrap_or(match (&card.run.trigger_id, message) {
-        (Some(_), _) => RunSource::Unknown,
-        (None, Some(_)) => RunSource::Chat,
-        (None, None) => RunSource::Manual,
-    });
+    let chat = card.run.trigger_id.is_none()
+        && (message.is_some() || card.bot_session_id.as_deref().is_some_and(|id| !id.is_empty()));
+    let source = match card.source {
+        None | Some(RunSource::Manual) if chat => RunSource::Chat,
+        Some(source) => source,
+        None if card.run.trigger_id.is_some() => RunSource::Unknown,
+        None => RunSource::Manual,
+    };
     let named = |fallback: &str| trigger.map(String::from).unwrap_or_else(|| fallback.into());
     let (icon, short, full) = match source {
         RunSource::Time => {

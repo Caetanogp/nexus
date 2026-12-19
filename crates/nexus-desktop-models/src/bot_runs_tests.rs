@@ -187,6 +187,14 @@ fn woke_by_names_the_trigger_the_message_or_run_now() {
     let bot = card(json!({ "source": "bot", "message": "Post it" }));
     assert_eq!(woke_by(&bot, None).full, "Message from another bot · “Post it”");
     assert_eq!(woke_by(&card(json!({ "source": "manual" })), None).short, "Run now");
+    // Gateway starts a chat message's run as a manual one: the message says what woke it.
+    let sent = card(json!({ "source": "manual", "botSessionId": "bss_1", "message": "Hi" }));
+    assert_eq!(
+        (woke_by(&sent, None).icon, woke_by(&sent, None).short.as_str()),
+        (WokeIcon::Chat, "“Hi”")
+    );
+    let unread = card(json!({ "source": "manual", "botSessionId": "bss_1" }));
+    assert_eq!(woke_by(&unread, None).short, "A message");
 
     // A Gateway that sends no source: the trigger, a message, else by hand.
     let triggered = card(json!({ "triggerId": "t1" }));
