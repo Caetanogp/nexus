@@ -68,6 +68,7 @@ pub mod bots;
 /// A Code session's pull request page: not a page of Nexus UI, so it has no [`PageId`].
 pub mod pull_request;
 pub mod schedule_editor;
+mod trigger_sheet;
 
 mod agents;
 pub use agents::{CLAUDE_ROUTING, CODEX_ROUTING};
@@ -188,6 +189,9 @@ pub struct DeviceCtx {
     pub code: Rc<dyn Fn(&App) -> CodeAccess>,
     /// The Overview first step opens Code with the current sign-in.
     pub new_code_session: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Runs a setup line's fix in this window with no account, so Install works signed out (`agents/computer_setup.rs`).
+    /// A signed-in page uses [`Ctx::fixer`].
+    pub device_fixer: Option<crate::setup::Fixer>,
 }
 
 /// A page that uses the signed-in account.

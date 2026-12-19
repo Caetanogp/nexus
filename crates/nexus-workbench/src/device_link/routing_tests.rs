@@ -239,6 +239,7 @@ async fn a_cli_host_hands_another_runs_thread_to_that_run() {
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
+        leasing: Default::default(),
     };
     let host = Host::new(Arc::new(run));
     assert_eq!(
@@ -399,6 +400,7 @@ async fn the_hello_names_the_direct_path_over_tls_beside_the_plain_one() {
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
+        leasing: Default::default(),
     };
     let host = Host::new(Arc::new(run));
     let state = state();
@@ -449,6 +451,7 @@ async fn a_gateway_that_does_not_answer_is_not_a_sign_out() {
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
+        leasing: Default::default(),
     }));
     host.set_state(Err(Absent::Unreachable));
     assert_eq!(host.link_state(), LinkState::error("network"));

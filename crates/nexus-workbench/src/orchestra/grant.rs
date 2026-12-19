@@ -49,6 +49,8 @@ pub struct Toolsets {
     pub report: bool,
     pub browser: bool,
     pub terminal: bool,
+    /// Shared memory reads and writes.
+    pub memory: bool,
     /// The app actions (`find_app_action` and `do_app_action`, [`super::actions`]).
     pub app: AppActions,
     /// The bot tools ([`super::bots`]).

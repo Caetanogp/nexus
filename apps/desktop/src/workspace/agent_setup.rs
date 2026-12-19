@@ -129,10 +129,11 @@ fn agent_line(key: String, agent: SessionAgent, gap: Gap) -> (SetupLine, Option<
     match gap {
         Gap::Missing { here } => {
             // On a server, the Workbench here can't install it there: the command, to copy.
-            let command = agent_setup::install_command(agent, here);
             let place = if here { "this computer" } else { "this server" };
-            let install = command.filter(|_| here);
-            (agent_setup::missing_line(key, agent, place, install, here), command)
+            let install = agent_setup::install_command(agent, here).filter(|_| here);
+            // The command shown is the one to copy into the person's own terminal.
+            let shown = agent_setup::copy_command(agent, here);
+            (agent_setup::missing_line(key, agent, place, install, here), shown)
         }
         Gap::SignedOut => {
             let name = nexus_workbench::driver::label(agent);
@@ -217,7 +218,7 @@ mod tests {
     fn a_missing_agent_shows_its_install_command_and_a_signed_out_one_its_login() {
         let (line, command) = agent_line("k".into(), SessionAgent::Codex, Gap::Missing { here: true });
         assert_eq!(line.key().as_ref(), "k");
-        assert_eq!(command, agent_setup::install_command(SessionAgent::Codex, true));
+        assert_eq!(command, agent_setup::copy_command(SessionAgent::Codex, true));
         let (_, command) = agent_line("k".into(), SessionAgent::Antigravity, Gap::SignedOut);
         assert_eq!(command, Some("agy"));
         // Codex signs in from Settings, in the browser: no command to copy.

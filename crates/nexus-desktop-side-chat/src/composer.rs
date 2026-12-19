@@ -9,9 +9,9 @@ use crate::ui::menu::{menu_box, menu_label, menu_row};
 use crate::ui::queue_drag::{QueuedDrag, drop_before, grip};
 use crate::ui::queued_edit::{self as queued_edit_look, RESTING_OPACITY};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
-use nexus_desktop_composer::marks::menu_row_with_mark;
+use nexus_desktop_composer::marks::maker_mark;
 use nexus_workbench::event::{Effort, SessionAgent};
 use nexus_workbench::picker_values::Values;
 
@@ -110,14 +110,8 @@ impl SideChat {
             return;
         }
         self.settings = Some(section);
-        let model = self.picker_values().model.unwrap_or_default();
-        self.model_input
-            .update(cx, |input, cx| input.set_value(model, window, cx));
         // Focus stays in the side chat, so Esc closes the menu.
-        match section {
-            Section::Model => self.model_input.focus_handle(cx).focus(window, cx),
-            Section::Effort => self.input.focus_handle(cx).focus(window, cx),
-        }
+        self.input.focus_handle(cx).focus(window, cx);
         // A coding agent reads its own catalog; Nexus's own agent takes Gateway's models (`gateway_models`).
         if self.summary.agent.coding().is_some() {
             self.load_models(window, cx);
@@ -151,6 +145,12 @@ impl SideChat {
     }
     pub fn gateway_models(&mut self, models: &[crate::model::ModelChoice]) {
         if self.summary.agent == SessionAgent::Nexus {
+            // As the model panel: what can't be picked stays listed, dim, with the reason.
+            self.unusable = models
+                .iter()
+                .filter(|m| !m.usable && m.id != crate::model::AUTO)
+                .cloned()
+                .collect();
             self.models = models
                 .iter()
                 .filter(|m| m.usable)
@@ -371,35 +371,71 @@ impl SideChat {
             }))
     }
 
-    /// The model menu: Default, the agent's models, and a model by its identifier.
+    /// The model menu, drawn with the model panel's parts (`model_panel_parts`): Default and the agent's models as its
+    /// rows, Gateway's models that can't be picked dim with the reason, then Reasoning: Default and the picked model's
+    /// own levels. A model is picked from its row: the panel has no field for a model's identifier.
     pub(super) fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        use crate::ui::model_panel_parts::{
+            RowParts, model_row, reason_line, reasoning_choices, section, segment, track, unavailable_row,
+        };
         let values = self.picker_values();
         let selected = values.model.as_deref();
         let agent = self.summary.agent;
+        let mark = || Some(maker_mark(agent_maker(agent), 13., p).into_any_element());
+        let row = |id: SharedString, name: String, picked: bool| {
+            let parts = RowParts {
+                name,
+                runs_by: None,
+                mark: mark(),
+                badge: None,
+                picked,
+                cursor: false,
+            };
+            let selector = id.to_string();
+            model_row(id, parts, p).debug_selector(move || selector.clone())
+        };
+        let efforts = self.efforts();
+        let current = values.effort;
+        let reasoning = (!efforts.is_empty()).then(|| {
+            let buttons = reasoning_choices("side-model-effort", &efforts, Effort::as_str)
+                .into_iter()
+                .map(|(id, effort, name)| {
+                    segment(id, name.into_any_element(), current == effort, p)
+                        .flex_none()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.update_thread(json!({"effort": effort.map_or("", Effort::as_str)}), window, cx)
+                        }))
+                })
+                .collect::<Vec<_>>();
+            v_flex()
+                .px(px(8.))
+                .pt(px(8.))
+                .pb(px(4.))
+                .gap(px(6.))
+                .child(section("Reasoning", p))
+                .child(track(p).flex_wrap().children(buttons))
+        });
         self.side_menu("side-model-menu", 280., p, cx)
             .child(menu_label("Model", p))
             .child(
-                menu_row_with_mark(
-                    "side-model-default",
-                    "Default".into(),
-                    None,
-                    selected.is_none(),
-                    Some(agent_maker(agent)),
-                    p,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
+                row("side-model-default".into(), "Default".into(), selected.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
             )
             .children(self.models.iter().map(|model| {
                 let id = model.id.clone();
-                menu_row_with_mark(
-                    SharedString::from(format!("side-model-{id}")),
-                    model.name.clone().into(),
-                    None,
-                    selected == Some(id.as_str()),
-                    Some(agent_maker(agent)),
+                let picked = selected == Some(id.as_str());
+                row(format!("side-model-{id}").into(), model.name.clone(), picked)
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))
+            }))
+            .children(self.unusable.iter().map(|model| {
+                let reason = reason_line(model.unusable_reason(), p);
+                unavailable_row(
+                    SharedString::from(format!("side-model-unusable-{}", model.id)),
+                    mark(),
+                    model.name.clone(),
+                    reason,
                     p,
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))
             }))
             .when(self.models_loading, |menu| {
                 menu.child(
@@ -419,22 +455,7 @@ impl SideChat {
                         .on_click(cx.listener(|this, _, window, cx| this.load_models(window, cx))),
                 )
             })
-            .child(div().h(px(8.)))
-            .child(menu_label("Model identifier", p))
-            .child(
-                h_flex()
-                    .px(px(6.))
-                    .py(px(4.))
-                    .gap(px(6.))
-                    .child(crate::ui::card_buttons::reason_field(&self.model_input, p))
-                    .child(
-                        crate::ui::card_buttons::answer_button("side-custom-model", "Use", false, !self.sending, p)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let model = this.model_input.read(cx).value().trim().to_owned();
-                                this.pick_model((!model.is_empty()).then_some(model.as_str()), window, cx);
-                            })),
-                    ),
-            )
+            .children(reasoning)
             .into_any_element()
     }
 

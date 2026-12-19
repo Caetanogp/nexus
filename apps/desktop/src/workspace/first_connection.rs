@@ -21,6 +21,12 @@ pub(super) enum Page {
     },
 }
 
+/// The first choice, named for the plans a person holds. "CLI subscription" left them to guess.
+const SUBSCRIPTION_TITLE: &str = "Claude or ChatGPT subscription";
+
+/// Under the heading: the route Nexus kept, which holds after a restart too. Cloud is the way to the account.
+const CHOICES_LINE: &str = "Nexus is set to run without an account on this computer. Choose how your agents connect, or pick Cloud to sign in.";
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Progress {
@@ -301,9 +307,10 @@ impl Workspace {
         let body = match page {
             Page::Choices => body
                 .child(super::sign_in_parts::heading("Choose a connection", palette))
+                .child(super::sign_in_parts::lede(CHOICES_LINE, palette))
                 .children(ProviderKind::ALL.map(|kind| {
                     let (title, icon) = match kind {
-                        ProviderKind::CliSubscription => ("CLI subscription", Lucide::Terminal),
+                        ProviderKind::CliSubscription => (SUBSCRIPTION_TITLE, Lucide::Terminal),
                         ProviderKind::ApiKey => ("API key", Lucide::Key),
                         ProviderKind::OpenAiCompatible => ("OpenAI-compatible server", Lucide::Server),
                         ProviderKind::NexusCloud => ("Cloud", Lucide::Cloud),
@@ -381,6 +388,23 @@ pub(super) use crate::ui::card_buttons::focusable_control as focusable_connectio
 #[cfg(test)]
 #[path = "first_connection_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod wording_tests {
+    use super::{CHOICES_LINE, SUBSCRIPTION_TITLE};
+
+    #[test]
+    fn the_subscription_choice_names_the_plans_and_no_jargon() {
+        assert!(SUBSCRIPTION_TITLE.contains("Claude") && SUBSCRIPTION_TITLE.contains("ChatGPT"));
+        assert!(!SUBSCRIPTION_TITLE.contains("CLI"));
+    }
+
+    #[test]
+    fn the_choices_line_names_the_kept_route_and_the_way_out() {
+        assert!(CHOICES_LINE.contains("without an account"));
+        assert!(CHOICES_LINE.contains("Cloud"));
+    }
+}
 
 /// The signed-out first turns through the background service too (`nexus-desktop-sessions` service tests).
 #[cfg(all(test, target_os = "linux"))]

@@ -1,4 +1,4 @@
-//! Settings › Coding agents with personal plans off for the organization: one setup line per agent that has a plan
+//! Settings › Agents and plans with personal plans off for the organization: one setup line per agent that has a plan
 //! (`crate::setup::plans_off`), in place of the "Needs an admin" step and the refused save.
 
 use gpui_kit::prelude::*;

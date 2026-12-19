@@ -49,11 +49,17 @@ function Install-Nexus {
 
     # A 32-bit PowerShell on 64-bit Windows reports x86 here and the real architecture in PROCESSOR_ARCHITEW6432.
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    if ($arch -ne 'AMD64') {
+    if ($arch -eq 'ARM64') {
+        Write-Host 'Nexus Desktop runs as an emulated x64 app on Windows 11 on ARM.'
+    } elseif ($arch -ne 'AMD64') {
         throw "Nexus Desktop has a 64-bit x86 Windows build only (this machine reports $arch)."
     }
 
-    $manifest = Invoke-RestMethod -Uri $ManifestUrl -UseBasicParsing
+    try {
+        $manifest = Invoke-RestMethod -Uri $ManifestUrl -UseBasicParsing
+    } catch {
+        throw 'Could not get the Nexus release information from downloads.nexus.inc. Check your connection or proxy and retry.'
+    }
     if ($manifest -is [string]) { $manifest = $manifest | ConvertFrom-Json }
     if (-not $manifest.version) { throw "$ManifestUrl has no version." }
     Write-Host "Installing Nexus Desktop $($manifest.version)"
@@ -65,7 +71,11 @@ function Install-Nexus {
         $file = Join-Path $dir ([IO.Path]::GetFileName(([Uri]$item.url).AbsolutePath))
         $mb = if ($item.size) { " ($([int]($item.size / 1MB)) MB)" } else { '' }
         Write-Host "Downloading $(Split-Path -Leaf $file)$mb"
-        Invoke-WebRequest -Uri $item.url -OutFile $file -UseBasicParsing
+        try {
+            Invoke-WebRequest -Uri $item.url -OutFile $file -UseBasicParsing
+        } catch {
+            throw "Could not download $(Split-Path -Leaf $file) from downloads.nexus.inc. Check your connection or proxy and retry. You can also try https://nexus.inc/download."
+        }
         Assert-NexusChecksum -Path $file -Expected $item.sha256
         Write-Host 'Checksum ok'
 
