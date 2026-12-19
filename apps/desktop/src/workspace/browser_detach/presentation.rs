@@ -142,7 +142,7 @@ pub(super) fn open(owner: u64, cx: &mut App) -> bool {
     let constructed = Rc::new(RefCell::new(None::<Entity<Browser>>));
     let capture = constructed.clone();
     let options = crate::windows::browser_window_options(cx);
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = nexus_desktop_ui::open_window::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let browser = if alive(owner, cx) {
                 let retained = slot.borrow_mut().take();

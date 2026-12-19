@@ -348,7 +348,7 @@ fn activity_pulse(id: &str, size: f32, mark: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-#[derive(IntoElement)]
+#[derive(gpui_kit::IntoElement)]
 struct RunningSpinner {
     id: SharedString,
     palette: Palette,

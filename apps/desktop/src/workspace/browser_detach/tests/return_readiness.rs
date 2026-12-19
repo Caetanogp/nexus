@@ -107,19 +107,21 @@ fn first_account_journal_adoption_preserves_return_until_real_render(cx: &mut Te
     let (fresh_probe, source_desc, fresh_rpc) = (probe.clone(), source.source(), rpc.clone());
     cx.cx.update(|cx| {
         cx.global_mut::<Registry>().app_window_factory = Some(std::rc::Rc::new(move |cx| {
-            let (window, workspace) = gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &fresh_probe);
-                    install_source(&mut workspace, &source_desc, &fresh_rpc);
-                    // Publish this fresh presentation before Account readiness, not with pre-seeded authority.
-                    workspace.org_scope.put_account(None, cx);
-                    workspace.terminal_identity = None;
-                    workspace.gateway_account_authority = None;
-                    workspace.returns.browser_runs = None;
-                    workspace
+            let (window, workspace) =
+                nexus_desktop_ui::open_window::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| {
+                        let mut workspace =
+                            crate::workspace::gateway_chat::tests::fixture_model(window, cx, &fresh_probe);
+                        install_source(&mut workspace, &source_desc, &fresh_rpc);
+                        // Publish this fresh presentation before Account readiness, not with pre-seeded authority.
+                        workspace.org_scope.put_account(None, cx);
+                        workspace.terminal_identity = None;
+                        workspace.gateway_account_authority = None;
+                        workspace.returns.browser_runs = None;
+                        workspace
+                    })
                 })
-            })
-            .ok()?;
+                .ok()?;
             crate::windows::retention_fixtures::register(
                 Arc::new(fresh_probe.clone()),
                 window,

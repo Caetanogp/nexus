@@ -120,7 +120,7 @@ pub(super) fn open(id: u64, cx: &mut App) -> bool {
     let constructed = Rc::new(RefCell::new(None::<Entity<Files>>));
     let captured = constructed.clone();
     let options = crate::windows::files_window_options(cx);
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = nexus_desktop_ui::open_window::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let files = if current(id, cx) {
                 let state = slot.borrow_mut().take();

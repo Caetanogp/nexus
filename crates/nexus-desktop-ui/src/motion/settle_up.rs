@@ -39,14 +39,6 @@ pub fn grown_offset(before: Pixels, after: Pixels, now: f32) -> f32 {
     now + f32::from(after - before)
 }
 
-impl IntoElement for SettleUp {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for SettleUp {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();

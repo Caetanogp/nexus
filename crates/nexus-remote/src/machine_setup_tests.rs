@@ -252,7 +252,7 @@ impl Link for NewMachine {
         let failed = self
             .state
             .failing
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
             .is_ok();
         if failed {
             return Box::pin(async { Err("the new host did not start".to_string()) });

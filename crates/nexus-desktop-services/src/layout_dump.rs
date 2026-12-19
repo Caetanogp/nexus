@@ -3,7 +3,7 @@
 //! that built them). Every painted string is recorded verbatim (chat messages, file paths, token prefixes on
 //! Settings). Do not point this at a real profile, and do not attach a dump from one to an issue. For the UI polish
 //! tools in `polish/`, which measure it against `polish/rules.toml`. Unset, this does nothing and GPUI records nothing
-//! (`vendor/gpui-pre/src/layout_dump.rs`).
+//! (`vendor/gpui/src/layout_dump.rs`).
 
 use std::time::Duration;
 

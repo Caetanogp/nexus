@@ -66,28 +66,29 @@ pub(super) fn fresh_source_factory(
     let (probe, source, rpc) = (probe.clone(), source.source(), rpc.clone());
     cx.cx.update(|cx| {
         let factory: Factory = Rc::new(move |cx| {
-            let (window, workspace) = gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &probe);
-                    workspace.fixture_terminal_views();
-                    if ready {
-                        install_source(&mut workspace, &source, &rpc);
-                    } else {
-                        workspace.org_scope.put_account(None, cx);
-                        workspace.terminal_identity = None;
-                        workspace.gateway_account_authority = None;
-                        workspace.code = None;
-                        workspace.returns.files_runs = None;
-                        workspace.returns.browser_runs = None;
-                    }
-                    assert!(
-                        workspace.journal.place_sink.is_some(),
-                        "fresh test navigation stays in memory"
-                    );
-                    workspace
+            let (window, workspace) =
+                nexus_desktop_ui::open_window::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| {
+                        let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &probe);
+                        workspace.fixture_terminal_views();
+                        if ready {
+                            install_source(&mut workspace, &source, &rpc);
+                        } else {
+                            workspace.org_scope.put_account(None, cx);
+                            workspace.terminal_identity = None;
+                            workspace.gateway_account_authority = None;
+                            workspace.code = None;
+                            workspace.returns.files_runs = None;
+                            workspace.returns.browser_runs = None;
+                        }
+                        assert!(
+                            workspace.journal.place_sink.is_some(),
+                            "fresh test navigation stays in memory"
+                        );
+                        workspace
+                    })
                 })
-            })
-            .ok()?;
+                .ok()?;
             crate::windows::retention_fixtures::register(Arc::new(probe.clone()), window, workspace.clone(), false, cx);
             record.borrow_mut().push((window, workspace.clone()));
             Some((window, workspace))

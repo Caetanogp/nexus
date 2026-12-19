@@ -14,7 +14,7 @@ license = "MIT"
 test-support = []
 
 [dependencies]
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 # A session row's state mark (`rows.rs`).
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }
@@ -40,6 +40,6 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # Stand-in folders for the session tree's tests (`paths.rs`).
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 # GPUI's test platform for the session tree's drawing test.
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 # A stand-in folder for the projects file's tests.
 tempfile = "=3.27.0"

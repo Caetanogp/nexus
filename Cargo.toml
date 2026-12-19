@@ -9,7 +9,7 @@ edition = "2024"
 homepage = "https://nexus.inc"
 publish = false
 repository = "https://github.com/nexus-xyz/nexus"
-rust-version = "1.97"
+rust-version = "1.100"
 version = "0.1.0"
 
 [workspace.dependencies]
@@ -63,24 +63,27 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
-# GPUI's crates with a surface primitive on Linux: a wgpu texture made outside the renderer, drawn like an image.
-# Upstream has one on macOS only (video frames). The changes are marked "Nexus" and listed in `vendor/README.md`.
-# Drop these when gpui-kit's GPUI has it, or move them to a fork.
+# GPUI's crates (the official `gpui` 0.3.0 set that GPUI Kit 1.0.0 pins), with Nexus changes: surfaces from
+# textures made outside the renderer, backdrop blur, window zoom, smooth wheel scrolling, idle X11 loops and more.
+# The changes are marked "Nexus" and listed in `vendor/README.md`. Drop these when GPUI has them, or move them to a
+# fork.
 [patch.crates-io]
-gpui-pre = { path = "vendor/gpui-pre" }
-gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
+gpui = { path = "vendor/gpui" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 # Stops the X11 refresh timer while a window has nothing to draw: upstream wakes the main thread every vsync
 # (vendor/README.md).
-gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 # Its X11 thread sleeps until there's an event instead of waking every 50 ms (vendor/README.md).
 global-hotkey = { path = "vendor/global-hotkey" }
 # Builds on the pinned Rust: upstream calls Option::map_or_default, unstable there (vendor/README.md).
-gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
 # GPUI's Metal renderer (macOS): draws IOSurface-backed BGRA surfaces, a web page's frames, and keeps each surface's
 # owner until the GPU has finished the frame (vendor/README.md).
-gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
-# GPUI's Windows platform: its D3D11 renderer draws a D3D11 texture made outside it as a surface (vendor/README.md).
-gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
+# GPUI's Windows platform and its D3D11 renderer: draws a D3D11 texture made outside it as a surface
+# (vendor/README.md).
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 
 # The default release profile, without LTO across crates: the fastest optimized build. `dist` below adds thin LTO
 # for a shipped build.

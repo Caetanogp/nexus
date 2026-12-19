@@ -93,9 +93,9 @@ nexus-remote = { path = "../../crates/nexus-remote" }
 # host, its setup and the Claude and GitHub sign-ins (`nexus_cloud::desktop`).
 nexus-cloud = { path = "../../crates/nexus-cloud" }
 # GPUI through GPUI Kit (Longbridge's `gpui-kit`, the maintained component library): one dependency for GPUI itself
-# (the `gpui-pre-*` snapshots of Zed's crates, pinned by gpui-kit), its platform layer, the components (text input,
-# Markdown view) and their icons. Exact pin: any snapshot may change GPUI's API.
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# (Zed's standalone `gpui` 0.3.0 crates, pinned by gpui-kit), its platform layer, the components (text input,
+# Markdown view) and their icons. Exact pin: any release may change GPUI's API.
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 # The same versions as nexus-client's workspace pins, so nexus-client builds the same here.
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # The web host process's protocol (`src/web/protocol.rs`), typed on both sides.
@@ -189,7 +189,7 @@ nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray",
 nexus-desktop-web = { path = "../../crates/nexus-desktop-web", features = ["test-support"] }
 nexus-desktop-gateway = { path = "../../crates/nexus-desktop-gateway", features = ["test-support"] }
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-cloud = { path = "../../crates/nexus-cloud", features = ["fake"] }
 # A second writer that holds the store's write lock, as a running session does (`services/local_store_tests.rs`).
 rusqlite = "0.41.1"
@@ -217,7 +217,7 @@ raw-window-handle = "0.6"
 
 # Exercise the macOS font prefetch without creating an application or window.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["font-kit"] }
+gpui-apple = { package = "gpui_platform_apple", version = "=0.3.0", features = ["font-kit"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The tray's menu is a GTK 3 menu on Linux, and GTK runs on a thread of its own (`src/tray.rs`): the version tray-icon's
@@ -225,7 +225,7 @@ gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["fon
 gtk = "=0.18.2"
 # The last light or dark the app saw, for windows that open before the desktop portal answers (`crates/nexus-desktop-ui/src/appearance.rs`,
 # the patched copy in `vendor/`).
-gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
+gpui-linux = { package = "gpui_platform_linux", version = "=0.3.0", default-features = false }
 # The panel stays on top on X11 (`src/panel.rs`, `x11`): GPUI's X11 windows have no such option.
 # The X11 crate GPUI's Linux layer already uses, and the window handle that names the panel's X11 window.
 x11rb = "0.13"

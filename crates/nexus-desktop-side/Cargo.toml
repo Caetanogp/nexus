@@ -28,7 +28,7 @@ nexus-desktop-command-tray = { path = "../nexus-desktop-command-tray" }
 nexus-browser = { path = "../nexus-browser" }
 # The browser tools' moves and routes (`browser/agent.rs`).
 nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 lsp-types = "=0.97.0"
 # GPUI Kit does not include highlight queries for these two grammars.
 tree-sitter-swift = "=0.7.4"
@@ -61,7 +61,7 @@ nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 nexus-desktop-web = { path = "../nexus-desktop-web", features = ["test-support"] }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 # A server shell over an in-memory host (`terminal/server_shell_tests.rs`).
 nexus-remote = { path = "../nexus-remote" }
 

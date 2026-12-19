@@ -41,6 +41,7 @@ pub mod minimap_span;
 pub mod model_panel_parts;
 pub mod motion;
 pub mod note_link;
+pub mod open_window;
 pub mod os_motion;
 pub mod palette;
 pub mod panel_motion;

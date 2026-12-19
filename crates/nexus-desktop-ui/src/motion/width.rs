@@ -37,14 +37,6 @@ struct CollapsingWidth {
     content: AnyElement,
 }
 
-impl IntoElement for CollapsingWidth {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 const TWEEN: Tween = Tween::new(HOVER, standard);
 
 impl Element for CollapsingWidth {
@@ -146,14 +138,6 @@ struct RevealWidth {
     id: ElementId,
     shown: bool,
     content: Option<AnyElement>,
-}
-
-impl IntoElement for RevealWidth {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 const REVEAL: Tween = Tween::new(super::COLLAPSE, super::ease_out);

@@ -6,7 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::palette::Palette;
 
-#[derive(IntoElement)]
+#[derive(gpui_kit::IntoElement)]
 pub struct FocusHint {
     pub id: &'static str,
     pub chip: Stateful<Div>,

@@ -142,6 +142,7 @@ pub(super) unsafe fn copy(
                 format,
                 usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         });
 
@@ -169,7 +170,9 @@ pub(super) unsafe fn copy(
         }),
     );
     let release = ownership(device, raw_device, image, local_family, external_family, false)?;
-    let submission = queue.submit([acquire, encoder.finish(), release]);
+    let submission = queue
+        .submit([acquire, encoder.finish(), release])
+        .ok_or("the copy was not submitted")?;
     loop {
         match device.poll(wgpu::PollType::Wait {
             submission_index: Some(submission.clone()),
@@ -208,8 +211,13 @@ pub(super) unsafe fn acquire(
 }
 
 /// Return ring buffers no frame draws any more to wgpu's `GENERAL`, where [`acquire`] expects them. The host may write
-/// them once the returned submission is done: the renderer's reads were submitted before it.
-pub(super) fn settle(device: &wgpu::Device, queue: &wgpu::Queue, textures: &[wgpu::Texture]) -> wgpu::SubmissionIndex {
+/// them once the returned submission is done: the renderer's reads were submitted before it. `None` when nothing
+/// was submitted (a lost device), so there is nothing to wait for.
+pub(super) fn settle(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures: &[wgpu::Texture],
+) -> Option<wgpu::SubmissionIndex> {
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("web page frames handed back"),
     });
@@ -222,6 +230,21 @@ pub(super) fn settle(device: &wgpu::Device, queue: &wgpu::Queue, textures: &[wgp
         }),
     );
     queue.submit([encoder.finish()])
+}
+
+/// Whether `device` can import a dma-buf: wgpu turns these Vulkan extensions on whenever the driver has them.
+pub(super) fn can_import(device: &wgpu::Device) -> bool {
+    // SAFETY: reads the device's list of enabled extensions.
+    unsafe { device.as_hal::<Vulkan>() }.is_some_and(|hal| {
+        let enabled = hal.enabled_device_extensions();
+        [
+            ash::khr::external_memory_fd::NAME,
+            ash::ext::external_memory_dma_buf::NAME,
+            ash::ext::image_drm_format_modifier::NAME,
+        ]
+        .iter()
+        .all(|name| enabled.contains(name))
+    })
 }
 
 /// The Vulkan UUID of `device`'s GPU: the web host makes its own device on the same one (`ring.rs`).
@@ -360,6 +383,7 @@ unsafe fn import_raw(
                     usage: wgpu::TextureUses::COPY_SRC | wgpu::TextureUses::RESOURCE,
                     memory_flags: wgpu::hal::MemoryFlags::empty(),
                     view_formats: vec![],
+                    texture_binding_view_dimension: None,
                 },
                 None,
                 wgpu::hal::vulkan::TextureMemory::Dedicated(owned.memory),
@@ -382,8 +406,11 @@ unsafe fn import_raw(
                 format: buffer.format,
                 usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             EXTERNAL_STATE,
+            // The producer wrote the frame: wgpu must not clear it before the first read.
+            true,
         )
     };
     Ok((source, raw_device, image, local_family, external_family))

@@ -351,21 +351,22 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
     let project = source.project.clone();
     cx.cx.update(|cx| {
         cx.global_mut::<Registry>().app_window_factory = Some(Rc::new(move |cx| {
-            let (window, workspace) = gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &accepted);
-                    workspace.fixture_terminal_views();
-                    workspace.fixture_commands_auxiliary_runs(THREAD, OTHER, &project, auxiliary.clone());
-                    workspace.journal.place_sink = Some(Rc::new(std::cell::RefCell::new(vec![])));
-                    workspace.org_scope.put_account(None, cx);
-                    workspace.terminal_identity = None;
-                    workspace.gateway_account_authority = None;
-                    workspace.code = None;
-                    workspace.runner = None;
-                    workspace
+            let (window, workspace) =
+                nexus_desktop_ui::open_window::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| {
+                        let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &accepted);
+                        workspace.fixture_terminal_views();
+                        workspace.fixture_commands_auxiliary_runs(THREAD, OTHER, &project, auxiliary.clone());
+                        workspace.journal.place_sink = Some(Rc::new(std::cell::RefCell::new(vec![])));
+                        workspace.org_scope.put_account(None, cx);
+                        workspace.terminal_identity = None;
+                        workspace.gateway_account_authority = None;
+                        workspace.code = None;
+                        workspace.runner = None;
+                        workspace
+                    })
                 })
-            })
-            .ok()?;
+                .ok()?;
             crate::windows::retention_fixtures::register(
                 Arc::new(accepted.clone()),
                 window,

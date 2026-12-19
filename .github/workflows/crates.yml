@@ -65,8 +65,8 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: |
-          rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --no-self-update
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default 1.100
       - name: Linux packages GPUI needs
         run: |
           sudo apt-get update -qq

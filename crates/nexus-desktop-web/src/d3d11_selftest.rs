@@ -1,5 +1,5 @@
 //! `NEXUS_WEB_SELFTEST=surface` on Windows: each web view opens no page and draws moving stripes instead. They are a
-//! BGRA texture made here, drawn as a surface by GPUI's D3D11 renderer (`vendor/gpui-pre-windows/src/shared_texture.rs`).
+//! BGRA texture made here, drawn as a surface by GPUI's D3D11 renderer (`vendor/gpui_renderer_d3d11/src/shared_texture.rs`).
 //! It tests the app's half of GPU frames on real hardware before the web host shares Chromium's textures.
 //!
 //! The picture is `selftest_pattern.rs`'s, the same as on macOS: moving colour bars, a band of black and white checks,
@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+use gpui_d3d11::{SharedTexture, shared_device};
 use gpui_kit::*;
-use gpui_windows::{SharedTexture, shared_device};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Texture2D,
 };

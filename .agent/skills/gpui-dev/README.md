@@ -3,7 +3,7 @@
 This skill runs your everyday Nexus desktop app from a local dev build: `main` plus the changes you include.
 It is for anyone who works on `apps/desktop/` and the crates it uses, and for their agents.
 It runs on Linux and macOS (Apple silicon).
-It needs `git`, `gh` (signed in), Python 3.11 or later, Rust 1.97 and the tools that
+It needs `git`, `gh` (signed in), Python 3.11 or later, Rust 1.100 and the tools that
 `apps/desktop/packaging/package.sh` uses.
 On Linux, the first build also installs the Rust target `x86_64-unknown-linux-musl`, and zig with cargo-zigbuild in
 `~/.local/state/gpui-dev/host-tools`, to build the Nexus host for servers and cloud machines.

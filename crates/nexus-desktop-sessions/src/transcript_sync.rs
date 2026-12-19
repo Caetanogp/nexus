@@ -520,7 +520,7 @@ mod tests {
         measured: bool,
     }
 
-    /// Minimal `ListState` model matching `vendor/gpui-pre/src/elements/list.rs`'s `remeasure_items` and `splice`.
+    /// Minimal `ListState` model matching `vendor/gpui/src/elements/list.rs`'s `remeasure_items` and `splice`.
     fn apply_edits(
         old_blocks: &[Block],
         old_starts: &[i64],

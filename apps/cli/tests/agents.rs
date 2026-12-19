@@ -343,7 +343,7 @@ fn route(method: &str, path: &str, body: &Value, setup: &Setup) -> Response {
             if let Some(limit) = setup.skills.as_ref().and_then(|skills| skills.limit.as_ref()) {
                 let refused = limit
                     .refusals
-                    .fetch_update(
+                    .try_update(
                         std::sync::atomic::Ordering::SeqCst,
                         std::sync::atomic::Ordering::SeqCst,
                         |left| left.checked_sub(1),

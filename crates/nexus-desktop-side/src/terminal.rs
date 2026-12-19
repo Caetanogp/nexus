@@ -827,7 +827,7 @@ impl Terminal {
         };
         let (copy_keys, paste_keys) = (shortcut_label::label(copy_keys), shortcut_label::label(paste_keys));
         let can_copy = self.has_selection();
-        let can_add = can_copy && window.is_action_available_in(&AddSelectionToChat, &self.focus);
+        let can_add = can_copy && window.is_action_available_in(&AddSelectionToChat, &self.focus, cx);
         let row = |id: &'static str, label: &'static str, keys: String, enabled: bool| {
             h_flex()
                 .id(id)

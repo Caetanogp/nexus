@@ -5,7 +5,7 @@ use std::{ops::Range, rc::Rc};
 
 use gpui_kit::{
     AnyElement, App, AvailableSpace, BorderStyle, Bounds, Corners, CursorStyle, Edges, Element, ElementId,
-    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, Point,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, PaintQuad, Pixels, Point,
     SharedString, StyledText, Subscription, Window, transparent_black,
 };
 
@@ -171,14 +171,6 @@ fn selection_quad_bounds(
         Point::new(end.x, end.y + line_height),
     ));
     quads
-}
-
-impl IntoElement for MessageText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for MessageText {

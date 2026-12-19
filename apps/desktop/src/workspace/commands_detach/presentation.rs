@@ -127,7 +127,7 @@ pub(super) fn open(id: u64, cx: &mut App) -> bool {
     let constructed = Rc::new(RefCell::new(None::<Entity<SharedTerminals>>));
     let captured = constructed.clone();
     let options = crate::windows::commands_window_options(cx);
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = nexus_desktop_ui::open_window::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let commands = if current(id, cx) {
                 let state = slot.borrow_mut().take();

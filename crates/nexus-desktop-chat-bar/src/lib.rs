@@ -208,7 +208,7 @@ pub fn show(cx: &mut App) {
         app_id: Some(nexus_desktop_services::app_id::get()),
         ..WindowOptions::default()
     };
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = nexus_desktop_ui::open_window::open_window(options, cx, |window, cx| {
         cx.new(|cx| view::ChatBar::new(agent, conversation, window, cx))
     });
     match opened {

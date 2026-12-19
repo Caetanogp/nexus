@@ -123,7 +123,7 @@ pub(super) fn shows(crew: &Crew, width: f32) -> bool {
 }
 
 /// A route from the parent's mark to the child's: an S curve, as the full map's edges.
-fn curve(from: Point<Pixels>, to: Point<Pixels>, dashed: bool) -> Option<Path<Pixels>> {
+fn curve(from: Point<Pixels>, to: Point<Pixels>, dashed: bool) -> Option<Path> {
     let half = MARK / 2.;
     let start = point(from.x + px(half), from.y);
     let end = point(to.x - px(half), to.y);

@@ -177,7 +177,7 @@ impl Document {
         if self
             .0
             .version
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (current != 0).then_some(version)
             })
             .is_err()

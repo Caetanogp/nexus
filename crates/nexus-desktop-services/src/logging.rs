@@ -171,7 +171,7 @@ mod tests {
     fn the_default_shows_warnings_and_the_apps_start() {
         let (filter, warning) = choose(None, None);
         assert!(warning.is_none());
-        assert_eq!(filter.level("gpui_pre::window"), LevelFilter::Warn);
+        assert_eq!(filter.level("gpui::window"), LevelFilter::Warn);
         assert_eq!(filter.level("nexus_desktop_gpui"), LevelFilter::Info);
         assert_eq!(filter.level("nexus_desktop_gpui::gateway"), LevelFilter::Info);
         assert_eq!(filter.max(), LevelFilter::Info);
@@ -194,9 +194,9 @@ mod tests {
         let filter = Filter::parse("info,nexus_desktop_gpui=debug,nexus_desktop_gpui::web=error").unwrap();
         assert_eq!(filter.level("nexus_desktop_gpui::gateway"), LevelFilter::Debug);
         assert_eq!(filter.level("nexus_desktop_gpui::web::client"), LevelFilter::Error);
-        assert_eq!(filter.level("gpui_pre"), LevelFilter::Info);
+        assert_eq!(filter.level("gpui"), LevelFilter::Info);
         let only = Filter::parse("nexus_desktop_gpui=debug").unwrap();
-        assert_eq!(only.level("gpui_pre"), LevelFilter::Off);
+        assert_eq!(only.level("gpui"), LevelFilter::Off);
         let bare = Filter::parse("nexus_desktop_gpui").unwrap();
         assert_eq!(bare.level("nexus_desktop_gpui"), LevelFilter::Trace);
         assert_eq!(Filter::parse("OFF").unwrap().max(), LevelFilter::Off);

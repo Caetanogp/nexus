@@ -216,7 +216,7 @@ Install the toolchain once:
 
 | | What to install |
 | --- | --- |
-| Everyone | Rust 1.97 through rustup. `rust-toolchain.toml` pins it, and rustup installs it on first use. |
+| Everyone | Rust 1.100 through rustup. `rust-toolchain.toml` pins it, and rustup installs it on first use. |
 | macOS | The Xcode command line tools (`xcode-select --install`), cmake and Ninja (`brew install cmake ninja`). GPUI compiles its Metal shaders at run time, so full Xcode is not needed. |
 | Linux (Arch) | `sudo pacman -S base-devel clang cmake fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libxcb vulkan-icd-loader ninja alsa-lib gtk3 libayatana-appindicator` and your GPU's Vulkan driver |
 | Linux (Debian, Ubuntu) | `sudo apt install build-essential clang cmake libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 ninja-build libasound2-dev libgtk-3-dev libayatana-appindicator3-dev` |
@@ -490,8 +490,8 @@ Before you add code, read the [code guide](docs/code-guide.md) for the rules and
 
 These choices describe the current implementation and its remaining tradeoffs.
 
-- **GPUI through GPUI Kit 0.9.0.** Zed does not publish a current `gpui` crate.
-  Longbridge's `gpui-kit` pins a matching set of GPUI snapshots (`gpui-pre` 0.3.11) and adds the components: text
+- **GPUI through GPUI Kit 1.0.0.** Zed publishes GPUI as the standalone `gpui` crate.
+  Longbridge's `gpui-kit` pins a matching `gpui` release (0.3.0) and adds the components: text
   input, Markdown view, buttons and the title bar. Bump the pin on purpose, because any snapshot can change GPUI's
   API.
 - **Member of the root Cargo workspace.** The app builds in the repository's root workspace with the CLI and shared crates.

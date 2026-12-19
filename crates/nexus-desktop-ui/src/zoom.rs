@@ -3,7 +3,7 @@
 //! Text size zooms the whole window, as the Nexus app zooms its webview: from 50% to 200% in steps of 10%, shown as
 //! the body text's size (14px at 100%). Ctrl+= or Ctrl++ zooms in, Ctrl+- out and Ctrl+0 resets (Cmd on macOS). Ctrl
 //! or Cmd with the wheel does not zoom the app: it reaches the element under the pointer, so a canvas zooms with it.
-//! GPUI draws it (`vendor/gpui-pre`, `ui_zoom`): every window lays out smaller and draws at a larger scale. Reduce motion
+//! GPUI draws it (`vendor/gpui`, `ui_zoom`): every window lays out smaller and draws at a larger scale. Reduce motion
 //! is GPUI's own switch: every animation shows its end, and a repeating one holds still. It is on while the app's
 //! switch is on or the system asks for less motion (`ui/os_motion.rs`), as the Nexus app's webview follows
 //! `prefers-reduced-motion`. The system's setting is read again every few seconds, so a change there applies at once.

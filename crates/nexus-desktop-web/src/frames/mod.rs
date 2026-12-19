@@ -42,11 +42,7 @@ pub(super) fn wanted() -> bool {
         // asked to on another. So: an X display, and no other backend asked for.
         && std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
         && nexus_desktop_services::config::cef_ozone().map_or(true, |ozone| ozone == "x11")
-        && gpui_wgpu::shared_device().is_some_and(|(device, _)| {
-            device
-                .features()
-                .contains(gpui_wgpu::wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF)
-        })
+        && gpui_wgpu::shared_device().is_some_and(|(device, _)| crate::dmabuf::can_import(&device))
 }
 
 /// Turn GPU frames off for the app's life, and open this page again with CPU frames.

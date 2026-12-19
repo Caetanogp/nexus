@@ -1,6 +1,6 @@
 //! Frosted glass: a surface that blurs what is drawn under it, then tints it, as Zeron's composer, menus and toasts
 //! are (`ui/src/glass.rs`, blur 16). The blur is GPUI's backdrop blur (`Window::paint_backdrop_blur`, ported from
-//! zui into `vendor/gpui-pre`). A renderer that cannot blur skips it, and the tint alone shows, so the tint is strong
+//! zui into `vendor/gpui`). A renderer that cannot blur skips it, and the tint alone shows, so the tint is strong
 //! enough to read text over. How far it blurs is the Transparency setting's Blur (`frost::Frost::glass_px`): 16 px by
 //! default, none at 0.
 //!

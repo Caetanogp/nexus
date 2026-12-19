@@ -110,14 +110,6 @@ pub trait TweenExt: IntoElement + Sized + 'static {
 
 impl<E: IntoElement + 'static> TweenExt for E {}
 
-impl<E: IntoElement + 'static> IntoElement for TweenElement<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl<E: IntoElement + 'static> Element for TweenElement<E> {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();

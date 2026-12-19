@@ -17,7 +17,7 @@ grok = ["nexus-workbench/grok"]
 test-support = ["nexus-desktop-services/test-support"]
 
 [dependencies]
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
@@ -35,6 +35,6 @@ uuid = { version = "=1.28.0", features = ["v4"] }
 # A sent file's bytes in the attached-files tests (`attached_files.rs`), the services crate's version.
 base64 = "=0.22.1"
 # GPUI's test platform (`TestAppContext`) for the bots model's tests.
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 tempfile = "=3.27.0"

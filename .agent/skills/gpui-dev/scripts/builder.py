@@ -249,8 +249,8 @@ def cargo_build(profile, svc):
 
 
 def cargo():
-    if shutil.which("rustup") and "1.97" in run(["rustup", "toolchain", "list"], check=False):
-        return ["cargo", "+1.97"]
+    if shutil.which("rustup") and "1.100" in run(["rustup", "toolchain", "list"], check=False):
+        return ["cargo", "+1.100"]
     return ["cargo"]
 
 

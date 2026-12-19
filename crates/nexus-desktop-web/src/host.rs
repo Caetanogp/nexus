@@ -68,7 +68,7 @@ pub(super) fn schedule_pump(delay_ms: i64) {
 }
 
 pub(super) fn browser_closed() {
-    let _ = OPEN.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    let _ = OPEN.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
 }
 
 /// Send `event` to the app.

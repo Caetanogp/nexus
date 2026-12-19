@@ -70,7 +70,7 @@ pub fn chip_actions(row: &Row, admin: bool) -> Vec<Action> {
 }
 
 /// A sent message's Artifact chip, with its ⋯. `chip` draws the chip around the slot it is given.
-#[derive(IntoElement)]
+#[derive(gpui_kit::IntoElement)]
 pub struct SentArtifactChip {
     pub key: SharedString,
     pub reference: Arc<ArtifactRef>,

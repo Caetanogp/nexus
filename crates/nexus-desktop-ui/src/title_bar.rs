@@ -3,7 +3,7 @@
 //! - Linux: KWin's setting on KDE Plasma, GNOME's elsewhere (`nexus_desktop_core::title_bar::linux`), read at each double
 //!   click, so a change in System Settings applies at once. Maximize or restore, minimize, the window menu, or nothing.
 //!   GPUI Kit's title bar would always maximize; the workspace's bar takes the double click first.
-//! - macOS: GPUI's own handler (`titlebar_double_click`, in `vendor/gpui-pre-macos`) reads `AppleActionOnDoubleClick`.
+//! - macOS: GPUI's own handler (`titlebar_double_click`, in `vendor/gpui_platform_macos`) reads `AppleActionOnDoubleClick`.
 //! - Windows: the bar is the window's caption area, and Windows maximizes or restores it, as the Nexus app does.
 
 use gpui_kit::*;

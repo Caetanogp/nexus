@@ -186,14 +186,6 @@ struct MarkState {
     frame_pending: Rc<Cell<bool>>,
 }
 
-impl IntoElement for BreathingMark {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for BreathingMark {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();

@@ -8,8 +8,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, Pixels, SharedString, Style, TextAlign, Window, point, px, relative, size,
+    App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId,
+    Pixels, SharedString, Style, TextAlign, Window, point, px, relative, size,
 };
 
 /// How wide the fade is.
@@ -97,14 +97,6 @@ impl FadingTitle {
     /// Write into `cut`, on each paint, whether the title fades because its box is too narrow.
     pub fn report_cut(mut self, cut: Rc<Cell<bool>>) -> Self {
         self.cut = Some(cut);
-        self
-    }
-}
-
-impl IntoElement for FadingTitle {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
         self
     }
 }

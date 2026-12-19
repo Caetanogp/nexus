@@ -24,6 +24,6 @@ nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }

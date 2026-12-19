@@ -12,20 +12,21 @@ fn fresh_factory(probe: &Probe, source: &SourceStore, rpc: &Rpc, ready: bool, cx
     let (probe, source, rpc) = (probe.clone(), source.source(), rpc.clone());
     cx.cx.update(|cx| {
         cx.global_mut::<Registry>().app_window_factory = Some(Rc::new(move |cx| {
-            let (window, workspace) = gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &probe);
-                    assert!(
-                        workspace.journal.place_sink.is_some(),
-                        "fixture navigation must stay in memory"
-                    );
-                    if ready {
-                        install_source(&mut workspace, &source, &rpc);
-                    }
-                    workspace
+            let (window, workspace) =
+                nexus_desktop_ui::open_window::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| {
+                        let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &probe);
+                        assert!(
+                            workspace.journal.place_sink.is_some(),
+                            "fixture navigation must stay in memory"
+                        );
+                        if ready {
+                            install_source(&mut workspace, &source, &rpc);
+                        }
+                        workspace
+                    })
                 })
-            })
-            .ok()?;
+                .ok()?;
             crate::windows::retention_fixtures::register(Arc::new(probe.clone()), window, workspace.clone(), false, cx);
             record.borrow_mut().push((window, workspace.clone()));
             Some((window, workspace))

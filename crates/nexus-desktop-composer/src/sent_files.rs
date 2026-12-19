@@ -121,7 +121,7 @@ fn open_here(path: &Path, reveal: bool, cx: &mut App) {
 }
 
 /// One sent file's card, with its ⋯.
-#[derive(IntoElement)]
+#[derive(gpui_kit::IntoElement)]
 struct SentFileCard {
     id: ElementId,
     file: SentFile,

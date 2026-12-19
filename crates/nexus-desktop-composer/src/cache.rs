@@ -89,14 +89,6 @@ impl PlainComposer {
     }
 }
 
-impl IntoElement for PlainComposer {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for PlainComposer {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
@@ -154,14 +146,6 @@ fn cached_style(height: Pixels) -> StyleRefinement {
     style.size.height = Some(height.into());
     style.flex_shrink = Some(0.);
     style
-}
-
-impl IntoElement for CachedComposer {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 /// How a cached composer laid its view out this frame.

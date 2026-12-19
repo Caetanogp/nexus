@@ -60,14 +60,6 @@ fn shape(value: f32, moving: bool) -> Shape {
     }
 }
 
-impl IntoElement for Reveal {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Reveal {
     type RequestLayoutState = Shape;
     type PrepaintState = ();

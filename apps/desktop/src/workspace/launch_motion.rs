@@ -314,14 +314,6 @@ struct Glided {
     at: Instant,
 }
 
-impl IntoElement for Glided {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Glided {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -417,14 +409,6 @@ impl Pinned {
             size: Size::default(),
             shown: false,
         }
-    }
-}
-
-impl IntoElement for Pinned {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

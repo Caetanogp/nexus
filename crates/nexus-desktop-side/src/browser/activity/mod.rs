@@ -206,7 +206,7 @@ impl Activity {
         // let owner = self.sessions.values().next().map(|session| session.owner);
         // let options = placement::options(owner, cx);
         // let open = |options, cx: &mut App| {
-        //     gpui_kit::open_window(options, cx, |window, cx| {
+        //     nexus_desktop_ui::open_window::open_window(options, cx, |window, cx| {
         //         #[cfg(target_os = "linux")]
         //         crate::panel::float_activity(window);
         //         cx.new(|cx| pill::Pill::new(items.clone(), window, cx))

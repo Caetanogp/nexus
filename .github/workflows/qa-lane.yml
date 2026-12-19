@@ -39,8 +39,8 @@ jobs:
       - name: Install Rust
         shell: bash
         run: |
-          rustup toolchain install 1.97 --profile minimal --no-self-update
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal --no-self-update
+          rustup default 1.100
       - name: Linux packages GPUI needs, and a virtual display
         if: runner.os == 'Linux'
         run: |

@@ -155,14 +155,6 @@ struct MarksPainter {
     view: WeakEntity<MarksView>,
 }
 
-impl IntoElement for MarksPainter {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for MarksPainter {
     type RequestLayoutState = ();
     type PrepaintState = Vec<(AnyElement, ContentMask<Pixels>)>;

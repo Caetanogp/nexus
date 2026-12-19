@@ -369,7 +369,7 @@ impl SavedStarts {
     }
 
     /// The folder of start `request`: its start removes it once the session is made, with or without this window.
-    pub fn folder(&self, request: &str) -> Option<Arc<Folder>> {
+    pub(super) fn folder(&self, request: &str) -> Option<Arc<Folder>> {
         self.kept.get(request).map(|kept| kept.folder.clone())
     }
 
@@ -380,7 +380,7 @@ impl SavedStarts {
     }
 
     /// The account leaves: its starts stay on disk as they are now, and stop here until it comes back.
-    pub fn leave(&mut self, starts: &CloudStarts) {
+    pub(super) fn leave(&mut self, starts: &CloudStarts) {
         for kept in self.kept.values() {
             if let Some(task) = &kept.task {
                 task.abort();

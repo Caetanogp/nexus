@@ -29,7 +29,11 @@ impl Popup {
     pub fn open(opened: Opened, focus: bool, cx: &mut App) -> Option<AnyWindowHandle> {
         let options = WindowOptions {
             focus,
-            window_bounds: Some(WindowBounds::centered(size(px(POPUP_SIZE.0), px(POPUP_SIZE.1)), cx)),
+            window_bounds: Some(WindowBounds::centered(
+                None,
+                size(px(POPUP_SIZE.0), px(POPUP_SIZE.1)),
+                cx,
+            )),
             titlebar: Some(TitlebarOptions {
                 title: Some(TITLE.into()),
                 ..Default::default()
@@ -37,7 +41,7 @@ impl Popup {
             app_id: Some(crate::app_id::get()),
             ..Default::default()
         };
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        let opened = nexus_desktop_ui::open_window::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 let page = cx.new(|cx| WebView::adopt(opened, window, cx));
                 let subscription =

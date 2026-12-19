@@ -138,7 +138,7 @@ maps the repository, and the [contributor guide](docs/guides/contributing.md) sa
 
 ## Build from source
 
-You need Rust 1.97, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
+You need Rust 1.100, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
 the first time you run `cargo` in the repository.
 
 Then install the system packages for your platform.

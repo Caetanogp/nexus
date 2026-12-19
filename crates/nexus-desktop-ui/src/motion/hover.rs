@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use gpui_kit::{
     App, Bounds, Corners, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, IntoElement, LayoutId, MouseMoveEvent, Pixels, Position, Style, Window, fill, px,
+    InspectorElementId, LayoutId, MouseMoveEvent, Pixels, Position, Style, Window, fill, px,
 };
 
 use super::tween::{Course, Tween};
@@ -32,14 +32,6 @@ pub struct HoverFill {
 }
 
 const TWEEN: Tween = Tween::new(HOVER, standard);
-
-impl IntoElement for HoverFill {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for HoverFill {
     type RequestLayoutState = ();

@@ -22,7 +22,7 @@ use gpui_kit::*;
 
 use crate::motion;
 
-/// The app's tooltip timing (`TooltipTiming` is in `vendor/gpui-pre`, see `vendor/README.md`).
+/// The app's tooltip timing (`TooltipTiming` is in `vendor/gpui`, see `vendor/README.md`).
 pub fn timing() -> TooltipTiming {
     TooltipTiming {
         show_delay: motion::TOOLTIP_DELAY,

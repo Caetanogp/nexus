@@ -302,7 +302,7 @@ fn install_quit_handler(machines: Arc<crate::machines::Machines>, cx: &mut App) 
 /// A window's options: centred, its app_id named after the launcher entry.
 fn options(cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx)),
         window_min_size: Some(size(px(720.), px(480.))),
         // The Wayland app_id (and the X11 WM_CLASS), named after the launcher entry
         // (`packaging/linux/install.sh`): custom installs must use their own entry, or KWin shows another copy's icon.
@@ -584,7 +584,7 @@ fn open_app_window(primary: bool, cx: &mut App) -> Option<(AnyWindowHandle, Enti
     let (arrive, arrivals) = unbounded();
     // Frost: a main window lets the desktop show through, blurred, at the chosen transparency (`frost.rs`).
     let options = crate::frost::main_window(options(cx));
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = nexus_desktop_ui::open_window::open_window(options, cx, |window, cx| {
         cx.new(|cx| Workspace::new(gateway, events, arrivals, false, window, cx))
     });
     let (window, workspace) = match opened {
@@ -765,7 +765,7 @@ pub fn open_panel(options: WindowOptions, cx: &mut App) -> Option<(AnyWindowHand
         None => shell.gateway.window(),
     };
     let (arrive, arrivals) = unbounded();
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = nexus_desktop_ui::open_window::open_window(options, cx, |window, cx| {
         cx.new(|cx| Workspace::new(gateway, events, arrivals, true, window, cx))
     });
     let (window, workspace) = match opened {
