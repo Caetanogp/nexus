@@ -87,7 +87,9 @@ impl Button {
             base.opacity(DISABLED)
                 .when_some(self.why, |button, why| button.tip_disabled(why))
         } else {
-            let base = focusable(base, palette, false)
+            // An outer ring paints under the whole box, so a see-through fill (Secondary, Ghost) would show it
+            // as a solid block over the label. Those draw the ring inside instead.
+            let base = focusable(base, palette, self.variant != Variant::Primary)
                 .cursor_pointer()
                 .active(|style| style.opacity(PRESSED))
                 .when_some(self.on_click, |button, handler| button.on_click(handler));
@@ -100,7 +102,16 @@ impl Button {
                     .child(fade::hover_fill("hover", palette.hover, radius::CONTROL)),
             }
         };
-        base.child(self.label)
+        // The label shrinks and ends in an ellipsis when the button is squeezed. Clipped on the button itself, a
+        // centred label would lose its start as well as its end.
+        base.child(
+            div()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(self.label),
+        )
     }
 }
 
@@ -203,7 +214,8 @@ impl IconButton {
         let square = if self.disabled {
             square.opacity(DISABLED)
         } else {
-            focusable(square, palette, false)
+            // No fill of its own, so the ring goes inside (see `Button::render`).
+            focusable(square, palette, true)
                 .cursor_pointer()
                 .active(|style| style.opacity(PRESSED))
                 .when_some(self.on_click, |button, handler| button.on_click(handler))
