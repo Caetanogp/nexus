@@ -679,6 +679,13 @@ export function createCoreClient(options: CoreClientOptions) {
      * operation this client has no method for.
      */
     request: call,
+    /**
+     * One exchange as `request` sends it (key, headers, retries, versions), answered whole and never thrown for its
+     * status: for a caller that reads every answer itself, such as project memory's sync (`project-memory-client.ts`).
+     * A dropped connection still throws.
+     */
+    exchange: (method: string, path: string, init: { body?: unknown; idempotencyKey?: string; headers?: Record<string, string>; signal?: AbortSignal } = {}) =>
+      send(method, path, init.body, init.idempotencyKey, undefined, init.signal, init.headers),
     apps: () => call<AppList>("GET", "/v1/apps"),
     app: (id: string) => call<App>("GET", `/v1/apps/${encodeURIComponent(id)}`),
     setAppCap: (id: string, body: SetAppCapRequest) => call<App>("PUT", `/v1/apps/${encodeURIComponent(id)}/cap`, body),

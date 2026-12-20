@@ -36,3 +36,5 @@ export * from "./session-share";
 export * from "./skills";
 export * from "./project-memory-sync";
 export * from "./project-memory-outbox";
+export * from "./project-memory-wire";
+export * from "./project-memory-client";
