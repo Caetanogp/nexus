@@ -105,7 +105,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = tempfile::tempdir().expect("peer working folder");
+        let dir = crate::acp_profile::test_registry_directory().expect("peer working folder");
         let owner = LocalScope {
             user: Uuid::new_v4(),
             installation: Uuid::new_v4(),

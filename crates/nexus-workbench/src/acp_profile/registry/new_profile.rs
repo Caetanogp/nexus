@@ -110,7 +110,7 @@ fn a_new_review_cannot_overwrite_a_row_created_by_another_registry() {
     use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
     use uuid::Uuid;
 
-    let dir = tempfile::tempdir().expect("fixture directory");
+    let dir = crate::acp_profile::test_registry_directory().expect("fixture directory");
     let database = dir.path().join("profiles.db");
     let command = dir.path().join("example");
     fs::write(&command, "fixture contents, never executed").expect("write fixture");

@@ -4,6 +4,8 @@
 
 mod policy;
 mod registry;
+#[cfg(target_os = "linux")]
+pub mod registry_files;
 pub mod setup;
 #[cfg(target_os = "linux")]
 pub(crate) use registry::RunApproval;
@@ -14,6 +16,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[cfg(all(test, unix))]
+pub(crate) fn test_registry_directory() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
 
 /// Show this before collecting arguments and approving a profile.
 pub const REVIEW_WARNING: &str = "Keep credentials out of arguments and environment values. The agent can use its own tools, network, credentials and memory. Replacing the executable at the same path keeps approval.";

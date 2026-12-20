@@ -10,7 +10,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         Self {
-            dir: tempfile::tempdir().expect("registry fixture"),
+            dir: crate::acp_profile::test_registry_directory().expect("registry fixture"),
             owner: LocalScope {
                 installation: Uuid::new_v4(),
                 user: Uuid::new_v4(),
@@ -210,4 +210,31 @@ fn failed_invalidation_stays_denied_and_cannot_overwrite_a_competing_edit() {
             .revision(),
         winner
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_existing_run_refuses_a_redirected_registry() {
+    let fixture = Fixture::new();
+    let mut profiles = fixture.open();
+    let executable = fixture.dir.path().join("agent");
+    std::fs::write(&executable, "fixture").expect("write the fixture program");
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+        .expect("mark the fixture program executable");
+    profiles
+        .insert(fixture.id, fixture.owner, local("Example", &executable))
+        .expect("save a profile");
+    fixture.approval(&mut profiles);
+    let run = profiles
+        .resolve(fixture.id, fixture.owner)
+        .expect("resolve the fixture approval")
+        .run_approval()
+        .expect("read the run approval");
+    assert!(run.current().is_some());
+
+    drop(profiles);
+    let moved = fixture.dir.path().join("moved.sqlite3");
+    std::fs::rename(fixture.db(), &moved).expect("move the fixture database");
+    symlink(&moved, fixture.db()).expect("redirect the fixture database");
+    assert!(run.current().is_none());
 }

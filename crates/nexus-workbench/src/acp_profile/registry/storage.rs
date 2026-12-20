@@ -1,5 +1,7 @@
 use super::{Declaration, Entry, LocalProfile, LocalScope, ProfileId, Profiles};
 use crate::acp_profile::Profile;
+#[cfg(target_os = "linux")]
+use rusqlite::OpenFlags;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
@@ -15,7 +17,17 @@ pub(super) struct Storage {
 
 mod scope_move;
 
+#[cfg(target_os = "linux")]
+fn checked_database(path: &Path, flags: OpenFlags) -> Result<Connection, &'static str> {
+    crate::acp_profile::registry_files::check_profile_database(path, flags.contains(OpenFlags::SQLITE_OPEN_CREATE))
+        .map_err(|_| STORAGE)?;
+    Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(|_| STORAGE)
+}
+
 fn open_database(path: &Path) -> Result<Connection, &'static str> {
+    #[cfg(target_os = "linux")]
+    let db = checked_database(path, OpenFlags::default().difference(OpenFlags::SQLITE_OPEN_URI))?;
+    #[cfg(not(target_os = "linux"))]
     let db = Connection::open(path).map_err(|_| STORAGE)?;
     db.execute_batch(
         "create table if not exists acp_approvals (
@@ -288,7 +300,7 @@ pub(super) fn fingerprint(local: &LocalProfile, declaration: &Declaration) -> [u
 fn local_approval_survives_restart_and_stale_registries_lose_access() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = tempfile::tempdir().expect("approval test folder");
+    let dir = crate::acp_profile::test_registry_directory().expect("approval test folder");
     let db = dir.path().join("profiles.db");
     let executable = dir.path().join("fixture");
     std::fs::write(&executable, "fixture").expect("write test command");

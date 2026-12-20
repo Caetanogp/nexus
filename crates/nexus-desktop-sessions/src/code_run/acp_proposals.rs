@@ -118,7 +118,7 @@ pub(super) struct Adapter {
 
 impl Adapter {
     pub(super) fn enabled(data: &Path, disk: bool, composer: mcp_setup::Slot) -> Option<Arc<Self>> {
-        (disk && config::local_acp_enabled()).then(|| Arc::new(Self::new(data.join("local-acp"), composer)))
+        (disk && config::local_acp_enabled()).then(|| Arc::new(Self::new(data.to_path_buf(), composer)))
     }
 
     fn new(dir: PathBuf, composer: mcp_setup::Slot) -> Self {

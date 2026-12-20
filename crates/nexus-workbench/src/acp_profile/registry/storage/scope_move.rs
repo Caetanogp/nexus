@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn interrupted_scope_move_blocks_both_registries_until_verified_retry() {
-        let dir = tempfile::tempdir().expect("fixture directory");
+        let dir = crate::acp_profile::test_registry_directory().expect("fixture directory");
         let path = dir.path().join("profiles.db");
         let owner = LocalScope {
             installation: Uuid::new_v4(),

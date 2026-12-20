@@ -43,8 +43,16 @@
 //! mount point that the agent cannot rename, and its parent is the home folder, which the agent cannot rename either.
 //! On Windows, requested-secret folders stay open because all sandboxed agents share the RESTRICTED SID.
 //!
-//! Nexus's own agent is left as it is for now, as with the empty CLI config ([`crate::agent_cli_config`]). So is Codex
-//! on macOS ([`left_out`]): its own Seatbelt sandbox cannot start inside this one.
+//! The custom ACP profile registry lives in the closed path `~/.nexus/local-acp`.
+//! The registry is closed to processes inside the sandbox.
+//! The app's terminal tools and Nexus's own agent run outside that sandbox.
+//! On Linux, bubblewrap covers the `.nexus` entry with a mount the agent cannot rename.
+//! On macOS, the Seatbelt deny rule covers the entry itself.
+//! Moving a data folder gives it a new installation ID, so its approvals need review again.
+//!
+//! The sandbox is off by default. Without working bubblewrap, Linux agents run unsandboxed.
+//! Bubblewrap can fall back to the host's `/proc` and shares the abstract D-Bus socket namespace.
+//! On macOS, Codex keeps its own sandbox ([`left_out`]).
 //!
 //! Claude Code also gets read deny rules for the closed folders ([`with_claude_denies`]): permission rules for its
 //! file tools, and the same folders in its own sandbox's `sandbox.filesystem.denyRead`, with the open ones in
@@ -168,21 +176,20 @@ pub fn plan(
     plan
 }
 
-/// `plan` without the open folders whose real location escapes the closed folder they belong to, with those dropped.
-/// `resolve` gives a path's real location (`None` when it does not exist). An open folder stays when its real
-/// location is inside its closed folder's, is not a closed folder or holds one, holds no other open folder, and lies
-/// in no other closed folder. Otherwise a link (say `~/.nexus/pages` to another session's secrets) would open what is
-/// closed. An open folder can contain a runtime mask because bubblewrap applies the mask after the open bind.
+/// Drop an open folder when it resolves to a different location under its closed owner.
+/// An open folder keeps its relative path under the resolved owner. It cannot overlap another closed folder.
+/// An open folder can contain a runtime mask because bubblewrap applies the mask after the open bind.
 pub fn without_escaping_open(plan: &Plan, resolve: &dyn Fn(&Path) -> Option<PathBuf>) -> (Plan, Vec<PathBuf>) {
     let real = |path: &Path| resolve(path).unwrap_or_else(|| path.to_path_buf());
     let closed: Vec<(&PathBuf, PathBuf)> = plan.closed.iter().map(|dir| (dir, real(dir))).collect();
     let runtime: Vec<PathBuf> = plan.runtime_dirs.iter().map(|dir| real(dir)).collect();
     let open: Vec<(&PathBuf, PathBuf)> = plan.open.iter().map(|dir| (dir, real(dir))).collect();
     let stays = |dir: &PathBuf, at: &PathBuf| {
-        let Some((_, owner)) = closed.iter().find(|(closed, _)| dir.starts_with(closed)) else {
+        let Some((original, owner)) = closed.iter().find(|(closed, _)| dir.starts_with(closed)) else {
             return false;
         };
-        at.starts_with(owner)
+        dir.strip_prefix(original)
+            .is_ok_and(|relative| !relative.as_os_str().is_empty() && owner.join(relative) == *at)
             && runtime.iter().all(|dir| !at.starts_with(dir))
             && closed.iter().all(|(other, other_at)| {
                 !other_at.starts_with(at) && (!at.starts_with(other_at) || dir.starts_with(other))

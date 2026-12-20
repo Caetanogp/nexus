@@ -87,7 +87,7 @@ impl AcpProposalSurface {
                 return Err("Desktop cannot save this profile until local configuration for its environment values is available.");
             }
             let organization = adapter.organization(&authority)?;
-            let path = local_acp::profile_database(&adapter.dir)?;
+            let path = local_acp::profile_database()?;
             // Scope recovery uses Workbench's store. Complete it before taking the review queue.
             wb.restore_local_acp_scope(&path, &authority.scope, authority.local_scope, &organization)
                 .map_err(|_| "Could not verify the local ACP profile scope.")?;
@@ -170,7 +170,7 @@ impl Adapter {
         }
         self.check_save(surface, &save.authority, &save.prepared.review)
             .map_err(|_| AcpProposalSaveError::Stale)?;
-        local_acp::existing_profile_database(&self.dir).map_err(|_| AcpProposalSaveError::Retryable)?;
+        local_acp::existing_profile_database().map_err(|_| AcpProposalSaveError::Retryable)?;
         self.commit(surface, &save.authority, &save.prepared)
     }
 

@@ -32,7 +32,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = tempfile::tempdir().expect("fixture directory");
+        let dir = crate::acp_profile::test_registry_directory().expect("fixture directory");
         let original = executable(dir.path(), "example");
         let command = dir.path().join("selected");
         target(&command, &original);

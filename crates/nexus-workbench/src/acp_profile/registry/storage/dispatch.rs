@@ -4,9 +4,9 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use rusqlite::{OpenFlags, Transaction, TransactionBehavior};
 
-use super::{ProfileId, RunApproval, current_approval, scope_move};
+use super::{ProfileId, RunApproval, checked_database, current_approval, scope_move};
 
 type ProfileGate = RwLock<()>;
 static GATES: LazyLock<Mutex<BTreeMap<ProfileId, Weak<ProfileGate>>>> = LazyLock::new(Mutex::default);
@@ -32,7 +32,7 @@ impl RunApproval {
     }
 
     pub(crate) fn current(&self) -> Option<()> {
-        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        let db = checked_database(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
         db.busy_timeout(Duration::from_millis(100)).ok()?;
         let read = Transaction::new_unchecked(&db, TransactionBehavior::Deferred).ok()?;
         if scope_move::blocked(&read, &self.scope, self.owner).ok()? {
