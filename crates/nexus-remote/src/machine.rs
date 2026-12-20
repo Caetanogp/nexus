@@ -287,6 +287,7 @@ impl Default for Backoff {
 
 use nexus_workbench::secret_files;
 mod active_secrets;
+pub mod connection_state;
 mod transcript;
 
 pub(crate) use active_secrets::ActiveSecrets;
