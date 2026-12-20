@@ -17,7 +17,7 @@ use crate::{
     event::{PermissionMode, SessionAgent, WbEvent},
     lines::{LineEnding, Lines},
     local_acp::{AccessError, Run, Start, spawn},
-    now_ms, process,
+    now_ms, process, run_mark,
 };
 use uuid::Uuid;
 
@@ -65,13 +65,17 @@ pub(super) async fn launch(
                 stopping.clone(),
             )?
             .map(Arc::new);
+            let mark = run_mark::RunMark::new();
+            spec.env.insert(run_mark::RUN_VAR.into(), mark.to_string());
             let protected = agent_sandbox::wrapped(&spec, SessionAgent::Acp, run.id())
                 .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?;
             let mut driver = local_driver(start, cwd)?;
 
-            let child = start
-                .profile
-                .while_approved(|| spawn::spawn(&protected, check_policy))?;
+            let (child, mut state) = start.profile.while_approved(|| {
+                // Forced shutdown must see every peer that has already spawned.
+                let state = wb.inner.custom_processes.state();
+                Ok((spawn::spawn(&protected, check_policy)?, state))
+            })?;
             let id = run.id().to_owned();
             let key = Uuid::new_v4();
             let (prompts, pending_prompts) = mpsc::channel(32);
@@ -87,22 +91,21 @@ pub(super) async fn launch(
                 approvals: approvals.clone(),
                 memory: memory.clone(),
                 group: group.clone(),
+                mark: mark.clone(),
                 #[cfg(test)]
                 spawned_pid: child.id().expect("the peer was just spawned"),
                 stop,
                 interrupt,
                 done,
             };
-            {
-                let mut state = wb.inner.custom_processes.state();
-                if state.force_stopped {
-                    group.kill();
-                }
-                if state.epoch != epoch {
-                    control.request_stop();
-                }
-                state.running.insert(key, control.clone());
+            if state.force_stopped {
+                control.force_stop();
             }
+            if state.epoch != epoch {
+                control.request_stop();
+            }
+            state.running.insert(key, control.clone());
+            drop(state);
 
             let wb = wb.clone();
             let control_done = control.stop.clone();
@@ -114,6 +117,7 @@ pub(super) async fn launch(
                 let result = Session { driver, turns }
                     .run(
                         (child, group),
+                        mark,
                         pending_prompts,
                         pending_decisions,
                         stopping,
@@ -160,6 +164,7 @@ impl Session<'_> {
     async fn run(
         mut self,
         (mut child, group): (Child, Group),
+        mark: run_mark::RunMark,
         mut prompts: mpsc::Receiver<String>,
         mut decisions: mpsc::Receiver<Decision>,
         mut stopping: watch::Receiver<bool>,
@@ -171,6 +176,8 @@ impl Session<'_> {
         let mut buffer = Vec::new();
         let mut deadline = Some(Instant::now() + STARTUP);
         let mut exit_status = None;
+        let mut leftovers = None;
+        let end_run = |mark| nexus_task::spawn_blocking(move || run_mark::end_run_blocking(mark));
         let mut input_closed = false;
         let mut read = true;
         let mut output_burst = 0usize;
@@ -212,7 +219,7 @@ impl Session<'_> {
                         }
                         _ = until(deadline) => {
                             if let Some(status) = exit_status {
-                                return Err(exit_failure(status, self.turns.bound).into());
+                                return self.exit_result(status);
                             }
                             if input_closed {
                                 return Err(AccessError::PeerInputClosed);
@@ -228,15 +235,14 @@ impl Session<'_> {
                         exit = group.wait(&mut child), if exit_status.is_none() => {
                             let status = exit.map_err(|error| error.to_string())?;
                             exit_status = Some(status);
+                            // A descendant can hold stdout open after the peer exits.
+                            leftovers = Some(end_run(mark.clone()));
                             prompts.close();
                             decisions.close();
                             self.turns.close_approvals();
                             deadline = Some(Instant::now() + process::DRAIN);
-                            if !read && (!status.success() || !self.turns.bound || self.turns.active.is_some()) {
-                                return Err(exit_failure(status, self.turns.bound).into());
-                            }
                             if !read {
-                                return Ok(());
+                                return self.exit_result(status);
                             }
                             continue;
                         }
@@ -274,11 +280,7 @@ impl Session<'_> {
                                         buffer.clear();
                                     }
                                     if let Some(status) = exit_status {
-                                        return if status.success() && self.turns.bound && self.turns.active.is_none() {
-                                            Ok(())
-                                        } else {
-                                            Err(exit_failure(status, self.turns.bound).into())
-                                        };
+                                        return self.exit_result(status);
                                     }
                                     if !input_closed {
                                         deadline = Some(Instant::now() + process::DRAIN);
@@ -386,9 +388,21 @@ impl Session<'_> {
         };
         drop(stdin);
         let reaped = cleanup.is_ok();
+        // The runner waits for the last signal before it releases this process.
+        if let Err(error) = leftovers.unwrap_or_else(|| end_run(mark)).await {
+            eprintln!("local ACP leftover cleanup: {error}");
+        }
         let result = result.or_else(AccessError::process_result).and(cleanup);
         self.turns.retain_pending_text(self.driver.end_text());
         self.turns.end(result, reaped)
+    }
+
+    fn exit_result(&self, status: std::process::ExitStatus) -> LiveResult<()> {
+        if status.success() && self.turns.bound && self.turns.active.is_none() {
+            Ok(())
+        } else {
+            Err(exit_failure(status, self.turns.bound).into())
+        }
     }
 
     fn drain(&mut self, output: impl IntoIterator<Item = Out>) -> LiveResult<()> {

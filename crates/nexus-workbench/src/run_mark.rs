@@ -103,14 +103,17 @@ fn end_orphaned_runs_of(grace: Duration, wanted: impl Fn(&str) -> bool) -> usize
 /// [`LEFTOVER_GRACE`]. Call it after the harness was reaped. Nothing on Windows, where a Job Object holds the tree.
 pub fn end_run(mark: RunMark) {
     #[cfg(unix)]
-    std::thread::spawn(move || {
-        let ended = end_marked(RUN_VAR, mark.as_str(), Some(LEFTOVER_GRACE));
-        if ended > 0 {
-            eprintln!("nexus-workbench: ended {ended} process(es) that run {mark} left behind");
-        }
-    });
+    std::thread::spawn(move || end_run_blocking(mark));
     #[cfg(not(unix))]
     let _ = mark;
+}
+
+#[cfg(unix)]
+pub(crate) fn end_run_blocking(mark: RunMark) {
+    let ended = end_marked(RUN_VAR, mark.as_str(), Some(LEFTOVER_GRACE));
+    if ended > 0 {
+        eprintln!("nexus-workbench: ended {ended} process(es) that run {mark} left behind");
+    }
 }
 
 /// Ends every process whose environment sets `var` to `value`, wherever its process group or session is, and returns

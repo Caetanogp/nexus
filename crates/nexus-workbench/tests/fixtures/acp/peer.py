@@ -329,6 +329,27 @@ def serve(load, stack):
                 trace(memory_status=status, memory_response=body)
                 send(id=request, result=dict(stopReason="end_turn"))
                 continue
+            if script in ("detached-descendant", "exit-with-detached-output"):
+                holds_output = script == "exit-with-detached-output"
+                stdout = None if holds_output else subprocess.DEVNULL
+                if not holds_output:
+                    # The exec preserves SIG_IGN, so the child needs SIGKILL.
+                    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                try:
+                    # Bound the child's lifetime even if the runner fails to stop it.
+                    child = subprocess.Popen(
+                        ["/bin/sleep", "15"], start_new_session=True,
+                        stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL)
+                finally:
+                    if not holds_output:
+                        signal.signal(signal.SIGTERM, previous)
+                trace(detached_pid=child.pid, run_mark=os.getenv("NEXUS_RUN"))
+                send(id=request, result=dict(stopReason="end_turn"))
+                if holds_output:
+                    while not Path("release-exit").exists():
+                        time.sleep(0.01)
+                    return
+                continue
             if script == "descendant":
                 start_child(stack)
             pending = prompt(session, request, script, turn)
