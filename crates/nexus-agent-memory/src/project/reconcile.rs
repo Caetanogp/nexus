@@ -1,16 +1,18 @@
-//! Matching the outbox to a fresh snapshot, in the snapshot's transaction.
+//! Matching the outbox to a fresh snapshot, in the transaction that swaps it in.
 //!
 //! A snapshot follows a first sync, or a reset when this computer was away longer than Gateway keeps its feed. Each
 //! waiting operation is checked against the notes the snapshot holds:
-//! - a create whose note is there already committed: it leaves the outbox;
+//! - a create whose note is there already committed: it leaves the outbox, and edits written on top of its draft wait
+//!   for the person, since the note may have moved on;
 //! - a create whose note was deleted, or an edit of a note that is gone, waits for the person (an edit never brings a
 //!   note back), and a delete of a note that is gone is done;
 //! - an operation older than the send window waits for the person: a fresh action sends it as a new operation;
 //! - the rest are sent as they are, with their revision, and Gateway's `If-Match` check decides.
 
+use std::collections::HashSet;
 use std::io;
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::outbox::{self, OpKind, OpState, SEND_WINDOW_SECS, to_review_after_delete};
 use super::sql;
@@ -26,49 +28,45 @@ pub struct Reconciled {
     pub to_send: usize,
 }
 
-pub(super) fn after_snapshot(tx: &Transaction<'_>, now: u64) -> io::Result<Reconciled> {
+pub(super) fn after_snapshot(tx: &Connection, now: u64) -> io::Result<Reconciled> {
     let mut result = Reconciled::default();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for op in outbox::all(tx)? {
-        if op.state != OpState::Pending {
+        // An earlier step may have moved it.
+        let state: Option<String> = tx
+            .query_row("select state from outbox where op_id = ?1", [&op.op_id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(sql)?;
+        if op.state != OpState::Pending || state.as_deref() != Some("pending") {
             continue;
         }
         let first = seen.insert(op.note_id.clone());
-        let live: Option<i64> = tx
-            .query_row("select revision from notes where id = ?1", [&op.note_id], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(sql)?;
-        let deleted: Option<i64> = tx
-            .query_row("select revision from tombstones where id = ?1", [&op.note_id], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(sql)?;
+        let live: Option<i64> = revision(tx, "notes", &op.note_id)?;
+        let deleted: Option<i64> = revision(tx, "tombstones", &op.note_id)?;
         match op.kind {
             OpKind::Create if live.is_some() => {
                 tx.execute("delete from outbox where op_id = ?1", [&op.op_id])
                     .map_err(sql)?;
-                if let Some(revision) = live {
-                    tx.execute(
-                        "update outbox set base_revision = ?2 \
-                         where note_id = ?1 and base_revision is null and kind != 'create'",
-                        rusqlite::params![op.note_id, revision],
+                result.to_review += tx
+                    .execute(
+                        "update outbox set state = 'conflict', conflict_revision = ?2, conflict_deleted = 0 \
+                         where note_id = ?1 and state = 'pending' and base_revision is null and kind != 'create'",
+                        params![op.note_id, live],
                     )
                     .map_err(sql)?;
-                }
                 result.done += 1;
                 continue;
             }
             OpKind::Create if deleted.is_some() => {
-                review(tx, &op.op_id, "conflict", deleted)?;
+                review(tx, &op.op_id, "conflict", deleted, true)?;
                 to_review_after_delete(tx, &op.note_id)?;
                 result.to_review += 1;
                 continue;
             }
             OpKind::Edit if live.is_none() && op.base_revision.is_some() => {
-                review(tx, &op.op_id, "conflict", deleted)?;
+                review(tx, &op.op_id, "conflict", deleted, true)?;
                 result.to_review += 1;
                 continue;
             }
@@ -81,7 +79,7 @@ pub(super) fn after_snapshot(tx: &Transaction<'_>, now: u64) -> io::Result<Recon
             _ => {}
         }
         if first && now.saturating_sub(op.created_at) > SEND_WINDOW_SECS {
-            review(tx, &op.op_id, "expired", None)?;
+            review(tx, &op.op_id, "expired", None, false)?;
             result.to_review += 1;
         } else {
             result.to_send += 1;
@@ -90,11 +88,18 @@ pub(super) fn after_snapshot(tx: &Transaction<'_>, now: u64) -> io::Result<Recon
     Ok(result)
 }
 
-fn review(tx: &Transaction<'_>, op_id: &str, state: &str, revision: Option<i64>) -> io::Result<()> {
-    let deleted = state == "conflict";
+fn revision(tx: &Connection, table: &str, id: &str) -> io::Result<Option<i64>> {
+    tx.query_row(&format!("select revision from {table} where id = ?1"), [id], |row| {
+        row.get(0)
+    })
+    .optional()
+    .map_err(sql)
+}
+
+fn review(tx: &Connection, op_id: &str, state: &str, revision: Option<i64>, deleted: bool) -> io::Result<()> {
     tx.execute(
         "update outbox set state = ?2, conflict_revision = ?3, conflict_deleted = ?4 where op_id = ?1",
-        rusqlite::params![op_id, state, revision, deleted],
+        params![op_id, state, revision, deleted],
     )
     .map_err(sql)?;
     Ok(())
