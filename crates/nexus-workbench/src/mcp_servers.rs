@@ -582,7 +582,8 @@ mod antigravity_grants;
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]
 pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
 
-/// Built-in Nexus tools that can run without approval. Ask can spend model budget.
+/// Built-in Nexus tools that can run without approval: the contract's reads, memory's reads and the docs tools. Ask
+/// can spend model budget.
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]
 pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {
     nexus_client::mcp::tools()
@@ -599,6 +600,8 @@ pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String>
                 }),
         )
         .filter(|name| name != nexus_client::mcp_catalog::ASK_TOOL_NAME)
+        // The docs tools read nexus.inc's public docs, and nothing else (`nexus_client::mcp_docs`).
+        .chain(nexus_client::mcp_catalog::DOCS_TOOL_NAMES.map(String::from))
         .collect()
 }
 

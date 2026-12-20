@@ -1213,10 +1213,18 @@ mod tests {
         env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone())
     }
 
-    /// Claude's `--mcp-config=` argument as JSON.
+    /// Claude's `--mcp-config=` argument as JSON. The only other argument pre-allows the built-in server's reads.
     fn claude_config(args: &[String]) -> Value {
-        assert_eq!(args.len(), 1, "{args:?}");
-        serde_json::from_str(args[0].strip_prefix("--mcp-config=").expect("flag")).expect("json")
+        let [config, rest @ ..] = args else {
+            panic!("no arguments")
+        };
+        assert!(
+            rest.iter().all(|arg| arg
+                .strip_prefix("--allowedTools=")
+                .is_some_and(|list| list.split(',').all(|tool| tool.starts_with("mcp__nexus__")))),
+            "{args:?}"
+        );
+        serde_json::from_str(config.strip_prefix("--mcp-config=").expect("flag")).expect("json")
     }
 
     /// The entry Claude gets for a stdio server `name`: the launcher, with no variables of its own.

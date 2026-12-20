@@ -119,6 +119,8 @@ pub mod mcp;
 #[cfg(feature = "mcp")]
 pub mod mcp_ask;
 pub mod mcp_catalog;
+#[cfg(feature = "mcp")]
+pub mod mcp_docs;
 
 pub use error::{CoreError, Error, Result, Transport};
 pub use sse::ChatOutcome;

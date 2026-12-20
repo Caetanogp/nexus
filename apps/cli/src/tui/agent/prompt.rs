@@ -80,8 +80,8 @@ command, and the topic `nexus <command>`, such as `nexus pages share`, for one c
 /// The rules that hold whatever the topic. The last two are here, not only in a topic, because the map above tells the
 /// agent of commands that delete, share and take keys before it has read anything.
 const RULES: &str = "Rules about Nexus:\n\
-- Before you answer a question about Nexus, or use one of its features, read its topic with nexus_docs. Do not answer \
-from memory, and do not run a command to learn its usage.\n\
+- Before you answer a question about Nexus, or use one of its features, read its topic with nexus_docs first, then \
+search_nexus_docs (the live docs) for what the topics miss. Do not answer from memory, and do not run a command to learn its usage.\n\
 - Say only what the docs or a command's output say. When they do not cover something, say that you do not know.\n\
 - Never offer a Nexus feature, a nexus command or a flag of one that they do not name.\n\
 - Read from Nexus freely, and publish a private page when it helps. Make any other change in Nexus only when the \
@@ -367,6 +367,7 @@ mod tests {
             );
         }
         assert!(prompt.contains("nexus_docs") && prompt.contains("`nexus <command>`"));
+        assert!(prompt.contains(super::super::docs_search::TOOL), "the live docs search");
     }
 
     /// The names in square brackets, which the prompt uses for topics only.
@@ -478,7 +479,7 @@ mod tests {
     /// Every step sends the prompt: it stays a map, not a manual.
     #[test]
     fn stays_short() {
-        for (host, most) in [(Host::Terminal, 3_500), (Host::Desktop, 4_300), (Host::Program, 3_200)] {
+        for (host, most) in [(Host::Terminal, 3_600), (Host::Desktop, 4_400), (Host::Program, 3_300)] {
             let size = prompt(host, &[]).chars().count();
             assert!(size <= most, "{host:?}: {size} characters, more than {most}");
         }

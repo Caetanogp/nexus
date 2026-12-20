@@ -12,6 +12,7 @@
 //! map of Nexus, and what this session has. `knowledge.rs` is what it reads when it needs it, with `nexus_docs`.
 
 pub mod cells;
+pub mod docs_search;
 pub mod knowledge;
 pub mod mcp;
 pub mod memory;
@@ -84,6 +85,7 @@ pub(crate) fn specs(mcp: Option<&mcp::Mcp>, memory: Option<&nexus_agent_memory::
             list.retain(|spec| spec["function"]["name"] != "run_command");
         }
         list.push(knowledge::spec());
+        list.push(docs_search::spec());
         if memory.is_some() {
             list.extend(memory::specs());
         }
@@ -374,6 +376,8 @@ impl Run<'_> {
                         None if call.name == knowledge::TOOL => {
                             knowledge::run(&call.arguments, &|| knowledge::status(self.client, self.url, self.host))
                         }
+                        // The live docs read only too.
+                        None if call.name == docs_search::TOOL => docs_search::run(&call.arguments),
                         None => self
                             .memory
                             .and_then(|session| memory::run(session, &call.name, &call.arguments, &mut ask))
@@ -656,7 +660,7 @@ mod tests {
             .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
             .collect();
         assert!(
-            names.contains(&"read_file") && names.contains(&knowledge::TOOL),
+            names.contains(&"read_file") && names.contains(&knowledge::TOOL) && names.contains(&docs_search::TOOL),
             "{names:?}"
         );
         assert!(

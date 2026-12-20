@@ -3,7 +3,8 @@
 //! person's own identity, budget and policy. The TypeScript
 //! CLI's twin is `interfaces/src/mcp.ts`.
 //!
-//! One tool, `ask`, asks the person's own agent instead ([`crate::mcp_ask`]).
+//! One tool, `ask`, asks the person's own agent instead ([`crate::mcp_ask`]). Two, `search_nexus_docs` and
+//! `read_nexus_docs`, read Nexus's public docs at nexus.inc, with no Gateway credential ([`crate::mcp_docs`]).
 //!
 //! Every other tool is one operation of Gateway's contract (`openapi.json`), picked by `mcp-tools.json`, the list every
 //! server reads: its name is the operationId, its description the summary, its arguments the operation's path, query
@@ -963,6 +964,8 @@ pub fn handle_with(
                 .collect();
             // `ask` is no operation of the contract: it asks the person's agent (`mcp_ask`).
             listed.push(crate::mcp_ask::listed());
+            // The docs tools read nexus.inc, not Gateway (`mcp_docs`).
+            listed.extend(crate::mcp_docs::listed());
             listed.extend(local.iter().map(|t| {
                 json!({
                     "name": t.name,
@@ -981,6 +984,8 @@ pub fn handle_with(
                 call(tool, &params["arguments"], send)
             } else if name == crate::mcp_ask::NAME {
                 crate::mcp_ask::call(&params["arguments"], send)
+            } else if let Some(result) = crate::mcp_docs::call(name, &params["arguments"]) {
+                result
             } else if let Some(tool) = local.iter().find(|t| t.name == name) {
                 (tool.call)(&params["arguments"])
             } else {
@@ -1705,8 +1710,8 @@ mod tests {
         )
         .expect("an answer");
         let listed = listed["result"]["tools"].as_array().expect("tools");
-        // The contract's tools, then `ask` (`mcp_ask`), then the local tool.
-        assert_eq!(listed.len(), tools.len() + 2);
+        // The contract's tools, then `ask` (`mcp_ask`), the two docs tools (`mcp_docs`), then the local tool.
+        assert_eq!(listed.len(), tools.len() + 4);
         let last = listed.last().expect("the local tool");
         assert_eq!(last["name"], "review_local");
         assert_eq!(last["annotations"], json!({ "readOnlyHint": true }));

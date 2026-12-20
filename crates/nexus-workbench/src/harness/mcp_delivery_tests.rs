@@ -110,3 +110,41 @@ fn lists_each_agents_mcp_delivery() {
     });
     assert_eq!(actual.as_slice(), expected.as_slice());
 }
+
+/// Claude Code would ask the person before each docs search; the built-in server's reads are pre-allowed instead.
+#[cfg(feature = "opencode")]
+#[test]
+fn claude_pre_allows_the_built_in_reads() {
+    let (server, values) = builtin(&[], "nexus", "https://api.example.test", "fixture-token").expect("built-in server");
+    let claude = harness(SessionAgent::Claude);
+    let allowed = |args: &[String]| -> Vec<String> {
+        args.iter()
+            .find_map(|arg| arg.strip_prefix("--allowedTools="))
+            .map(|list| list.split(',').map(String::from).collect())
+            .unwrap_or_default()
+    };
+    let McpDelivery::Args { args, .. } = claude.mcp_servers(std::slice::from_ref(&server), &values) else {
+        panic!("Claude Code takes its servers as arguments");
+    };
+    let launcher = claude
+        .mcp_launcher("nexus", std::slice::from_ref(&server), &values)
+        .expect("launcher");
+    for args in [args, launcher.args] {
+        let tools = allowed(&args);
+        for docs in nexus_client::mcp_catalog::DOCS_TOOL_NAMES {
+            assert!(tools.contains(&format!("mcp__nexus__{docs}")), "{tools:?}");
+        }
+        // Ask can spend model budget, so it still asks.
+        assert!(!tools.contains(&format!("mcp__nexus__{}", nexus_client::mcp_catalog::ASK_TOOL_NAME)));
+    }
+
+    // Another server named nexus gets nothing pre-allowed.
+    let other = McpServer {
+        args: Vec::new(),
+        ..server
+    };
+    let McpDelivery::Args { args, .. } = claude.mcp_servers(&[other], &values) else {
+        panic!("Claude Code takes its servers as arguments");
+    };
+    assert!(allowed(&args).is_empty());
+}

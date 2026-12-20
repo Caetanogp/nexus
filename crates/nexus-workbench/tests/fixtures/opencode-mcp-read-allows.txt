@@ -43,6 +43,8 @@ nexus_listTokens
 nexus_listWriteGrants
 nexus_modules
 nexus_readConnector
+nexus_read_nexus_docs
 nexus_recall
+nexus_search_nexus_docs
 nexus_spend
 nexus_usage

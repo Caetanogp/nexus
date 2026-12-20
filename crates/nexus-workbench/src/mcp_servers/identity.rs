@@ -58,6 +58,7 @@ static ACTION_PREFIXES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
         .chain(app_tools::PULL_WATCH_TOOL_NAMES)
         .chain([app_tools::SECRET_TOOL_NAME, app_tools::RELEASE_TOOL_NAME])
         .chain(nexus_agent_memory::tools::NAMES)
+        .chain(nexus_client::mcp_catalog::DOCS_TOOL_NAMES)
     {
         add(BUILTIN, tool);
     }

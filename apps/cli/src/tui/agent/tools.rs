@@ -6,8 +6,9 @@
 //! - `run_command`: run a shell command in the workspace; the person sees it first.
 //! - `update_plan`: the agent's step list for a longer task, shown to the person as it changes.
 //!
-//! The agent has two more tools, which run elsewhere: `nexus_docs` reads its knowledge base about Nexus
-//! (`knowledge.rs`), and `agent` starts a subagent (`mod.rs`).
+//! The agent has three more tools, which run elsewhere: `nexus_docs` reads its knowledge base about Nexus
+//! (`knowledge.rs`), `search_nexus_docs` searches the live docs at nexus.inc (`docs_search.rs`), and `agent` starts a
+//! subagent (`mod.rs`).
 
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -399,7 +400,7 @@ pub fn replay(name: &str, arguments: &str, result: &str) -> Action {
     let memory_call = nexus_agent_memory::tools::NAMES.contains(&name)
         && !result.starts_with("Declined: ")
         && !result.starts_with("Not run: ");
-    if name.starts_with("mcp__") || memory_call {
+    if name.starts_with("mcp__") || memory_call || name == super::docs_search::TOOL {
         let error = result.strip_prefix("Error: ");
         return Action::Called {
             name: name.to_string(),
