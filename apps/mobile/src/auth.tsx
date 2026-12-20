@@ -34,6 +34,8 @@ import { consentAccount } from "./remote-control-consent";
 import { remoteControlConsent } from "./remote-control-consent-store";
 import { withdrawConsent } from "./server-consent";
 import { accountKey, shareInbox } from "./share-inbox-native";
+import { endMemorySession } from "./project-memory-scope";
+import type { MemoryAccount } from "./project-memory-store";
 import { forgetAll, forgetCaches, load, remove, save } from "./store";
 import { tokenWatch } from "./token-watch";
 import { setDeviceTrustOwner } from "./trust-pin";
@@ -135,6 +137,8 @@ interface Auth {
   notice: string | null;
   /** The key the Share extension records with an import (`accountKey`), once the person's id is known. */
   shareAccount?: string;
+  /** Whose project memory copies this sign-in reads (`project-memory-store.ts`), once the person and organization are known. */
+  memoryAccount?: MemoryAccount;
   signInStatus: SignInStatus;
   /**
    * Debug builds only: keeps a sign-in the API-key route checked (`dev/key-sign-in`, for automated tests). A release
@@ -177,6 +181,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .catch(() => setSaved(null));
   }, [keep]);
   const forget = useCallback(async (why: string | null) => {
+    // Project memory work still running for this sign-in never stores what it reads from now on.
+    endMemorySession();
     await SecureStore.deleteItemAsync(KEY, STORE);
     // What the app kept (caches, drafts, reading places, images read, what was shared to Nexus) is the person's: it
     // goes with the sign-in.
@@ -407,6 +413,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       uiLink: saved?.org ? (path) => uiPage(uiOf(saved), saved.org!, path) : undefined,
       notice,
       shareAccount,
+      memoryAccount: saved?.user && saved.tenant ? { gateway: saved.gateway, user: saved.user, tenant: saved.tenant } : undefined,
       signInStatus,
       signIn,
       // `typeof` first: the unit tests run without React Native's `__DEV__` global.
@@ -434,6 +441,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const { saved, core, artifacts } = latest.current;
         if (!saved || !core) return;
         const answer = await core.switchOrg(key);
+        // Project memory work of the organization it leaves (a project list, a sync, an open editor's save) keeps
+        // nothing from now on.
+        endMemorySession();
         forgetCaches();
         forgetImages();
         await keep({

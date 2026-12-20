@@ -13,18 +13,18 @@ describe("settingsFor, organized as the desktop's", () => {
   it("shows You, then the organization, then the app, in the desktop's order", () => {
     expect(rows(settingsFor({ personal: false, permissions: OWNER }))).toEqual([
       ["you", ["Organizations", "Profile", "Preferences", "Nexus", "Agents and plans", "API keys", "Connections", "Privacy", "Referrals"]],
-      ["org", ["General", "People", "Model access", "Usage", "Billing", "Repositories", "Skills", "Audit log"]],
+      ["org", ["General", "People", "Model access", "Usage", "Billing", "Repositories", "Projects", "Skills", "Audit log"]],
       ["app", ["Archived sessions", "Docs", "Send feedback", "About"]],
     ]);
   });
 
   it("keeps the list short: about 20 rows, where the old map had 30", () => {
-    expect(settingsFor({ personal: false, permissions: OWNER }).flatMap((p) => p.rows)).toHaveLength(21);
+    expect(settingsFor({ personal: false, permissions: OWNER }).flatMap((p) => p.rows)).toHaveLength(22);
   });
 
   it("shows a member no page they have no access to, and keeps those they can read", () => {
     const parts = settingsFor({ personal: false, permissions: MEMBER });
-    expect(rows(parts).find(([key]) => key === "org")?.[1]).toEqual(["General", "People", "Model access", "Usage", "Repositories", "Skills", "Audit log"]);
+    expect(rows(parts).find(([key]) => key === "org")?.[1]).toEqual(["General", "People", "Model access", "Usage", "Repositories", "Projects", "Skills", "Audit log"]);
     expect(hubFor("models", parts)?.pages?.map((p) => p.label)).toEqual(["Models", "Policy", "Gateway"]);
     expect(hubFor("usage", parts)?.pages?.map((p) => p.label)).toEqual(["Budgets", "Analytics"]);
     expect(findSettings("billing", parts, "Acme")).toEqual([]);

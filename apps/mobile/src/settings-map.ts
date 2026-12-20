@@ -133,6 +133,8 @@ export const SETTINGS: SettingsPart[] = [
       ]),
       { label: "Billing", icon: "billing", href: "/billing", words: ["plan", "payment", "card", "invoice", "credits"], needs: ["org.billing"] },
       { label: "Repositories", icon: "repositories", href: "/repositories", words: ["github", "code"] },
+      // Project memory, behind its build switch: `settings.tsx` hides the row when it is off.
+      { label: "Projects", icon: "data", href: "/projects", words: ["memory", "notes", "project memory"] },
       { label: "Skills", icon: "skill", href: "/skills" },
       { label: "Audit log", icon: "audit", href: "/audit", words: ["log", "events", "changes"] },
     ],

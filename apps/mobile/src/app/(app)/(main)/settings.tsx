@@ -3,6 +3,7 @@ import Constants from "expo-constants";
 import { useFocusEffect, type Href } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { StyleSheet, Text, useWindowDimensions } from "react-native";
+import { PROJECT_MEMORY } from "@/project-memory-flag";
 import { useAuth, useCore, useStored } from "@/auth";
 import { keptConsent } from "@/consent-sheet";
 import { signInMethodsLink } from "@/links";
@@ -89,7 +90,7 @@ export default function Settings() {
   // On Free the budget is only a cap: "$99.99 of $100.00 left" would read as money beside a used-up free start.
   const budget = plan.kind === "free" ? "Free" : spend ? settingsLine(spend) : undefined;
   // Assistant only in a build with the agent API.
-  const hidden = [...(plan.kind === "unknown" ? ["/billing"] : []), ...(ui ? [] : ["/docs"]), ...(agent ? [] : ["/assistant-settings"])];
+  const hidden = [...(plan.kind === "unknown" ? ["/billing"] : []), ...(ui ? [] : ["/docs"]), ...(agent ? [] : ["/assistant-settings"]), ...(PROJECT_MEMORY ? [] : ["/projects"])];
   // A page you have no access to in this organization is not shown (Billing to an owner, Usage to an owner or admin).
   const parts = settingsFor({ personal, hidden: [...hidden, ...OPENED_ELSEWHERE], permissions });
   const matches = query.trim()

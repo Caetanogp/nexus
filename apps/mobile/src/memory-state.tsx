@@ -5,10 +5,10 @@ import { TextInput } from "@/controls";
 import { useScreenFocused } from "@/screen-focus";
 import { Sheet } from "@/sheet";
 import { SheetRow, SheetTitle } from "@/sheet-rows";
+import { readMemory, type MemoryRead } from "@/memory-read";
 import { font, text, useTheme } from "@/theme";
 
-/** How a read of the memory stands. `problem`: its title and its words. */
-export type MemoryRead = { kind: "loading" } | { kind: "view"; view: AgentMemoryView } | { kind: "problem"; title: string; detail: string };
+export type { MemoryRead } from "@/memory-read";
 
 /** The view after a change: a note forgotten, every note forgotten, a note kept or edited, or the switch. */
 function applied(view: AgentMemoryView, edit: AgentMemoryEdit, change: AgentMemoryChange): AgentMemoryView {
@@ -43,10 +43,7 @@ export function useMemory(agent: AgentClient) {
     const controller = new AbortController();
     reading.current = controller;
     const settle = (next: MemoryRead) => !controller.signal.aborted && setHeld({ agent, read: next });
-    agent.memory(controller.signal).then(
-      (call) => settle(call.kind === "view" ? { kind: "view", view: call.view } : { kind: "problem", ...memoryProblem(call.failure.status, call.failure) }),
-      () => settle({ kind: "problem", ...memoryProblem(502) }),
-    );
+    void readMemory(agent, controller.signal).then(settle);
     return () => controller.abort();
   }, [agent, focused, reads]);
 

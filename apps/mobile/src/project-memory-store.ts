@@ -56,12 +56,79 @@ export function forgetProjectNotes(key: string): void {
 /**
  * After the organization's project list was read: the account's copies of projects no longer in it forget their notes.
  */
-export function forgetMissingProjects(account: MemoryAccount, projectIds: readonly string[]): void {
+export function forgetMissingProjects(account: MemoryAccount, projectIds: readonly string[], before?: (key: string) => void): void {
   const prefix = accountPrefix(account);
   const live = new Set(projectIds.map((id) => `${prefix}${part(id)}`));
   try {
-    for (const key of Storage.getAllKeysSync()) if (key.startsWith(prefix) && !live.has(key)) forgetProjectNotes(key);
+    for (const key of Storage.getAllKeysSync()) {
+      if (!key.startsWith(prefix) || live.has(key)) continue;
+      // Work still running on that copy is fenced first, so it never stores what it read.
+      before?.(key);
+      forgetProjectNotes(key);
+    }
   } catch {
     // The next list read tries again; a project's own route answers project_not_found meanwhile.
+  }
+}
+
+/** A project the person can open, as the last good list showed it. */
+export interface ProjectEntry {
+  id: string;
+  name: string;
+}
+
+/**
+ * The live projects of a `GET /v1/projects` answer, or undefined when the answer does not read as a whole list: only
+ * a whole list may forget the copies of projects missing from it.
+ */
+export function parseProjects(answer: unknown): ProjectEntry[] | undefined {
+  const data = (answer as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) return undefined;
+  const projects: ProjectEntry[] = [];
+  for (const item of data as unknown[]) {
+    const entry = item as { id?: unknown; name?: unknown; archivedAt?: unknown } | null;
+    if (!entry || typeof entry.id !== "string" || !entry.id || typeof entry.name !== "string") return undefined;
+    if (!entry.archivedAt) projects.push({ id: entry.id, name: entry.name });
+  }
+  return projects;
+}
+
+const listKey = (account: MemoryAccount) => `memory-projects:${part(account.gateway)}:${part(account.user)}:${part(account.tenant)}`;
+
+/** The account's last good project list, for a launch without a network. Sign-out removes it with the rest. */
+export function loadProjects(account: MemoryAccount): ProjectEntry[] | undefined {
+  try {
+    const raw = Storage.getItemSync(listKey(account));
+    return raw ? parseProjects({ data: JSON.parse(raw) }) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const offKey = (account: MemoryAccount) => `memory-off:${part(account.gateway)}:${part(account.user)}:${part(account.tenant)}`;
+
+/** Whether this account's Gateway last said its memory routes are not there (404 or 405). Sign-out removes it. */
+export function loadMemoryOff(account: MemoryAccount): boolean {
+  try {
+    return Storage.getItemSync(offKey(account)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveMemoryOff(account: MemoryAccount, off: boolean): void {
+  try {
+    if (off) Storage.setItemSync(offKey(account), "1");
+    else Storage.removeItemSync(offKey(account));
+  } catch {
+    // The next answer records it again.
+  }
+}
+
+export function saveProjects(account: MemoryAccount, projects: readonly ProjectEntry[]): void {
+  try {
+    Storage.setItemSync(listKey(account), JSON.stringify(projects));
+  } catch {
+    // The next list read keeps it again.
   }
 }

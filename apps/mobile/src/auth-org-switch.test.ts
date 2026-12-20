@@ -107,6 +107,18 @@ it("undoes a switch with the new organization's token, from the action the switc
   expect(revoked).toEqual(new Set(["tok_0", "tok_1"]));
 });
 
+it("ends the project memory work of the organization a switch leaves", async () => {
+  const { memoryTicket, sessionTicket } = await import("./project-memory-scope");
+  // An editor opened, and a project list asked for, before the switch.
+  const editor = memoryTicket("memory:old-org-project");
+  const list = sessionTicket();
+  await act(() => auth.switchOrg("acme"));
+  expect(editor.live()).toBe(false);
+  expect(list.live()).toBe(false);
+  // Work the new organization starts holds.
+  expect(sessionTicket().live()).toBe(true);
+});
+
 it("revokes the old organization's push device on a switch, before its token goes, and sign-out the new one's", async () => {
   await act(() => registerPushDevice(auth.artifacts!, "ios", "apns-token").then(() => undefined));
   await act(() => auth.switchOrg("acme"));
