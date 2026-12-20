@@ -20,6 +20,8 @@ use reqwest::Method;
 pub(crate) const IF_MATCH_REQUIRED: &[(&str, &str)] = &[
     ("PUT", "/v1/agent-instructions"),
     ("PUT", "/v1/agents/access"),
+    ("PUT", "/v1/bots/{id}/memory/notes/{noteId}"),
+    ("DELETE", "/v1/bots/{id}/memory/notes/{noteId}"),
     ("PATCH", "/v1/chat/sessions/{id}"),
     ("DELETE", "/v1/chat/sessions/{id}"),
     ("PUT", "/v1/notifications/settings"),
@@ -45,6 +47,16 @@ pub(crate) const IF_MATCH_REQUIRED: &[(&str, &str)] = &[
 /// The edits whose `ETag` another path's `GET` sends: a connector grant set takes the version of the organization's
 /// grants, which their list sends. Every edit of the pattern shares the list's version.
 const READ_AT: &[(&str, &str)] = &[("/v1/policies/grants/{product}/{capability}", "/v1/policies/grants")];
+
+/// The edits whose path has no `GET`, so the client neither reads it first nor sends a version it kept: only the
+/// caller's own `If-Match`, the revision it read elsewhere, goes. A bot's note is read at
+/// `/v1/bots/{id}/memory/entries/{entryId}`, and Gateway answers 428 without one.
+const CALLER_READS: &[&str] = &["/v1/bots/{id}/memory/notes/{noteId}"];
+
+/// Whether the client may read `path` first to learn the `If-Match` its edit needs ([`CALLER_READS`]).
+pub(crate) fn reads_first(path: &str) -> bool {
+    !CALLER_READS.iter().any(|pattern| fills(pattern, path))
+}
 
 /// The path without its query: the resource an `ETag` belongs to.
 fn resource(path: &str) -> &str {
@@ -170,6 +182,10 @@ mod tests {
         assert!(needs_if_match(&Method::DELETE, "/v1/projects/prj_1/memory"));
         assert!(!needs_if_match(&Method::POST, "/v1/projects/prj_1/memory/notes"));
         assert!(!needs_if_match(&Method::POST, "/v1/projects/prj_1/memory/search"));
+        // A bot's note has no GET at its own path: its caller sends the revision, and the client never reads first.
+        assert!(needs_if_match(&Method::PUT, "/v1/bots/bot_1/memory/notes/n1"));
+        assert!(!reads_first("/v1/bots/bot_1/memory/notes/n1"));
+        assert!(reads_first("/v1/projects/prj_1/memory/notes/n1"));
         // A sub-resource, another verb, or an empty segment is not one of them.
         assert!(!needs_if_match(&Method::POST, "/v1/chat/sessions/s1/messages"));
         assert!(!needs_if_match(&Method::DELETE, "/v1/chat/sessions/s1/share"));

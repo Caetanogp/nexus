@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::client::{ClientOptions, attempts, is_read, retry_answer, retry_delay, retry_transport};
 use crate::error::{Error, Result, Transport, failed_answer, failed_answer_after, parse_answer, transport};
-use crate::etag::{Etags, needs_if_match, read_path};
+use crate::etag::{Etags, needs_if_match, read_path, reads_first};
 use crate::rate_limit::{Hold, LIMITED_RETRIES};
 use crate::sse::{ChatOutcome, ChatStream, Decoder};
 
@@ -83,7 +83,8 @@ impl Client {
 
     /// The `If-Match` an edit of an editable resource carries (`etag.rs`): the version last read, or read now.
     fn if_match(&self, method: &Method, path: &str) -> Option<String> {
-        if !needs_if_match(method, path) {
+        // A path its caller reads elsewhere (`etag::CALLER_READS`) gets only the caller's own `If-Match`.
+        if !needs_if_match(method, path) || !reads_first(path) {
             return None;
         }
         if self.etags.get(path).is_none() {

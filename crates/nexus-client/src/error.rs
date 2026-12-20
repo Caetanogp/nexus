@@ -228,7 +228,9 @@ pub(crate) fn failed_answer_after(status: u16, text: &str, retry_after: Option<&
     error
 }
 
-/// Gateway's error body (`{ error: { message, code, nexus } }`, and `interval` for `slow_down`) as a `CoreError`.
+/// Gateway's error body (`{ error: { message, code, details, nexus } }`, and `interval` for `slow_down`) as a
+/// `CoreError`. The details are `error.details`, the API contract's name, else `error.nexus`, which the older routes
+/// send alone.
 pub fn core_error(status: u16, data: &Value) -> CoreError {
     let error = data.get("error");
     CoreError {
@@ -243,9 +245,9 @@ pub fn core_error(status: u16, data: &Value) -> CoreError {
             .and_then(Value::as_str)
             .map(String::from),
         interval: data.get("interval").and_then(Value::as_f64),
-        details: error
-            .and_then(|error| error.get("nexus"))
-            .filter(|value| !value.is_null())
+        details: ["details", "nexus"]
+            .iter()
+            .find_map(|key| error.and_then(|error| error.get(*key)).filter(|value| !value.is_null()))
             .cloned(),
     }
 }
@@ -297,6 +299,16 @@ pub(crate) fn retryable(status: u16, text: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn details_are_the_contracts_error_details_else_error_nexus() {
+        let both = json!({"error": {"code": "version_mismatch", "details": {"revision": 4}, "nexus": {"revision": 3}}});
+        assert_eq!(core_error(412, &both).details, Some(json!({"revision": 4})));
+        let older = json!({"error": {"code": "model_not_allowed", "nexus": {"rule": "org"}}});
+        assert_eq!(core_error(403, &older).details, Some(json!({"rule": "org"})));
+        let none = json!({"error": {"code": "x", "details": null}});
+        assert_eq!(core_error(400, &none).details, None);
+    }
 
     #[test]
     fn a_missing_route_is_not_offered_and_a_missing_resource_is() {

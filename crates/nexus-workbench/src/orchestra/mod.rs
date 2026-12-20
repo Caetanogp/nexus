@@ -12,6 +12,7 @@ pub mod grant;
 pub mod handed_subsessions;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
+pub mod bot_memory;
 pub mod bots;
 mod inbox_tools;
 pub mod keep_awake;
@@ -206,6 +207,9 @@ pub(crate) fn definitions(
     if toolsets.bots {
         listed.extend(bots::definitions());
     }
+    if toolsets.bot_memory {
+        listed.extend(bot_memory::definitions());
+    }
     if toolsets.awake {
         listed.push(keep_awake::definition());
     }
@@ -260,6 +264,10 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             }
             if grant.toolsets.bots {
                 allowed.extend(allowed_bot_tools());
+            }
+            // Pre-allowed: Gateway holds each call to the run's own bot, and a read-only run to reads.
+            if grant.toolsets.bot_memory {
+                allowed.extend(bot_memory::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
             }
             // Pre-allowed: a hold is bounded, the person sees it, and they end it.
             if grant.toolsets.awake {
@@ -530,9 +538,17 @@ impl Workbench {
             bots: grants_app_actions(&tools) && self.bots_on().await,
             // Every agent on a cloud machine: the machine is the session's own.
             awake: self.machine_awake().is_some(),
+            // Every agent on a cloud machine, when Gateway serves bot memory: Gateway admits only a bot's run.
+            bot_memory: bot_memory::offered(self.machine_awake().is_some(), self.inner.host.bots_gateway()).await,
             ..Toolsets::default()
         });
-        if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app_actions() && !toolsets.bots {
+        if !toolsets.crew
+            && !toolsets.report
+            && !toolsets.terminal
+            && !toolsets.app_actions()
+            && !toolsets.bots
+            && !toolsets.bot_memory
+        {
             return;
         }
         let notice = |text: String| {
@@ -729,6 +745,69 @@ mod tests {
         assert_eq!(names, bots::NAMES);
         let off = definitions(Toolsets::default(), false, crate::linked::SubsessionAgents::all());
         assert!(off.is_empty());
+    }
+
+    /// From the launch's choice to what the agent sees: a cloud machine with bot memory served lists the five tools,
+    /// pre-allows them for Claude Code and dispatches them; one without, or a local machine, gets none of it.
+    #[tokio::test]
+    async fn bot_memory_reaches_an_agent_only_on_a_cloud_machine_that_gateway_serves() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for (cloud, features, wanted) in [
+            (true, json!({"bots": true, "botMemory": true}), true),
+            (true, json!({"bots": true}), false),
+            (false, json!({"bots": true, "botMemory": true}), false),
+        ] {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let url = format!("http://{}", listener.local_addr().expect("addr"));
+            let (count, me) = (
+                asked.clone(),
+                json!({"tenant": {"id": "ten_1"}, "features": features}).to_string(),
+            );
+            let server = nexus_task::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{me}",
+                        me.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            });
+            let gateway = nexus_client::Client::new(nexus_client::ClientOptions::new(&url));
+            let on = bot_memory::offered(cloud, Some(gateway)).await;
+            assert_eq!(on, wanted, "cloud {cloud}, {features}");
+            if !cloud {
+                assert_eq!(asked.load(Ordering::SeqCst), 0, "a local machine never asks Gateway");
+            }
+            let mut grant = grant();
+            grant.toolsets = Toolsets {
+                bot_memory: on,
+                ..Toolsets::default()
+            };
+            let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
+            let names: Vec<_> = listed.iter().filter_map(|tool| tool["name"].as_str()).collect();
+            assert_eq!(names, if on { bot_memory::NAMES.to_vec() } else { Vec::new() });
+            let mut claude = spawn(&["-p"], &[]);
+            inject(&mut claude, SessionAgent::Claude, &grant, 1);
+            let allowed = claude
+                .args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--allowedTools="))
+                .unwrap_or_default();
+            for name in bot_memory::NAMES {
+                assert_eq!(
+                    allowed.split(',').any(|each| each == format!("mcp__{SERVER}__{name}")),
+                    on,
+                    "{name}"
+                );
+            }
+            server.abort();
+        }
+        assert!(!bot_memory::offered(true, None).await, "signed out: none");
     }
 
     #[test]
@@ -1008,6 +1087,10 @@ mod tests {
 pub fn switch_shown(offered: bool, at_depth_limit: bool) -> bool {
     offered && !at_depth_limit
 }
+
+#[cfg(test)]
+#[path = "bot_memory_dispatch_tests.rs"]
+mod bot_memory_dispatch_tests;
 
 #[cfg(test)]
 mod switch_tests {

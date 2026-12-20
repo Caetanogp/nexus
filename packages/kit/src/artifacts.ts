@@ -8,7 +8,7 @@
  */
 import type { ApiError, ChatAttachmentRef, ChatMode, ChatSessionMessage, ChatSessionSummary, OrgSummary } from "./api";
 import { CoreError, newIdempotencyKey } from "./core-client";
-import { Etags, needsIfMatch, readPathOf } from "./if-match";
+import { Etags, needsIfMatch, readPathOf, readsFirst } from "./if-match";
 import type { AskNexusOnPageBoardRequest, PageBoardAsk, PageBoardAsked, CreatePageCommentRequest, CreatePageRequest, PageComment, PageCommentAsked, PageComments, PageCommentsAsked, PageDetail, PageDoc, PageEvent, PageFile, PageFiles, PageFormat, PageFrame, PageLink, PageList, PagePreviewEvent, PageRemixed, PageShareRole, PageStorageDeleted, PageStorageKeys, PageStorageScope, PageStorageValue, PageStorageWritten, PageVersion, PageWritten, PostPageDocRequest, SharePageRequest, SiteRoutes, WritePageVersionRequest, DesignSystem, DesignSystemDeleted, DesignSystemDetail, DesignSystemList, DesignSystemSaved, PageCheck, SaveDesignSystemRequest, PageQueryDeleted, PageQueryList, PageQueryResult, PageQuerySaved, SavePageQueryRequest } from "./pages";
 import type {
   CreateSkillRequest,
@@ -435,7 +435,7 @@ export function createArtifactsClient(options: { baseUrl: string; apiKey?: strin
     if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
     if (body !== undefined) headers["content-type"] = "application/json";
     if (method !== "GET" && keyed) headers["idempotency-key"] = `ui_${newIdempotencyKey()}`;
-    if (etags && needsIfMatch(method, path)) {
+    if (etags && needsIfMatch(method, path) && readsFirst(path)) {
       // Never read by this client: read it now, so the edit names a version. A failed read leaves the edit without one.
       if (etags.get(path) === undefined) await send("GET", readPathOf(path), undefined, true, signal).then((read) => read.text(), () => "");
       const version = etags.get(path);

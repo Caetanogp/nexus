@@ -57,6 +57,7 @@ pub mod auto_route;
 pub mod base;
 pub mod billing;
 pub mod bot_admin;
+pub mod bot_memory;
 pub mod bot_sessions;
 pub mod bot_triggers;
 pub mod bot_work;
