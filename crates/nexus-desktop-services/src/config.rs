@@ -139,11 +139,18 @@ pub fn ide_beta_enabled() -> bool {
     is(DESKTOP_IDE_BETA, "on")
 }
 
-/// The bots UI (`NEXUS_UI_BOTS` set to `on`, `1` or `true`) stays off until the person opts in at launch. Off, the app
-/// makes no bots model and calls no bot route. On, bots still show only where Gateway serves them for the sign-in
-/// ([`bots_override`], `bots_rows::shown`).
+/// The bots UI: on in a beta build (`<x.y.z>-beta.<N>`), off in every other build until the person opts in at launch.
+/// `NEXUS_UI_BOTS` set to `on`, `1` or `true` turns it on, and `off`, `0` or `false` turns it off, in any build. Off,
+/// the app makes no bots model and calls no bot route. On, bots still show only where Gateway serves them for the
+/// sign-in ([`bots_override`], `bots_rows::shown`).
 pub fn bots_enabled() -> bool {
-    nexus_client::bots::switch(std::env::var(UI_BOTS).ok().as_deref()) == Some(true)
+    bots_ui(std::env::var(UI_BOTS).ok().as_deref(), crate::channel::VERSION)
+}
+
+/// [`bots_enabled`] for a `NEXUS_UI_BOTS` value and a build version.
+fn bots_ui(value: Option<&str>, version: &str) -> bool {
+    nexus_client::bots::switch(value)
+        .unwrap_or_else(|| nexus_desktop_updates::Channel::of(version) == Some(nexus_desktop_updates::Channel::Beta))
 }
 
 /// The client's bots switch (`NEXUS_BOTS`, [`nexus_client::bots::switch`]): Some(on) overrides Gateway's
@@ -480,7 +487,20 @@ pub fn phone_app_url() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::NAMES;
+    use super::{NAMES, bots_ui};
+
+    #[test]
+    fn bots_ui_is_on_in_a_beta_build_and_the_switch_wins() {
+        assert!(bots_ui(None, "0.16.0-beta.3"));
+        assert!(!bots_ui(None, "0.16.0"));
+        assert!(!bots_ui(None, "0.16.0-dev"));
+        assert!(!bots_ui(Some("0"), "0.16.0-beta.3"));
+        assert!(!bots_ui(Some("off"), "0.16.0-beta.3"));
+        assert!(bots_ui(Some("1"), "0.16.0"));
+        assert!(bots_ui(Some("on"), "0.16.0-beta.3"));
+        assert!(bots_ui(Some("maybe"), "0.16.0-beta.3"));
+        assert!(!bots_ui(Some("maybe"), "0.16.0"));
+    }
 
     #[test]
     fn names_are_unique_nexus_settings() {
