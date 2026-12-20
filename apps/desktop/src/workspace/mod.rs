@@ -7,6 +7,7 @@
 mod account_chip;
 mod account_names;
 mod account_states;
+mod agent_folder_link;
 mod agent_settings;
 mod agent_setup;
 mod agents_tool;

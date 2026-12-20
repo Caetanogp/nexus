@@ -323,6 +323,22 @@ pub const CATALOG: &[Action] = &[
         ui: None,
     },
     Action {
+        id: "project.link_folder",
+        summary: "Put a project folder on this computer in a Gateway project, as Import's Link does.",
+        args: window::project_link_folder_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::project_link_folder),
+        ui: None,
+    },
+    Action {
+        id: "project.unlink_folder",
+        summary: "Take a project folder on this computer out of the Gateway project it is in.",
+        args: window::project_unlink_folder_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::project_unlink_folder),
+        ui: None,
+    },
+    Action {
         id: "project.fold",
         summary: "Fold projects in the sidebar of the person's Nexus window, or unfold them.",
         args: window::project_fold_args,

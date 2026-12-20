@@ -463,6 +463,104 @@ fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
     assert_eq!(names(&workspace, cx), ["Web App", "Payments"]);
 }
 
+/// An agent's `project.link_folder` puts a folder in a listed project as Import's Link does, and its unlink takes it
+/// out; each answers the project it was in, which the undo goes back to.
+#[gpui_kit::test]
+fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppContext) {
+    use nexus_workbench::app_actions::WindowCommand;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("agent-links", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("agent-links", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        // This fixture reads no account into the window, so its organization's groups are read here.
+        workspace.load_groups("agent-links");
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        let link = |gateway: &str| WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: gateway.into(),
+            restore: false,
+        };
+        let first = workspace.on_window_command(&link("web"), window, cx).expect("linked");
+        assert_eq!(first["was"], Value::Null);
+        assert_eq!(first["changed"], true);
+        assert_eq!(first["scope"], json!(scope("agent-links", "p1")));
+        assert_eq!(
+            first["repo_key"], "github.com/me/notes",
+            "the answer names the link's repository, which the action's keep() writes to the store"
+        );
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("web"));
+        // This window read its picks before another one linked the folder: the next change starts from the file.
+        workspace.groups.groups.remove_gateway_link("l-mine");
+        let moved = workspace.on_window_command(&link("pay"), window, cx).expect("moved");
+        assert_eq!(moved["was"], "web");
+        let again = workspace.on_window_command(&link("pay"), window, cx).expect("the same");
+        assert_eq!(again["changed"], false);
+        let refused = workspace.on_window_command(&link("nope"), window, cx);
+        assert!(refused.is_err(), "an unlisted project");
+        let unlink = WindowCommand::UnlinkFolder {
+            project_id: "l-mine".into(),
+        };
+        let out = workspace.on_window_command(&unlink, window, cx).expect("unlinked");
+        assert_eq!(
+            (out["was"].as_str(), out["changed"].as_bool()),
+            (Some("pay"), Some(true))
+        );
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), None);
+        // The undo of an unlink puts back a pick whose project the window no longer lists.
+        let restore = WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: "gone".into(),
+            restore: true,
+        };
+        let back = workspace.on_window_command(&restore, window, cx).expect("restored");
+        assert_eq!(back["changed"], true);
+        assert_eq!(
+            back["repo_key"], "github.com/me/notes",
+            "an unlisted project's link still names its repository, so the store gets it back"
+        );
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("gone"));
+        let out = workspace
+            .on_window_command(&unlink, window, cx)
+            .expect("unlinked again");
+        assert_eq!(out["was"], "gone");
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let gateway = workspace.gateway_view(cx).expect("Gateway mode, listed");
+        let leads = gateway.leads();
+        let listed: Vec<_> = workspace.projects.iter().map(|project| (project, Vec::new())).collect();
+        let (_, rest) = gateway.groups(&leads, listed);
+        assert_eq!(rest.len(), 1, "back on this computer");
+    });
+}
+
+/// D145 blocker: a window that still holds a pick from before an agent's unlink sends it with the time it was made,
+/// so the unlink's drop marker keeps it out. A pick made after the unlink is newer, and goes in.
+#[test]
+fn a_pick_keeps_its_time_so_a_stale_window_cannot_outrun_an_unlink() {
+    use crate::models::project_store::AutoLink;
+    let link = |manual: bool| AutoLink {
+        gateway_project_id: "web".into(),
+        repo_key: "github.com/me/notes".into(),
+        local_project_id: "l-mine".into(),
+        manual,
+    };
+    let mut stale = crate::project_groups::Groups::default();
+    stale.set_gateway_link("l-mine", "web");
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    // The agent's unlink, in another window, drops the pick now.
+    let dropped_at = crate::code::now_ms();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let later = dropped_at + 60_000;
+    let sent = super::link_rows(vec![link(true), link(false)], &stale, later);
+    assert!(sent[0].linked_at < dropped_at, "the old pick is older than the drop");
+    assert_eq!(sent[1].linked_at, later, "an automatic link is made now");
+    let mut fresh = crate::project_groups::Groups::default();
+    fresh.set_gateway_link("l-mine", "web");
+    let sent = super::link_rows(vec![link(true)], &fresh, later);
+    assert!(sent[0].linked_at > dropped_at, "a pick made after the drop goes in");
+}
+
 #[gpui_kit::test]
 fn linked_folders_join_their_project_and_the_rest_stay_on_this_computer(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);

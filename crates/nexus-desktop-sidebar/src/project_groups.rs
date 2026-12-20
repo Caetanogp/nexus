@@ -99,6 +99,11 @@ pub struct Groups {
     /// project's group even when its repository is in two projects.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     gateway_links: BTreeMap<String, String>,
+    /// When each pick in `gateway_links` was made, in Unix ms, by the local project's id. A link it sends keeps this
+    /// time, so a window that still holds a pick made before an unlink can't bring it back. A pick from an older file
+    /// has none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    gateway_linked_at: BTreeMap<String, u64>,
     /// Gateway projects whose new sessions the person set to run on this computer (or a server) instead of their
     /// cloud default, by id (`workspace/cloud_default.rs`). Only a pick the person made is kept.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -417,15 +422,35 @@ impl Groups {
         self.gateway_links.get(local).map(String::as_str)
     }
 
-    /// Put local project `local` in Gateway project `gateway`.
+    /// When the pick of local project `local` was made, in Unix ms. None with no pick, or one from an older file.
+    pub fn gateway_linked_at(&self, local: &str) -> Option<u64> {
+        self.gateway_links
+            .contains_key(local)
+            .then(|| self.gateway_linked_at.get(local).copied())
+            .flatten()
+    }
+
+    /// Put local project `local` in Gateway project `gateway`, now.
     pub fn set_gateway_link(&mut self, local: &str, gateway: &str) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
         self.gateway_links.insert(local.to_string(), gateway.to_string());
+        self.gateway_linked_at.insert(local.to_string(), now);
+    }
+
+    /// Take local project `local` out of the Gateway project the person put it in. Answers that project, if any.
+    pub fn remove_gateway_link(&mut self, local: &str) -> Option<String> {
+        self.gateway_linked_at.remove(local);
+        self.gateway_links.remove(local)
     }
 
     /// Make `local` Gateway project `gateway`'s one copy here: any other folder put in it before leaves it.
     pub fn replace_gateway_link(&mut self, local: &str, gateway: &str) {
         self.gateway_links
             .retain(|other, linked| linked != gateway || other == local);
+        let links = &self.gateway_links;
+        self.gateway_linked_at.retain(|other, _| links.contains_key(other));
         self.set_gateway_link(local, gateway);
     }
 

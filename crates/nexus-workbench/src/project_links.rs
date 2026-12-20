@@ -21,6 +21,12 @@ create table if not exists project_links (
   linked_at integer not null,
   primary key (gateway, gateway_project_id, local_project_id)
 );
+create table if not exists project_link_drops (
+  gateway text not null,
+  local_project_id text not null,
+  dropped_at integer not null,
+  primary key (gateway, local_project_id)
+);
 ";
 
 /// One link: a Gateway project's repository, in a local project.
@@ -72,8 +78,9 @@ pub(crate) fn own_copy(db: &Connection, local: &str) -> crate::Result<bool> {
 }
 
 /// Replace `gateway`'s automatic links with the automatic ones in `links`, in one transaction. Manual links stay. A
-/// manual link in `links` is saved: it moves its folder's earlier manual link, if any. An automatic link that names the
-/// same pair as a manual one is dropped. A link that was there keeps when it was made.
+/// manual link in `links` is saved: it moves its folder's earlier manual link, if any. A manual link made before its
+/// folder's pick was dropped ([`drop_manual`]) is late, from a write sent before the drop, and is left out. An automatic
+/// link that names the same pair as a manual one is dropped. A link that was there keeps when it was made.
 pub(crate) fn replace_automatic(db: &Connection, gateway: &str, links: &[ProjectLink]) -> crate::Result<()> {
     let tx = db.unchecked_transaction().map_err(sql)?;
     let kept = read(&tx, gateway)?;
@@ -85,27 +92,10 @@ pub(crate) fn replace_automatic(db: &Connection, gateway: &str, links: &[Project
                 && old.gateway_project_id == link.gateway_project_id
                 && old.local_project_id == link.local_project_id
         });
-        if same.is_some() {
+        if same.is_some() || dropped_after(&tx, gateway, link)? {
             continue;
         }
-        tx.execute(
-            "delete from project_links where gateway = ?1 and local_project_id = ?2 and manual = 1",
-            params![gateway, link.local_project_id],
-        )
-        .map_err(sql)?;
-        tx.execute(
-            "insert or replace into project_links
-               (gateway, gateway_project_id, repo_key, local_project_id, manual, linked_at)
-             values (?1, ?2, ?3, ?4, 1, ?5)",
-            params![
-                gateway,
-                link.gateway_project_id,
-                link.repo_key,
-                link.local_project_id,
-                link.linked_at
-            ],
-        )
-        .map_err(sql)?;
+        put(&tx, gateway, link)?;
     }
     for link in links.iter().filter(|link| !link.manual) {
         let linked_at = kept
@@ -128,6 +118,72 @@ pub(crate) fn replace_automatic(db: &Connection, gateway: &str, links: &[Project
         )
         .map_err(sql)?;
     }
+    tx.commit().map_err(sql)
+}
+
+/// Save manual `link`: it moves its folder's earlier manual link in `gateway`, if any.
+fn put(db: &Connection, gateway: &str, link: &ProjectLink) -> crate::Result<()> {
+    db.execute(
+        "delete from project_links where gateway = ?1 and local_project_id = ?2 and manual = 1",
+        params![gateway, link.local_project_id],
+    )
+    .map_err(sql)?;
+    db.execute(
+        "insert or replace into project_links
+           (gateway, gateway_project_id, repo_key, local_project_id, manual, linked_at)
+         values (?1, ?2, ?3, ?4, 1, ?5)",
+        params![
+            gateway,
+            link.gateway_project_id,
+            link.repo_key,
+            link.local_project_id,
+            link.linked_at
+        ],
+    )
+    .map(drop)
+    .map_err(sql)
+}
+
+/// Whether `link`'s folder had its pick dropped at or after `link` was made.
+fn dropped_after(db: &Connection, gateway: &str, link: &ProjectLink) -> crate::Result<bool> {
+    db.query_row(
+        "select exists(select 1 from project_link_drops
+           where gateway = ?1 and local_project_id = ?2 and dropped_at >= ?3)",
+        params![gateway, link.local_project_id, link.linked_at],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
+/// The person put local project `link`'s folder in `link`'s project just now: saved at once, not when the window's
+/// next links arrive. It is newer than any drop the store has, so it is saved even in the drop's millisecond.
+pub(crate) fn put_manual(db: &Connection, gateway: &str, link: &ProjectLink) -> crate::Result<()> {
+    put(
+        db,
+        gateway,
+        &ProjectLink {
+            manual: true,
+            ..link.clone()
+        },
+    )
+}
+
+/// The person took local project `local` out of `gateway`'s project at `at` (ms since 1970): its pick goes, and it is
+/// no longer that project's own copy. A manual link made before `at` that arrives later is left out. Automatic links
+/// stay: the next refresh decides those.
+pub(crate) fn drop_manual(db: &Connection, gateway: &str, local: &str, at: i64) -> crate::Result<()> {
+    let tx = db.unchecked_transaction().map_err(sql)?;
+    tx.execute(
+        "delete from project_links where gateway = ?1 and local_project_id = ?2 and manual = 1",
+        params![gateway, local],
+    )
+    .map_err(sql)?;
+    tx.execute(
+        "insert into project_link_drops (gateway, local_project_id, dropped_at) values (?1, ?2, ?3)
+         on conflict (gateway, local_project_id) do update set dropped_at = max(dropped_at, excluded.dropped_at)",
+        params![gateway, local, at],
+    )
+    .map_err(sql)?;
     tx.commit().map_err(sql)
 }
 
@@ -203,6 +259,43 @@ mod tests {
         assert!(found[0].manual && found[0].linked_at == 5);
         replace(&db, "g1", &[]);
         assert_eq!(links(&db, "g1").len(), 1);
+    }
+
+    #[test]
+    fn dropping_a_pick_ends_the_own_copy_in_that_gateway_only() {
+        let db = db();
+        let manual = |local: &str| ProjectLink {
+            manual: true,
+            ..link("p1", local, 5)
+        };
+        replace(&db, "g1", &[manual("l1"), link("p1", "l2", 10)]);
+        replace(&db, "g2", &[manual("l1")]);
+        drop_manual(&db, "g1", "l1", 20).expect("dropped");
+        assert_eq!(links(&db, "g1"), vec![link("p1", "l2", 10)], "the automatic link stays");
+        assert_eq!(links(&db, "g2"), vec![manual("l1")], "another Gateway keeps its pick");
+        drop_manual(&db, "g2", "l1", 20).expect("dropped");
+        assert!(!own_copy(&db, "l1").expect("the links read"));
+    }
+
+    #[test]
+    fn a_link_sent_before_the_drop_that_lands_after_it_stays_out() {
+        let db = db();
+        let manual = |at: i64| ProjectLink {
+            manual: true,
+            ..link("p1", "l1", at)
+        };
+        put_manual(&db, "g1", &manual(5)).expect("linked");
+        drop_manual(&db, "g1", "l1", 20).expect("dropped");
+        // The window's links of the first link, sent at 6 and at 20, arrive late.
+        replace(&db, "g1", &[manual(6)]);
+        replace(&db, "g1", &[manual(20)]);
+        assert!(links(&db, "g1").is_empty(), "the drop wins");
+        // A link made after the drop is saved, by either path; the store's own write even in the drop's millisecond.
+        replace(&db, "g1", &[manual(30)]);
+        assert_eq!(links(&db, "g1"), vec![manual(30)]);
+        drop_manual(&db, "g1", "l1", 40).expect("dropped");
+        put_manual(&db, "g1", &manual(40)).expect("linked");
+        assert_eq!(links(&db, "g1"), vec![manual(40)]);
     }
 
     #[test]

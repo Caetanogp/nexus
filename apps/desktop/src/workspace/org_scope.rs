@@ -730,17 +730,7 @@ impl Workspace {
         let (Some((scope, links)), Some(runner)) = (changed, &self.runner) else {
             return;
         };
-        let now = crate::code::now_ms();
-        let rows = links
-            .into_iter()
-            .map(|link| nexus_workbench::project_links::ProjectLink {
-                gateway_project_id: link.gateway_project_id,
-                repo_key: link.repo_key,
-                local_project_id: link.local_project_id,
-                manual: link.manual,
-                linked_at: now,
-            })
-            .collect();
+        let rows = link_rows(links, &self.groups.groups, crate::code::now_ms());
         runner.set_project_links(scope, rows);
     }
 
@@ -866,6 +856,33 @@ impl Workspace {
         }
         hasher.finish()
     }
+}
+
+/// The rows the store gets for the window's `links`. A pick keeps the time it was made, from `groups`: a window that
+/// still holds a pick from before an unlink sends it older than the unlink, and the store leaves it out
+/// (`project_links::replace_automatic`). A pick from an older file counts as made before any unlink. An automatic link
+/// is made `now`.
+fn link_rows(
+    links: Vec<crate::models::project_store::AutoLink>,
+    groups: &crate::project_groups::Groups,
+    now: i64,
+) -> Vec<nexus_workbench::project_links::ProjectLink> {
+    links
+        .into_iter()
+        .map(|link| nexus_workbench::project_links::ProjectLink {
+            linked_at: if link.manual {
+                groups
+                    .gateway_linked_at(&link.local_project_id)
+                    .map_or(0, |at| i64::try_from(at).unwrap_or(i64::MAX))
+            } else {
+                now
+            },
+            gateway_project_id: link.gateway_project_id,
+            repo_key: link.repo_key,
+            local_project_id: link.local_project_id,
+            manual: link.manual,
+        })
+        .collect()
 }
 
 #[cfg(test)]

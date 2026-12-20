@@ -74,6 +74,14 @@ pub(super) fn to_app(ids: &MachineIds, call: WindowCall) -> Result<WindowCall, O
                 "project.create runs only for a session on the person's own computer, not on this machine.",
             ));
         }
+        // It puts a folder on the person's computer in a Gateway project; a machine's project is not one.
+        WindowCommand::LinkFolder { .. } | WindowCommand::UnlinkFolder { .. } => {
+            return Err(OrchError::new(
+                OrchCode::BadInput,
+                "project.link_folder and project.unlink_folder run only for a session on the person's own computer, \
+                 not on this machine.",
+            ));
+        }
         command @ (WindowCommand::Read
         | WindowCommand::OpenSettings { .. }
         | WindowCommand::SidePane { .. }
@@ -160,6 +168,16 @@ mod tests {
         assert_eq!(
             to_app(&ids(), call("t_1", create)).map_err(|error| error.code),
             Err(OrchCode::BadInput)
+        );
+        let link = WindowCommand::LinkFolder {
+            project_id: "p_1".into(),
+            gateway_project_id: "prj_1".into(),
+            restore: false,
+        };
+        assert_eq!(
+            to_app(&ids(), call("t_1", link)).map_err(|error| error.code),
+            Err(OrchCode::BadInput),
+            "a machine's project is no folder on the person's computer"
         );
     }
 

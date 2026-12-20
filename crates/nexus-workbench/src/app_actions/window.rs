@@ -64,6 +64,20 @@ pub enum WindowCommand {
         #[serde(default)]
         personal: bool,
     },
+    /// Put local project `project_id`, a folder on this computer, in Gateway project `gateway_project_id`, as Import's
+    /// Link does: the sidebar shows it in that project's group, and it becomes that project's copy here. Answers
+    /// `{"project_id", "gateway_project_id", "was", "changed", "scope", "repo_key"}`: `was` is the project it was in
+    /// before, and `repo_key` the repository of the link the window sends the store, when it lists the project.
+    /// `restore` is an undo's: it puts back a pick whose project the window no longer lists.
+    LinkFolder {
+        project_id: String,
+        gateway_project_id: String,
+        #[serde(default)]
+        restore: bool,
+    },
+    /// Take local project `project_id` out of the Gateway project it is in. Answers `{"project_id", "was", "changed",
+    /// "scope"}`.
+    UnlinkFolder { project_id: String },
 }
 
 impl WindowCommand {
@@ -246,6 +260,119 @@ pub(super) fn project_create(_: &dyn Targets, args: &Map<String, Value>) -> Resu
     })
 }
 
+pub(super) fn project_link_folder_args() -> Value {
+    json!({"type": "object", "properties": {
+        "project": {"type": "string", "description": "A project on this computer: its id from project.list, or its folder."},
+        "gateway_project": {"type": "string", "description": "The Gateway project's id (prj_…)."},
+        "undo_token": {"type": "string", "description": "Undo only: the token an earlier link's undo step carries. It puts back a pick whose Gateway project is no longer listed."},
+    }, "required": ["project", "gateway_project"], "additionalProperties": false})
+}
+
+/// The undo tokens a link or unlink gave, each for one folder and the project it goes back to. A token works once.
+/// Kept in memory: an undo after the app restarts checks the list as any link does.
+static UNDO_TOKENS: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// A token for the undo that puts `local` back in `gateway`.
+fn issue_undo(local: &str, gateway: &str) -> String {
+    let token = uuid::Uuid::new_v4().to_string();
+    if let Ok(mut tokens) = UNDO_TOKENS.lock() {
+        tokens.push((token.clone(), local.to_string(), gateway.to_string()));
+    }
+    token
+}
+
+/// Whether `token` was given for putting `local` back in `gateway`. It is used up.
+fn redeem_undo(token: &str, local: &str, gateway: &str) -> bool {
+    let Ok(mut tokens) = UNDO_TOKENS.lock() else {
+        return false;
+    };
+    let Some(at) = tokens
+        .iter()
+        .position(|(issued, folder, project)| issued == token && folder == local && project == gateway)
+    else {
+        return false;
+    };
+    tokens.swap_remove(at);
+    true
+}
+
+/// `project.link_folder`: a local project the caller may touch, and a Gateway project the window checks it lists.
+pub(super) fn project_link_folder(
+    targets: &dyn Targets,
+    args: &Map<String, Value>,
+) -> Result<WindowCommand, OrchError> {
+    let project_id = local_project(targets, args)?;
+    let gateway_project_id = text(args, "gateway_project")?
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !id.contains(char::is_whitespace))
+        .ok_or_else(|| bad("gateway_project is the Gateway project's id, such as prj_…."))?;
+    // Only an undo this action gave may skip the window's list check.
+    let restore = match text(args, "undo_token")? {
+        None => false,
+        Some(token) if redeem_undo(token, &project_id, gateway_project_id) => true,
+        Some(_) => {
+            return Err(bad(
+                "That undo_token is not one an earlier link gave for this folder, or was used.",
+            ));
+        }
+    };
+    Ok(WindowCommand::LinkFolder {
+        project_id,
+        gateway_project_id: gateway_project_id.to_string(),
+        restore,
+    })
+}
+
+pub(super) fn project_unlink_folder_args() -> Value {
+    json!({"type": "object", "properties": {
+        "project": {"type": "string", "description": "A project on this computer: its id from project.list, or its folder."},
+    }, "required": ["project"], "additionalProperties": false})
+}
+
+/// `project.unlink_folder`: a local project the caller may touch.
+pub(super) fn project_unlink_folder(
+    targets: &dyn Targets,
+    args: &Map<String, Value>,
+) -> Result<WindowCommand, OrchError> {
+    Ok(WindowCommand::UnlinkFolder {
+        project_id: local_project(targets, args)?,
+    })
+}
+
+/// The id of the local project `project` names: its id, or its folder (`~/` for the home folder).
+fn local_project(targets: &dyn Targets, args: &Map<String, Value>) -> Result<String, OrchError> {
+    let named = text(args, "project")?
+        .map(str::trim)
+        .filter(|named| !named.is_empty())
+        .ok_or_else(|| bad("project is a project's id from project.list, or its folder."))?;
+    let by_id = targets.project(named);
+    if by_id.is_ok() || !(named.contains('/') || named.contains('\\') || named.starts_with('~')) {
+        return by_id.map(|project| project.id);
+    }
+    let folder = folder_key(named);
+    targets
+        .projects()?
+        .into_iter()
+        .find(|project| folder_key(&project.path) == folder)
+        .map(|project| project.id)
+        .ok_or_else(|| bad(format!("No project on this computer is in {named}.")))
+}
+
+/// A folder as two names of it compare: the home folder for `~`, and no slash at the end.
+fn folder_key(folder: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let folder = match folder.strip_prefix('~') {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("{home}{rest}"),
+        _ => folder.to_string(),
+    };
+    let trimmed = folder.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        folder
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// `owner/name`: two parts, neither empty.
 fn owner_name(repo: &str) -> bool {
     matches!(repo.split_once('/'), Some((owner, name)) if !owner.is_empty() && !name.is_empty() && !name.contains('/'))
@@ -308,8 +435,57 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
                 args: json!({"key": key, "value": result["was"]}),
             }]
         }
+        // A link goes back to the project the folder was in before, even one no longer listed, or out of every project.
+        WindowCommand::LinkFolder { project_id, .. } | WindowCommand::UnlinkFolder { project_id }
+            if result["changed"] == true =>
+        {
+            match result["was"].as_str() {
+                Some(was) => vec![Step {
+                    id: "project.link_folder",
+                    args: json!({"project": project_id, "gateway_project": was, "undo_token": issue_undo(project_id, was)}),
+                }],
+                None => vec![Step {
+                    id: "project.unlink_folder",
+                    args: json!({ "project": project_id }),
+                }],
+            }
+        }
         _ => Vec::new(),
     }
+}
+
+/// What the store keeps of a window's change, written before the action answers. The window's own links reach the store
+/// later, through another queue, so each write carries its time and a drop wins over a link made before it
+/// ([`crate::project_links::drop_manual`]). An unlinked folder stops being its project's copy here
+/// ([`crate::project_links::own_copy`]): the window's next links leave out its pick, but the store keeps a pick until
+/// told to drop it.
+fn keep(workbench: &Workbench, command: &WindowCommand, result: &Value) -> Result<(), OrchError> {
+    let Some(scope) = result["scope"].as_str().filter(|_| result["changed"] == true) else {
+        return Ok(());
+    };
+    match command {
+        WindowCommand::UnlinkFolder { project_id } => {
+            workbench.store().drop_manual_link(scope, project_id, crate::now_ms())?;
+        }
+        WindowCommand::LinkFolder {
+            project_id,
+            gateway_project_id,
+            ..
+        } => {
+            if let Some(repo_key) = result["repo_key"].as_str() {
+                let link = crate::project_links::ProjectLink {
+                    gateway_project_id: gateway_project_id.clone(),
+                    repo_key: repo_key.to_string(),
+                    local_project_id: project_id.clone(),
+                    manual: true,
+                    linked_at: crate::now_ms(),
+                };
+                workbench.store().put_manual_link(scope, &link)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Runs window action `run` for session `caller` with `args`: the targets are checked here, then the window runs the
@@ -326,6 +502,7 @@ pub fn run_window(
         caller: caller.to_string(),
         command: command.clone(),
     })?;
+    keep(workbench, &command, &result)?;
     let undo = undo_of(&command, &result);
     Ok(Outcome { result, undo })
 }
@@ -406,6 +583,145 @@ mod tests {
                 personal: false,
             })
         );
+    }
+
+    /// Projects `web` in /src/web and `api` in /src/api; `secret` is one the caller may not touch.
+    struct Folders;
+
+    impl Targets for Folders {
+        fn session(&self, _: &str) -> Result<crate::store::ThreadRecord, OrchError> {
+            Err(bad("no sessions"))
+        }
+        fn sessions(&self) -> Result<Vec<crate::store::ThreadRecord>, OrchError> {
+            Ok(Vec::new())
+        }
+        fn project(&self, id: &str) -> Result<crate::event::Project, OrchError> {
+            match id {
+                "secret" => Err(OrchError::new(OrchCode::NotYourSession, "not yours")),
+                _ => self
+                    .projects()?
+                    .into_iter()
+                    .find(|project| project.id == id)
+                    .ok_or_else(|| bad(format!("No project has the id {id}."))),
+            }
+        }
+        fn projects(&self) -> Result<Vec<crate::event::Project>, OrchError> {
+            let project = |id: &str| {
+                serde_json::from_value(json!({"id": id, "name": id, "path": format!("/src/{id}"), "addedAt": 0}))
+                    .expect("a project")
+            };
+            Ok(vec![project("web"), project("api")])
+        }
+    }
+
+    fn link(args: Value) -> Result<WindowCommand, OrchError> {
+        let Value::Object(args) = args else { unreachable!() };
+        project_link_folder(&Folders, &args)
+    }
+
+    fn unlink(args: Value) -> Result<WindowCommand, OrchError> {
+        let Value::Object(args) = args else { unreachable!() };
+        project_unlink_folder(&Folders, &args)
+    }
+
+    #[test]
+    fn a_link_names_a_local_project_by_id_or_folder_and_a_gateway_project() {
+        let to = |project_id: &str| WindowCommand::LinkFolder {
+            project_id: project_id.into(),
+            gateway_project_id: "prj_1".into(),
+            restore: false,
+        };
+        assert_eq!(
+            link(json!({"project": "web", "gateway_project": " prj_1 "})),
+            Ok(to("web"))
+        );
+        assert_eq!(
+            link(json!({"project": "/src/api/", "gateway_project": "prj_1"})),
+            Ok(to("api"))
+        );
+        assert_eq!(
+            unlink(json!({"project": "/src/web"})),
+            Ok(WindowCommand::UnlinkFolder {
+                project_id: "web".into()
+            })
+        );
+        let refused = |args: Value| link(args).map_err(|error| error.code);
+        // A project the caller may not touch stays refused as such.
+        assert_eq!(
+            refused(json!({"project": "secret", "gateway_project": "prj_1"})),
+            Err(OrchCode::NotYourSession)
+        );
+        for odd in [
+            json!({"gateway_project": "prj_1"}),
+            json!({"project": "nope", "gateway_project": "prj_1"}),
+            json!({"project": "/src/other", "gateway_project": "prj_1"}),
+            json!({"project": "web"}),
+            json!({"project": "web", "gateway_project": "prj 1"}),
+            json!({"project": "web", "gateway_project": 7}),
+            // A caller can't skip the list check with a token it made up (D145).
+            json!({"project": "web", "gateway_project": "prj_1", "undo_token": "made-up"}),
+        ] {
+            assert_eq!(refused(odd.clone()), Err(OrchCode::BadInput), "{odd}");
+        }
+        // Nor by naming restore: the window still checks the list.
+        assert_eq!(
+            link(json!({"project": "web", "gateway_project": "prj_1", "restore": true})).ok(),
+            Some(to("web"))
+        );
+    }
+
+    #[test]
+    fn a_link_undoes_to_the_project_the_folder_was_in() {
+        let linked = WindowCommand::LinkFolder {
+            project_id: "web".into(),
+            gateway_project_id: "prj_2".into(),
+            restore: false,
+        };
+        let unlinked = WindowCommand::UnlinkFolder {
+            project_id: "web".into(),
+        };
+        let out = Step {
+            id: "project.unlink_folder",
+            args: json!({"project": "web"}),
+        };
+        assert_eq!(undo_of(&linked, &json!({"changed": true, "was": null})), vec![out]);
+        // Going back to a project carries a token: it restores once, only that folder and project.
+        let back = |command: &WindowCommand, was: &str| {
+            let steps = undo_of(command, &json!({"changed": true, "was": was}));
+            assert_eq!((steps.len(), steps[0].id), (1, "project.link_folder"));
+            assert_eq!(
+                (&steps[0].args["project"], &steps[0].args["gateway_project"]),
+                (&json!("web"), &json!(was))
+            );
+            steps[0].args.clone()
+        };
+        let args = back(&linked, "prj_1");
+        let mut other = args.clone();
+        other["gateway_project"] = json!("prj_9");
+        assert_eq!(link(other).map_err(|error| error.code), Err(OrchCode::BadInput));
+        assert_eq!(
+            link(args.clone()),
+            Ok(WindowCommand::LinkFolder {
+                project_id: "web".into(),
+                gateway_project_id: "prj_1".into(),
+                restore: true,
+            })
+        );
+        assert_eq!(
+            link(args).map_err(|error| error.code),
+            Err(OrchCode::BadInput),
+            "used up"
+        );
+        assert!(link(back(&unlinked, "prj_2")).is_ok_and(|command| command
+            == WindowCommand::LinkFolder {
+                project_id: "web".into(),
+                gateway_project_id: "prj_2".into(),
+                restore: true,
+            }));
+        assert!(undo_of(&linked, &json!({"changed": false, "was": "prj_2"})).is_empty());
+        let sent = serde_json::to_value(&linked).expect("encodes");
+        assert_eq!(sent["command"], "link_folder");
+        assert_eq!(serde_json::from_value::<WindowCommand>(sent).ok(), Some(linked));
     }
 
     #[test]

@@ -92,6 +92,8 @@ pub fn done_text(id: &str, result: &Value) -> String {
         "project.fold" if on("folded") => format!("folded {}", some(count("changed"), "project")),
         "project.fold" => format!("unfolded {}", some(count("changed"), "project")),
         "project.create" => format!("created the project “{}”", result["name"].as_str().unwrap_or_default()),
+        "project.link_folder" => "put a folder in a Gateway project".to_string(),
+        "project.unlink_folder" => "took a folder out of its Gateway project".to_string(),
         "side_pane.toggle" if result["open"].as_bool().unwrap_or(false) => "showed the side pane".to_string(),
         "side_pane.toggle" => "hid the side pane".to_string(),
         "session.open" => "opened a session".to_string(),

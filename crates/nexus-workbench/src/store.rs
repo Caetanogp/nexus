@@ -1121,6 +1121,16 @@ impl Store {
         crate::project_links::replace_automatic(&self.db, gateway, links)
     }
 
+    /// Drop the person's pick of `gateway`'s project for local project `local` at `at` (`project_links::drop_manual`).
+    pub fn drop_manual_link(&self, gateway: &str, local: &str, at: i64) -> Result<()> {
+        crate::project_links::drop_manual(&self.db, gateway, local, at)
+    }
+
+    /// Save the person's pick `link` in `gateway` now (`project_links::put_manual`).
+    pub fn put_manual_link(&self, gateway: &str, link: &crate::project_links::ProjectLink) -> Result<()> {
+        crate::project_links::put_manual(&self.db, gateway, link)
+    }
+
     pub fn project(&self, id: &str) -> Result<Option<Project>> {
         let found = self
             .db
