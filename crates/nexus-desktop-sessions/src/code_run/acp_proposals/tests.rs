@@ -40,14 +40,17 @@ impl Fixture {
     }
 
     fn account(&self, name: &str) {
-        self.adapter.set_account(Some(AccountBinding {
-            scope: format!("https://gateway.invalid|{name}"),
-            user: local_acp::person_id(name),
-            organization: name.into(),
-            composer_account: self.composer_account.clone(),
-            execution: ExecutionAuthority::from_read(self.read.clone(), self.read.load(Ordering::SeqCst)),
-            installation: Some(self.installation),
-        }));
+        let _epoch = self.adapter.set_account(
+            Some(AccountBinding {
+                scope: format!("https://gateway.invalid|{name}"),
+                user: local_acp::person_id(name),
+                organization: name.into(),
+                composer_account: self.composer_account.clone(),
+                execution: ExecutionAuthority::from_read(self.read.clone(), self.read.load(Ordering::SeqCst)),
+                installation: Some(self.installation),
+            }),
+            || {},
+        );
     }
 
     fn authority(&self) -> Authority {

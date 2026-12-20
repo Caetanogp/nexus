@@ -1409,8 +1409,12 @@ impl CodeRunner {
 
     fn apply_scope(&self, scope: &str) {
         self.host.mcp_setup.leave_other_scope(scope);
-        let hidden_drafts = self.host.swap_draft_scope(scope);
-        self.api.workbench().set_scope(scope);
+        let workbench = self.api.workbench();
+        let Some(hidden_drafts) = self.host.swap_draft_scope(scope, || self.clear_acp_proposal_account()) else {
+            workbench.refresh_scope_context();
+            return;
+        };
+        workbench.set_scope(scope);
         if hidden_drafts {
             self.host.stream_changed();
         }
@@ -2120,6 +2124,7 @@ impl CodeRunner {
 
     pub fn cancel_update_restart(&self) {
         self.api.workbench().cancel_update_restart();
+        self.reopen_local_acp_after_cancelled_update();
         self.host.resume_draft_admission();
     }
 
@@ -2145,7 +2150,7 @@ impl CodeRunner {
             return;
         }
         let workbench = self.api.workbench().clone();
-        let _ = self.runtime.block_on(async move {
+        self.runtime.block_on(async {
             let stop = async {
                 if update {
                     workbench.shutdown_for_update().await;
@@ -2153,7 +2158,12 @@ impl CodeRunner {
                     workbench.shutdown().await;
                 }
             };
-            tokio::time::timeout(Duration::from_secs(15), stop).await
+            let shutdown = async {
+                tokio::join!(self.drain_local_acp_at_shutdown(&workbench, update), stop);
+            };
+            if tokio::time::timeout(Duration::from_secs(15), shutdown).await.is_err() {
+                workbench.force_stop_local_acp();
+            }
         });
     }
 
@@ -2540,6 +2550,20 @@ fn with_saved_owner(
 impl Host for GpuiHost {
     fn skill_environment(&self) -> HashMap<String, String> {
         agent_env()
+    }
+
+    fn with_local_acp_owner(
+        &self,
+        f: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope),
+    ) -> Result<(), String> {
+        self.local_acp_owner(f)
+    }
+
+    fn with_local_acp_publication(
+        &self,
+        f: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope),
+    ) -> Result<(), String> {
+        self.local_acp_publication(f)
     }
 
     fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {

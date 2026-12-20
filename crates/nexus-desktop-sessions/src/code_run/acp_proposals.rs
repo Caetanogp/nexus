@@ -23,6 +23,7 @@ use crate::services::{config, local_acp};
 mod decline;
 mod origin;
 mod queue;
+mod runtime_owner;
 mod save;
 use crate::backend::SESSION_AUTH_TRANSITION;
 pub use decline::AcpProposalDecline;
@@ -54,19 +55,26 @@ struct Control {
     epoch: Uuid,
     account: Option<AccountBinding>,
     surface: Option<Surface>,
+    runtime: runtime_owner::Admission,
     receipts: Receipts,
+}
+
+impl AccountBinding {
+    fn current(&self) -> bool {
+        self.execution.current() && self.composer_account.current()
+    }
+
+    fn local_scope(&self) -> Option<LocalScope> {
+        Some(LocalScope {
+            installation: self.installation?,
+            user: self.user,
+        })
+    }
 }
 
 impl Control {
     fn owner(&self) -> Option<OwnerEpoch> {
-        let account = self.account.as_ref()?;
-        Some(OwnerEpoch::new(
-            LocalScope {
-                installation: account.installation?,
-                user: account.user,
-            },
-            self.epoch,
-        ))
+        Some(OwnerEpoch::new(self.account.as_ref()?.local_scope()?, self.epoch))
     }
 
     fn current(&self) -> Option<(Authority, &Surface)> {
@@ -74,17 +82,11 @@ impl Control {
         if surface.receiver_check.is_closed() {
             return None;
         }
-        let account = self
-            .account
-            .as_ref()
-            .filter(|account| account.execution.current() && account.composer_account.current())?;
+        let account = self.account.as_ref().filter(|account| account.current())?;
         Some((
             Authority {
                 scope: account.scope.clone(),
-                local_scope: LocalScope {
-                    installation: account.installation?,
-                    user: account.user,
-                },
+                local_scope: account.local_scope()?,
                 epoch: self.epoch,
                 composer_authority: None,
             },
@@ -104,7 +106,12 @@ impl Control {
             current.execution = next.execution.clone();
             return;
         }
+        self.reset_account(account);
+    }
+
+    fn reset_account(&mut self, account: Option<AccountBinding>) {
         self.account = account;
+        self.runtime = runtime_owner::Admission::Pending;
         self.epoch = Uuid::new_v4();
     }
 }
@@ -114,6 +121,7 @@ pub(super) struct Adapter {
     composer: mcp_setup::Slot,
     control: Mutex<Control>,
     proposals: Proposals<Arc<Run>>,
+    runtime_owner: runtime_owner::Owner,
 }
 
 impl Adapter {
@@ -129,56 +137,79 @@ impl Adapter {
                 epoch: Uuid::new_v4(),
                 account: None,
                 surface: None,
+                runtime: runtime_owner::Admission::Pending,
                 receipts: Receipts::default(),
             }),
             proposals: Proposals::default(),
+            runtime_owner: runtime_owner::Owner::default(),
         }
     }
 
-    fn set_account(&self, account: Option<AccountBinding>) {
-        if let Ok(mut control) = self.control.lock() {
-            let old = control.epoch;
-            control.replace_account(account);
-            if old != control.epoch {
-                self.proposals.set_owner(control.owner());
-                control.receipts = Receipts::default();
-            }
+    fn set_account(&self, account: Option<AccountBinding>, withdraw: impl FnOnce()) -> Option<Uuid> {
+        let (mut control, poisoned) = match self.control.lock() {
+            Ok(control) => (control, false),
+            Err(error) => (error.into_inner(), true),
+        };
+        if matches!(
+            control.runtime,
+            runtime_owner::Admission::Updating | runtime_owner::Admission::Closed
+        ) {
+            return None;
         }
+        let old = control.epoch;
+        if poisoned {
+            control.reset_account(account);
+        } else {
+            if control.account.is_none() && account.is_none() {
+                return None;
+            }
+            control.replace_account(account);
+        }
+        if old == control.epoch {
+            return (control.runtime == runtime_owner::Admission::Pending).then_some(old);
+        }
+        withdraw();
+        self.proposals.set_owner(control.owner());
+        control.receipts = Receipts::default();
+        self.control.clear_poison();
+        Some(control.epoch)
     }
 
     fn prepare(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
         let Some(epoch) = self.control.lock().ok().and_then(|control| {
             control.surface.as_ref()?;
             let account = control.account.as_ref()?;
-            (account.installation.is_none() && account.execution.current()).then_some(control.epoch)
+            (account.installation.is_none() && account.current()).then_some(control.epoch)
         }) else {
             return;
         };
         let adapter = self.clone();
         runtime.spawn_blocking_boxed(move || {
-            if !local_acp::allowed_policy() {
-                return;
-            }
-            let Ok(installation) = local_acp::installation(&adapter.dir) else {
-                return;
-            };
-            if let Ok(mut control) = adapter.control.lock()
-                && control.epoch == epoch
-                && let Some(account) = control.account.as_mut()
-                && account.installation.is_none()
-                && account.execution.current()
-            {
-                account.installation = Some(installation);
-                adapter.proposals.set_owner(control.owner());
+            if let Err(error) = adapter.prepare_installation(epoch) {
+                log::debug!("local ACP installation: {error}");
             }
         });
     }
 
+    fn prepare_installation(&self, epoch: Uuid) -> Result<(), String> {
+        if !self.runtime_owner.allowed_policy() {
+            return Err(UNAVAILABLE.into());
+        }
+        let installation = local_acp::installation(&self.dir)?;
+        let mut control = self.control.lock().map_err(|_| UNAVAILABLE)?;
+        if control.epoch == epoch
+            && let Some(account) = control.account.as_mut().filter(|account| account.current())
+            && account.installation.is_none()
+        {
+            account.installation = Some(installation);
+            self.proposals.set_owner(control.owner());
+        }
+        Ok(())
+    }
+
     fn checked_authority(&self) -> Result<Authority, &'static str> {
         let authority = self.authority().ok_or(UNAVAILABLE)?;
-        if !local_acp::allowed_policy()
-            || local_acp::current_installation(&self.dir).ok() != Some(authority.local_scope.installation)
-        {
+        if self.checked_installation().ok() != Some(authority.local_scope.installation) {
             return Err(UNAVAILABLE);
         }
         Ok(authority)
@@ -552,20 +583,14 @@ impl CodeRunner {
                     installation: None,
                 })
             };
-            adapter.set_account(binding());
+            self.update_acp_account(adapter, binding());
         }
         adapter.prepare(&self.runtime);
     }
 
     pub fn clear_acp_proposal_account(&self) {
-        self.host.clear_acp_proposal_account();
-    }
-}
-
-impl super::GpuiHost {
-    pub(super) fn clear_acp_proposal_account(&self) {
-        if let Some(adapter) = &self.acp_proposals {
-            adapter.set_account(None);
+        if let Some(adapter) = &self.host.acp_proposals {
+            self.update_acp_account(adapter, None);
         }
     }
 }

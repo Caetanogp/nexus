@@ -276,7 +276,7 @@ impl History<'_> {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn append_dispatched_approval(
+    pub(super) async fn append_dispatched_approval(
         &self,
         run: &Run,
         dispatched: &super::DispatchedApproval,
@@ -284,13 +284,18 @@ impl History<'_> {
     ) -> Result<(i64, WbEvent)> {
         run.check_workbench(self.0)?;
         let event = dispatched.event();
-        // The complete reply is already in the pipe. Record it against that exact claim
-        // even if the owner withdrew.
-        let seq = self
-            .0
-            .store()
-            .append_custom(&run.scope, run.id(), run.token, crate::now_ms(), &event, status)?;
-        Ok((seq, event))
+        let wb = self.0.clone();
+        let (scope, id, token) = (run.scope.clone(), run.id.clone(), run.token);
+        // The reply reached the peer. Commit it against that claim even if the owner withdrew.
+        // SQLite can wait for another writer. Keep that wait off the actor's async worker.
+        nexus_task::spawn_blocking(move || {
+            let seq = wb
+                .store()
+                .append_custom(&scope, &id, token, crate::now_ms(), &event, status)?;
+            Ok((seq, event))
+        })
+        .await
+        .map_err(|error| format!("Could not record the local ACP approval: {error}"))?
     }
 
     #[cfg(target_os = "linux")]

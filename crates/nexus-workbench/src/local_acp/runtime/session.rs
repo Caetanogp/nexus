@@ -8,7 +8,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout_at},
 };
 
-use super::{Approvals, Control, Decision, LocalEvent, LocalProcess, StartLocal};
+use super::{Approvals, Control, Decision, LocalEvent, LocalProcess, StartLocal, group::Group};
 use crate::{
     Result, Workbench, acp,
     acp_profile::Profiles,
@@ -80,17 +80,22 @@ pub(super) async fn launch(
             let (ended, done) = watch::channel(None);
             let (output, events) = broadcast::channel(128);
             let approvals = Arc::new(Approvals::default());
+            let group = Group::new(&child);
             let control = Control {
                 prompts,
                 decisions,
                 approvals: approvals.clone(),
                 memory: memory.clone(),
+                group: group.clone(),
                 stop,
                 interrupt,
                 done,
             };
             {
                 let mut state = wb.inner.custom_processes.state();
+                if state.force_stopped {
+                    group.kill();
+                }
                 if state.epoch != epoch {
                     control.request_stop();
                 }
@@ -105,7 +110,13 @@ pub(super) async fn launch(
                 }
                 let turns = Turns::new(&wb, &run, &output, &approvals);
                 let result = Session { driver, turns }
-                    .run(child, pending_prompts, pending_decisions, stopping, interrupting)
+                    .run(
+                        (child, group),
+                        pending_prompts,
+                        pending_decisions,
+                        stopping,
+                        interrupting,
+                    )
                     .await;
                 control_done.send_replace(true);
                 wb.inner.custom_processes.state().running.remove(&key);
@@ -146,13 +157,12 @@ struct Session<'a> {
 impl Session<'_> {
     async fn run(
         mut self,
-        mut child: Child,
+        (mut child, group): (Child, Group),
         mut prompts: mpsc::Receiver<String>,
         mut decisions: mpsc::Receiver<Decision>,
         mut stopping: watch::Receiver<bool>,
         mut interrupting: watch::Receiver<()>,
     ) -> Result<()> {
-        let pid = child.id();
         let mut stdin = child.stdin.take().expect("piped ACP input");
         let stdout = child.stdout.take().expect("piped ACP output");
         let mut lines = Lines::strict(BufReader::new(stdout), 1024 * 1024, "The local ACP agent");
@@ -213,13 +223,12 @@ impl Session<'_> {
                                 "The local ACP agent did not open a session in time."
                             }.into());
                         }
-                        exit = child.wait(), if exit_status.is_none() => {
+                        exit = group.wait(&mut child), if exit_status.is_none() => {
                             let status = exit.map_err(|error| error.to_string())?;
                             exit_status = Some(status);
                             prompts.close();
                             decisions.close();
                             self.turns.close_approvals();
-                            process::end_leftovers(pid);
                             deadline = Some(Instant::now() + process::DRAIN);
                             if !read && (!status.success() || !self.turns.bound || self.turns.active.is_some()) {
                                 return Err(exit_failure(status, self.turns.bound).into());
@@ -333,7 +342,7 @@ impl Session<'_> {
                                     Say::Deny { request_id: driver_id.clone(), message: None }
                                 };
                                 self.driver.say(say);
-                                self.turns.decide(&driver_id, dispatched)?;
+                                self.turns.decide(&driver_id, dispatched).await?;
                             } else if reply.started() {
                                 // A partial JSON frame cannot be followed by another message.
                                 return Ok(());
@@ -371,7 +380,7 @@ impl Session<'_> {
         let cleanup = if exit_status.is_some() {
             Ok(())
         } else {
-            stop_group(&mut child, pid).await
+            stop_group(&mut child, &group).await
         };
         drop(stdin);
         let reaped = cleanup.is_ok();
@@ -482,16 +491,15 @@ async fn until(deadline: Option<Instant>) {
     }
 }
 
-async fn stop_group(child: &mut Child, pid: Option<u32>) -> Result<()> {
-    process::terminate(pid);
-    match timeout_at(Instant::now() + process::TERM_GRACE, child.wait()).await {
+async fn stop_group(child: &mut Child, group: &Group) -> Result<()> {
+    group.terminate();
+    match timeout_at(Instant::now() + process::TERM_GRACE, group.wait(child)).await {
         Ok(status) => status.map_err(|error| error.to_string())?,
         Err(_) => {
-            process::kill(pid);
-            child.wait().await.map_err(|error| error.to_string())?
+            group.kill();
+            group.wait(child).await.map_err(|error| error.to_string())?
         }
     };
-    process::end_leftovers(pid);
     Ok(())
 }
 

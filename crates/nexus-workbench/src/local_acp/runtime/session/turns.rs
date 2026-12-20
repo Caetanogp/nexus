@@ -205,15 +205,16 @@ impl<'a> Turns<'a> {
             .find_map(|(driver_id, id)| (id == request_id).then_some(driver_id.as_str()))
     }
 
-    pub(super) fn decide(&mut self, driver_id: &str, dispatched: super::DispatchedApproval) -> LiveResult<()> {
+    pub(super) async fn decide(&mut self, driver_id: &str, dispatched: super::DispatchedApproval) -> LiveResult<()> {
         let request_id = self.pending.remove(driver_id).expect("dispatch has a pending approval");
         self.approvals.expire(&request_id);
         self.dispatched = Some(dispatched);
         let dispatched = self.dispatched.as_ref().expect("the approval reply reached the pipe");
-        let (seq, event) =
-            self.wb
-                .custom_acp_history()
-                .append_dispatched_approval(self.run, dispatched, self.status())?;
+        let (seq, event) = self
+            .wb
+            .custom_acp_history()
+            .append_dispatched_approval(self.run, dispatched, self.status())
+            .await?;
         self.dispatched = None;
         self.emit(LocalEvent::Recorded { seq, event });
         Ok(())

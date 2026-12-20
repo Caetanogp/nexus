@@ -124,7 +124,7 @@ async fn service_reconnect_recovers_active_and_background_drafts_without_reading
     host.local_providers_opt_in = LocalProvidersOptIn::Enabled(LocalProviders {
         keys: Arc::new(nexus_desktop_core::provider_keys::OsProviderKeys),
     });
-    host.swap_draft_scope(FIRST_SCOPE);
+    host.swap_draft_scope(FIRST_SCOPE, || {});
     let (events, mut receiver) = futures::channel::mpsc::unbounded();
     host.events = Mutex::new(events);
     let (sink, remote, _) = connect_service(fake.clone(), host);
@@ -187,7 +187,7 @@ async fn service_reconnect_recovers_active_and_background_drafts_without_reading
     assert!(!remote.holds(ACTIVE) && !remote.holds(BACKGROUND));
 
     let old_scope = crate::code_run::source_guard(&sink.host);
-    assert!(sink.host.swap_draft_scope(SECOND_SCOPE));
+    assert_eq!(sink.host.swap_draft_scope(SECOND_SCOPE, || {}), Some(true));
     assert!(
         remote
             .refresh_reply_if_current(ACTIVE, old_scope.as_ref())
@@ -252,7 +252,7 @@ async fn a_local_view_replays_holds_when_the_service_lists_an_org() {
     }
     let mut host = fixture_host(Arc::new(|| None));
     host.data = data.path().to_path_buf();
-    host.swap_draft_scope(SessionScope::local_text());
+    host.swap_draft_scope(SessionScope::local_text(), || {});
     let (_sink, remote, _) = connect_service(fake.clone(), host);
     until("the local hold's reply", || {
         stream::text(&DraftStore::Local, local).as_deref() == Some("Local draft")
@@ -279,7 +279,7 @@ async fn a_service_reconnect_retries_a_failed_threads_read() {
     }
     let mut host = fixture_host(Arc::new(|| None));
     host.data = data.path().to_path_buf();
-    host.swap_draft_scope(FIRST_SCOPE);
+    host.swap_draft_scope(FIRST_SCOPE, || {});
     let (_sink, remote, _) = connect_service(fake.clone(), host);
     until("the first draft", || {
         stream::text(&DraftStore::Local, id).as_deref() == Some("Before drop")
@@ -327,13 +327,13 @@ async fn a_successful_service_sign_in_reloads_after_the_token_refreshes() {
     }));
     host.sign_in.write().unwrap().gateway = gateway.into();
     host.data = data.path().to_path_buf();
-    host.swap_draft_scope(&old_scope);
+    host.swap_draft_scope(&old_scope, || {});
     let (sink, remote, workbench) = connect_service(fake.clone(), host);
     until("service connection", || {
         matches!(remote.status(), Status::Connected { .. })
     })
     .await;
-    sink.host.swap_draft_scope(&new_scope);
+    sink.host.swap_draft_scope(&new_scope, || {});
     fake.hold_sign_in.store(true, Ordering::SeqCst);
     let machine = Arc::new(GpuiMachine {
         host: sink.host.clone(),

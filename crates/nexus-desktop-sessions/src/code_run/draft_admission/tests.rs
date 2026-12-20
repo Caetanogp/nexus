@@ -20,7 +20,7 @@ fn delta(id: &str, text: &str, offset: Option<u64>) -> Delta {
 fn scope_lookup_retries_and_keeps_suffixes_and_boundaries_in_order() {
     let _serial = LOCAL_DRAFT_TEST.blocking_lock();
     let host = fixture_host(Arc::new(|| None));
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope(SCOPE, || {});
     let source = LocalDraftSource::InProcess;
 
     host.admit_draft(source, &delta("first", "Unverified", None));
@@ -66,7 +66,7 @@ fn a_failed_lookup_keeps_a_new_prefix_and_its_suffix() {
 
     let _serial = LOCAL_DRAFT_TEST.blocking_lock();
     let host = fixture_host(Arc::new(|| None));
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope(SCOPE, || {});
 
     host.emit(Emit::Delta(delta("first", "Unverified", None)));
     let old = host.next_draft_scope().expect("first full draft needs a lookup");
@@ -99,19 +99,19 @@ fn a_failed_lookup_keeps_a_new_prefix_and_its_suffix() {
 fn a_scope_round_trip_fences_an_in_flight_lookup() {
     let _serial = LOCAL_DRAFT_TEST.blocking_lock();
     let host = fixture_host(Arc::new(|| None));
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope(SCOPE, || {});
     let source = LocalDraftSource::InProcess;
     host.admit_draft(source, &delta("reply", "Old", None));
     let old = host.next_draft_scope().expect("old draft lookup");
-    host.swap_draft_scope("gateway|other");
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope("gateway|other", || {});
+    host.swap_draft_scope(SCOPE, || {});
     host.admit_draft(source, &delta("reply", "Current", None));
     let current = host.next_draft_scope().expect("current draft lookup");
 
     host.finish_draft_scope(old, Some(SessionScope::from(SCOPE)));
     assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
     host.finish_draft_scope(current, Some(SessionScope::from(SCOPE)));
-    assert!(!host.swap_draft_scope(SCOPE));
+    assert_eq!(host.swap_draft_scope(SCOPE, || {}), None);
     assert_eq!(
         crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
         Some("Current")
@@ -123,7 +123,7 @@ fn a_scope_round_trip_fences_an_in_flight_lookup() {
 fn scope_switch_hides_drafts_and_keeps_their_prefixes_for_return() {
     let _serial = LOCAL_DRAFT_TEST.blocking_lock();
     let host = fixture_host(Arc::new(|| None));
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope(SCOPE, || {});
     let source = LocalDraftSource::InProcess;
     let scope = SessionScope::from(SCOPE);
 
@@ -131,7 +131,7 @@ fn scope_switch_hides_drafts_and_keeps_their_prefixes_for_return() {
     let lookup = host.next_draft_scope().expect("first lookup");
     host.finish_draft_scope(lookup, Some(scope.clone()));
 
-    assert!(host.swap_draft_scope("gateway|other"));
+    assert_eq!(host.swap_draft_scope("gateway|other", || {}), Some(true));
     assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
     let lookup = host.next_draft_scope().expect("scope recheck while away");
     host.finish_draft_scope(lookup, Some(scope.clone()));
@@ -144,7 +144,7 @@ fn scope_switch_hides_drafts_and_keeps_their_prefixes_for_return() {
     host.admit_draft(source, &delta("withdrawn", "", None));
     assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
 
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope(SCOPE, || {});
     let lookup = host.next_draft_scope().expect("scope recheck on return");
     host.admit_draft(source, &delta("reply", " suffix", Some(10)));
     host.finish_draft_scope(lookup, Some(scope));
@@ -159,7 +159,7 @@ fn scope_switch_hides_drafts_and_keeps_their_prefixes_for_return() {
 fn shutdown_revokes_queued_and_in_flight_lookups() {
     let _serial = LOCAL_DRAFT_TEST.blocking_lock();
     let host = fixture_host(Arc::new(|| None));
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope(SCOPE, || {});
     let source = LocalDraftSource::InProcess;
     let scope = SessionScope::from(SCOPE);
 
@@ -232,7 +232,7 @@ async fn the_producer_callback_publishes_a_verified_draft_through_the_reader() {
 
     let mut host = fixture_host(Arc::new(|| None));
     host.data = data.path().to_path_buf();
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope(SCOPE, || {});
     let (send, mut events) = futures::channel::mpsc::unbounded();
     host.events = Mutex::new(send);
     let host = Arc::new(host);
@@ -254,7 +254,7 @@ async fn the_producer_callback_publishes_a_verified_draft_through_the_reader() {
 fn a_service_disconnect_fences_the_old_draft_and_scope_lookup() {
     let _serial = LOCAL_DRAFT_TEST.blocking_lock();
     let host = fixture_host(Arc::new(|| None));
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope(SCOPE, || {});
     let service = LocalDraftSource::Service(host.service_draft_generation());
     host.admit_draft(service, &delta("reply", "Old service draft", None));
     let old = host.next_draft_scope().expect("old service lookup");
@@ -311,7 +311,7 @@ async fn a_replayed_service_boundary_retires_a_draft_still_waiting_for_scope() {
     let _serial = LOCAL_DRAFT_TEST.lock().await;
     let data = tempfile::tempdir().expect("create a service fixture directory");
     let mut host = fixture_host(Arc::new(|| None));
-    host.swap_draft_scope(SCOPE);
+    host.swap_draft_scope(SCOPE, || {});
     let (events, mut receiver) = futures::channel::mpsc::unbounded();
     host.events = Mutex::new(events);
     let host = Arc::new(host);
