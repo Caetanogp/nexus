@@ -215,3 +215,39 @@ fn the_queue_survives_a_restart_is_private_and_is_bounded() {
     assert_eq!(queue.push(note("n")), Err(tools::QUEUE_FULL.into()));
     assert_eq!(queue.changes().expect("read").len(), QUEUE_CHANGES);
 }
+
+/// The folder sync really opens the folder: a sync that did nothing would pass every other test.
+#[cfg(unix)]
+#[test]
+fn the_queue_syncs_the_folder_that_holds_it() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let path = tmp.path().join("memory-queue.json");
+    sync_parent(&path).expect("the folder syncs");
+    let gone = tmp.path().join("gone").join("memory-queue.json");
+    assert_eq!(
+        sync_parent(&gone).map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound)
+    );
+}
+
+#[test]
+fn a_retry_after_a_failed_folder_sync_syncs_the_folder_again() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let path = tmp.path().join("memory-queue.json");
+    let queue = ChangeQueue::new(path.clone());
+    let change = call(&CloudNotes::default(), "remember", json!({ "text": "kept" })).expect("kept");
+    queue.push(change.clone()).expect("kept");
+    let failing = |_: &std::path::Path| Err(io::Error::other("the disk is gone"));
+    assert!(queue.done_with(change.id, failing).is_err());
+    assert!(!path.exists(), "the change was removed before the sync failed");
+    let synced = std::cell::Cell::new(0);
+    let counting = |_: &std::path::Path| {
+        synced.set(synced.get() + 1);
+        Ok(())
+    };
+    queue.done_with(change.id, counting).expect("the retry succeeds");
+    assert_eq!(synced.get(), 1, "the retry synced the folder");
+    // A queue whose folder never existed has nothing to bring back.
+    let never = ChangeQueue::new(tmp.path().join("never").join("memory-queue.json"));
+    never.done(change.id).expect("nothing was queued there");
+}
