@@ -521,6 +521,8 @@ pub struct CodeRunner {
     pull_watch: bool,
 }
 
+const RUNNER_SHUTDOWN_BUDGET: Duration = Duration::from_secs(15);
+
 impl Drop for CodeRunner {
     fn drop(&mut self) {
         self.clear_acp_proposal_account();
@@ -773,6 +775,16 @@ impl CodeRunner {
         scope: &str,
         loops: Loops,
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
+        Self::start_in_with_acp(data, gateway, scope, loops, acp_proposals::Adapter::enabled)
+    }
+
+    fn start_in_with_acp(
+        data: PathBuf,
+        gateway: &str,
+        scope: &str,
+        loops: Loops,
+        acp: impl FnOnce(&Path, bool, mcp_setup::Slot) -> Option<Arc<acp_proposals::Adapter>>,
+    ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         // The Nexus app (or its background service) holds the lock while it runs: it keeps the sessions and runs the
         // schedules, and this build reads them.
         let Some(owner) = take_store(&data)? else {
@@ -783,7 +795,7 @@ impl CodeRunner {
         // The one writing open in this build: the runner owns the store.
         let store = nexus_workbench::app_store::open(&data, loops.local_cache)?;
         let mcp_setup = mcp_setup::Slot::default();
-        let acp_proposals = acp_proposals::Adapter::enabled(&data, store.persistent(), mcp_setup.clone());
+        let acp_proposals = acp(&data, store.persistent(), mcp_setup.clone());
         let kept = crate::local_store::keep(&data, &store)?;
         let runtime = runtime();
         let (events, receiver) = unbounded();
@@ -2131,14 +2143,14 @@ impl CodeRunner {
     /// Stop every agent (each gets a few seconds to end its turn) and end its Nexus session. Blocks: called as the
     /// app quits, so the agents are not cut off.
     pub fn shutdown(&self) {
-        self.shutdown_runner(false);
+        self.shutdown_runner(false, RUNNER_SHUTDOWN_BUDGET);
     }
 
     pub fn shutdown_for_update(&self) {
-        self.shutdown_runner(true);
+        self.shutdown_runner(true, RUNNER_SHUTDOWN_BUDGET);
     }
 
-    fn shutdown_runner(&self, update: bool) {
+    fn shutdown_runner(&self, update: bool, budget: Duration) {
         self.host.stop_draft_admission();
         // No schedule starts a session, and no sweep removes a worktree, while the others stop.
         if let Some(upkeep) = &self.upkeep {
@@ -2161,7 +2173,7 @@ impl CodeRunner {
             let shutdown = async {
                 tokio::join!(self.drain_local_acp_at_shutdown(&workbench, update), stop);
             };
-            if tokio::time::timeout(Duration::from_secs(15), shutdown).await.is_err() {
+            if tokio::time::timeout(budget, shutdown).await.is_err() {
                 workbench.force_stop_local_acp();
             }
         });
@@ -3665,8 +3677,16 @@ pub fn agent_catalog_is_fixture() -> bool {
 /// Gateway on port 9, where nothing listens.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedReceiver<CodeEvent>) {
+    let loops = test_loops(&data);
+    CodeRunner::start_in(data, "http://127.0.0.1:9", scope, loops)
+        .expect("the store opens")
+        .expect("free, so taken")
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_loops(data: &Path) -> Loops {
     let hour = Duration::from_secs(3600);
-    let loops = Loops {
+    Loops {
         local_providers_opt_in: LocalProvidersOptIn::Disabled,
         // No sign-in: a workspace test never reads the keychain.
         client: Arc::new(|| None),
@@ -3680,10 +3700,7 @@ pub fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedReceiver
         local_cache: true,
         browser: Arc::new(crate::services::browser_calls::post),
         pull_watch: false,
-    };
-    CodeRunner::start_in(data, "http://127.0.0.1:9", scope, loops)
-        .expect("the store opens")
-        .expect("free, so taken")
+    }
 }
 
 /// The agents and their models, read without the store: for the model chips while the Nexus app runs the sessions

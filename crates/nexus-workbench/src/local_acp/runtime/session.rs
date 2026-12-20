@@ -87,6 +87,8 @@ pub(super) async fn launch(
                 approvals: approvals.clone(),
                 memory: memory.clone(),
                 group: group.clone(),
+                #[cfg(test)]
+                spawned_pid: child.id().expect("the peer was just spawned"),
                 stop,
                 interrupt,
                 done,

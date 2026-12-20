@@ -29,6 +29,8 @@ pub(super) struct Owner {
     profile_work: RwLock<()>,
     #[cfg(all(test, target_os = "linux"))]
     draining: tokio::sync::Notify,
+    #[cfg(all(test, target_os = "linux"))]
+    activated: tokio::sync::Notify,
     drain: tokio::sync::Mutex<()>,
     #[cfg(test)]
     test_policy: Option<std::sync::atomic::AtomicBool>,
@@ -159,6 +161,8 @@ impl Adapter {
             return Err(LOCAL_ONLY.into());
         }
         control.runtime = Admission::Ready;
+        #[cfg(all(test, target_os = "linux"))]
+        self.runtime_owner.activated.notify_one();
         Ok(())
     }
 

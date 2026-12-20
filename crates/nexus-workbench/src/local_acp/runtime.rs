@@ -101,6 +101,8 @@ struct Control {
     memory: Option<Arc<super::memory_tools::Access>>,
     #[cfg(target_os = "linux")]
     group: group::Group,
+    #[cfg(all(test, target_os = "linux"))]
+    spawned_pid: u32,
     stop: watch::Sender<bool>,
     interrupt: watch::Sender<()>,
     done: watch::Receiver<Option<Result<()>>>,
