@@ -164,7 +164,7 @@ pub(crate) fn prepare(spec: &Spawn) -> std::io::Result<std::process::Command> {
     Ok(pipe_command(spec, &program, &before))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn prepare_exact(spec: &Spawn) -> std::process::Command {
     pipe_command(spec, &spec.program, &[])
 }

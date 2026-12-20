@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_live_guard_can_launch_an_existing_profile_before_the_proposal_write() {
     let f = Fixture::new();

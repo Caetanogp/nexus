@@ -106,13 +106,12 @@ async fn force_stop_kills_the_running_peer_and_its_descendant() {
     event(&mut process, |event| matches!(event, LocalEvent::Delta { .. })).await;
     let trace = fixture.trace();
     let pids = ["pid", "descendant"].map(|key| {
-        let pid = trace
+        trace
             .iter()
             .find_map(|row| row[key].as_u64())
-            .expect("traced process ID");
-        PathBuf::from("/proc").join(pid.to_string())
+            .expect("traced process ID")
     });
-    assert!(pids.iter().all(|pid| pid.exists()));
+    assert!(pids.iter().copied().all(alive));
 
     wb.force_stop_local_acp();
     timeout(Duration::from_secs(5), process.wait())
@@ -120,7 +119,7 @@ async fn force_stop_kills_the_running_peer_and_its_descendant() {
         .expect("reap the force-stopped peer")
         .expect_err("force stop interrupted the live peer");
     timeout(Duration::from_secs(5), async {
-        while pids.iter().any(|pid| pid.exists()) {
+        while pids.iter().copied().any(alive) {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
@@ -158,13 +157,12 @@ async fn force_stop_kills_a_peer_that_registers_after_the_deadline() {
         .iter()
         .find_map(|row| row["pid"].as_u64())
         .unwrap_or_else(|| u64::from(process.control.spawned_pid));
-    let pid = PathBuf::from("/proc").join(pid.to_string());
     timeout(Duration::from_secs(5), process.wait())
         .await
         .expect("reap the late peer")
         .expect_err("the late peer is killed");
     timeout(Duration::from_secs(5), async {
-        while pid.exists() {
+        while alive(pid) {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })

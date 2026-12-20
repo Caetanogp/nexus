@@ -12,55 +12,22 @@ use crate::{Result, Workbench, acp_profile::Profiles, event::WbEvent};
 
 mod approvals;
 use approvals::Approvals;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod group;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod session;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use session::DispatchedApproval;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod launch_setup;
 #[cfg(target_os = "linux")]
-type CheckLaunchPolicy = fn() -> Result<()>;
-
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy)]
-struct LaunchSetup {
-    check_policy: CheckLaunchPolicy,
-    prepare_config: fn() -> Option<crate::agent_cli_config::EmptyConfig>,
-}
-
-#[cfg(target_os = "linux")]
-static LAUNCH_SETUP: std::sync::OnceLock<LaunchSetup> = std::sync::OnceLock::new();
-
-/// Install the Desktop launch policy and CLI config preparation. Only the first call counts.
-#[cfg(target_os = "linux")]
-pub fn install_launch_setup(
-    check_policy: CheckLaunchPolicy,
-    prepare_config: fn() -> Option<crate::agent_cli_config::EmptyConfig>,
-) {
-    let _ = LAUNCH_SETUP.set(LaunchSetup {
-        check_policy,
-        prepare_config,
-    });
-}
-
-#[cfg(target_os = "linux")]
-async fn prepare_launch() -> Result<(CheckLaunchPolicy, Option<crate::agent_cli_config::EmptyConfig>)> {
-    let setup = *LAUNCH_SETUP.get().ok_or(super::UNAVAILABLE)?;
-    nexus_task::spawn_blocking(move || {
-        (setup.check_policy)()?;
-        Ok((setup.check_policy, (setup.prepare_config)()))
-    })
-    .await
-    .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?
-}
+pub use launch_setup::{install_launch_setup, launch_configured};
 
 /// Whether the app installed a launch policy for custom ACP.
+#[cfg(not(target_os = "linux"))]
 pub fn launch_configured() -> bool {
-    #[cfg(target_os = "linux")]
-    return LAUNCH_SETUP.get().is_some();
-    #[cfg(not(target_os = "linux"))]
     false
 }
 
@@ -105,20 +72,20 @@ struct Control {
     prompts: mpsc::Sender<String>,
     decisions: mpsc::Sender<Decision>,
     approvals: Arc<Approvals>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     memory: Option<Arc<super::memory_tools::Access>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     group: group::Group,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     mark: crate::run_mark::RunMark,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     spawned_pid: u32,
     stop: watch::Sender<bool>,
     interrupt: watch::Sender<()>,
     done: watch::Receiver<Option<Result<()>>>,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 struct Decision {
     request_id: String,
     allow: bool,
@@ -195,7 +162,7 @@ impl Control {
         self.stop.send_replace(true);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn force_stop(&self) {
         use crate::run_mark::{RUN_VAR, end_marked};
 
@@ -222,7 +189,7 @@ pub(crate) struct Processes(Mutex<ProcessState>);
 #[derive(Default)]
 struct ProcessState {
     epoch: u64,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     force_stopped: bool,
     running: HashMap<Uuid, Control>,
 }
@@ -233,7 +200,7 @@ impl Processes {
     }
 
     pub(crate) fn reopen_after_cancelled_update(&self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.state().force_stopped = false;
         }
@@ -251,7 +218,7 @@ impl Processes {
 }
 
 impl Workbench {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn local_memory_access(&self, agent_id: &str, token: &str) -> Option<Arc<super::memory_tools::Access>> {
         if agent_id.is_empty() || token.is_empty() {
             return None;
@@ -277,9 +244,9 @@ impl Workbench {
         profiles: &mut Profiles,
         cwd: &Path,
     ) -> Result<LocalProcess> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         return session::launch(self, request, profiles, cwd).await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (request, profiles, cwd);
             Err(super::UNAVAILABLE.into())
@@ -293,7 +260,7 @@ impl Workbench {
 
     /// Kill any local ACP processes left at the shutdown deadline.
     pub fn force_stop_local_acp(&self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let controls: Vec<_> = {
                 let mut state = self.inner.custom_processes.state();

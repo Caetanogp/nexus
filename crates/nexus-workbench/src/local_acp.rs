@@ -134,17 +134,17 @@ impl LaunchRequest {
 
 mod history;
 mod runtime;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use runtime::DispatchedApproval;
 pub(crate) use runtime::Processes;
 #[cfg(target_os = "linux")]
 pub use runtime::install_launch_setup;
 pub use runtime::{LocalEvent, LocalProcess, StartLocal, launch_configured};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod memory_tools;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod spawn;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use history::AccessError;
 pub(crate) use history::Recovery;
 pub use history::{History, Run};

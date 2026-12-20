@@ -234,7 +234,7 @@ const UNAUTHORIZED: Refusal = (StatusCode::UNAUTHORIZED, "Unauthorized.");
 
 enum Caller {
     BuiltIn(String),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     LocalMemory(Arc<crate::local_acp::memory_tools::Access>),
 }
 
@@ -242,7 +242,7 @@ impl Caller {
     fn built_in(&self) -> Option<&str> {
         match self {
             Self::BuiltIn(id) => Some(id),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::LocalMemory(_) => None,
         }
     }
@@ -296,7 +296,7 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
     let grant = workbench
         .grant_for(agent_id, token)
         .map(|(id, grant)| (Caller::BuiltIn(id), grant));
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let grant = grant.or_else(|| {
         let access = workbench.local_memory_access(agent_id, token)?;
         let grant = access.grant().clone();
@@ -449,7 +449,7 @@ async fn answer(checked: Checked) -> Response<Body> {
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
             grant.tools_discovered.store(true, Ordering::Release);
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let local_actions = if let Caller::LocalMemory(access) = &caller {
                 let access = access.clone();
                 let wb = workbench.clone();
@@ -479,7 +479,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             {
                 listed.retain(|tool| tool["name"] != tools::READ_SESSION_RESULT);
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             listed.extend(local_actions);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }
@@ -488,7 +488,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             let arguments = params.get("arguments");
             let caller = match caller {
                 Caller::BuiltIn(caller) => caller,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Caller::LocalMemory(access) => {
                     let name = name.to_owned();
                     let arguments = arguments.cloned().unwrap_or_else(|| json!({}));

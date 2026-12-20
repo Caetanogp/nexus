@@ -34,7 +34,7 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn strict(reader: R, max: usize, label: impl Into<String>) -> Self {
         Self {
             reject_oversized: true,
@@ -95,7 +95,7 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl<R: tokio::io::AsyncRead> Lines<tokio::io::BufReader<R>> {
     pub(crate) fn has_buffered_line(&self) -> bool {
         self.reader.buffer().contains(&b'\n')

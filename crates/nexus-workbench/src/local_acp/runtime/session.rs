@@ -46,7 +46,7 @@ pub(super) async fn launch(
 ) -> Result<LocalProcess> {
     let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Local ACP requires the Desktop runtime.")?;
     let epoch = wb.inner.custom_processes.state().epoch;
-    let (check_policy, config) = super::prepare_launch().await?;
+    let (check_policy, config) = super::launch_setup::prepare_launch().await?;
     wb.custom_acp_history()
         .launch(request, profiles, |start, run, history| {
             let (mut spec, toolsets) = spawn::spawn_spec(start, cwd, run.id())?;

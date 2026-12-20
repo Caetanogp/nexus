@@ -21,14 +21,25 @@ import time
 from urllib.parse import urlsplit
 
 
+OUTPUT_LOCK = threading.Lock()
+
+
+def write_output(text):
+    with OUTPUT_LOCK:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+
 def send(**message):
-    print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+    with OUTPUT_LOCK:
+        print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
 
 
 def final_frame(**message):
-    sys.stdout.write(json.dumps(dict(jsonrpc="2.0", **message)))
-    sys.stdout.flush()
-    os.close(sys.stdout.fileno())
+    with OUTPUT_LOCK:
+        sys.stdout.write(json.dumps(dict(jsonrpc="2.0", **message)))
+        sys.stdout.flush()
+        os.close(sys.stdout.fileno())
     trace(stdout_closed=os.getpid())
 
 
@@ -57,8 +68,7 @@ def prompt(session, request, script, turn):
     if script == "exit":
         sys.exit(17)
     if script == "oversized":
-        sys.stdout.write("x" * (1024 * 1024 + 1))
-        sys.stdout.flush()
+        write_output("x" * (1024 * 1024 + 1))
         return None
     if script in ("ignore-cancel", "descendant"):
         return None
@@ -68,7 +78,7 @@ def prompt(session, request, script, turn):
             usage["cost"] = dict(amount=0.01, currency="USD")
         update(session, "usage_update", **usage)
     if script == "invalid-json":
-        print("{invalid JSON", flush=True)
+        write_output("{invalid JSON\n")
     text(session, "second")
     tool = dict(toolCallId=f"read-{turn}", title="Read sample", kind="read",
                 status="pending")
@@ -98,8 +108,9 @@ def prompt(session, request, script, turn):
         batch += frame("usage_update", used=12, size=1024) * 16
         batch += frame("tool_call_update", toolCallId=tool["toolCallId"], status="completed")
         assert len(batch) <= 4096
-        written = os.write(sys.stdout.fileno(), batch)
-        assert written == len(batch)
+        with OUTPUT_LOCK:
+            written = os.write(sys.stdout.fileno(), batch)
+            assert written == len(batch)
     if script == "parallel-approval":
         other = dict(tool, toolCallId=f"other-{turn}")
         update(session, "tool_call", **other)
@@ -146,7 +157,8 @@ def prompt(session, request, script, turn):
             text(session, " after exit")
             sys.exit(23)
         if script == "close-output":
-            os.close(sys.stdout.fileno())
+            with OUTPUT_LOCK:
+                os.close(sys.stdout.fileno())
             trace(stdout_closed=os.getpid())
         else:
             text(session, " late")
@@ -218,12 +230,19 @@ def run(load):
 def flood(session):
     update = dict(sessionId=session, update=dict(sessionUpdate="usage_update", used=12, size=1024))
     line = json.dumps(dict(jsonrpc="2.0", method="session/update", params=update)).encode() + b"\n"
-    # Each batch fits Linux PIPE_BUF, so concurrent protocol writes cannot interleave.
     batch = line * 16
-    os.write(sys.stdout.fileno(), batch)
+
+    def write_batch():
+        with OUTPUT_LOCK:
+            remaining = memoryview(batch)
+            while remaining:
+                written = os.write(sys.stdout.fileno(), remaining)
+                remaining = remaining[written:]
+
+    write_batch()
     trace(flood_started=True)
     while True:
-        os.write(sys.stdout.fileno(), batch)
+        write_batch()
 
 
 def memory_request(server, method, params):

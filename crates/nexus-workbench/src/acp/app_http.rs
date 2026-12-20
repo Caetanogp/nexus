@@ -63,7 +63,7 @@ pub(crate) fn app_http_unchecked(agent: &str) -> String {
 }
 
 impl Driver {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn use_app_http(&mut self, app: &'static AppHttp) {
         self.profile.app_http = Some(app);
     }

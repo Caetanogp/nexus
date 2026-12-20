@@ -4,10 +4,10 @@
 
 mod policy;
 mod registry;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod registry_files;
 pub mod setup;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use registry::RunApproval;
 pub use registry::{ApprovedProfile, Profiles, Review};
 
@@ -22,7 +22,7 @@ pub(crate) fn test_registry_directory() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
     tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
 }
 
 /// Show this before collecting arguments and approving a profile.

@@ -4,6 +4,11 @@ use super::{Start, memory_tools};
 use crate::{Result, orchestra::Toolsets, process::Spawn};
 use nix::unistd::{Uid, User};
 
+#[cfg(target_os = "linux")]
+const LANG: &str = "C.UTF-8";
+#[cfg(target_os = "macos")]
+const LANG: &str = "en_US.UTF-8";
+
 pub(super) fn spawn_spec(start: &Start<'_>, cwd: &Path, thread_id: &str) -> Result<(Spawn, Toolsets)> {
     if !cwd.is_absolute() || cwd.to_str().is_none() {
         return Err("Choose an absolute UTF-8 project folder.".into());
@@ -18,7 +23,7 @@ pub(super) fn spawn_spec(start: &Start<'_>, cwd: &Path, thread_id: &str) -> Resu
         ("HOME".into(), home),
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("TMPDIR".into(), "/tmp".into()),
-        ("LANG".into(), "C.UTF-8".into()),
+        ("LANG".into(), LANG.into()),
     ]
     .into_iter()
     .collect::<std::collections::HashMap<String, String>>();

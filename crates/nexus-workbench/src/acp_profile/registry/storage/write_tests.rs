@@ -212,7 +212,7 @@ fn failed_invalidation_stays_denied_and_cannot_overwrite_a_competing_edit() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn an_existing_run_refuses_a_redirected_registry() {
     let fixture = Fixture::new();

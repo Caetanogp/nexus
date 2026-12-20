@@ -414,7 +414,7 @@ fn independent_store_connections_compete_for_one_resume_claim() -> Result<()> {
             .is_err()
     );
     store.bind_custom_native(&row.scope, &row.id, winner, "same")?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let events = [text("late cleanup")];
         assert!(
@@ -495,7 +495,7 @@ fn built_in_zero_cost_survives_reopen_alongside_custom_history() -> Result<()> {
     unchanged(&reopened, &saved)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn shutdown_commits_ordered_events_and_releases_the_claim() -> Result<()> {
     let dir = tempfile::tempdir().map_err(sql)?;

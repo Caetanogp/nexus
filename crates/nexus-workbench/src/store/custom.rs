@@ -11,7 +11,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) struct CustomExitEvents<'a> {
     pub(crate) dispatched: Option<&'a crate::local_acp::DispatchedApproval>,
     pub(crate) events: &'a [WbEvent],
@@ -101,7 +101,7 @@ impl HistoryScope {
         })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn workbench(&self) -> &str {
         &self.workbench
     }
@@ -302,7 +302,7 @@ impl Store {
             .ok_or_else(|| "Unknown custom session.".into())
     }
 
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     pub(crate) fn custom_thread_matching_run(
         &self,
         scope: &HistoryScope,
@@ -467,7 +467,7 @@ impl Store {
         ).optional().map_err(sql)?.ok_or_else(|| "This custom run is no longer active.".into())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn finish_custom_with_events(
         &self,
         scope: &HistoryScope,

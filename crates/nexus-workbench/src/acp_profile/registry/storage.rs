@@ -1,6 +1,6 @@
 use super::{Declaration, Entry, LocalProfile, LocalScope, ProfileId, Profiles};
 use crate::acp_profile::Profile;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use rusqlite::OpenFlags;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -17,7 +17,7 @@ pub(super) struct Storage {
 
 mod scope_move;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn checked_database(path: &Path, flags: OpenFlags) -> Result<Connection, &'static str> {
     crate::acp_profile::registry_files::check_profile_database(path, flags.contains(OpenFlags::SQLITE_OPEN_CREATE))
         .map_err(|_| STORAGE)?;
@@ -25,9 +25,9 @@ fn checked_database(path: &Path, flags: OpenFlags) -> Result<Connection, &'stati
 }
 
 fn open_database(path: &Path) -> Result<Connection, &'static str> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let db = checked_database(path, OpenFlags::default().difference(OpenFlags::SQLITE_OPEN_URI))?;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let db = Connection::open(path).map_err(|_| STORAGE)?;
     db.execute_batch(
         "create table if not exists acp_approvals (
@@ -57,7 +57,7 @@ impl Profiles {
             .expect("install busy handler");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn check_persisted_scope(&self, scope: &str, owner: LocalScope) -> Result<(), &'static str> {
         self.check_scope(owner)?;
         self.storage
@@ -124,7 +124,7 @@ impl Profiles {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl super::ApprovedProfile<'_> {
     pub(crate) fn run_approval(&self) -> crate::Result<RunApproval> {
         let storage = self.storage.ok_or(STORAGE)?;
@@ -149,10 +149,10 @@ impl super::ApprovedProfile<'_> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod dispatch;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone)]
 pub(crate) struct RunApproval {
     path: std::path::PathBuf,
@@ -163,7 +163,7 @@ pub(crate) struct RunApproval {
     gate: std::sync::Arc<std::sync::RwLock<()>>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn current_approval(
     gate: &Connection,
     scope: &str,
@@ -217,9 +217,9 @@ impl Storage {
     }
 
     pub(super) fn change(&self, id: ProfileId, old: Uuid, entry: Option<&Entry>) -> Result<(), &'static str> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let gate = dispatch::profile_gate(id);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let _dispatch = gate.write().map_err(|_| STORAGE)?;
         let gate = self.write_gate()?;
         let changed = if let Some(entry) = entry {

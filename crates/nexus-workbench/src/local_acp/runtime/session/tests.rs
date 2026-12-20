@@ -25,6 +25,16 @@ use crate::{
 
 const SCOPE: &str = "offline|personal";
 
+fn alive(pid: u64) -> bool {
+    let pid = i32::try_from(pid).expect("a process ID fits in pid_t");
+    assert!(pid > 0, "the peer must report a positive process ID");
+    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) {
+        Ok(()) | Err(nix::errno::Errno::EPERM) => true,
+        Err(nix::errno::Errno::ESRCH) => false,
+        Err(error) => panic!("could not check process {pid}: {error}"),
+    }
+}
+
 struct FakeDesktop(
     Mutex<Option<LocalScope>>,
     Mutex<Option<OwnerGate>>,
@@ -140,7 +150,10 @@ impl Fixture {
     }
 
     fn workbench_with_memory(&self, memory: Option<nexus_agent_memory::Store>) -> Workbench {
+        #[cfg(target_os = "linux")]
         crate::local_acp::install_launch_setup(|| Ok(()), || None);
+        #[cfg(target_os = "macos")]
+        super::super::launch_setup::install_fixture();
         Workbench::new(
             Store::open(&self.store_path()).expect("open fixture history"),
             self.host.clone(),
@@ -527,7 +540,7 @@ async fn runtime_drains_a_stuck_turn_and_its_descendant() {
             .is_err()
     );
     timeout(Duration::from_secs(8), async {
-        while Path::new(&format!("/proc/{pid}")).exists() {
+        while alive(pid) {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
@@ -830,11 +843,10 @@ async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
     })
     .await
     .expect("peer closes stdout while alive");
-    let peer = PathBuf::from(format!("/proc/{pid}"));
     timeout(Duration::from_secs(1), process.control.decisions.closed())
         .await
         .expect("close decision admission on EOF");
-    assert!(peer.exists(), "admission closed before process termination");
+    assert!(alive(pid), "admission closed before process termination");
     assert!(process.decide(request.clone(), true).is_err());
     assert!(process.prompt("must not run".into()).is_err());
 
@@ -843,7 +855,7 @@ async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits() {
         .expect("bounded cleanup after EOF")
         .expect_err("stdout closed while the agent remained alive");
     assert!(error.contains("closed its output"), "{error}");
-    assert!(!peer.exists());
+    assert!(!alive(pid));
     let trace = fixture.trace();
     assert!(
         !trace
@@ -1107,6 +1119,7 @@ fn saved_approval_outcomes(wb: &Workbench, id: &str, request: &str) -> Vec<Decis
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn runtime_drains_text_after_observed_exit_without_answering_buffered_permissions() {
     let fixture = Fixture::new();
@@ -1180,10 +1193,7 @@ async fn runtime_drains_remaining_text_when_a_reply_gets_broken_pipe_before_exit
     timeout(Duration::from_secs(1), process.control.decisions.closed())
         .await
         .expect("broken pipe closes admission before the peer exits");
-    assert!(
-        PathBuf::from(format!("/proc/{pid}")).exists(),
-        "the peer is still alive"
-    );
+    assert!(alive(pid), "the peer is still alive");
     assert!(process.decide(request.clone(), true).is_err());
     std::fs::write(fixture.dir.path().join("release-exit"), "").expect("release the peer exit");
     let error = timeout(Duration::from_secs(5), process.wait())

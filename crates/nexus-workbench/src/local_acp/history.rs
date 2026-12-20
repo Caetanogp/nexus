@@ -72,12 +72,12 @@ impl Run {
         &self.id
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn project_id(&self, store: &Store) -> Result<String> {
         Ok(self.current_thread(store)?.project_id)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn current_thread(&self, store: &Store) -> Result<CustomThread> {
         store.custom_thread_matching_run(&self.scope, self.id(), self.token)
     }
@@ -162,7 +162,7 @@ impl Workbench {
 }
 
 pub(super) enum AccessError {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     PeerInputClosed,
     Owner(String),
     Operation(String),
@@ -172,12 +172,12 @@ impl AccessError {
     fn message(self) -> String {
         match self {
             Self::Owner(message) | Self::Operation(message) => message,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::PeerInputClosed => "The local ACP agent closed its input.".into(),
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn process_result(error: Self) -> Result<()> {
         match error {
             Self::Owner(_) => Ok(()),
@@ -198,7 +198,7 @@ impl From<&str> for AccessError {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl From<std::io::Error> for AccessError {
     fn from(error: std::io::Error) -> Self {
         if error.kind() == std::io::ErrorKind::BrokenPipe {
@@ -271,7 +271,7 @@ impl History<'_> {
         result
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn with_dispatch_owner<T>(
         &self,
         run: &Run,
@@ -284,7 +284,7 @@ impl History<'_> {
         )
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) async fn append_dispatched_approval(
         &self,
         run: &Run,
@@ -307,7 +307,7 @@ impl History<'_> {
         .map_err(|error| format!("Could not record the local ACP approval: {error}"))?
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn publish_scoped(&self, run: &Run, publish: impl FnOnce()) {
         if self.0.config().scope != run.scope.workbench() {
             return;
@@ -452,7 +452,7 @@ impl History<'_> {
         Ok((start, Run::new(wb, id.into(), scope, token)))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn launch(
         &self,
         request: super::StartLocal<'_>,
@@ -502,7 +502,7 @@ impl History<'_> {
         self.end_run(run, RunEnd::ProcessExited)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn finish_with_events(
         &self,
         run: &Run,

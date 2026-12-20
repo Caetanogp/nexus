@@ -6,7 +6,7 @@ use uuid::Uuid;
 mod new_profile;
 pub(super) use new_profile::NewReview;
 mod storage;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use storage::RunApproval;
 use storage::{Storage, fingerprint};
 
@@ -72,7 +72,7 @@ pub struct ApprovedProfile<'a> {
     pub(super) revision: Uuid,
     pub(super) profile: &'a super::Profile,
     pub(super) declaration: &'a Declaration,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     storage: Option<&'a Storage>,
 }
 
@@ -227,7 +227,7 @@ impl Profiles {
             revision: entry.revision,
             profile: entry.local.profile(),
             declaration: entry.approval.as_ref()?,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             storage: self.storage.as_ref(),
         })
     }

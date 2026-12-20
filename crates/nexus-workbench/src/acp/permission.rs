@@ -109,7 +109,7 @@ impl Driver {
         vec![approval_reply(&asking, option)]
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn local_approval_reply(&self, request_id: &str, allow: bool) -> Option<String> {
         let asking = self.asking.get(request_id).filter(|_| self.profile.is_generic())?;
         let option = approval_option(asking, allow, None, true)?;

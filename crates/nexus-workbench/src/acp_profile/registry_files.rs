@@ -1,4 +1,4 @@
-//! File checks for the Desktop-owned ACP registry on Linux.
+//! File checks for the Desktop-owned ACP registry.
 
 use std::{
     fs::{Metadata, symlink_metadata},
@@ -44,8 +44,8 @@ pub fn check_profile_database(path: &Path, allow_missing: bool) -> io::Result<()
         return Err(ErrorKind::PermissionDenied.into());
     }
 
-    // The checks and SQLite's open are separate operations. This directory is
-    // closed to sandboxed agent processes, so they cannot replace the checked paths.
+    // The checks and SQLite's open are separate operations. On Linux, the sandbox
+    // keeps agents out of this directory. The macOS wrapper still needs to support custom ACP.
     for suffix in ["", "-journal", "-wal", "-shm"] {
         let mut file = name.to_os_string();
         file.push(suffix);

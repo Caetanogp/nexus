@@ -271,7 +271,7 @@ mod unix {
         assert!(registry.authorized(id, owner).is_none());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn owner_cannot_use_other_execute_bit() {
         if nix::unistd::Uid::effective().is_root() {

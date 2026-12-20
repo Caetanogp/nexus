@@ -1856,7 +1856,7 @@ impl Driver {
 }
 
 impl Driver {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn read_after_exit(&mut self, line: &str) -> Vec<Out> {
         self.read_frame(line, true)
     }
