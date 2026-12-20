@@ -18,6 +18,22 @@ fn memory_paths_sit_under_their_project() {
 }
 
 #[test]
+fn a_grant_list_drops_entries_without_a_bot_and_keeps_zero_access() {
+    let grants = read_grants(&json!({ "grants": [
+        { "botId": "bot_1", "projectId": "prj_1", "read": true, "write": true, "grantedBy": "u1",
+          "updatedAt": "2026-12-01T00:00:00Z" },
+        { "botId": "bot_2", "projectId": "prj_1", "read": false, "write": false },
+        { "projectId": "prj_1", "read": true },
+        "not a grant"
+    ]}));
+    assert_eq!(grants.len(), 2);
+    assert!(grants[0].read && grants[0].write);
+    assert_eq!(grants[0].granted_by, "u1");
+    assert!(!grants[1].read && !grants[1].write);
+    assert!(read_grants(&json!([])).is_empty());
+}
+
+#[test]
 fn a_revision_goes_out_as_a_strong_tag_and_reads_back() {
     assert_eq!(if_match(3), "\"3\"");
     assert_eq!(revision_of(&if_match(3)), Some(3));

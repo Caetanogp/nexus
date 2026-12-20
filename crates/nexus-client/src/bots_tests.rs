@@ -7,6 +7,19 @@ fn paths_name_each_route_once_and_encode_segments() {
     assert_eq!(one("a/b"), "/v1/bots/a%2Fb");
     assert_eq!(pause(NEXUS), "/v1/bots/nexus/pause");
     assert_eq!(resume("bot_1"), "/v1/bots/bot_1/resume");
+    assert_eq!(memory_grants("bot_1"), "/v1/bots/bot_1/memory/grants");
+    assert_eq!(memory_grants("a/b"), "/v1/bots/a%2Fb/memory/grants");
+}
+
+#[test]
+fn a_bot_s_memory_grants_drop_entries_without_a_project() {
+    let grants = read_memory_grants(&json!({ "grants": [
+        { "botId": "bot_1", "projectId": "prj_1", "read": true, "write": false },
+        { "botId": "bot_1", "read": true }
+    ]}));
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].project_id, "prj_1");
+    assert!(grants[0].read && !grants[0].write);
 }
 
 #[test]

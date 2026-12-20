@@ -27,6 +27,8 @@
 //! - Bot page, History: [`Bots::history`] while the tab holds the watch from [`Bots::watch_history`];
 //!   [`Bots::history_older`] and [`Bots::history_newer`] turn pages (`bots_history.rs`).
 //! - Bot page, memory timeline: [`Bots::memory`] after [`Bots::load_memory`].
+//! - Bot page, Overview's Project memory: [`Bots::memory_grants`] after [`Bots::load_memory_grants`]
+//!   (`bots_memory_grants.rs`).
 //! - New bot form: the view keeps a [`NewBot`](super::bots_rows::NewBot) draft and calls [`Bots::create`].
 //!   While it sends, [`Bots::creating`] is [`WriteState::Sending`]. It ends with [`BotsEvent::Created`] or
 //!   [`WriteState::Failed`].
@@ -63,6 +65,8 @@ mod connector_reads;
 mod edit;
 #[path = "bots_history.rs"]
 pub mod history;
+#[path = "bots_memory_grants.rs"]
+mod memory_grants;
 #[path = "bots_model_pick.rs"]
 pub mod model_pick;
 #[path = "bots_trigger_store.rs"]
@@ -155,6 +159,8 @@ pub enum BotsEvent {
     Connectors,
     /// Bot `id`'s History was read, failed, or turned a page ([`Bots::history`]).
     History(String),
+    /// Bot `id`'s project memory grants were read, or failed ([`Bots::memory_grants`]).
+    MemoryGrants(String),
 }
 
 /// What a running call is for. A new call for the same thing replaces the old one, which stops.
@@ -190,6 +196,8 @@ enum Call {
     HistoryOlder(String),
     /// The wait before History's page 1 is read again.
     HistoryFollow(String),
+    /// The projects whose memory the bot may use.
+    MemoryGrants(String),
 }
 
 /// One window's bots for one organization.
@@ -227,6 +235,8 @@ pub struct Bots {
     /// Each bot's History tab (`bots_history.rs`), and whether it shows.
     history: HashMap<String, super::bot_runs::History>,
     history_watches: history::Watches,
+    /// Each bot's grants on project memory (`bots_memory_grants.rs`). `None` inside: Gateway keeps no grants.
+    memory_grants: HashMap<String, Load<Option<Vec<nexus_client::project_memory::BotGrant>>>>,
     calls: HashMap<Call, Task<()>>,
 }
 

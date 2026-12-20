@@ -1,6 +1,8 @@
 //! The project page against a scripted Backend, drawn: each tab's load, empty, error and offline states; an admin's
 //! and a member's view; adding, changing and removing members; adding, replacing and deleting secrets; each setup
 //! state, and the Nexus default with no saved script; the two chips; a 403 rolled back; an answer for another account dropped.
+#[path = "project_page_grants_tests.rs"]
+mod grants;
 #[path = "project_writes_harness.rs"]
 mod harness;
 #[path = "team_sessions/test_backend.rs"]

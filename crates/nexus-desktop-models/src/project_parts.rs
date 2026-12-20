@@ -30,7 +30,8 @@ pub struct Part<T> {
     pub error: Option<String>,
     /// The last read could not reach the Gateway.
     pub offline: bool,
-    task: Option<Task<()>>,
+    /// The read on its way. Dropping it stops the read: its answer never lands.
+    pub(super) task: Option<Task<()>>,
 }
 
 impl<T> Default for Part<T> {
@@ -55,7 +56,8 @@ impl<T> Part<T> {
         self.task.is_some()
     }
 
-    fn take(&mut self, answer: nexus_client::Result<T>) {
+    /// Take a read's answer: a good one replaces the value, a failure keeps it and says why.
+    pub(super) fn take(&mut self, answer: nexus_client::Result<T>) {
         self.task = None;
         match answer {
             Ok(value) => {
@@ -72,7 +74,8 @@ impl<T> Part<T> {
     }
 }
 
-fn read_error(error: &nexus_client::Error) -> String {
+/// Why a read failed, as a tab says it.
+pub(super) fn read_error(error: &nexus_client::Error) -> String {
     if offline(error) {
         "Nexus Gateway didn't answer.".into()
     } else {
@@ -118,6 +121,8 @@ pub struct Page {
     /// The project's shared memory settings (`project_memory_settings.rs`), read only with `NEXUS_UI_PROJECT_MEMORY`.
     pub memory: super::project_memory_settings::MemoryPart,
     pub memory_writes: super::project_memory_settings::MemoryWrites,
+    /// The bots' grants on the project's memory (`project_memory_grants.rs`), read only for a project admin.
+    pub grants: super::project_memory_grants::MemoryGrants,
     pub writes: PageWrites,
 }
 
@@ -142,6 +147,9 @@ pub enum Which {
     Setup,
     Instructions,
     Memory,
+    /// The bots' grants on the project's memory. Read only once a Memory read says the person is a project admin
+    /// (`project_memory_grants.rs`).
+    Grants,
 }
 
 impl ProjectsMode {
@@ -205,6 +213,11 @@ impl ProjectsMode {
         if !self.mode.gateway() {
             return;
         }
+        // The grants have their own rule: read only for an admin, each read superseding the last.
+        if which == Which::Grants {
+            self.load_grants(id, cx);
+            return;
+        }
         let (Some(gateway), Some(scope)) = (self.gateway.clone(), self.scope.clone()) else {
             return;
         };
@@ -215,10 +228,14 @@ impl ProjectsMode {
             Which::Setup => page.setup.reading(),
             Which::Instructions => page.instructions.reading(),
             Which::Memory => page.memory.reading(),
+            // Read above, by `load_grants`.
+            Which::Grants => true,
         };
         if busy {
             return;
         }
+        // The authorization epoch the Memory read starts in: an answer from an older one is dropped.
+        let epoch = page.grants.epoch();
         let project = id.to_string();
         let task = match which {
             Which::Members => {
@@ -274,14 +291,10 @@ impl ProjectsMode {
                 let request = gateway.read(&nexus_client::project_memory::memory(id));
                 cx.spawn(async move |this, cx| {
                     let answer = super::project_memory_settings::memory_of(request.await);
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(page) = this.page_for(&scope, &project) {
-                            page.memory.take(answer);
-                            cx.notify();
-                        }
-                    });
+                    let _ = this.update(cx, |this, cx| this.memory_read(&scope, &project, epoch, answer, cx));
                 })
             }
+            Which::Grants => return,
         };
         let page = self.store.parts.pages.entry(id.to_string()).or_default();
         match which {
@@ -290,6 +303,7 @@ impl ProjectsMode {
             Which::Setup => page.setup.task = Some(task),
             Which::Instructions => page.instructions.task = Some(task),
             Which::Memory => page.memory.task = Some(task),
+            Which::Grants => {}
         }
         cx.notify();
     }

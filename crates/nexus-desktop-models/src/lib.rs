@@ -39,6 +39,8 @@ pub mod plain_project;
 pub mod plan_book;
 pub mod project_create;
 pub mod project_import;
+pub mod project_memory_grant_writes;
+pub mod project_memory_grants;
 pub mod project_memory_settings;
 pub mod project_part_writes;
 pub mod project_parts;

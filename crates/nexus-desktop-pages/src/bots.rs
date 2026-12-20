@@ -17,8 +17,11 @@ use nexus_desktop_ui::glass::jump_circle;
 
 #[path = "bots_history.rs"]
 mod history;
+#[path = "bots_memory_grants.rs"]
+mod memory_grants;
 #[path = "bots_overview.rs"]
 mod overview;
+pub use memory_grants::OpenProject;
 
 use super::{palette, ui};
 use crate::palette::Palette;
@@ -87,6 +90,10 @@ pub struct BotPage {
     /// The organization's projects, as the window read them: a GitHub trigger lists the repositories of those the bot
     /// works in.
     projects: Vec<crate::bot_new::ProjectChoice>,
+    /// Overview's Project memory shows: `NEXUS_UI_PROJECT_MEMORY`, read when the page opens (`bots_memory_grants.rs`).
+    memory_grants_on: bool,
+    /// Opens a project's page from a Project memory row; None until the window gives it.
+    open_project: Option<OpenProject>,
     _watch: Subscription,
 }
 
@@ -107,7 +114,7 @@ impl BotPage {
                 }
                 cx.notify();
             }
-            BotsEvent::Runs(id) | BotsEvent::Updated(id) if *id == this.id => cx.notify(),
+            BotsEvent::Runs(id) | BotsEvent::Updated(id) | BotsEvent::MemoryGrants(id) if *id == this.id => cx.notify(),
             BotsEvent::Listed | BotsEvent::Reset => cx.notify(),
             _ => {}
         });
@@ -132,6 +139,8 @@ impl BotPage {
             schedules: None,
             history: None,
             projects: Vec::new(),
+            memory_grants_on: crate::services::config::project_memory_enabled(),
+            open_project: None,
             _watch: watch,
         }
     }
@@ -141,13 +150,19 @@ impl BotPage {
         &self.id
     }
 
-    /// The organization's projects (the window's, as New bot gets them), for the Overview's GitHub triggers.
+    /// The organization's projects (the window's, as New bot gets them), for the Overview's GitHub triggers and the
+    /// names of its Project memory rows. The window gives them on each change of its list; the same list changes
+    /// nothing.
     pub fn set_projects(&mut self, projects: Vec<crate::bot_new::ProjectChoice>, cx: &mut Context<Self>) {
+        if self.projects == projects {
+            return;
+        }
         if let Some(schedules) = &self.schedules {
             let projects = projects.clone();
             schedules.update(cx, |schedules, cx| schedules.set_projects(projects, cx));
         }
         self.projects = projects;
+        cx.notify();
     }
 
     pub fn tab(&self) -> Tab {
@@ -159,6 +174,9 @@ impl BotPage {
             return;
         }
         self.tab = tab;
+        if tab == Tab::Overview {
+            self.load_memory_grants(cx);
+        }
         self.history = (tab == Tab::History).then(|| {
             let (bots, id) = (self.bots.clone(), self.id.clone());
             let open = self.pay.links.as_ref().map(|links| links.open_session.clone());

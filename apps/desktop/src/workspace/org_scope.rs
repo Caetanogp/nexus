@@ -327,13 +327,31 @@ impl Workspace {
         let links = super::bot_pay::links(cx.entity().downgrade());
         let composer = super::bot_pay::composer_links(cx.entity().downgrade());
         let projects = self.bot_projects(cx);
+        let window = cx.entity().downgrade();
+        // Overview's Project memory rows open their project's page on General.
+        let open_project: crate::pages::bots::OpenProject = Rc::new(move |id, win, cx| {
+            let row = format!("{}{id}", super::gateway_groups::GATEWAY_KEY);
+            let _ = window.update(cx, |this, cx| this.open_project_page(&row, Tab::General, win, cx));
+        });
         page.update(cx, |page, cx| {
             page.set_pay_links(links, cx);
             page.set_composer_links(composer, cx);
             page.set_projects(projects, cx);
+            page.set_open_project(open_project);
         });
         self.set_view(View::Bot(page), cx);
         cx.notify();
+    }
+
+    /// The open bot page takes the organization's projects again: its Overview names projects and lists their
+    /// repositories from them. Called on every change of the projects model; the same list changes nothing there.
+    pub(super) fn sync_bot_projects(&mut self, cx: &mut Context<Self>) {
+        let View::Bot(page) = &self.view else {
+            return;
+        };
+        let page = page.clone();
+        let projects = self.bot_projects(cx);
+        page.update(cx, |page, cx| page.set_projects(projects, cx));
     }
 
     /// New bot: the dialog over the window (canvas 02). Only while bots show; the organization's Gateway projects are
@@ -485,7 +503,11 @@ impl Workspace {
     /// link to a Gateway list when one arrives.
     pub(super) fn follow_projects(projects_mode: &Entity<ProjectsMode>, cx: &mut Context<Self>) -> [Subscription; 2] {
         [
-            cx.observe(projects_mode, |_, _, cx| cx.notify()),
+            cx.observe(projects_mode, |this, _, cx| {
+                // A bot's Overview names projects from the list: it follows each change.
+                this.sync_bot_projects(cx);
+                cx.notify();
+            }),
             cx.subscribe(projects_mode, |this, _, event, cx| match event {
                 ProjectsEvent::Listed => {
                     this.link_project_folders(cx);

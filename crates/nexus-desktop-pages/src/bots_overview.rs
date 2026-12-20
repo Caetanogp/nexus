@@ -621,7 +621,8 @@ impl Render for BotSchedules {
 }
 
 impl BotPage {
-    /// The Overview tab: the bot's mark, name and job, then When it runs.
+    /// The Overview tab: the bot's mark, name and job, its account, the projects whose memory it uses, then When it
+    /// runs.
     pub(super) fn render_overview(&mut self, bot: &Bot, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = palette(cx);
         let schedules = match &self.schedules {
@@ -634,6 +635,7 @@ impl BotPage {
             }
         };
         let pays = self.render_pays(bot, palette, cx);
+        let memory = self.render_memory_grants(palette, cx);
         v_flex()
             .id("bot-overview")
             .size_full()
@@ -644,6 +646,7 @@ impl BotPage {
             .gap(px(24.))
             .child(self.render_intro(bot, None, palette, true))
             .children(pays)
+            .children(memory)
             .child(schedules)
             .into_any_element()
     }
@@ -676,10 +679,10 @@ impl BotPage {
 }
 
 /// The Overview's field names, in one column.
-const KEY_WIDTH: f32 = 96.;
+pub(super) const KEY_WIDTH: f32 = 96.;
 
-/// The Overview's column: Account and When it runs.
-const COLUMN: f32 = 620.;
+/// The Overview's column: Account, Project memory and When it runs.
+pub(super) const COLUMN: f32 = 620.;
 
 #[cfg(test)]
 #[path = "bots/overview_tests.rs"]

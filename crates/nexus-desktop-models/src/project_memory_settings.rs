@@ -1,7 +1,7 @@
 //! A project's shared memory settings on its General tab, behind `NEXUS_UI_PROJECT_MEMORY`: whether memory is on,
 //! whether members write, and Purge. A project admin changes them; Gateway checks each write against the state's
 //! version (`If-Match`, added by the client). The read and the writes keep their own line, as the other parts do.
-//! Bot grants stay with the agent's tools: the tab does not list them.
+//! For a project admin the section also lists the bots' grants on the notes (`project_memory_grants.rs`).
 
 use gpui_kit::{Context, Task};
 use nexus_client::project_memory::{MemoryState, SetMemoryRequest, read_state};
@@ -93,7 +93,12 @@ impl ProjectsMode {
         let task = self.send_with(verb, path, body, new_key(), if_match, cx, move |this, answer, cx| {
             let page = this.page_mut(&project_id);
             page.memory_writes.task = None;
+            let refused = matches!(&answer, Err(nexus_client::Error::Core(core)) if core.status == 403);
             page.memory_writes.line = answer.err().map(|error| format!("{failed} {}", memory_refusal(&error)));
+            // A 403 says the person is no project admin any more: the bot grants go with it.
+            if refused {
+                this.demote_memory(&project_id);
+            }
             this.load_part(&project_id, super::project_parts::Which::Memory, cx);
         });
         if let Some(task) = task {

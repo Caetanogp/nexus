@@ -18,6 +18,7 @@ mod general;
 mod instructions;
 mod members;
 mod memory;
+mod memory_grants;
 mod secrets;
 mod setup;
 mod setup_parts;
@@ -102,6 +103,10 @@ pub(super) enum Menu {
     Secret(String),
     /// General's Add repository list.
     AddRepo,
+    /// A bot grant row's access menu in Project memory, by the bot's id.
+    GrantAccess(String),
+    /// Project memory's Add bot list.
+    AddBot,
 }
 
 /// A dialog open over the page.
@@ -154,6 +159,8 @@ pub(super) struct ProjectPage {
     pub instructions_editor: Option<Entity<TextareaState>>,
     /// Delete all notes asks for its confirmation, holding the memory version shown when it opened.
     memory_purge_confirm: Option<i64>,
+    /// The Project memory section shows: `NEXUS_UI_PROJECT_MEMORY`, read when the page opens.
+    pub(super) memory_on: bool,
     /// This computer's setup script for the project's own copy here.
     here_setup: computer_setup::HereSetup,
     /// When This computer's folder arrived while the tab showed: its sections rise then.
@@ -202,7 +209,11 @@ impl ProjectPage {
         focus.focus(window, cx);
         let name_field = cx.new(|cx| InputState::new(window, cx));
         let mut subscriptions = vec![
-            cx.observe(&mode, |_, _, cx| cx.notify()),
+            cx.observe(&mode, |this, _, cx| {
+                // A demotion takes the bot grants away, and their menus with them.
+                this.close_stale_grant_menu(cx);
+                cx.notify();
+            }),
             cx.subscribe(&name_field, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_name(cx),
                 _ => {}
@@ -230,6 +241,7 @@ impl ProjectPage {
             editor: None,
             instructions_editor: None,
             memory_purge_confirm: None,
+            memory_on: crate::services::config::project_memory_enabled(),
             here_setup: computer_setup::HereSetup::default(),
             arrival: computer_choices::FolderArrival::default(),
             choices_back: computer_choices::FolderArrival::default(),
@@ -308,6 +320,7 @@ impl ProjectPage {
         self.picker = None;
         let personal = self.personal(cx);
         let admin = self.admin(cx);
+        let memory_on = self.memory_on;
         let id = self.gateway_id().map(str::to_string);
         self.mode.update(cx, |mode, cx| {
             // Names for members and for who changed a secret or a version; Local mode lists them.
@@ -321,6 +334,7 @@ impl ProjectPage {
                 Which::Setup => page.setup.value.is_some(),
                 Which::Instructions => page.instructions.value.is_some(),
                 Which::Memory => page.memory.value.is_some(),
+                Which::Grants => page.grants.rows.is_some(),
             });
             // A personal project has no member rows to read.
             if !read && !(tab.which() == Which::Members && personal) {
@@ -334,7 +348,7 @@ impl ProjectPage {
                 mode.read_linked(cx);
             }
             // The project's shared memory section, behind its flag.
-            if tab == Tab::General && crate::services::config::project_memory_enabled() {
+            if tab == Tab::General && memory_on {
                 mode.load_part(&id, Which::Memory, cx);
             }
         });

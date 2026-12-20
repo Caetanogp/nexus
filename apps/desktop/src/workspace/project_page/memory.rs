@@ -1,6 +1,7 @@
 //! The General tab's Project memory section, behind `NEXUS_UI_PROJECT_MEMORY`: whether the project keeps shared
 //! notes, whether members write them, and Delete all notes behind a confirmation. A project admin changes them; others
-//! read the state. Bot grants are not listed: an agent manages them.
+//! read the state. For a project admin, the bots with access to the notes are listed under the switches
+//! (`memory_grants.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -43,7 +44,7 @@ impl ProjectPage {
 
     /// The section, or nothing when the flag is off or this Gateway keeps no project memory.
     pub(super) fn render_memory(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        if !crate::services::config::project_memory_enabled() {
+        if !self.memory_on {
             return None;
         }
         let mode = self.mode.read(cx);
@@ -151,6 +152,9 @@ impl ProjectPage {
                     .text_color(palette.faint)
                     .child("To delete all notes, turn project memory off first."),
             );
+        }
+        if let Some(grants) = self.render_grants(&state, palette, cx) {
+            body = body.child(grants);
         }
         Some(section(
             head,

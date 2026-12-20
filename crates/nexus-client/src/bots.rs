@@ -81,6 +81,19 @@ pub fn memory(id: &str, limit: Option<u32>, query: Option<&str>) -> String {
     format!("{}/memory{}", one(id), search(&[("limit", limit), ("q", query)]))
 }
 
+/// `GET`: the projects whose shared memory the bot may read or write, as grants
+/// ([`crate::project_memory::GrantList`]). Only grants on live projects the caller sees are listed.
+pub fn memory_grants(id: &str) -> String {
+    format!("{}/memory/grants", one(id))
+}
+
+/// Read `GET /v1/bots/{id}/memory/grants`. A grant without a project is dropped.
+pub fn read_memory_grants(answer: &Value) -> Vec<crate::project_memory::BotGrant> {
+    let mut grants = crate::lenient::read::<crate::project_memory::GrantList>(answer).grants;
+    grants.retain(|grant| !grant.project_id.is_empty());
+    grants
+}
+
 /// [`POLICY`] for the organization, or for one of its teams (by slug or id).
 pub fn policy(team: Option<&str>) -> String {
     let team = team.map(str::trim).filter(|team| !team.is_empty()).map(String::from);

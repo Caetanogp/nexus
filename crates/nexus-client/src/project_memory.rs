@@ -357,6 +357,13 @@ pub struct GrantList {
     pub grants: Vec<BotGrant>,
 }
 
+/// Read `GET /v1/projects/{id}/memory/grants`. A grant without a bot is dropped.
+pub fn read_grants(answer: &Value) -> Vec<BotGrant> {
+    let mut grants = crate::lenient::read::<GrantList>(answer).grants;
+    grants.retain(|grant| !grant.bot_id.is_empty());
+    grants
+}
+
 /// Why Gateway asks for a fresh snapshot (410 `memory_reset_required`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetReason {
