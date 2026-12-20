@@ -290,8 +290,13 @@ impl Host for GpuiOutside {
         (self.changed)();
     }
 
-    /// Whether `id` is one of the runner's sessions. When the list does not read, yes: the caller stays refused.
+    /// Whether the runner owns this session ID. A read failure keeps the caller refused.
     fn is_session(&self, id: &str) -> bool {
+        if uuid::Uuid::parse_str(id)
+            .is_ok_and(|uuid| uuid.get_version() == Some(uuid::Version::SortRand) && uuid.to_string() == id)
+        {
+            return self.api.workbench().has_local_acp_thread(id).unwrap_or(true);
+        }
         match self.runtime.block_on(self.api.sessions()) {
             Ok((threads, _, _)) => threads.iter().any(|thread| thread.id == id),
             Err(_) => true,

@@ -49,7 +49,7 @@ pub(super) async fn launch(
     let (check_policy, config) = super::prepare_launch().await?;
     wb.custom_acp_history()
         .launch(request, profiles, |start, run, history| {
-            let (mut spec, toolsets) = spawn::spawn_spec(start, cwd)?;
+            let (mut spec, toolsets) = spawn::spawn_spec(start, cwd, run.id())?;
             if let Some(config) = config {
                 config.apply(&mut spec.env);
             }

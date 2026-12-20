@@ -23,7 +23,7 @@ use crate::services::{config, local_acp};
 mod decline;
 mod origin;
 mod queue;
-mod runtime_owner;
+pub(super) mod runtime_owner;
 mod save;
 use crate::backend::SESSION_AUTH_TRANSITION;
 pub use decline::AcpProposalDecline;
@@ -57,6 +57,7 @@ struct Control {
     surface: Option<Surface>,
     runtime: runtime_owner::Admission,
     receipts: Receipts,
+    runs: super::acp_runs::Runs,
 }
 
 impl AccountBinding {
@@ -110,6 +111,7 @@ impl Control {
     }
 
     fn reset_account(&mut self, account: Option<AccountBinding>) {
+        self.runs.clear();
         self.account = account;
         self.runtime = runtime_owner::Admission::Pending;
         self.epoch = Uuid::new_v4();
@@ -139,6 +141,7 @@ impl Adapter {
                 surface: None,
                 runtime: runtime_owner::Admission::Pending,
                 receipts: Receipts::default(),
+                runs: Default::default(),
             }),
             proposals: Proposals::default(),
             runtime_owner: runtime_owner::Owner::default(),

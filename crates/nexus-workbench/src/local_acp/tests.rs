@@ -31,6 +31,21 @@ impl Host for TestHost {
 }
 
 #[test]
+fn parses_builtin_and_profile_identities() {
+    let id = ProfileId::generate();
+    assert_eq!(
+        SessionIdentity::parse("codex"),
+        Some(SessionIdentity::Builtin(Builtin(SessionAgent::Codex)))
+    );
+    assert_eq!(SessionIdentity::parse(&id.to_string()), Some(SessionIdentity::Acp(id)));
+    assert_eq!(SessionIdentity::parse("acp"), None);
+    assert_eq!(
+        SessionIdentity::parse("local-00000000-0000-7000-8000-000000000001"),
+        None
+    );
+}
+
+#[test]
 fn local_identity_requires_the_pair_and_has_no_builtin_route() {
     let id = ProfileId::generate();
     assert!(SessionIdentity::new(SessionAgent::Acp, None).is_err());
@@ -170,7 +185,6 @@ mod unix {
             PlanSeen::Keep
         ));
         assert!(matches!(adapter.app_tools(), AppTools::NotOffered));
-        assert_eq!(start.check_protocol(), Err(UNAVAILABLE.into()));
     }
 
     fn open(path: &Path, host: &Arc<TestHost>) -> Result<Workbench> {

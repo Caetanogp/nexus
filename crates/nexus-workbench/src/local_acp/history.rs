@@ -88,6 +88,15 @@ impl Workbench {
         History(self)
     }
 
+    /// Check caller identity across accounts without exposing a session's history.
+    pub fn has_local_acp_thread(&self, id: &str) -> Result<bool> {
+        self.inner
+            .store
+            .lock()
+            .map_err(|_| "Could not read custom session IDs.")?
+            .has_custom_thread(id)
+    }
+
     /// Recover interrupted moves before admitting the verified current Desktop account.
     /// Call after withdrawing the previous owner and draining its processes.
     pub fn restore_local_acp_scope(

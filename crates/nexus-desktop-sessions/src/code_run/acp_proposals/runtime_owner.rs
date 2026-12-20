@@ -1,9 +1,7 @@
-#[cfg(all(test, target_os = "linux"))]
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use nexus_task::SpawnBoxed;
-#[cfg(all(test, target_os = "linux"))]
 use nexus_workbench::acp_profile::{Profile, ProfileId, Profiles};
 use nexus_workbench::{
     Workbench,
@@ -37,7 +35,6 @@ pub(super) struct Owner {
 }
 
 struct Admitted {
-    #[cfg(all(test, target_os = "linux"))]
     epoch: Uuid,
     scope: String,
     owner: LocalScope,
@@ -87,6 +84,11 @@ impl Adapter {
         nexus_task::spawn_blocking(move || adapter.runtime_owner.wait_for_admissions())
             .await
             .map_err(|_| UNAVAILABLE)?;
+        self.control
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .runs
+            .clear();
         wb.drain_local_acp().await;
         Ok(())
     }
@@ -180,14 +182,12 @@ impl Adapter {
             return Err(LOCAL_ONLY.into());
         }
         Ok(Admitted {
-            #[cfg(all(test, target_os = "linux"))]
             epoch: control.epoch,
             scope: scope.to_owned(),
             owner,
         })
     }
 
-    #[cfg(all(test, target_os = "linux"))]
     fn require_epoch(&self, epoch: Uuid, installation: Uuid) -> Result<Admitted, String> {
         let admitted = self.admission(installation)?;
         (admitted.epoch == epoch)
@@ -195,30 +195,76 @@ impl Adapter {
             .ok_or_else(|| LOCAL_ONLY.into())
     }
 
-    #[cfg(all(test, target_os = "linux"))]
-    async fn use_profiles<T: Send + 'static>(
+    pub(in crate::code_run) async fn use_profiles<T: Send + 'static>(
         self: &Arc<Self>,
         runtime: &tokio::runtime::Handle,
         values: impl FnMut(ProfileId, &Profile) -> BTreeMap<String, String> + Send + 'static,
-        operation: impl FnOnce(LocalScope, &mut Profiles) -> Result<T, String> + Send + 'static,
+        operation: impl FnOnce(&Self, Uuid, LocalScope, &mut Profiles) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
-        let installation = self.checked_installation()?;
-        let epoch = self.admission(installation)?.epoch;
+        self.run_operation(runtime, |adapter, epoch, installation| {
+            let (owner, mut profiles) = adapter.open_profiles(epoch, installation, values)?;
+            operation(adapter, epoch, owner, &mut profiles)
+        })
+        .await
+    }
+
+    pub(in crate::code_run) fn open_profiles(
+        &self,
+        epoch: Uuid,
+        installation: Uuid,
+        values: impl FnMut(ProfileId, &Profile) -> BTreeMap<String, String>,
+    ) -> Result<(LocalScope, Profiles), String> {
+        let ready = self.require_epoch(epoch, installation)?;
+        let path = local_acp::profile_database()?;
+        let profiles = Profiles::open(&path, &ready.scope, ready.owner, values)?;
+        self.require_epoch(epoch, installation)?;
+        Ok((ready.owner, profiles))
+    }
+
+    fn ready_epoch(&self) -> Result<Uuid, String> {
+        let control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
+        control.ready()?;
+        Ok(control.epoch)
+    }
+
+    pub(in crate::code_run) async fn run_operation<T: Send + 'static>(
+        self: &Arc<Self>,
+        runtime: &tokio::runtime::Handle,
+        operation: impl FnOnce(&Self, Uuid, Uuid) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let epoch = self.ready_epoch()?;
         let adapter = self.clone();
         let result = runtime
             .spawn_blocking_boxed(move || {
                 let installation = adapter.checked_installation()?;
                 let _profiles = adapter.runtime_owner.profile_work.read().map_err(|_| LOCAL_ONLY)?;
-                let ready = adapter.require_epoch(epoch, installation)?;
-                let path = local_acp::profile_database()?;
-                let mut profiles = Profiles::open(&path, &ready.scope, ready.owner, values)?;
                 adapter.require_epoch(epoch, installation)?;
-                operation(ready.owner, &mut profiles)
+                let result = operation(&adapter, epoch, installation);
+                adapter.require_epoch(epoch, adapter.checked_installation()?)?;
+                result
             })
             .await
-            .map_err(|_| "Could not open local ACP profiles.")?;
-        self.require_epoch(epoch, self.checked_installation()?)?;
+            .map_err(|_| UNAVAILABLE)?;
+        if self.ready_epoch()? != epoch {
+            return Err(LOCAL_ONLY.into());
+        }
         result
+    }
+
+    pub(in crate::code_run) fn with_runs<T>(
+        &self,
+        epoch: Uuid,
+        action: impl FnOnce(&mut crate::code_run::acp_runs::Runs) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_owner(|_, _| {
+            let mut control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
+            control.ready()?;
+            if control.epoch != epoch {
+                return Err(LOCAL_ONLY.into());
+            }
+            control.runs.retain(|_, process| !process.is_finished());
+            action(&mut control.runs)
+        })?
     }
 
     fn with_owner<T>(&self, action: impl FnOnce(&str, LocalScope) -> T) -> Result<T, String> {
@@ -308,4 +354,4 @@ impl GpuiHost {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests;
+pub(in crate::code_run) mod tests;

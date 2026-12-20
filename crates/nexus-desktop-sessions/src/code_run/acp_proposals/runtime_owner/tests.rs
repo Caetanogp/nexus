@@ -19,10 +19,10 @@ const SCOPE: &str = "https://gateway.invalid|same-organization";
 const RENAMED: &str = "https://gateway.invalid|renamed";
 const LIMIT: Duration = Duration::from_secs(5);
 
-struct Fixture {
-    _dir: tempfile::TempDir,
-    host: Arc<GpuiHost>,
-    wb: Workbench,
+pub(in crate::code_run) struct Fixture {
+    pub(in crate::code_run) dir: tempfile::TempDir,
+    pub(in crate::code_run) host: Arc<GpuiHost>,
+    pub(in crate::code_run) wb: Workbench,
     authority: Arc<AtomicU64>,
     account: AccountGateway,
     id: ProfileId,
@@ -36,7 +36,7 @@ impl Fixture {
         adapter
     }
 
-    async fn new() -> Self {
+    pub(in crate::code_run) async fn new() -> Self {
         let dir = tempfile::tempdir().expect("create a profile fixture directory");
         let mut host = crate::code_run::fixture_host(Arc::new(|| None));
         let adapter = Self::new_adapter(dir.path(), host.mcp_setup.clone());
@@ -53,7 +53,7 @@ impl Fixture {
         )
         .expect("create fixture workbench");
         let fixture = Self {
-            _dir: dir,
+            dir,
             host,
             wb,
             authority: Arc::new(AtomicU64::new(0)),
@@ -72,7 +72,7 @@ impl Fixture {
             .use_profiles(
                 &tokio::runtime::Handle::current(),
                 |_, _| BTreeMap::new(),
-                move |owner, profiles| {
+                move |_, _, owner, profiles| {
                     profiles.insert(id, owner, profile("A"))?;
                     let review = profiles.review(id, owner)?;
                     profiles.approve(id, owner, review)?;
@@ -84,7 +84,7 @@ impl Fixture {
         fixture
     }
 
-    fn adapter(&self) -> &Arc<Adapter> {
+    pub(in crate::code_run) fn adapter(&self) -> &Arc<Adapter> {
         self.host.acp_proposals.as_ref().expect("fixture has local ACP enabled")
     }
 
@@ -92,7 +92,7 @@ impl Fixture {
         &self.adapter().runtime_owner
     }
 
-    fn switch(&self, person: &str) -> JoinHandle<Result<(), String>> {
+    pub(in crate::code_run) fn switch(&self, person: &str) -> JoinHandle<Result<(), String>> {
         self.bind(SCOPE, person)
     }
 
@@ -143,7 +143,7 @@ impl Fixture {
             .use_profiles(
                 &tokio::runtime::Handle::current(),
                 |_, _| BTreeMap::new(),
-                move |owner, profiles| {
+                move |_, _, owner, profiles| {
                     assert_eq!(owner.user, crate::services::local_acp::person_id("account B"));
                     assert!(profiles.get(id, owner).is_none());
                     profiles.insert(id, owner, profile("B"))?;
@@ -187,7 +187,7 @@ async fn delayed_registry_open_drains_before_the_next_account_and_skips_the_stal
             }
             BTreeMap::new()
         },
-        |_, _| -> Result<(), String> { panic!("withdrawal during open must skip the callback") }
+        |_, _, _, _| -> Result<(), String> { panic!("withdrawal during open must skip the callback") }
     ));
     assert!(futures::poll!(query.as_mut()).is_pending());
     timeout(LIMIT, opened)
@@ -218,7 +218,7 @@ async fn admitted_edit_drains_and_its_delayed_result_cannot_reach_the_next_accou
     let mut edit = pin!(fixture.adapter().use_profiles(
         &runtime,
         |_, _| BTreeMap::new(),
-        move |owner, profiles| {
+        move |_, _, owner, profiles| {
             // The normal Workbench entry reacquires the launch guard from within the registry callback.
             wb.custom_acp_history().select(SessionIdentity::Acp(id), profiles)?;
             editing.send(()).expect("notify that the edit is admitted");
@@ -254,7 +254,7 @@ async fn admitted_edit_drains_and_its_delayed_result_cannot_reach_the_next_accou
         .use_profiles(
             &runtime,
             |_, _| BTreeMap::new(),
-            move |owner, profiles| {
+            move |_, _, owner, profiles| {
                 assert_eq!(
                     profiles
                         .get(id, owner)
@@ -282,7 +282,7 @@ async fn panicking_callbacks_do_not_skip_the_next_account_drain() {
         .use_profiles(
             &tokio::runtime::Handle::current(),
             |_, _| BTreeMap::new(),
-            |_, _| panic!("synthetic profile callback panic"),
+            |_, _, _, _| panic!("synthetic profile callback panic"),
         )
         .await;
     assert!(result.is_err());

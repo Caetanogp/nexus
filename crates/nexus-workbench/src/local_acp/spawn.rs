@@ -4,7 +4,7 @@ use super::{Start, memory_tools};
 use crate::{Result, orchestra::Toolsets, process::Spawn};
 use nix::unistd::{Uid, User};
 
-pub(super) fn spawn_spec(start: &Start<'_>, cwd: &Path) -> Result<(Spawn, Toolsets)> {
+pub(super) fn spawn_spec(start: &Start<'_>, cwd: &Path, thread_id: &str) -> Result<(Spawn, Toolsets)> {
     if !cwd.is_absolute() || cwd.to_str().is_none() {
         return Err("Choose an absolute UTF-8 project folder.".into());
     }
@@ -28,6 +28,7 @@ pub(super) fn spawn_spec(start: &Start<'_>, cwd: &Path) -> Result<(Spawn, Toolse
         }
         env.insert(name.clone(), value.clone());
     }
+    env.insert("NEXUS_SESSION_ID".into(), thread_id.into());
     Ok((
         Spawn {
             program: declaration.resolved.clone(),

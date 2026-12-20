@@ -289,6 +289,10 @@ def serve(load, stack):
         elif method == "session/prompt":
             turn += 1
             script = params["prompt"][-1].get("text")
+            if script == "session-id":
+                text(session, os.getenv("NEXUS_SESSION_ID", "missing session ID"))
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
             actions = {
                 "session-find": ("find_app_action", {"query": "current session"}),
                 "session-find-unrelated": ("find_app_action", {"query": "publish widget"}),

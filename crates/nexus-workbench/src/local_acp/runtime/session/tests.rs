@@ -394,10 +394,11 @@ async fn runtime_streams_unpriced_turns_and_resumes_after_restart() {
     assert!(trace.iter().any(|record| record["method"] == "session/load"));
     for record in trace.iter().filter_map(|record| record["env"].as_object()) {
         assert_eq!(record["ACP_SAMPLE"], true);
+        assert_eq!(record["NEXUS_SESSION_ID"], true);
         assert!(
             record
                 .iter()
-                .filter(|(name, _)| *name != "ACP_SAMPLE")
+                .filter(|(name, _)| !matches!(name.as_str(), "ACP_SAMPLE" | "NEXUS_SESSION_ID"))
                 .all(|(_, value)| value == false)
         );
     }

@@ -40,6 +40,12 @@ pub enum SessionIdentity {
 pub struct Builtin(SessionAgent);
 
 impl SessionIdentity {
+    pub fn parse(value: &str) -> Option<Self> {
+        SessionAgent::parse(value)
+            .map(|agent| Self::Builtin(Builtin(agent)))
+            .or_else(|| ProfileId::parse(value).map(Self::Acp))
+    }
+
     pub fn new(agent: SessionAgent, profile: Option<ProfileId>) -> Result<Self, &'static str> {
         match (agent, profile) {
             (SessionAgent::Acp, Some(profile)) => Ok(Self::Acp(profile)),
@@ -87,10 +93,6 @@ impl Start<'_> {
     pub fn native_id(&self) -> Option<&str> {
         self.native_id.as_deref()
     }
-
-    pub fn check_protocol(&self) -> crate::Result<()> {
-        Err(UNAVAILABLE.into())
-    }
 }
 
 fn approved<'a>(
@@ -133,7 +135,7 @@ pub(crate) use runtime::DispatchedApproval;
 pub(crate) use runtime::Processes;
 #[cfg(target_os = "linux")]
 pub use runtime::install_launch_setup;
-pub use runtime::{LocalEvent, LocalProcess, StartLocal};
+pub use runtime::{LocalEvent, LocalProcess, StartLocal, launch_configured};
 #[cfg(target_os = "linux")]
 pub(crate) mod memory_tools;
 #[cfg(target_os = "linux")]

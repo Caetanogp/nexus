@@ -59,6 +59,9 @@ use nexus_workbench::{
 };
 use serde_json::{Map, Value, json};
 
+mod acp_runs;
+pub use acp_runs::{AcpProfileStatus, AcpRunner};
+
 mod acp_proposals;
 pub use acp_proposals::{
     AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,

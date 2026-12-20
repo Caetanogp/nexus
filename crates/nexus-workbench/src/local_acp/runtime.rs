@@ -56,6 +56,14 @@ async fn prepare_launch() -> Result<(CheckLaunchPolicy, Option<crate::agent_cli_
     .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?
 }
 
+/// Whether the app installed a launch policy for custom ACP.
+pub fn launch_configured() -> bool {
+    #[cfg(target_os = "linux")]
+    return LAUNCH_SETUP.get().is_some();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 pub enum StartLocal<'a> {
     Fresh {
         selection: LaunchRequest,
@@ -117,6 +125,11 @@ struct Decision {
 impl LocalProcess {
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Whether the process finished cleanup and released its history claim.
+    pub fn is_finished(&self) -> bool {
+        self.control.done.borrow().is_some()
     }
 
     pub fn events(&mut self) -> &mut broadcast::Receiver<LocalEvent> {

@@ -195,6 +195,14 @@ impl Store {
         crate::owner::StoreOwner::take_lock(std::path::Path::new(&lock)).map(Some)
     }
 
+    pub(crate) fn has_custom_thread(&self, id: &str) -> Result<bool> {
+        self.db
+            .query_row("select exists(select 1 from custom_threads where id=?1)", [id], |row| {
+                row.get(0)
+            })
+            .map_err(sql)
+    }
+
     pub(crate) fn has_custom_history(&self, scope: &HistoryScope) -> Result<bool> {
         self.db
             .query_row(
