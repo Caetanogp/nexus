@@ -1,4 +1,8 @@
 //! Local profile history stays outside the legacy thread, search and sync tables.
+//!
+//! Keep custom rows in `custom_threads` and `custom_events`.
+//! Session reads and writes check the installation, owner and scope through [`HistoryScope`].
+//! See `crates/nexus-workbench/src/local_acp/README.md` for the storage design.
 
 use super::{Connection, Result, Store, Target, ThreadStatus, params, sql};
 use crate::event::WbEvent;

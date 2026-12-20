@@ -1,4 +1,8 @@
 //! Identities and admission for local custom sessions.
+//!
+//! Custom history stays on this machine in `custom_threads` and `custom_events`.
+//! The local ACP owner supplies the installation, owner and scope for session access.
+//! See `crates/nexus-workbench/src/local_acp/README.md` for the storage design.
 
 use crate::acp_profile::{ApprovedProfile, LocalScope, ProfileId, Profiles};
 use crate::event::SessionAgent;
