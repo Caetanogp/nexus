@@ -1,5 +1,6 @@
 //! Shared tool contracts for the local Desktop and CLI MCP servers.
 
+pub use crate::project_tools::{PROJECT_CACHE_ENV, PROJECT_INSTANCE_ENV, PROJECT_NAME_ENV, ProjectMemory};
 use crate::{Entry, Repository, Scope, Sharing, Source, Store, preview, scope_label};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -47,9 +48,9 @@ pub const NO_COPY: &str = "No shared notes reached this cloud session. Shared me
 pub const NAMES: [&str; 4] = ["remember", "recall", "edit", "forget"];
 
 // Keep common queries from returning every matching note body in one tool response.
-const RECALL_FULL_LIMIT: usize = 10;
+pub(crate) const RECALL_FULL_LIMIT: usize = 10;
 // Offer more IDs to read while bounding how many summaries a tool response can carry.
-const RECALL_MORE_LIMIT: usize = 50;
+pub(crate) const RECALL_MORE_LIMIT: usize = 50;
 
 /// How an agent names its memory tools.
 #[derive(Clone, Copy, Debug)]
@@ -143,7 +144,7 @@ pub fn definitions() -> [Value; 4] {
     [
         json!({
             "name": "remember",
-            "description": "Save a durable fact. It saves for all the person's projects, or for this repository only when the project keeps notes to its repository. The result says where it went.",
+            "description": "Save a durable fact. In a project with project memory on, it saves to the project, for everyone in it. Otherwise it saves for all the person's projects, or for this repository only when the project keeps notes to its repository. The result says where it went.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -152,8 +153,8 @@ pub fn definitions() -> [Value; 4] {
                     "description": {"type": "string", "description": "One-line summary of the note."},
                     "scope": {
                         "type": "string",
-                        "enum": ["shared", "repository"],
-                        "description": "repository: keep the note to this repository. shared: for all projects. Leave it out to follow the project's setting."
+                        "enum": ["shared", "repository", "project"],
+                        "description": "project: for everyone in this project, when project memory is on. repository: keep the note to this repository on this computer. shared: for all the person's projects on this computer. Leave it out to follow the project's setting."
                     }
                 },
                 "required": ["text"]
@@ -184,7 +185,14 @@ pub fn definitions() -> [Value; 4] {
             "description": "Replace the text of a shared memory entry by ID.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"id": {"type": "string"}, "text": {"type": "string"}},
+                "properties": {
+                    "id": {"type": "string"},
+                    "text": {"type": "string"},
+                    "version": {
+                        "type": "string",
+                        "description": "Required for a project note (scope \"project\"): the version recall gave. If the note changed since, the edit waits for review instead of overwriting the change. Leave it out for your own notes."
+                    }
+                },
                 "required": ["id", "text"]
             },
             "annotations": {"readOnlyHint": false}
@@ -193,11 +201,30 @@ pub fn definitions() -> [Value; 4] {
             "name": "forget",
             "description": "Delete a shared memory entry by ID.",
             "inputSchema": {
-                "type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "version": {
+                        "type": "string",
+                        "description": "Required for a project note (scope \"project\"): the version recall gave. Leave it out for your own notes."
+                    }
+                },
+                "required": ["id"]
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true}
         }),
     ]
+}
+
+/// The arguments every `recall` checks first, whichever notes it reads.
+pub(crate) fn check_recall(id: Option<&str>, query: Option<&str>) -> Result<(), String> {
+    if id.is_some() && query.is_some() {
+        return Err("Use either an ID or a text query for recall.".into());
+    }
+    if query.is_some_and(|query| query.trim().is_empty()) {
+        return Err("Enter text to search shared memory.".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -209,6 +236,8 @@ pub struct Session {
     pub sharing: Sharing,
     /// A cloud session's read-only copy ([`COPY_ENV`]): `recall` reads it as it is at each call, and nothing changes it.
     pub copy: bool,
+    /// The project's synced notes, when the project turned project memory on ([`crate::project_tools`]).
+    pub project: Option<ProjectMemory>,
 }
 
 impl Session {
@@ -244,7 +273,26 @@ impl Session {
         if env(COPY_ENV).as_deref() == Some("1") {
             return Some(Self::on_copy(store, cwd, agent, session));
         }
-        Self::with_store(store, cwd, Some(agent), Some(session), env(SHARING_ENV).as_deref())
+        let project = ProjectMemory::from_env(env);
+        let sharing = env(SHARING_ENV);
+        match Self::with_store(
+            store.clone(),
+            cwd,
+            Some(agent.clone()),
+            Some(session.clone()),
+            sharing.as_deref(),
+        ) {
+            Some(local) => Some(Self { project, ..local }),
+            // Local memory is off: the session still has the project's notes, and no local ones.
+            None => project.map(|project| Self {
+                store,
+                repository: Repository::discover(cwd),
+                source: Source::Session { agent, session },
+                sharing: Sharing::Off,
+                copy: false,
+                project: Some(project),
+            }),
+        }
     }
 
     /// A cloud session's tools on the read-only copy at `store`. The copy may arrive after the agent starts (the app
@@ -257,6 +305,7 @@ impl Session {
             // The app chose what the copy holds, so the session reads all of it.
             sharing: Sharing::Shared,
             copy: true,
+            project: None,
         }
     }
 
@@ -279,6 +328,7 @@ impl Session {
             source: Source::Session { agent, session },
             sharing,
             copy: false,
+            project: None,
         })
     }
 
@@ -309,10 +359,14 @@ impl Session {
             source,
             sharing,
             copy,
+            project: None,
         })
     }
 
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        if let Some(answer) = self.call_project(name, args) {
+            return answer;
+        }
         if self.sharing == Sharing::Off {
             return Err(PROJECT_OFF.into());
         }
@@ -397,15 +451,25 @@ impl Session {
         Ok(json!({"id": entry.id, "saved": saved_where(&entry.scope)}))
     }
 
+    /// `recall` on the local notes; none while local memory is off for the session.
+    pub(crate) fn recall_local(&self, args: &Value) -> Result<Value, String> {
+        if self.sharing != Sharing::Off {
+            return self.recall(args);
+        }
+        if args.get("id").is_some_and(|id| !id.is_null()) {
+            return Err(NOT_FOUND.into());
+        }
+        Ok(if args.get("query").is_some_and(|query| !query.is_null()) {
+            json!({"notes": [], "more": [], "total": 0})
+        } else {
+            json!([])
+        })
+    }
+
     fn recall(&self, args: &Value) -> Result<Value, String> {
         let id = optional_string(args, "id")?;
         let query = optional_string(args, "query")?;
-        if id.is_some() && query.is_some() {
-            return Err("Use either an ID or a text query for recall.".into());
-        }
-        if query.is_some_and(|query| query.trim().is_empty()) {
-            return Err("Enter text to search shared memory.".into());
-        }
+        check_recall(id, query)?;
         let id = id
             .map(|id| Uuid::parse_str(id).map_err(|_| "Enter a shared memory entry ID."))
             .transpose()?;

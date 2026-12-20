@@ -15,6 +15,7 @@ fn revoked_write_admission_does_not_commit_a_memory_note() {
         source: Source::Person,
         sharing: Sharing::Shared,
         copy: false,
+        project: None,
     };
     let error = session
         .call_bounded(
@@ -76,6 +77,7 @@ fn entries_follow_scope_and_fit_the_prompt_budget() {
         source: Source::Person,
         sharing: Sharing::Shared,
         copy: false,
+        project: None,
     };
     let listed = session.call("recall", &serde_json::json!({})).unwrap();
     let rows = listed.as_array().unwrap();
@@ -373,6 +375,7 @@ fn tools_remember_recall_and_forget_a_session_fact() {
         },
         sharing: Sharing::Shared,
         copy: false,
+        project: None,
     };
     let empty = serde_json::json!({});
     let refusal = session
@@ -458,6 +461,7 @@ fn recall_query_returns_full_notes_then_summaries_in_newest_order() {
         source: Source::Person,
         sharing: Sharing::Shared,
         copy: false,
+        project: None,
     };
     let result = session
         .call("recall", &serde_json::json!({"query": "deployment"}))
@@ -713,6 +717,7 @@ fn bounded_calls_require_an_enable_generation() {
         source: Source::Person,
         sharing: Sharing::Shared,
         copy: false,
+        project: None,
     };
     for (name, args) in [
         ("recall", serde_json::json!({})),

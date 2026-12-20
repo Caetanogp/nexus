@@ -4,6 +4,7 @@ mod catalog;
 mod cloud;
 mod exchange;
 pub mod project;
+mod project_tools;
 mod queue;
 mod repository;
 mod sharing;
@@ -321,6 +322,21 @@ impl Store {
             ));
         }
         Ok(())
+    }
+
+    /// This store's deadline and write admission, for a write to another store in the same call (a project's cache).
+    /// None when the call has neither.
+    pub(crate) fn write_guard(&self) -> Option<project::WriteGuard> {
+        if self.deadline.is_none() && self.write_admission.is_none() {
+            return None;
+        }
+        let store = self.clone();
+        Some(std::sync::Arc::new(move || store.admit_write()))
+    }
+
+    /// This call's deadline, for a write to another store in the same call.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.deadline
     }
 
     fn admit_write(&self) -> io::Result<()> {
