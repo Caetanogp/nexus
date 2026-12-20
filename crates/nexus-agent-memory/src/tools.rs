@@ -1,6 +1,8 @@
 //! Shared tool contracts for the local Desktop and CLI MCP servers.
 
-pub use crate::project_tools::{PROJECT_CACHE_ENV, PROJECT_INSTANCE_ENV, PROJECT_NAME_ENV, ProjectMemory};
+pub use crate::project_tools::{
+    PROJECT_CACHE_ENV, PROJECT_INSTANCE_ENV, PROJECT_NAME_ENV, PROJECT_PENDING_ENV, ProjectMemory,
+};
 use crate::{Entry, Repository, Scope, Sharing, Source, Store, preview, scope_label};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -242,6 +244,8 @@ pub struct Session {
 
 impl Session {
     /// Set a deadline for a call on a store pinned to an enable generation. An in-progress filesystem operation can finish.
+    /// A session with local memory off touches no local note, so its store needs no pin: it carries the deadline and
+    /// the write guard to the project's notes.
     pub fn call_bounded(
         &self,
         name: &str,
@@ -249,7 +253,7 @@ impl Session {
         budget: std::time::Duration,
         admit_write: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
     ) -> Result<Value, String> {
-        if self.store.generation.is_none() {
+        if self.store.generation.is_none() && self.sharing != Sharing::Off {
             return Err("Bounded memory calls require a pinned enable generation.".into());
         }
         let mut scoped = self.clone();
@@ -364,6 +368,27 @@ impl Session {
     }
 
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        let answer = self.call_here(name, args);
+        let Some(not_ready) = self.project.as_ref().and_then(ProjectMemory::not_ready) else {
+            return answer;
+        };
+        // A session started before the project's memory first synced says so, rather than seem to have none.
+        match answer {
+            Ok(Value::Object(mut answer)) => {
+                answer.insert("projectMemory".into(), not_ready.into());
+                Ok(Value::Object(answer))
+            }
+            Ok(Value::Array(mut answer)) => {
+                answer.push(json!({"scope": "project", "message": not_ready}));
+                Ok(Value::Array(answer))
+            }
+            Ok(other) => Ok(other),
+            Err(error) if error == not_ready => Err(error),
+            Err(error) => Err(format!("{error} {not_ready}")),
+        }
+    }
+
+    fn call_here(&self, name: &str, args: &Value) -> Result<Value, String> {
         if let Some(answer) = self.call_project(name, args) {
             return answer;
         }

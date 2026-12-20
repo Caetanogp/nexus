@@ -44,6 +44,11 @@ impl GatewayAccess {
         self.backend.marker()
     }
 
+    /// The account handle of an accepted account read, while that sign-in is still the app's ([`account_for_read`]).
+    pub(super) fn account_for(&self, authority: &ExecutionAuthority) -> Option<AccountGateway> {
+        account_for_read(&self.backend, authority)
+    }
+
     pub(super) fn signed_out_guard(&self) -> impl Fn() -> bool + Send + Sync + use<> {
         let backend = self.backend.clone();
         move || backend.marker().is_none()

@@ -190,6 +190,35 @@ fn a_session_with_local_memory_off_still_has_project_memory() {
     assert_eq!(off, PROJECT_OFF);
 }
 
+/// D100: a session started before the project's memory first synced has no project notes, and says so in each
+/// answer rather than seem to have none.
+#[test]
+fn a_session_started_before_the_first_sync_says_project_memory_was_not_ready() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let env = |name: &str| match name {
+        ROOT_ENV => Some(store.root().display().to_string()),
+        AGENT_ENV => Some("codex".into()),
+        SESSION_ENV => Some("s".into()),
+        SHARING_ENV => Some("shared".into()),
+        PROJECT_PENDING_ENV => Some("Atlas".into()),
+        _ => None,
+    };
+    let tools = Session::from_mcp_env(tmp.path(), &env).expect("tools");
+    let saved = tools.call("remember", &json!({"text": "A fact"})).expect("saved here");
+    assert_ne!(saved["scope"], "project");
+    let not_ready = saved["projectMemory"].as_str().expect("says why").to_owned();
+    assert!(not_ready.contains("Atlas") && not_ready.contains("new session"));
+    let refused = tools
+        .call("remember", &json!({"text": "A fact", "scope": "project"}))
+        .expect_err("no project notes");
+    assert_eq!(refused, not_ready);
+    let listed = tools.call("recall", &json!({})).expect("recall");
+    let last = listed.as_array().and_then(|list| list.last()).expect("an entry");
+    assert_eq!(last["message"], not_ready.as_str());
+}
+
 #[test]
 fn edit_and_forget_act_on_the_project_note_they_name() {
     let tmp = tempfile::tempdir().expect("temp dir");

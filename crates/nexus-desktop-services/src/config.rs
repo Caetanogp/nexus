@@ -49,6 +49,7 @@ const SHIFT_TAB_MODES: &str = "NEXUS_DESKTOP_SHIFT_TAB_MODES";
 const SHOW_FEEDBACK: &str = "NEXUS_DESKTOP_SHOW_FEEDBACK";
 const SHOW_PANEL: &str = "NEXUS_DESKTOP_SHOW_PANEL";
 const UI_BOTS: &str = "NEXUS_UI_BOTS";
+const UI_PROJECT_MEMORY: &str = "NEXUS_UI_PROJECT_MEMORY";
 const UPDATES_THIN: &str = "NEXUS_UPDATES_THIN";
 const UI_WATCHDOG: &str = "NEXUS_UI_WATCHDOG";
 const URL: &str = "NEXUS_URL";
@@ -109,6 +110,7 @@ pub const NAMES: &[&str] = &[
     SHOW_PANEL,
     nexus_client::bots::SWITCH,
     UI_BOTS,
+    UI_PROJECT_MEMORY,
     UI_WATCHDOG,
     UPDATES_THIN,
     URL,
@@ -157,6 +159,13 @@ fn bots_ui(value: Option<&str>, version: &str) -> bool {
 /// `features.bots`, None follows it.
 pub fn bots_override() -> Option<bool> {
     nexus_client::bots::switch(std::env::var(nexus_client::bots::SWITCH).ok().as_deref())
+}
+
+/// A project's shared memory: off in every build until the person opts in at launch with `NEXUS_UI_PROJECT_MEMORY`
+/// set to `on`, `1` or `true`. Off, the app syncs no project memory, calls no memory route and binds no session to a
+/// project cache.
+pub fn project_memory_enabled() -> bool {
+    nexus_client::bots::switch(std::env::var(UI_PROJECT_MEMORY).ok().as_deref()).unwrap_or(false)
 }
 
 /// The bottom panel holds the terminals only when the person opts in at launch.

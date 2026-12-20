@@ -67,6 +67,7 @@ pub mod owner;
 pub mod paths;
 pub mod phone_presence;
 pub mod prefs;
+pub mod project_memory;
 pub mod put_back;
 pub mod redact;
 pub mod resources;

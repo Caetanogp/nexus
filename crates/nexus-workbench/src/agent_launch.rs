@@ -572,6 +572,7 @@ pub async fn local_subscription(
         nexus_agent_memory::tools::SHARING_ENV.into(),
         request.memory_sharing.as_str().into(),
     );
+    crate::project_memory_launch::extend_env(&request.thread_id, &mut env);
     let mut launch = crate::Launch {
         attribution: None,
         spawn: crate::process::Spawn {

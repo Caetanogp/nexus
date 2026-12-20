@@ -65,9 +65,20 @@ impl ProjectCache {
         generation(&self.db)
     }
 
+    /// The project memory generation Gateway last named. None before the first sync.
+    pub fn memory_generation(&self) -> io::Result<Option<i64>> {
+        Ok(meta(&self.db, "memory_generation")?.and_then(|value| value.parse().ok()))
+    }
+
     /// The cursor of the cached notes. None while a snapshot is due or staged.
     pub fn cursor(&self) -> io::Result<Option<String>> {
         meta(&self.db, "cursor")
+    }
+
+    /// Whether a snapshot was ever caught up into this cache. A later reset of the cursor keeps it, since the notes
+    /// it brought still show; losing access or removing the cache clears it.
+    pub fn finished_a_sync(&self) -> io::Result<bool> {
+        Ok(meta(&self.db, "synced")?.is_some())
     }
 
     /// What to read next.
@@ -544,6 +555,7 @@ fn swap_in(tx: &Connection, cursor: &str, now: u64) -> io::Result<Reconciled> {
     }
     clear_stage(tx)?;
     set_meta(tx, "cursor", cursor)?;
+    set_meta(tx, "synced", "1")?;
     reconcile::after_snapshot(tx, now)
 }
 

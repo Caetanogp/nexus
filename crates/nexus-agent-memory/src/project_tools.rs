@@ -24,6 +24,9 @@ pub const PROJECT_NAME_ENV: &str = "NEXUS_MEMORY_PROJECT_NAME";
 /// The cache file's instance ([`ProjectCache::instance`]) when the app started the session. Without it, the session
 /// binds to the first one it opens.
 pub const PROJECT_INSTANCE_ENV: &str = "NEXUS_MEMORY_PROJECT_INSTANCE";
+/// The project's name, when it turned project memory on but its first sync had not finished when the session started.
+/// The session has no project notes then, and its answers say so ([`ProjectMemory::not_ready`]).
+pub const PROJECT_PENDING_ENV: &str = "NEXUS_MEMORY_PROJECT_PENDING";
 
 const NO_PROJECT: &str = "This session has no project memory. Save the note without a scope.";
 const UNAVAILABLE: &str = "Project memory isn't available in this session now. The person may have signed out, or lost access to the project.";
@@ -40,11 +43,22 @@ pub struct ProjectMemory {
     /// The cache file this session belongs to. A file made at the same path after a sign-out and a new sign-in is
     /// another cache, and this session never reaches it.
     bound: Arc<str>,
+    /// The project's memory was not synced yet when the session started: no cache, and answers say so.
+    pending: bool,
 }
 
 impl ProjectMemory {
     pub fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Option<Self> {
-        let cache = PathBuf::from(env(PROJECT_CACHE_ENV)?);
+        let Some(cache) = env(PROJECT_CACHE_ENV) else {
+            let name = env(PROJECT_PENDING_ENV).filter(|name| !name.trim().is_empty())?;
+            return Some(Self {
+                cache: PathBuf::new(),
+                name,
+                bound: Arc::from(""),
+                pending: true,
+            });
+        };
+        let cache = PathBuf::from(cache);
         if !cache.is_absolute() {
             return None;
         }
@@ -66,12 +80,26 @@ impl ProjectMemory {
             cache,
             name,
             bound: Arc::from(bound),
+            pending: false,
+        })
+    }
+
+    /// What a session started before the project's memory first synced says in each answer.
+    pub(crate) fn not_ready(&self) -> Option<String> {
+        self.pending.then(|| {
+            format!(
+                "The project memory of {} wasn't ready when this session started, so this session reads and saves local notes only. A new session will have it.",
+                self.name
+            )
         })
     }
 
     /// The cache as it is now. None when the app removed it, never made it, or made another one since. Its writes
     /// pass the same deadline and write admission as the session's local notes (`store`), inside their transaction.
     fn open(&self, store: &crate::Store) -> Option<ProjectCache> {
+        if self.pending {
+            return None;
+        }
         let cache = ProjectCache::open_existing(&self.cache).ok().flatten()?;
         let instance = cache.instance().ok().flatten()?;
         (*self.bound == *instance).then(|| cache.guarded(store.write_guard()).until(store.deadline()))
@@ -113,6 +141,11 @@ impl Session {
             }
             return (name == "remember" && scope == Some("project")).then(|| Err(NO_PROJECT.into()));
         };
+        if let Some(not_ready) = project.not_ready() {
+            // Nothing reaches the project's notes; the rest goes to the local notes, and each answer says why.
+            let project_only = (name == "remember" && scope == Some("project")) || versioned;
+            return project_only.then_some(Err(not_ready));
+        }
         let cache = project.open(&self.store);
         match name {
             "remember" => {

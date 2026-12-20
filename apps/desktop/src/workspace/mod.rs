@@ -252,6 +252,7 @@ mod dispatch;
 #[cfg(test)]
 mod dispatch_tests;
 pub(crate) mod folder_setup_run;
+mod memory_sign_in;
 mod notice_host;
 mod open_chat;
 mod opencode_rows;

@@ -14,6 +14,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::gateway_groups::GatewayGroups;
 use super::overlay::OverlaySlot;
@@ -25,6 +26,7 @@ use crate::models::bots::{Bots, BotsGateway};
 use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
 use crate::pages::bot_new::{NewBotEvent, NewBotForm};
+use crate::services::project_memory::engine::SignIn;
 use gpui_kit::*;
 
 /// The open New bot dialog and the window's hold on what it says (dropped with it).
@@ -594,9 +596,14 @@ impl Workspace {
             account.user_id.as_deref(),
             &account.org,
         );
-        // This sign-in's account, for an offline start whose account read fails (`projects_signed_in`).
-        if let (Some(scope), Some(marker)) = (scope.as_deref(), self.gateway.marker())
-            && let Err(error) = projects_mode::remember(self.gateway.url(), &marker, scope)
+        // This sign-in's account, for an offline start whose account read fails (`projects_signed_in`), and the account
+        // project memory syncs in. It is filed under the sign-in that read it, never one that came after the reply.
+        let read = self
+            .gateway_account_authority
+            .as_ref()
+            .and_then(|authority| self.gateway.account_for(authority));
+        if let Some(scope) = scope.as_deref()
+            && let Err(error) = super::memory_sign_in::record_scope(read.as_ref(), scope, projects_mode::remember)
         {
             eprintln!("nexus-desktop-gpui: projects account: {error}");
         }
@@ -670,6 +677,34 @@ impl Workspace {
             .org_scope
             .projects_mode
             .update(cx, |mode, _| mode.link(&self.projects, &picks, folder));
+        // Every call, not only on a change: a sign-in again to the same account restarts the syncs. The syncs run
+        // under this sign-in's account handle, and only for links read in the account recorded for it.
+        let sign_in = self
+            .account_gateway()
+            .map(|account| Arc::new(super::memory_sign_in::MemorySignIn(account)) as Arc<dyn SignIn>);
+        let mode = self.org_scope.projects_mode.read(cx);
+        let current = mode
+            .links()
+            .filter(|(scope, _)| mode.scope() == Some(*scope) && mode.gateway_projects().is_some());
+        let (account, memory) = match current {
+            Some((scope, links)) => {
+                let listed = mode.gateway_projects();
+                let name = |id: &str| {
+                    listed
+                        .and_then(|listed| listed.projects.iter().find(|project| project.id == id))
+                        .map(|project| project.name.clone())
+                };
+                let pairs = links
+                    .iter()
+                    .map(|link| (link.gateway_project_id.as_str(), link.local_project_id.as_str()));
+                (
+                    Some(scope.to_owned()),
+                    crate::services::project_memory::linked::group(pairs, name),
+                )
+            }
+            None => (None, Vec::new()),
+        };
+        crate::services::project_memory::linked::update(account, memory, sign_in, cx);
         let (Some((scope, links)), Some(runner)) = (changed, &self.runner) else {
             return;
         };

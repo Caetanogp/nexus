@@ -2783,6 +2783,7 @@ impl Host for GpuiHost {
                         request.memory_sharing.as_str().into(),
                     );
                 }
+                nexus_workbench::project_memory_launch::extend_env(&request.thread_id, &mut env);
                 let runtime = nexus_task::spawn_blocking({
                     let env = env.clone();
                     move || nexus_runtime::select(&env)
@@ -2872,6 +2873,7 @@ impl Host for GpuiHost {
                         nexus_agent_memory::tools::SHARING_ENV.into(),
                         request.memory_sharing.as_str().into(),
                     );
+                    nexus_workbench::project_memory_launch::extend_env(&request.thread_id, &mut env);
                     // Read Settings only for agents with an app-tool transport.
                     let mut servers = if offers_tools {
                         crate::mcp::session_servers(&crate::desktop_settings::load())

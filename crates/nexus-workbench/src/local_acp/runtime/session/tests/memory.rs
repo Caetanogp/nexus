@@ -241,6 +241,66 @@ async fn enabling_memory_after_launch_does_not_grant_store_access() {
     process.stop().await.expect("stop the fixture peer");
 }
 
+/// D106: project memory doesn't follow the person's local switch. With local memory off, the run reaches the synced
+/// project's notes and no local note.
+#[tokio::test]
+async fn with_local_memory_off_the_tools_reach_only_the_project() {
+    use nexus_agent_memory::project::{Access, ProjectCache, ProjectNote};
+    let (fixture, wb, store, project) = approved_memory();
+    store.set_enabled(false).expect("local memory off");
+    let cache = ProjectCache::path(&fixture.dir.path().join("projects"), "gateway|person|org", "prj_1");
+    let mut synced = ProjectCache::open(&cache).expect("open the project cache");
+    let generation = synced.generation().expect("generation");
+    synced.set_access(generation, Access::Write).expect("write access");
+    synced.observe_memory_generation(1).expect("memory generation");
+    let note = ProjectNote {
+        id: "p1".into(),
+        revision: 1,
+        title: "Release steps".into(),
+        body: "Tag, then publish.".into(),
+        tags: Vec::new(),
+        created_at: String::new(),
+        updated_at: String::new(),
+        created_by: None,
+        updated_by: None,
+    };
+    synced
+        .apply_snapshot_then_changes(generation, &[note], &[], "c0")
+        .expect("sync");
+    let instance = synced.instance().expect("read instance").expect("an instance");
+    crate::project_memory_launch::set_project(
+        &project,
+        Some(crate::project_memory_launch::ProjectMemoryLaunch::Ready {
+            cache: cache.clone(),
+            name: "Atlas".into(),
+            instance,
+        }),
+    );
+    let mut process = fixture
+        .try_fresh_in(&wb, &project)
+        .await
+        .expect("start the approved peer");
+    ready(&mut process).await;
+
+    let recalled = call(&mut process, &fixture, "memory-recall").await;
+    let result = &recalled["memory_response"]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let notes: Value = serde_json::from_str(result["content"][0]["text"].as_str().expect("recall text")).expect("JSON");
+    assert_eq!(notes[0]["id"], "p1");
+    assert_eq!(notes[0]["scope"], "project");
+
+    let saved = call(&mut process, &fixture, "memory-remember").await;
+    assert_eq!(saved["memory_response"]["result"]["isError"], false, "{saved}");
+    assert_eq!(
+        ProjectCache::open(&cache).expect("reopen").pending().expect("pending"),
+        1
+    );
+    store.set_enabled(true).expect("read local notes");
+    assert!(store.all_entries().expect("read the local store").entries.is_empty());
+    crate::project_memory_launch::set_project(&project, None);
+    process.stop().await.expect("stop the fixture peer");
+}
+
 #[tokio::test]
 async fn a_project_cannot_supply_the_memory_policy_for_another_checkout() {
     let (fixture, wb, _, project) = approved_memory();

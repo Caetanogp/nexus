@@ -297,6 +297,7 @@ def serve(load, stack):
                 "session-current": ("do_app_action", {"id": "session.current"}),
                 "session-other": ("do_app_action", {"id": "session.rename"}),
                 "session-target": ("do_app_action", {"id": "session.current", "args": {"id": "another-session"}}),
+                "memory-recall": ("recall", {}),
             }
             if script in actions:
                 assert len(servers) == 1

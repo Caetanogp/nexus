@@ -327,6 +327,14 @@ impl ProjectsMode {
     /// which keeps them; the sidebar places sessions by the same rule, so a store that cannot be written (the Nexus app
     /// holds it) changes nothing on screen. `folder` reads a linked local project's folder, once each. `picks` is the
     /// Gateway project the person put a local project in (Import), by the local project's id.
+    /// The links [`Self::link`] last returned, with their scope.
+    pub fn links(&self) -> Option<(&str, &[AutoLink])> {
+        self.store
+            .sent
+            .as_ref()
+            .map(|(scope, links)| (scope.as_str(), links.as_slice()))
+    }
+
     pub fn link(
         &mut self,
         local: &[CodeProject],
