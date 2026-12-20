@@ -5,7 +5,8 @@
 //!   fresh copy before it answers, or wait on the machine for it (`nexus-host`'s `memory_queue`). Each carries an
 //!   `operationId`, set here before it leaves, so the caller can name the same change when it tries again.
 //! - `recall` is answered by the host, from the machine's copy. If the host can't be reached, the session reads the copy
-//!   itself, as before.
+//!   itself, as before. An answer read from the copy says so ([`FROM_COPY`]): in a project with shared memory in Nexus,
+//!   the copy is not that memory.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -102,9 +103,31 @@ fn with_project_memory(name: &str, schema: &mut Value) {
 
 fn local(session: &Session, name: &str, arguments: &Value) -> Value {
     match session.call(name, arguments) {
+        Ok(result) if session.copy && name == "recall" => tool_result(&from_copy(result), false),
         Ok(result) => tool_result(&result, false),
         Err(message) => tool_result(&json!({"message": message}), true),
     }
+}
+
+/// What a `recall` answered from the machine's copy says about where its notes come from.
+pub const FROM_COPY: &str = "These notes come from this machine's copy of the person's notes. They are not a project's shared memory in Nexus, and they may be out of date.";
+
+/// `answer`, read from the copy, marked as such: `"source": "copy"` and [`FROM_COPY`]. A list or a search (an object
+/// with `notes`) takes the mark beside its notes. A single note keeps its own fields, its `source` too, under `note`.
+fn from_copy(answer: Value) -> Value {
+    let mut marked = serde_json::Map::new();
+    match answer {
+        Value::Object(found) if found.contains_key("notes") => marked = found,
+        Value::Object(note) => {
+            marked.insert("note".into(), Value::Object(note));
+        }
+        notes => {
+            marked.insert("notes".into(), notes);
+        }
+    }
+    marked.insert("source".into(), "copy".into());
+    marked.insert("notice".into(), FROM_COPY.into());
+    Value::Object(marked)
 }
 
 /// `arguments` with an [`OPERATION_ID`]: the caller's, or a new one (UUIDv7, so its age is known) marked

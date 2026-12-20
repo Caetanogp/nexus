@@ -79,13 +79,15 @@ fn recall_goes_to_the_host_and_reads_the_copy_when_the_host_has_no_answer() {
     let tools = cloud_tools(&session, Some(&relay));
 
     let answered = call(&tools, "recall", json!({}));
-    assert!(text(&answered).contains("host"), "{answered}");
+    let from_host: Value = serde_json::from_str(&text(&answered)).expect("json");
+    assert_eq!(from_host, json!({"from": "host"}), "the host's answer carries no mark");
 
     // The host declines (it keeps no copy): the copy here.
     *host_answer.lock().expect("answer") =
         Ok(json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "no copy"}}).to_string());
     let local = call(&tools, "recall", json!({}));
     assert!(text(&local).contains("From the copy"), "{local}");
+    assert_copy(&local);
 
     // No answer, or any other refusal (a grant the host does not accept): a retryable error, never the copy, which
     // may hold other notes than the project's.
@@ -129,7 +131,9 @@ fn without_the_hosts_socket_recall_reads_the_copy_and_writes_refuse() {
     let tmp = tempfile::tempdir().expect("a folder");
     let session = copy_session(tmp.path());
     let tools = cloud_tools(&session, None);
-    assert!(text(&call(&tools, "recall", json!({}))).contains("From the copy"));
+    let recalled = call(&tools, "recall", json!({}));
+    assert!(text(&recalled).contains("From the copy"));
+    assert_copy(&recalled);
     let refused = call(&tools, "remember", json!({"text": "x"}));
     assert_eq!(refused["isError"], true);
     // Without the host, nothing is added: each tool keeps the shared schema exactly.
@@ -140,4 +144,103 @@ fn without_the_hosts_socket_recall_reads_the_copy_and_writes_refuse() {
             .expect("the tool");
         assert_eq!(tool.input_schema, definition["inputSchema"], "{}", tool.name);
     }
+}
+
+/// A `recall` read from the copy says so, and still lists its notes.
+fn assert_copy(answer: &Value) {
+    let found: Value = serde_json::from_str(&text(answer)).expect("json");
+    assert_eq!(
+        (found["source"].as_str(), found["notice"].as_str()),
+        (Some("copy"), Some(FROM_COPY)),
+        "{found}"
+    );
+    assert!(
+        found["notes"].as_array().is_some_and(|notes| !notes.is_empty()),
+        "{found}"
+    );
+}
+
+#[test]
+fn every_recall_read_from_the_copy_is_marked_and_keeps_its_notes() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let session = copy_session(tmp.path());
+    let tools = cloud_tools(&session, None);
+    let listed: Value = serde_json::from_str(&text(&call(&tools, "recall", json!({})))).expect("json");
+    let id = listed["notes"][0]["id"].as_str().expect("an id").to_string();
+
+    // By id: the whole note, its own `source` too, under `note`.
+    let by_id = call(&tools, "recall", json!({"id": id}));
+    assert_copy_mark(&by_id);
+    let found: Value = serde_json::from_str(&text(&by_id)).expect("json");
+    assert_eq!(found["note"]["id"], id.as_str());
+    assert_eq!(found["note"]["text"], "From the copy");
+    assert_eq!(found["note"]["source"]["kind"], "person", "{found}");
+
+    // A search keeps its own fields beside the mark.
+    let searched = call(&tools, "recall", json!({"query": "copy"}));
+    assert_copy_mark(&searched);
+    let found: Value = serde_json::from_str(&text(&searched)).expect("json");
+    assert_eq!(
+        (found["total"].as_u64(), found["notes"][0]["text"].as_str()),
+        (Some(1), Some("From the copy"))
+    );
+
+    // An error is not wrapped.
+    let refused = call(&tools, "recall", json!({"query": " "}));
+    assert_eq!(refused["isError"], true);
+    assert!(!text(&refused).contains(FROM_COPY), "{refused}");
+}
+
+#[test]
+fn a_copy_list_that_left_notes_out_keeps_its_count_beside_the_mark() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let app = Store::new(tmp.path().join("app"));
+    app.set_enabled(true).expect("memory on");
+    app.remember(Scope::Shared, Source::Person, "Shown").expect("a note");
+    let mut notes = app
+        .cloud_notes(None, nexus_agent_memory::Sharing::Shared)
+        .expect("read")
+        .expect("memory is on");
+    notes.left_out = 3;
+    let copy = Store::new(tmp.path().join("copy"));
+    copy.install_copy(&notes).expect("the copy");
+    let session = Session::on_copy(copy, tmp.path(), "codex".into(), "t1".into());
+    let found: Value =
+        serde_json::from_str(&text(&call(&cloud_tools(&session, None), "recall", json!({})))).expect("json");
+    assert_eq!(
+        (found["leftOut"].as_u64(), found["source"].as_str()),
+        (Some(3), Some("copy")),
+        "{found}"
+    );
+}
+
+#[test]
+fn a_desktop_sessions_recall_carries_no_copy_mark() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let store = Store::new(tmp.path().join("own"));
+    store.set_enabled(true).expect("memory on");
+    store.remember(Scope::Shared, Source::Person, "Mine").expect("a note");
+    let session = Session::with_store(
+        store,
+        tmp.path(),
+        Some("codex".into()),
+        Some("t1".into()),
+        Some("shared"),
+    )
+    .expect("memory is on");
+    let found: Value = serde_json::from_str(&text(&call(&local_tools(&session), "recall", json!({})))).expect("json");
+    assert!(
+        found.get("source").is_none() && found.get("notice").is_none(),
+        "{found}"
+    );
+}
+
+/// The mark alone: `"source": "copy"` and the notice.
+fn assert_copy_mark(answer: &Value) {
+    let found: Value = serde_json::from_str(&text(answer)).expect("json");
+    assert_eq!(
+        (found["source"].as_str(), found["notice"].as_str()),
+        (Some("copy"), Some(FROM_COPY)),
+        "{found}"
+    );
 }
