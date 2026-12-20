@@ -11,7 +11,7 @@ homepage.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Another process's environment (sysctl KERN_PROCARGS2), its start time (proc_pidinfo) and the list of processes
-# (proc_listallpids).
+# (proc_listallpids). The descriptor hook reads the file limit (getrlimit) and sets close-on-exec (fcntl).
 libc = "=0.2.191"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -30,8 +30,8 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [lints.rust]
-# Denied, not forbidden: src/macos.rs reads other processes through sysctl and libproc, src/linux.rs sets the
-# parent-death signal between fork and exec, src/windows.rs makes Job Objects, and src/restricted.rs restricted tokens; allowed in those modules alone.
+# Allow unsafe in the OS modules for process inspection, launch hooks, Job Objects, and restricted tokens.
+# The inherited descriptor test also allows unsafe to create a descriptor without close-on-exec.
 unsafe_code = "deny"
 
 [lints.clippy]
