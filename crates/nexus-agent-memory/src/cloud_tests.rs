@@ -412,6 +412,25 @@ fn an_empty_copy_removes_the_notes() {
 }
 
 #[test]
+fn a_fresh_copy_drops_the_startup_prompts_of_the_old_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = laptop(tmp.path());
+    let note = store.remember(Scope::Shared, agent(), "Deleted later").unwrap();
+    let machine = Store::new(tmp.path().join("machine"));
+    machine
+        .install_copy(&store.cloud_notes(None, Sharing::Shared).unwrap().unwrap())
+        .unwrap();
+    let prompt = machine.prompt_file("Notes: Deleted later").unwrap();
+
+    store.forget(None, Sharing::Shared, note.id).unwrap();
+    store.remember(Scope::Shared, agent(), "Still here").unwrap();
+    machine
+        .install_copy(&store.cloud_notes(None, Sharing::Shared).unwrap().unwrap())
+        .unwrap();
+    assert!(!prompt.exists(), "the old copy's prompt is gone");
+}
+
+#[test]
 fn an_imported_note_goes_without_this_computers_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let store = laptop(tmp.path());

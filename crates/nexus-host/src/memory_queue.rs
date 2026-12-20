@@ -2,6 +2,7 @@
 //! wait in the host's folder (`memory-queue.json`, `nexus_agent_memory::ChangeQueue`), so they outlive a host restart
 //! and the machine's sleep. They go only when the machine is deleted.
 //!
+//! - The host answers the agents' `recall` from the copy ([`MemoryQueue::recall`]), never the app.
 //! - The notes' copy shows the waiting changes at once. Each fresh copy from an app gets them on top
 //!   ([`MemoryQueue::install`]), so a copy from an app that takes no changes hides none of them.
 //! - The person's app takes them at its next connect, oldest first (`host_memory_changes`). A change goes only once the
@@ -74,6 +75,19 @@ impl MemoryQueue {
         }
         let kept = self.keep(name, arguments, repository.as_ref(), (&agent, thread));
         Some(nexus_workbench::memory::kept(message, kept))
+    }
+
+    /// The answer to session `thread`'s `recall` `message`: the copy, with the changes that wait on top, as the session
+    /// would read it in its own folder. The host answers it whether or not an app is connected. A session the host
+    /// can't find gets an error with no result, so it reads the copy itself, as before.
+    pub(crate) fn recall(&self, thread: &str, message: &Value) -> Value {
+        let Some((agent, folder)) = (self.session)(thread) else {
+            return json!({"jsonrpc": "2.0", "id": message["id"],
+                          "error": {"code": -32602, "message": "this machine has no such session"}});
+        };
+        let session = tools::Session::on_copy(self.copy.clone(), &folder, agent, thread.to_string());
+        let _held = self.hold();
+        nexus_workbench::memory::kept(message, session.call("recall", &message["params"]["arguments"]))
     }
 
     /// Whether the note that `arguments` name has a change waiting.

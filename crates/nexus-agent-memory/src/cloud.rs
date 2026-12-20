@@ -80,6 +80,8 @@ impl Store {
         }
         let _lock = self.lock()?;
         self.clear_notes()?;
+        // Startup prompts written from the old copy may name notes the new one no longer has.
+        remove_dir(&self.root.join("prompts"))?;
         for note in copy.notes.iter().filter(|note| note.scope != Scope::Personal) {
             self.write_entry(note)?;
         }

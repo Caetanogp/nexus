@@ -1,0 +1,108 @@
+use super::*;
+use nexus_agent_memory::{Scope, Source, Store};
+
+fn text(result: &Value) -> String {
+    result["content"][0]["text"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn a_relayed_write_answers_with_the_apps_result_or_says_it_was_not_saved() {
+    let saved = json!({"jsonrpc": "2.0", "id": 1, "result": tool_result(&json!({"saved": "Saved."}), false)});
+    assert_eq!(written(Ok(format!("{saved}\n")), &json!({})), saved["result"]);
+
+    let refused = written(
+        Ok(json!({"jsonrpc": "2.0", "id": 1, "error": {"message": "invalid"}}).to_string()),
+        &json!({}),
+    );
+    assert_eq!(refused["isError"], true);
+    assert!(text(&refused).contains("The note was not saved: invalid"), "{refused}");
+
+    // No answer: the app may have written it, and the caller learns which change to name when it tries again.
+    let lost = written(Err("timed out".into()), &json!({"operationId": "op-1"}));
+    assert_eq!(lost["isError"], true);
+    assert!(text(&lost).contains("may not have been saved"), "{lost}");
+    let lost: Value = serde_json::from_str(&text(&lost)).expect("json");
+    assert_eq!(lost["operationId"], "op-1");
+
+    let away = no_app(&json!({"id": 7}));
+    assert_eq!(away["id"], 7);
+    assert_eq!(away["result"]["isError"], true);
+    assert!(text(&away["result"]).contains("The note was not saved"), "{away}");
+}
+
+#[test]
+fn a_write_gets_an_operation_id_before_it_leaves_and_keeps_the_callers() {
+    let fresh = with_operation(&json!({"text": "x"}));
+    let id = fresh["operationId"].as_str().expect("an id");
+    assert_eq!(uuid::Uuid::parse_str(id).expect("a uuid").get_version_num(), 7);
+    assert_eq!(fresh["text"], "x");
+
+    let again = with_operation(&json!({"text": "x", "operationId": "op-1"}));
+    assert_eq!(again["operationId"], "op-1");
+}
+
+/// A cloud session's copy with one note, and its tools on it.
+fn copy_session(root: &std::path::Path) -> Session {
+    let app = Store::new(root.join("app"));
+    app.set_enabled(true).expect("memory on");
+    app.remember(Scope::Shared, Source::Person, "From the copy")
+        .expect("a note");
+    let notes = app
+        .cloud_notes(None, nexus_agent_memory::Sharing::Shared)
+        .expect("read")
+        .expect("memory is on");
+    let copy = Store::new(root.join("copy"));
+    copy.install_copy(&notes).expect("the copy");
+    Session::on_copy(copy, root, "codex".into(), "t1".into())
+}
+
+fn call(tools: &[LocalTool<'_>], name: &str, arguments: Value) -> Value {
+    let tool = tools.iter().find(|tool| tool.name == name).expect("the tool");
+    (tool.call)(&arguments)
+}
+
+#[test]
+fn recall_goes_to_the_host_and_reads_the_copy_when_the_host_has_no_answer() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let session = copy_session(tmp.path());
+    let seen = std::sync::Mutex::new(Vec::<(String, Value)>::new());
+    let host_answer = std::sync::Mutex::new(Ok::<_, String>(
+        json!({"jsonrpc": "2.0", "id": 1, "result": tool_result(&json!({"from": "host"}), false)}).to_string(),
+    ));
+    let relay = |name: &str, arguments: &Value| {
+        seen.lock().expect("seen").push((name.into(), arguments.clone()));
+        host_answer.lock().expect("answer").clone()
+    };
+    let tools = cloud_tools(&session, Some(&relay));
+
+    let answered = call(&tools, "recall", json!({}));
+    assert!(text(&answered).contains("host"), "{answered}");
+
+    // No usable answer (an older host, or none): the copy here.
+    *host_answer.lock().expect("answer") = Err("closed".into());
+    let local = call(&tools, "recall", json!({}));
+    assert!(text(&local).contains("From the copy"), "{local}");
+
+    // A write leaves with an operation id.
+    *host_answer.lock().expect("answer") =
+        Ok(json!({"jsonrpc": "2.0", "id": 1, "result": tool_result(&json!({"kept": "x"}), false)}).to_string());
+    call(&tools, "remember", json!({"text": "Use the VPN"}));
+    let seen = seen.lock().expect("seen");
+    let (name, arguments) = seen.last().expect("the write");
+    assert_eq!(name, "remember");
+    assert!(arguments["operationId"].is_string(), "{arguments}");
+    let remember = tools.iter().find(|tool| tool.name == "remember").expect("remember");
+    assert!(remember.input_schema["properties"]["operationId"].is_object());
+}
+
+#[test]
+fn without_the_hosts_socket_recall_reads_the_copy_and_writes_refuse() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let session = copy_session(tmp.path());
+    let tools = cloud_tools(&session, None);
+    assert!(text(&call(&tools, "recall", json!({}))).contains("From the copy"));
+    let refused = call(&tools, "remember", json!({"text": "x"}));
+    assert_eq!(refused["isError"], true);
+    let remember = tools.iter().find(|tool| tool.name == "remember").expect("remember");
+    assert!(remember.input_schema["properties"]["operationId"].is_null());
+}

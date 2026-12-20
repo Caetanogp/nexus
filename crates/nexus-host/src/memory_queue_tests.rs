@@ -123,6 +123,47 @@ fn with_an_app_connected_only_a_note_that_waits_stays_here() {
     assert_eq!(shown(&kept), ["Final"]);
 }
 
+/// `recall` on the host's socket is the host's own: with no app connected it reads the copy with what waits on top, and
+/// a write still waits as before, with the operation id it left with.
+#[test]
+fn the_host_answers_recall_from_the_copy_and_never_asks_the_app() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let relay = AppRelay::bind(Hub::new(), Arc::new(|| ("gw|acme".into(), "me".into()))).expect("bind");
+    let kept = Arc::new(queue(tmp.path()));
+    kept.install(fresh(tmp.path()).0).expect("installed");
+    relay.keep_memory(kept.clone());
+    let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+    let written = nexus_workbench::memory::relay_write(&relay.address(), &token, "remember", &json!({"text": "Waits"}));
+    assert_ne!(written["isError"], true, "{written}");
+
+    let reply = |token: &str| {
+        let reply = nexus_workbench::memory::relay_call(&relay.address(), token, "recall", &json!({"query": "the"}))
+            .expect("a reply");
+        serde_json::from_str::<Value>(reply.trim()).expect("json")
+    };
+    let recalled = reply(&token);
+    let (value, failed) = result(&recalled);
+    assert!(!failed, "{recalled}");
+    let mut texts: Vec<&str> = value["notes"]
+        .as_array()
+        .expect("notes")
+        .iter()
+        .filter_map(|note| note["text"].as_str())
+        .collect();
+    texts.sort();
+    assert_eq!(texts, ["From the app"]);
+    let all = nexus_workbench::memory::relay_call(&relay.address(), &token, "recall", &json!({})).expect("a reply");
+    assert!(all.contains("Waits"), "{all}");
+
+    // A session the host does not know: an error with no result, so the session reads its copy itself.
+    let stranger = relay.grant("t2", "gw|acme", "ns_2", "me");
+    let unknown = reply(&stranger);
+    assert!(unknown["result"].is_null() && unknown["error"].is_object(), "{unknown}");
+
+    let change = kept.next(None).expect("read").expect("the write waits");
+    assert_eq!(change.session, "t1");
+}
+
 /// The agent's call on the host's socket, with no app connected, is kept instead of refused.
 #[test]
 fn the_relay_keeps_a_write_while_no_app_is_connected() {

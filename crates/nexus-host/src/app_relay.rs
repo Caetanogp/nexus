@@ -284,6 +284,15 @@ impl AppRelay {
             });
         }
         let memory = input["tools"] == MEMORY_TOOLS;
+        // `recall` is the host's alone: it never goes to the app, whose store holds the person's own notes too. With no
+        // copy here, an error with no result: the session reads what it has itself.
+        if memory && message["params"]["name"] == "recall" {
+            return match self.memory.get() {
+                Some(queue) => queue.recall(&grant.thread, message),
+                None => json!({"jsonrpc": "2.0", "id": message["id"],
+                               "error": {"code": -32601, "message": "this host keeps no copy of the notes"}}),
+            };
+        }
         if memory
             && let Some(queue) = self.memory.get()
             && let Some(kept) = queue.answer(&grant.thread, message, self.hub.clients() > 0)
