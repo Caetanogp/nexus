@@ -60,9 +60,9 @@ pub fn packaged(exe: &Path) -> bool {
     }
 }
 
-/// Whether this platform installs a thin package (one without CEF) by reusing this copy's CEF. None does yet: each
-/// platform's install path turns it on.
-const REUSES_CEF: bool = false;
+/// Whether this platform installs a thin package (one without CEF) by reusing this copy's CEF: Linux grafts this
+/// folder's CEF files into the unpacked package (`cef::graft`). Windows and macOS turn it on in their install paths.
+const REUSES_CEF: bool = cfg!(target_os = "linux");
 
 /// The id of this copy's CEF (`cef::Files::id`), for a thin update. `None` takes the full package: this platform
 /// can't install a thin one, or this copy has no readable CEF list.
@@ -87,7 +87,7 @@ pub fn install(exe: &Path, bytes: &[u8], version: &str, thin: bool) -> Result<Re
         return Err("This system can't install an update without CEF.".into());
     }
     if cfg!(target_os = "linux") {
-        replace_folder(exe, bytes)
+        replace_folder(exe, bytes, thin)
     } else if cfg!(windows) {
         let setup = std::env::temp_dir().join(format!("nexus-desktop-{version}-setup.exe"));
         std::fs::write(&setup, bytes).map_err(|error| format!("Couldn't save the installer: {error}."))?;
@@ -127,8 +127,9 @@ pub fn clean_up(exe: &Path) {
 }
 
 /// Unpack the tarball beside this folder, then swap the folders. A running binary keeps its files open on Linux, so
-/// this copy runs on until it quits.
-fn replace_folder(exe: &Path, bytes: &[u8]) -> Result<Relaunch, String> {
+/// this copy runs on until it quits. A `thin` tarball gets this folder's CEF files first, each checked against the
+/// package's CEF list: any mismatch fails before the swap, and this folder stays as it was.
+fn replace_folder(exe: &Path, bytes: &[u8], thin: bool) -> Result<Relaunch, String> {
     let dir = exe.parent().ok_or("This copy's folder is unknown.")?;
     let (staging, old) = siblings(dir).ok_or("This copy's folder is unknown.")?;
     let _ = std::fs::remove_dir_all(&staging);
@@ -140,6 +141,9 @@ fn replace_folder(exe: &Path, bytes: &[u8]) -> Result<Relaunch, String> {
         )
     })?;
     let result = unpack(&staging, bytes).and_then(|unpacked| {
+        if thin {
+            nexus_desktop_updates::cef::graft(dir, &unpacked)?;
+        }
         std::fs::rename(dir, &old).map_err(|error| format!("Couldn't move the old version aside: {error}."))?;
         if let Err(error) = std::fs::rename(&unpacked, dir) {
             let _ = std::fs::rename(&old, dir);
@@ -209,6 +213,8 @@ mod thin_tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use nexus_desktop_updates::cef;
+
     use super::*;
 
     /// A temp folder laid out as an unpacked package: `<root>/<name>/nexus-desktop-gpui`, CEF and `install.sh`.
@@ -235,11 +241,19 @@ mod tests {
 
         /// A `.tar.xz` of a package folder holding `marker` in its binary, as `packaging/package.sh` makes one.
         fn tarball(&self, marker: &str) -> Vec<u8> {
+            self.tarball_with(marker, None)
+        }
+
+        /// The same, with `list` as its `cef-version.txt` and no CEF files: a thin package.
+        fn tarball_with(&self, marker: &str, list: Option<&str>) -> Vec<u8> {
             let source = self.root.join("source");
             let name = "nexus-desktop-9.9.9-linux-x86_64";
             let _ = std::fs::remove_dir_all(&source);
             std::fs::create_dir_all(source.join(name)).unwrap();
             std::fs::write(source.join(name).join(BIN), marker).unwrap();
+            if let Some(list) = list {
+                std::fs::write(source.join(name).join(cef::FILE), list).unwrap();
+            }
             let out = self.root.join("update.tar.xz");
             let status = std::process::Command::new("tar")
                 .arg("-cJf")
@@ -296,6 +310,50 @@ mod tests {
         let exe = dir.join(BIN);
         let error = install(&exe, b"not a tarball", "9.9.9", false).expect_err("refused");
         assert_eq!(error, "The update could not be unpacked.");
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+        assert!(!folder.root.join(".Nexus.update").exists());
+        assert!(!folder.root.join(".Nexus.old").exists());
+    }
+
+    /// The running folder with its CEF list (`libcef.so` holds `cef`), and that list.
+    fn with_cef(dir: &Path, cef: &str) -> String {
+        std::fs::write(dir.join("libcef.so"), cef).unwrap();
+        let list = cef::list(dir, "156.0.15", &["libcef.so"]).unwrap();
+        std::fs::write(dir.join(cef::FILE), &list).unwrap();
+        list
+    }
+
+    #[test]
+    fn a_thin_tarball_keeps_this_folders_cef() {
+        let folder = Install::new("thin");
+        let dir = folder.package("Nexus", "old");
+        let exe = dir.join(BIN);
+        let list = with_cef(&dir, "cef");
+        assert_eq!(installed_cef(&exe).as_deref(), Some(list.lines().next().unwrap()));
+        install(&exe, &folder.tarball_with("new", Some(list.as_str())), "9.9.9", true).expect("installed");
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(dir.join("libcef.so")).unwrap(), "cef");
+        assert!(!folder.root.join(".Nexus.update").exists());
+    }
+
+    /// A thin tarball for another CEF, or over a damaged CEF file, fails before the swap: the running folder stays.
+    #[test]
+    fn a_thin_tarball_that_does_not_fit_leaves_the_running_folder_alone() {
+        let folder = Install::new("thin-mismatch");
+        let dir = folder.package("Nexus", "old");
+        let exe = dir.join(BIN);
+        let other = with_cef(&dir, "another cef");
+        let list = with_cef(&dir, "cef");
+        let error =
+            install(&exe, &folder.tarball_with("new", Some(other.as_str())), "9.9.9", true).expect_err("another CEF");
+        assert!(error.starts_with("The update needs CEF "), "{error}");
+        std::fs::write(dir.join("libcef.so"), "damaged").unwrap();
+        let error =
+            install(&exe, &folder.tarball_with("new", Some(list.as_str())), "9.9.9", true).expect_err("damaged");
+        assert_eq!(error, "libcef.so does not match the CEF list.");
+        // A thin package without a list cannot be matched.
+        let error = install(&exe, &folder.tarball("new"), "9.9.9", true).expect_err("no list");
+        assert_eq!(error, "The update has no CEF list.");
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
         assert!(!folder.root.join(".Nexus.update").exists());
         assert!(!folder.root.join(".Nexus.old").exists());

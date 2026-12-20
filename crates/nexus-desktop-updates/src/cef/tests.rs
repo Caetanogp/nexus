@@ -54,6 +54,70 @@ fn a_list_names_its_cef_and_checks_each_file() {
     assert!(error.starts_with("Couldn't read locales/en-US.pak: "), "{error}");
 }
 
+/// An installed folder with its CEF list, and a thin package beside it: the app and the same list, no CEF files.
+fn installed_and_thin() -> (Folder, Folder) {
+    let installed = Folder::new();
+    std::fs::write(installed.0.join(FILE), installed.list()).unwrap();
+    let thin = Folder::new();
+    std::fs::write(thin.0.join(FILE), installed.list()).unwrap();
+    std::fs::remove_file(thin.0.join("libcef.so")).unwrap();
+    std::fs::remove_dir_all(thin.0.join("locales")).unwrap();
+    std::fs::write(thin.0.join("app"), "new app").unwrap();
+    (installed, thin)
+}
+
+#[test]
+fn a_thin_package_gets_the_installed_cef_when_it_matches() {
+    let (installed, thin) = installed_and_thin();
+    assert_eq!(graft(&installed.0, &thin.0), Ok(()));
+    assert_eq!(std::fs::read_to_string(thin.0.join("libcef.so")).unwrap(), "cef");
+    assert_eq!(std::fs::read_to_string(thin.0.join("locales/en-US.pak")).unwrap(), "en");
+    assert_eq!(std::fs::read_to_string(thin.0.join("app")).unwrap(), "new app");
+}
+
+#[test]
+fn a_thin_package_for_another_cef_is_refused() {
+    let (installed, thin) = installed_and_thin();
+    std::fs::write(installed.0.join("libcef.so"), "another cef").unwrap();
+    std::fs::write(installed.0.join(FILE), installed.list()).unwrap();
+    let error = graft(&installed.0, &thin.0).expect_err("another CEF");
+    assert!(error.starts_with("The update needs CEF 156.0.15+"), "{error}");
+    assert!(!thin.0.join("libcef.so").exists());
+    // Without a list on either side, there is nothing to match.
+    std::fs::remove_file(installed.0.join(FILE)).unwrap();
+    assert_eq!(graft(&installed.0, &thin.0), Err("This copy has no CEF list.".into()));
+    std::fs::remove_file(thin.0.join(FILE)).unwrap();
+    assert_eq!(graft(&installed.0, &thin.0), Err("The update has no CEF list.".into()));
+}
+
+/// The running install's list still names the CEF, but a file of it changed on disk: the graft fails on its hash.
+#[test]
+fn a_damaged_installed_cef_file_fails_the_graft() {
+    let (installed, thin) = installed_and_thin();
+    std::fs::write(installed.0.join("locales/en-US.pak"), "damaged").unwrap();
+    assert_eq!(
+        graft(&installed.0, &thin.0),
+        Err("locales/en-US.pak does not match the CEF list.".into())
+    );
+    let (installed, thin) = installed_and_thin();
+    std::fs::remove_file(installed.0.join("libcef.so")).unwrap();
+    assert!(
+        graft(&installed.0, &thin.0)
+            .expect_err("missing")
+            .starts_with("Couldn't copy libcef.so: ")
+    );
+}
+
+#[test]
+fn a_thin_package_that_already_has_a_cef_file_is_refused() {
+    let (installed, thin) = installed_and_thin();
+    std::fs::write(thin.0.join("libcef.so"), "bundled").unwrap();
+    assert_eq!(
+        graft(&installed.0, &thin.0),
+        Err("The update already has libcef.so.".into())
+    );
+}
+
 #[test]
 fn a_list_is_read_from_its_folder_when_there_is_one() {
     let folder = Folder::new();

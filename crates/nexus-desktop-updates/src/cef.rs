@@ -102,6 +102,35 @@ pub fn list(dir: &Path, version: &str, paths: &[&str]) -> std::io::Result<String
     Ok(format!("{version}+{}\n{lines}", hex(&Sha256::digest(lines.as_bytes()))))
 }
 
+/// Fill `into`, an unpacked thin package, with the CEF of the install at `from`. Both lists must name the same CEF.
+/// Each file is hard-linked, or copied where a link fails, then every file is checked against its hash: a file that
+/// is missing, damaged or changed in the running install fails the graft, never the installed update.
+pub fn graft(from: &Path, into: &Path) -> Result<(), String> {
+    let wanted = Files::read(into)?.ok_or("The update has no CEF list.")?;
+    let installed = Files::read(from)?.ok_or("This copy has no CEF list.")?;
+    if wanted.id() != installed.id() {
+        return Err(format!(
+            "The update needs CEF {}, and this copy has {}.",
+            wanted.id(),
+            installed.id()
+        ));
+    }
+    for path in wanted.paths() {
+        let (source, target) = (from.join(path), into.join(path));
+        if target.symlink_metadata().is_ok() {
+            return Err(format!("The update already has {path}."));
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("Couldn't make the folder for {path}: {error}."))?;
+        }
+        if std::fs::hard_link(&source, &target).is_err() {
+            std::fs::copy(&source, &target).map_err(|error| format!("Couldn't copy {path}: {error}."))?;
+        }
+    }
+    wanted.verify(into)
+}
+
 /// A relative path with only normal parts: no root, drive, `..` or `.`, and `/` as its only separator.
 fn inside(path: &str) -> bool {
     !path.is_empty()
