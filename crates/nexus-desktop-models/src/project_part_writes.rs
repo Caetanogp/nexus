@@ -135,11 +135,29 @@ impl ProjectsMode {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, nexus_client::Result<Value>, &mut Context<Self>) + 'static,
     ) -> Option<Task<()>> {
+        self.send_with(verb, path, body, key, None, cx, done)
+    }
+
+    /// [`Self::send`] with an explicit `If-Match`: the version the person saw.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn send_with(
+        &mut self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        if_match: Option<String>,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, nexus_client::Result<Value>, &mut Context<Self>) + 'static,
+    ) -> Option<Task<()>> {
         if !self.writes_on() {
             return None;
         }
         let (gateway, scope) = (self.gateway.clone()?, self.scope.clone()?);
-        let request = gateway.write_keyed(verb, path, body, key);
+        let request = match if_match {
+            Some(tag) => gateway.write_matched(verb, path, body, key, tag),
+            None => gateway.write_keyed(verb, path, body, key),
+        };
         Some(cx.spawn(async move |this, cx| {
             let answer = request.await;
             let _ = this.update(cx, |this, cx| {

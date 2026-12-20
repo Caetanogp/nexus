@@ -222,6 +222,10 @@ fn start(target: Target, link: Link, cx: &mut App) -> Running {
             for local in heard.borrow().iter() {
                 launch::set_project(local, next.clone());
             }
+            // A synced pass may have changed the notes: an open Memory page reads them again.
+            if status == Status::Synced {
+                launch::touch();
+            }
         },
         cx,
     );

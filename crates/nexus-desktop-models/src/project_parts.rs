@@ -115,6 +115,9 @@ pub struct Page {
     /// The project's instructions: what every agent session in it reads (`CLAUDE.md`, `AGENTS.md`). `None` when the
     /// Gateway keeps none for any project: the routes are not on there.
     pub instructions: Part<Option<String>>,
+    /// The project's shared memory settings (`project_memory_settings.rs`), read only with `NEXUS_UI_PROJECT_MEMORY`.
+    pub memory: super::project_memory_settings::MemoryPart,
+    pub memory_writes: super::project_memory_settings::MemoryWrites,
     pub writes: PageWrites,
 }
 
@@ -138,6 +141,7 @@ pub enum Which {
     Secrets,
     Setup,
     Instructions,
+    Memory,
 }
 
 impl ProjectsMode {
@@ -210,6 +214,7 @@ impl ProjectsMode {
             Which::Secrets => page.secrets.reading(),
             Which::Setup => page.setup.reading(),
             Which::Instructions => page.instructions.reading(),
+            Which::Memory => page.memory.reading(),
         };
         if busy {
             return;
@@ -265,6 +270,18 @@ impl ProjectsMode {
                     });
                 })
             }
+            Which::Memory => {
+                let request = gateway.read(&nexus_client::project_memory::memory(id));
+                cx.spawn(async move |this, cx| {
+                    let answer = super::project_memory_settings::memory_of(request.await);
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(page) = this.page_for(&scope, &project) {
+                            page.memory.take(answer);
+                            cx.notify();
+                        }
+                    });
+                })
+            }
         };
         let page = self.store.parts.pages.entry(id.to_string()).or_default();
         match which {
@@ -272,6 +289,7 @@ impl ProjectsMode {
             Which::Secrets => page.secrets.task = Some(task),
             Which::Setup => page.setup.task = Some(task),
             Which::Instructions => page.instructions.task = Some(task),
+            Which::Memory => page.memory.task = Some(task),
         }
         cx.notify();
     }

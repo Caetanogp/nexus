@@ -2,6 +2,9 @@ mod bulk;
 mod exchange_view;
 mod filter;
 mod moving;
+mod project_notes;
+#[cfg(test)]
+mod project_notes_tests;
 mod projects;
 mod selection;
 #[cfg(test)]
@@ -75,6 +78,8 @@ fn build_view_with(
             editor: None,
             notice: None,
             error: None,
+            _project_watch: crate::services::config::project_memory_enabled()
+                .then(|| SharedMemory::watch_project_memory(cx)),
         };
         page.run(RepositoryRequest::Restore, |_, _| Ok(Update::Finished(None)), cx);
         page
@@ -109,6 +114,8 @@ struct Snapshot {
     skipped: usize,
     /// The Code projects on this computer and their Memory choice.
     projects: Vec<ProjectSharing>,
+    /// Each synced project's notes and review, whether or not local memory is on.
+    project_memory: Vec<project_notes::ProjectNotes>,
 }
 
 struct MemoryRow {
@@ -151,6 +158,7 @@ impl Snapshot {
             counts,
             skipped: notes.skipped,
             projects: if enabled { read_projects() } else { Vec::new() },
+            project_memory: project_notes::read(),
         })
     }
 }
@@ -185,6 +193,8 @@ struct SharedMemory {
     editor: Option<(Option<Uuid>, Entity<TextareaState>)>,
     notice: Option<String>,
     error: Option<String>,
+    /// Reads the synced projects again when one's memory changes state; None while the flag is off.
+    _project_watch: Option<Task<()>>,
 }
 
 impl SharedMemory {
@@ -272,6 +282,7 @@ impl SharedMemory {
         let selection_file = self.selection_file.clone();
         let read_projects = self.read_projects.clone();
         let mut selection = self.snapshot.selection.clone();
+        let started = nexus_workbench::project_memory_launch::changes();
         off_thread(
             cx,
             move || {
@@ -310,13 +321,20 @@ impl SharedMemory {
                             Update::Finished(notice) => notice,
                             Update::ConfirmDisable | Update::ConfirmForgetAll => None,
                         };
-                        let snapshot = match snapshot {
+                        let mut snapshot = match snapshot {
                             Ok(snapshot) => snapshot,
                             Err(error) => {
                                 this.error = Some(error.to_string());
                                 return;
                             }
                         };
+                        snapshot.project_memory = project_notes::settled(
+                            std::mem::take(&mut snapshot.project_memory),
+                            started,
+                            std::mem::take(&mut this.snapshot.project_memory),
+                            nexus_workbench::project_memory_launch::changes(),
+                            &nexus_workbench::project_memory_launch::ready(),
+                        );
                         this.confirming_off = snapshot.enabled && confirm_disable;
                         let filter = snapshot.selection.filter.clone();
                         this.snapshot = snapshot;

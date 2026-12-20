@@ -1,0 +1,200 @@
+use std::path::{Path, PathBuf};
+
+use nexus_agent_memory::project::{Access, Draft, OpState, Outcome, ProjectCache, ProjectNote};
+
+use super::project_notes::{ProjectNotes, ReviewRow, Settle, load, settle, settled, still_ready};
+
+fn note(id: &str, revision: i64, body: &str) -> ProjectNote {
+    ProjectNote {
+        id: id.into(),
+        revision,
+        title: format!("Note {id}"),
+        body: body.into(),
+        tags: Vec::new(),
+        created_at: String::new(),
+        updated_at: String::new(),
+        created_by: None,
+        updated_by: None,
+    }
+}
+
+fn draft(body: &str) -> Draft {
+    Draft {
+        title: "My edit".into(),
+        body: body.into(),
+        tags: Vec::new(),
+        import_source: None,
+    }
+}
+
+/// A cache synced to notes `a` and `b` at revision 1, with an edit of each that Gateway refused: `a` changed
+/// elsewhere (now at revision 2), and `b` deleted elsewhere.
+fn cache_with_review(dir: &Path) -> PathBuf {
+    let path = ProjectCache::path(dir, "gateway|person|org", "prj_1");
+    let mut cache = ProjectCache::open(&path).expect("open");
+    let generation = cache.generation().expect("generation");
+    cache.set_access(generation, Access::Write).expect("access");
+    cache.observe_memory_generation(1).expect("memory generation");
+    cache
+        .apply_snapshot_then_changes(generation, &[note("a", 1, "a1"), note("b", 1, "b1")], &[], "c0")
+        .expect("sync");
+    cache.edit("a", draft("mine for a")).expect("edit a");
+    cache.edit("b", draft("mine for b")).expect("edit b");
+    for op in cache.claim_next().expect("claim") {
+        let outcome = if op.note_id == "a" {
+            Outcome::Conflict {
+                revision: Some(2),
+                deleted: false,
+            }
+        } else {
+            Outcome::Conflict {
+                revision: Some(2),
+                deleted: true,
+            }
+        };
+        cache.settle(generation, &op.op_id, outcome).expect("settle");
+    }
+    assert!(
+        cache
+            .review()
+            .expect("review")
+            .iter()
+            .all(|op| op.state != OpState::Pending)
+    );
+    path
+}
+
+fn row<'a>(rows: &'a [ReviewRow], why: &str) -> &'a ReviewRow {
+    rows.iter().find(|row| row.why == why).expect("a review row")
+}
+
+#[test]
+fn an_edit_in_review_offers_what_can_still_happen_to_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache_with_review(dir.path());
+    let project = load("Atlas".into(), path.clone()).expect("read").expect("a cache");
+    assert_eq!(project.review.len(), 2);
+
+    // Changed elsewhere: the note is still there, so the edit can be kept on top of what the page showed.
+    let changed = row(&project.review, "Changed elsewhere since this edit.");
+    assert_eq!((changed.keep, changed.save_as_new), (true, false));
+    // Deleted elsewhere: nothing to keep it on; its text saves as a new note.
+    let deleted = row(&project.review, "Deleted elsewhere since this edit.");
+    assert_eq!((deleted.keep, deleted.save_as_new), (false, true));
+
+    let kept = settle(&path, &changed.op_id, changed.shown, Settle::KeepMine).expect("keep");
+    assert_eq!(kept, "Your edit is queued again.");
+    let saved = settle(&path, &deleted.op_id, deleted.shown, Settle::SaveAsNew).expect("save as new");
+    assert!(saved.starts_with("Saved as a new note"));
+
+    let cache = ProjectCache::open(&path).expect("reopen");
+    assert!(cache.review().expect("review").is_empty());
+    assert_eq!(cache.pending().expect("pending"), 2);
+}
+
+#[test]
+fn keeping_an_edit_on_a_version_the_page_never_showed_does_not_send_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache_with_review(dir.path());
+    let project = load("Atlas".into(), path.clone()).expect("read").expect("a cache");
+    let changed = row(&project.review, "Changed elsewhere since this edit.");
+    // Another change arrives after the page read the note: Keep mine names the revision shown, so it doesn't
+    // overwrite the newer one.
+    let mut cache = ProjectCache::open(&path).expect("open");
+    let generation = cache.generation().expect("generation");
+    cache
+        .apply_changes(
+            generation,
+            "c0",
+            &[nexus_agent_memory::project::Change::Upsert {
+                note: Box::new(note("a", 3, "a3")),
+            }],
+            "c1",
+        )
+        .expect("a newer change");
+    drop(cache);
+    let _ = settle(&path, &changed.op_id, changed.shown, Settle::KeepMine).expect("keep");
+    let cache = ProjectCache::open(&path).expect("reopen");
+    let sent = {
+        let mut cache = cache;
+        cache.claim_next().expect("claim")
+    };
+    assert!(
+        sent.iter().all(|op| op.base_revision != Some(3)),
+        "never sent on top of a version the person didn't see"
+    );
+}
+
+#[test]
+fn a_page_read_shows_each_edit_with_the_note_it_is_kept_on() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache_with_review(dir.path());
+    let project = load("Atlas".into(), path).expect("read").expect("a cache");
+    // The note's text and the revision Keep mine names come from the same read.
+    let changed = row(&project.review, "Changed elsewhere since this edit.");
+    assert_eq!(changed.draft.as_deref(), Some("mine for a"));
+    assert_eq!((changed.current.as_deref(), changed.shown), (Some("a1"), Some(1)));
+    // Deleted elsewhere: the person reads what Save as new would save, with no note beside it.
+    let deleted = row(&project.review, "Deleted elsewhere since this edit.");
+    assert_eq!(
+        (deleted.draft.as_deref(), deleted.current.as_deref()),
+        (Some("mine for b"), None)
+    );
+}
+
+#[test]
+fn without_write_access_only_discard_is_offered_and_without_read_access_nothing_shows() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache_with_review(dir.path());
+    let mut cache = ProjectCache::open(&path).expect("open");
+    let generation = cache.generation().expect("generation");
+    cache.set_access(generation, Access::Read).expect("read only");
+    let project = load("Atlas".into(), path.clone()).expect("read").expect("a cache");
+    assert_eq!(project.review.len(), 2);
+    assert!(project.review.iter().all(|row| !row.keep && !row.save_as_new));
+
+    cache.set_access(generation, Access::None).expect("no access");
+    assert_eq!(load("Atlas".into(), path).expect("read"), None);
+    // The drafts stay in the outbox for when access comes back.
+    assert_eq!(cache.review().expect("review").len(), 2);
+}
+
+#[test]
+fn a_read_that_started_before_access_went_does_not_bring_the_notes_back() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache_with_review(dir.path());
+    let atlas = load("Atlas".into(), path.clone()).expect("read").expect("a cache");
+    let ready = vec![("Atlas".to_string(), path)];
+    // A page action read the notes at change 4; a change came (5), and the page shows nothing yet.
+    assert!(settled(vec![atlas.clone()], 4, Vec::new(), 5, &ready).is_empty());
+    // A read with no change since it started is shown.
+    assert_eq!(
+        settled(vec![atlas.clone()], 5, Vec::new(), 5, &ready),
+        vec![atlas.clone()]
+    );
+    // Even a fresh read drops a project whose access went meanwhile.
+    assert!(settled(vec![atlas], 5, Vec::new(), 5, &[]).is_empty());
+}
+
+#[test]
+fn a_revoked_project_leaves_the_page_while_another_keeps_syncing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let atlas_cache = cache_with_review(&dir.path().join("a"));
+    let atlas = load("Atlas".into(), atlas_cache).expect("read").expect("a cache");
+    let beta = ProjectNotes {
+        name: "Beta".into(),
+        ..atlas.clone()
+    };
+    let beta = ProjectNotes {
+        cache: dir.path().join("beta.db"),
+        ..beta
+    };
+    // Atlas lost read access; Beta keeps syncing and moving the counter, so every full read is discarded as stale.
+    let ready = vec![("Beta".to_string(), beta.cache.clone())];
+    let mut shown = vec![atlas.clone(), beta.clone()];
+    for change in 1..5 {
+        shown = settled(vec![atlas.clone(), beta.clone()], change, shown, change + 1, &ready);
+        assert_eq!(shown, vec![beta.clone()], "Atlas is gone at once, Beta stays");
+    }
+    assert_eq!(still_ready(vec![atlas, beta.clone()], &ready), vec![beta]);
+}

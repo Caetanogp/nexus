@@ -39,6 +39,20 @@ impl nexus_desktop_models::gateway_projects::ProjectsGateway for AccountGateway 
     fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
         AccountGateway::write_keyed(self, verb, path, body, key)
     }
+
+    fn write_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        if_match: String,
+    ) -> DetailedRequest {
+        self.dispatch(|gate| gate.write_matched(verb, path, body, key, if_match))
+            .unwrap_or_else(|| {
+                Box::pin(async { Err(nexus_client::error::Transport::Other(ACCOUNT_CHANGED.into()).into()) })
+            })
+    }
 }
 
 /// The bots model's calls (`models/bots.rs`) go through the account's guards. Its paths come from

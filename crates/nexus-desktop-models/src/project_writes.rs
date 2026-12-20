@@ -589,5 +589,15 @@ mod tests {
         ) -> nexus_desktop_services::gateway_call::DetailedRequest {
             unreachable!()
         }
+        fn write_matched(
+            &self,
+            _: nexus_desktop_services::gateway_call::Verb,
+            _: String,
+            _: Option<Value>,
+            _: String,
+            _: String,
+        ) -> nexus_desktop_services::gateway_call::DetailedRequest {
+            unreachable!()
+        }
     }
 }

@@ -45,6 +45,15 @@ pub trait ProjectsGateway {
     /// A step of New project or Import (`project_create::step_call`), sent with `key` as its `Idempotency-Key`. The
     /// step keeps its key across tries, so the Gateway applies it once.
     fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest;
+    /// `write_keyed` with the caller's own `If-Match`: the version the person saw.
+    fn write_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        if_match: String,
+    ) -> DetailedRequest;
 }
 
 /// The Gateway list and when it was read (ms since 1970).

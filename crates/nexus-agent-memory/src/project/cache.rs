@@ -38,6 +38,21 @@ pub enum SyncState {
     Review,
 }
 
+/// What [`ProjectCache::review_page`] read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewPage {
+    pub access: Access,
+    pub notes: Vec<NoteView>,
+    pub review: Vec<Reviewed>,
+}
+
+/// An edit in review, with Gateway's version of its note as the same read saw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reviewed {
+    pub op: super::outbox::Op,
+    pub current: Option<ProjectNote>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteView {
     pub note: ProjectNote,
@@ -287,7 +302,45 @@ impl ProjectCache {
         if access(&tx)? == Access::None {
             return Ok(Vec::new());
         }
-        let memory_generation = meta(&tx, "memory_generation")?.and_then(|value| value.parse().ok());
+        notes_in(&tx)
+    }
+
+    /// What the Memory page shows, read in one transaction: the notes, each edit in review with Gateway's version of
+    /// its note (None when gone), and the access they were read under. None without read access: the page shows
+    /// nothing, and the drafts stay in the outbox.
+    pub fn review_page(&self) -> io::Result<Option<ReviewPage>> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        let access = access(&tx)?;
+        if access == Access::None {
+            return Ok(None);
+        }
+        let notes = notes_in(&tx)?;
+        let mut review = Vec::new();
+        for op in outbox::all(&tx)?.into_iter().filter(|op| op.state != OpState::Pending) {
+            let current = tx
+                .query_row("select note from notes where id = ?1", [&op.note_id], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()
+                .map_err(sql)?
+                .map(|text| serde_json::from_str::<ProjectNote>(&text))
+                .transpose()
+                .map_err(json)?;
+            review.push(Reviewed { op, current });
+        }
+        Ok(Some(ReviewPage { access, notes, review }))
+    }
+
+    /// One note as [`ProjectCache::notes`] shows it.
+    pub fn note(&self, id: &str) -> io::Result<Option<NoteView>> {
+        Ok(self.notes()?.into_iter().find(|view| view.note.id == id))
+    }
+}
+
+/// The notes to show, as [`ProjectCache::notes`] says, read in `tx`'s transaction.
+fn notes_in(tx: &Connection) -> io::Result<Vec<NoteView>> {
+    {
+        let memory_generation = meta(tx, "memory_generation")?.and_then(|value| value.parse().ok());
         let seen = |revision, based_on_op| Seen {
             revision,
             memory_generation,
@@ -315,7 +368,7 @@ impl ProjectCache {
             rows.collect::<rusqlite::Result<_>>().map_err(sql)?
         };
         let mut fresh = Vec::new();
-        for op in outbox::all(&tx)? {
+        for op in outbox::all(tx)? {
             if buried.contains(&op.note_id) {
                 continue;
             }
@@ -364,12 +417,9 @@ impl ProjectCache {
         });
         Ok(notes)
     }
+}
 
-    /// One note as [`ProjectCache::notes`] shows it.
-    pub fn note(&self, id: &str) -> io::Result<Option<NoteView>> {
-        Ok(self.notes()?.into_iter().find(|view| view.note.id == id))
-    }
-
+impl ProjectCache {
     /// A write transaction that takes the lock at once, so a session's tools and the app queue in turn.
     pub(super) fn write(&mut self) -> io::Result<Transaction<'_>> {
         if let Some(deadline) = self.deadline {

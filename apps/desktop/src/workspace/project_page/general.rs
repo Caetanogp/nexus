@@ -153,6 +153,9 @@ impl ProjectPage {
             column = column
                 .child(self.render_repos(admin, writes_on, palette, cx))
                 .child(self.render_belongs(admin, palette, cx));
+            if let Some(memory) = self.render_memory(palette, cx) {
+                column = column.child(memory);
+            }
             if admin {
                 column = column.child(self.render_delete(writes_on, palette, cx));
             }

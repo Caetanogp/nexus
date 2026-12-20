@@ -1076,6 +1076,20 @@ impl Gateway {
         async move { read.await.answer }
     }
 
+    /// [`Self::write_keyed`] sent with `if_match` as its `If-Match`, not the client's cached tag: the version the
+    /// person saw, so a change made since answers 412.
+    pub fn write_matched(
+        &self,
+        verb: Verb,
+        path: impl Into<String>,
+        body: Option<Value>,
+        key: String,
+        if_match: String,
+    ) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
+        let read = self.request_result_matched(verb, path.into(), body, Some(key), Some(if_match));
+        async move { read.await.answer }
+    }
+
     /// This account's saved answer to `path` and when it was saved (`Backend::saved`). Another account's key differs,
     /// so it never reads one.
     pub fn saved(&self, path: &str) -> Option<(Value, i64)> {
@@ -3109,6 +3123,72 @@ mod tests {
         let keys = server.join().unwrap();
         assert!(keys[0].is_some(), "the write carries a key");
         assert_eq!(keys[0], keys[1], "the retry sends the same key");
+    }
+
+    /// Delete all notes (`project_memory_settings.rs`) sends the memory version the confirmation showed, not the tag a
+    /// later read cached: after another admin's purge moved it, Gateway answers 412 and deletes nothing.
+    #[test]
+    fn a_matched_write_sends_the_version_its_caller_showed() {
+        use std::io::{Read, Write};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let path = nexus_client::project_memory::memory("web");
+        let server = std::thread::spawn(move || {
+            let mut tags = Vec::new();
+            for answer in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let text = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                tags.push(
+                    text.lines()
+                        .find_map(|line| line.strip_prefix("if-match: "))
+                        .map(str::to_string),
+                );
+                let (status, etag, body) = if answer == 0 {
+                    ("200 OK", "etag: \"6\"\r\n", r#"{"enabled":false,"version":6}"#)
+                } else {
+                    (
+                        "412 Precondition Failed",
+                        "",
+                        r#"{"error":{"code":"version_mismatch","message":"stale"}}"#,
+                    )
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{etag}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            tags
+        });
+        let (gateway, _events) = super::Gateway::at(runtime.handle().clone(), &url);
+        gateway.set_token(Some("tok".into()));
+        // A later read caches version 6.
+        runtime
+            .block_on(gateway.request_typed(super::Verb::Get, path.clone(), None))
+            .unwrap();
+        let answer = runtime.block_on(gateway.write_matched(
+            super::Verb::Delete,
+            path,
+            None,
+            "key-1".into(),
+            nexus_client::project_memory::if_match(5),
+        ));
+        let refused = matches!(&answer, Err(nexus_client::Error::Core(core)) if core.status == 412);
+        assert!(refused, "{answer:?}");
+        let tags = server.join().unwrap();
+        assert_eq!(tags[1].as_deref(), Some("\"5\""), "the delete names the version shown");
     }
 
     /// A step of New project or Import (`project_writes.rs`) keeps its own key across tries: the write carries the

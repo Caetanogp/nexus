@@ -170,6 +170,17 @@ pub trait Backend: Send + Sync {
     fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, _key: String) -> DetailedRequest {
         self.request_typed(verb, path, body)
     }
+    /// `write_keyed` with the caller's own `If-Match`. A backend that keeps no tags sends it as `write_keyed` does.
+    fn write_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        _if_match: String,
+    ) -> DetailedRequest {
+        self.write_keyed(verb, path, body, key)
+    }
     fn request_detailed(&self, verb: Verb, path: String, body: Option<Value>) -> DetailedRequest {
         let request = self.request(verb, path, body);
         Box::pin(async move {
@@ -432,6 +443,16 @@ impl Backend for Gateway {
     }
     fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
         Box::pin(Gateway::write_keyed(self, verb, path, body, key))
+    }
+    fn write_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        if_match: String,
+    ) -> DetailedRequest {
+        Box::pin(Gateway::write_matched(self, verb, path, body, key, if_match))
     }
     fn start_budget_snapshot(&self) -> Request {
         Box::pin(Gateway::start_budget_snapshot(self))

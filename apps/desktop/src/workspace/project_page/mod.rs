@@ -17,6 +17,7 @@ mod dialogs;
 mod general;
 mod instructions;
 mod members;
+mod memory;
 mod secrets;
 mod setup;
 mod setup_parts;
@@ -151,6 +152,8 @@ pub(super) struct ProjectPage {
     pub editor: Option<Entity<TextareaState>>,
     /// The project's instructions, being edited.
     pub instructions_editor: Option<Entity<TextareaState>>,
+    /// Delete all notes asks for its confirmation, holding the memory version shown when it opened.
+    memory_purge_confirm: Option<i64>,
     /// This computer's setup script for the project's own copy here.
     here_setup: computer_setup::HereSetup,
     /// When This computer's folder arrived while the tab showed: its sections rise then.
@@ -226,6 +229,7 @@ impl ProjectPage {
             dialog: None,
             editor: None,
             instructions_editor: None,
+            memory_purge_confirm: None,
             here_setup: computer_setup::HereSetup::default(),
             arrival: computer_choices::FolderArrival::default(),
             choices_back: computer_choices::FolderArrival::default(),
@@ -316,6 +320,7 @@ impl ProjectPage {
                 Which::Secrets => page.secrets.value.is_some(),
                 Which::Setup => page.setup.value.is_some(),
                 Which::Instructions => page.instructions.value.is_some(),
+                Which::Memory => page.memory.value.is_some(),
             });
             // A personal project has no member rows to read.
             if !read && !(tab.which() == Which::Members && personal) {
@@ -327,6 +332,10 @@ impl ProjectPage {
             // Add repository lists the organization's linked repositories.
             if tab == Tab::General && admin {
                 mode.read_linked(cx);
+            }
+            // The project's shared memory section, behind its flag.
+            if tab == Tab::General && crate::services::config::project_memory_enabled() {
+                mode.load_part(&id, Which::Memory, cx);
             }
         });
         if tab == Tab::Computer {

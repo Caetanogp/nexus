@@ -48,6 +48,7 @@ impl Render for SharedMemory {
                     .when_some(self.gone_repositories(palette, cx), |page, gone| page.child(gone))
                     .when_some(self.project_list(palette, cx), |page, list| page.child(list))
             })
+            .when_some(self.project_memory(palette, cx), |page, list| page.child(list))
             .when(self.snapshot.skipped > 0, |page| {
                 page.child(ui::footnote(
                     format!("Skipped {} unreadable note file(s).", self.snapshot.skipped),

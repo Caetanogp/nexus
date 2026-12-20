@@ -57,6 +57,8 @@ struct Call {
     finished: Arc<AtomicBool>,
     /// A write's own `Idempotency-Key`, kept by its caller across tries; None takes the client's fresh one.
     key: Option<String>,
+    /// A keyed write's own `If-Match`: the version its caller showed, which wins over the client's cached tag.
+    if_match: Option<String>,
 }
 impl Call {
     fn invalidate(&self) {
@@ -124,8 +126,11 @@ impl Call {
                     _ => nexus_client::Method::DELETE,
                 };
                 let body = (verb != Verb::Delete).then_some(body);
-                let header = [("idempotency-key".to_string(), key.clone())];
-                self.client.call_with(method, &self.path, &header, body).await
+                let mut headers = vec![("idempotency-key".to_string(), key.clone())];
+                if let Some(tag) = &self.if_match {
+                    headers.push(("if-match".to_string(), tag.clone()));
+                }
+                self.client.call_with(method, &self.path, &headers, body).await
             }
             (None, Verb::Post) => self.client.post(&self.path, body).await,
             (None, Verb::Put) => self.client.put(&self.path, body).await,
@@ -256,6 +261,7 @@ impl Gateway {
             block_reads,
             finished: Arc::new(AtomicBool::new(false)),
             key: None,
+            if_match: None,
         };
         if verb != Verb::Get {
             call.begin();
@@ -298,8 +304,21 @@ impl Gateway {
         body: Option<Value>,
         key: Option<String>,
     ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
+        self.request_result_matched(verb, path, body, key, None)
+    }
+
+    /// [`Self::request_result_keyed`] with an explicit `If-Match` for a keyed write.
+    pub(super) fn request_result_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: Option<String>,
+        if_match: Option<String>,
+    ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
         let mut call = self.prepare(verb, path, body);
         call.key = key.filter(|_| verb != Verb::Get);
+        call.if_match = if_match.filter(|_| call.key.is_some());
         #[cfg(any(test, feature = "test-support"))]
         let offline = self.inner.offline.load(Ordering::SeqCst);
         #[cfg(not(any(test, feature = "test-support")))]
