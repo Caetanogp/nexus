@@ -46,6 +46,7 @@ fn tools<'a>(session: &'a Session, relay: Option<Relay<'a>>) -> Vec<LocalTool<'a
                     "type": "string",
                     "description": "Leave it out. Pass it only to try again a change whose answer gave an operationId because its outcome is unknown."
                 });
+                with_project_memory(&name, &mut input_schema);
             }
             LocalTool {
                 name: name.clone(),
@@ -70,6 +71,35 @@ fn tools<'a>(session: &'a Session, relay: Option<Relay<'a>>) -> Vec<LocalTool<'a
         .collect()
 }
 
+/// A relayed write's schema also covers a project's shared memory in Nexus, which the machine's host may answer from:
+/// `remember` saves to the `project` scope there, and `edit` and `forget` pass the `version` `recall` gave, as on
+/// Desktop. Each is added only where the shared schema does not have it yet.
+fn with_project_memory(name: &str, schema: &mut Value) {
+    let properties = &mut schema["properties"];
+    match name {
+        "remember" => {
+            if let Some(scopes) = properties["scope"]["enum"].as_array_mut()
+                && !scopes.contains(&json!("project"))
+            {
+                scopes.push("project".into());
+                let said = properties["scope"]["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                properties["scope"]["description"] =
+                    format!("{said} project: for everyone in this project, when project memory is on.").into();
+            }
+        }
+        "edit" | "forget" if properties.get("version").is_none() => {
+            properties["version"] = json!({
+                "type": "string",
+                "description": "For a project note: the version recall gave. Required there, so a newer change is not overwritten."
+            });
+        }
+        _ => {}
+    }
+}
+
 fn local(session: &Session, name: &str, arguments: &Value) -> Value {
     match session.call(name, arguments) {
         Ok(result) => tool_result(&result, false),
@@ -77,22 +107,38 @@ fn local(session: &Session, name: &str, arguments: &Value) -> Value {
     }
 }
 
-/// `arguments` with an [`OPERATION_ID`]: the caller's, or a new one (UUIDv7, so its age is known).
+/// `arguments` with an [`OPERATION_ID`]: the caller's, or a new one (UUIDv7, so its age is known) marked
+/// [`OPERATION_NEW`].
 fn with_operation(arguments: &Value) -> Value {
     let mut arguments = arguments.clone();
-    if let Some(object) = arguments.as_object_mut()
-        && !object.get(OPERATION_ID).is_some_and(Value::is_string)
-    {
-        object.insert(OPERATION_ID.into(), uuid::Uuid::now_v7().to_string().into());
+    if let Some(object) = arguments.as_object_mut() {
+        object.remove(OPERATION_NEW);
+        if !object.get(OPERATION_ID).is_some_and(Value::is_string) {
+            object.insert(OPERATION_ID.into(), uuid::Uuid::now_v7().to_string().into());
+            object.insert(OPERATION_NEW.into(), true.into());
+        }
     }
     arguments
 }
 
+/// Marks a relayed call whose [`OPERATION_ID`] was made here, for this call: the host then knows it is a first try, not
+/// a retry whose record it lost. [`relay_call`] moves it from the arguments to the call's params, so the tool and the
+/// person's app never see it; a host that does not know it ignores it.
+pub const OPERATION_NEW: &str = "operationNew";
+
 /// One call of a cloud session, relayed to the machine's host on the run's socket (`address`, `token`): the host's raw
 /// reply.
 pub fn relay_call(address: &SocketAddr, token: &str, name: &str, arguments: &Value) -> Result<String, String> {
-    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                         "params": {"name": name, "arguments": arguments}});
+    let mut arguments = arguments.clone();
+    let new = arguments
+        .as_object_mut()
+        .and_then(|object| object.remove(OPERATION_NEW))
+        .is_some_and(|new| new == true);
+    let mut params = json!({"name": name, "arguments": arguments});
+    if new {
+        params[OPERATION_NEW] = true.into();
+    }
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
     let request = json!({"token": token, "tools": MEMORY_TOOLS, "message": message});
     crate::app_socket::relay(address, &request, MEMORY_WAIT + Duration::from_secs(5))
 }
@@ -127,12 +173,27 @@ fn written(reply: Result<String, String>, arguments: &Value) -> Value {
     tool_result(&json!({"message": format!("The note was not saved: {error}")}), true)
 }
 
-/// The tool result in the host's reply to a relayed `recall`. None: no usable reply (an older host, or none), so the
-/// session reads its copy itself.
+/// The tool result in the host's reply to a relayed `recall`. None: the host keeps no copy ([`NO_COPY_CODE`]), so the
+/// session reads its copy itself. Any other error, no reply, or one that does not read, is a
+/// retryable error: in a project with shared memory the copy holds other notes, so it never stands in for the host.
 fn read(reply: Result<String, String>) -> Option<Value> {
-    let reply = parsed(reply).ok()?;
-    reply["result"].is_object().then(|| reply["result"].clone())
+    match parsed(reply) {
+        Ok(reply) if reply["result"].is_object() => Some(reply["result"].clone()),
+        // Only the host's own "no copy here" (an older host, or one outside a synced project) hands recall to the copy.
+        // Any other error, such as a grant it refused, is no reason to read notes the session may not be meant to see.
+        Ok(reply) if reply["error"]["code"] == NO_COPY_CODE => None,
+        _ => Some(tool_result(
+            &json!({"message": RECALL_UNREACHED, "retryable": true}),
+            true,
+        )),
+    }
 }
+
+/// The JSON-RPC error code a host answers a relayed `recall` with when it keeps no copy of the notes.
+pub const NO_COPY_CODE: i64 = -32601;
+
+/// What `recall` answers when the machine's host did not.
+const RECALL_UNREACHED: &str = "Could not reach this machine's host to recall the notes. Try again in a moment.";
 
 /// What the machine's host answers a relayed write while no app of the person's is connected and it keeps no changes.
 pub fn no_app(message: &Value) -> Value {

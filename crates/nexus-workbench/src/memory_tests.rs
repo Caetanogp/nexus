@@ -36,9 +36,12 @@ fn a_write_gets_an_operation_id_before_it_leaves_and_keeps_the_callers() {
     let id = fresh["operationId"].as_str().expect("an id");
     assert_eq!(uuid::Uuid::parse_str(id).expect("a uuid").get_version_num(), 7);
     assert_eq!(fresh["text"], "x");
+    assert_eq!(fresh[OPERATION_NEW], true, "a new id is marked as a first try");
 
-    let again = with_operation(&json!({"text": "x", "operationId": "op-1"}));
+    // A retry's id is the caller's, and a caller cannot pass the mark off as its own.
+    let again = with_operation(&json!({"text": "x", "operationId": "op-1", "operationNew": true}));
     assert_eq!(again["operationId"], "op-1");
+    assert!(again.get(OPERATION_NEW).is_none(), "{again}");
 }
 
 /// A cloud session's copy with one note, and its tools on it.
@@ -78,10 +81,23 @@ fn recall_goes_to_the_host_and_reads_the_copy_when_the_host_has_no_answer() {
     let answered = call(&tools, "recall", json!({}));
     assert!(text(&answered).contains("host"), "{answered}");
 
-    // No usable answer (an older host, or none): the copy here.
-    *host_answer.lock().expect("answer") = Err("closed".into());
+    // The host declines (it keeps no copy): the copy here.
+    *host_answer.lock().expect("answer") =
+        Ok(json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "no copy"}}).to_string());
     let local = call(&tools, "recall", json!({}));
     assert!(text(&local).contains("From the copy"), "{local}");
+
+    // No answer, or any other refusal (a grant the host does not accept): a retryable error, never the copy, which
+    // may hold other notes than the project's.
+    for answer in [
+        Err("closed".to_string()),
+        Ok(json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "grant expired"}}).to_string()),
+    ] {
+        *host_answer.lock().expect("answer") = answer;
+        let unreached = call(&tools, "recall", json!({}));
+        assert_eq!(unreached["isError"], true);
+        assert!(!text(&unreached).contains("From the copy"), "{unreached}");
+    }
 
     // A write leaves with an operation id.
     *host_answer.lock().expect("answer") =
@@ -93,6 +109,19 @@ fn recall_goes_to_the_host_and_reads_the_copy_when_the_host_has_no_answer() {
     assert!(arguments["operationId"].is_string(), "{arguments}");
     let remember = tools.iter().find(|tool| tool.name == "remember").expect("remember");
     assert!(remember.input_schema["properties"]["operationId"].is_object());
+    // The host may answer from the project's shared memory: its scope, once, and the version an edit or delete names.
+    let scopes = remember.input_schema["properties"]["scope"]["enum"]
+        .as_array()
+        .expect("scopes");
+    assert_eq!(
+        scopes.iter().filter(|scope| *scope == "project").count(),
+        1,
+        "{scopes:?}"
+    );
+    for name in ["edit", "forget"] {
+        let tool = tools.iter().find(|tool| tool.name == name).expect("the tool");
+        assert_eq!(tool.input_schema["properties"]["version"]["type"], "string", "{name}");
+    }
 }
 
 #[test]
@@ -103,6 +132,12 @@ fn without_the_hosts_socket_recall_reads_the_copy_and_writes_refuse() {
     assert!(text(&call(&tools, "recall", json!({}))).contains("From the copy"));
     let refused = call(&tools, "remember", json!({"text": "x"}));
     assert_eq!(refused["isError"], true);
-    let remember = tools.iter().find(|tool| tool.name == "remember").expect("remember");
-    assert!(remember.input_schema["properties"]["operationId"].is_null());
+    // Without the host, nothing is added: each tool keeps the shared schema exactly.
+    for definition in nexus_agent_memory::tools::definitions() {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == definition["name"])
+            .expect("the tool");
+        assert_eq!(tool.input_schema, definition["inputSchema"], "{}", tool.name);
+    }
 }

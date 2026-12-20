@@ -39,6 +39,7 @@ pub mod outputs;
 mod owner_key;
 pub mod personal_files;
 mod plan_accounts;
+mod project_memory;
 pub mod project_secrets;
 pub mod provision;
 pub mod relay;
@@ -199,6 +200,31 @@ fn secret_file_location(
         }
         Mode::Server => app_relay::FileLocation::Server(data.join("secret-files")),
     }
+}
+
+/// On a cloud machine made for a project, its agents' memory calls go to the project's memory at Gateway when it is on
+/// there ([`project_memory`]). Its first pull runs now, so a session's first recall finds the notes cached.
+fn keep_project_memory(relay: &app_relay::AppRelay, paths: &files::Paths) {
+    use project_memory::{http::HttpGateway, service::ProjectMemory};
+    let Some(project) = cloud::CloudFile::load(&paths.cloud()).and_then(|file| file.project) else {
+        return;
+    };
+    let gateway = Box::new(HttpGateway::in_dir(&paths.dir));
+    let memory = match ProjectMemory::open(&paths.dir, &project.project_id, gateway) {
+        Ok(memory) => Arc::new(memory),
+        Err(error) => {
+            // Today's path stays: the notes' copy and the queue.
+            eprintln!("nexus-host: project memory: {error}");
+            return;
+        }
+    };
+    relay.keep_project_memory(memory.clone(), tokio::runtime::Handle::current());
+    nexus_task::spawn(async move {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |now| now.as_secs());
+        memory.refresh(now).await;
+    });
 }
 
 fn configure_secret_files(
@@ -430,6 +456,7 @@ pub async fn serve_as(
             // A cloud machine keeps its agents' note changes while no app is connected.
             if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
                 relay.keep_memory(Arc::new(memory_queue::MemoryQueue::of_machine(&paths, sessions)));
+                keep_project_memory(relay, &paths);
             }
             if !on_cloud || relay.is_some() {
                 host.set_app_tools(
