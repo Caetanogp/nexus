@@ -5,6 +5,7 @@
 //!
 //! Its subsessions are not stopped: they finish their work, and their results wait until the session is back.
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,7 +44,7 @@ impl Workbench {
         }
         let this = self.clone();
         let id = id.to_owned();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             let until = tokio::time::Instant::now() + TURN_END_WAIT;
             while !live.state().turns.is_empty() && tokio::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(50)).await;

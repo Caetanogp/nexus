@@ -172,10 +172,10 @@ impl Fixture {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
         let url = format!("http://{}", listener.local_addr().expect("address"));
         let serving = stand.clone();
-        let server = tokio::spawn(async move {
+        let server = nexus_task::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let serving = serving.clone();
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let service = service_fn(move |request| {
                         let serving = serving.clone();
                         async move { Ok::<_, Infallible>(serving.answer(request).await) }

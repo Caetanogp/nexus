@@ -1,6 +1,7 @@
 //! The Desktop can still own files delivered before a service upgrade.
 use super::*;
 use nexus_desktop_mcp::secret_request::{Shell, emit};
+use nexus_task::SpawnBoxed;
 use nexus_workbench::secret_files::{self, Active, Revoke};
 
 impl CodeRunner {
@@ -53,7 +54,7 @@ impl CodeRunner {
             .partition(|id| local.iter().any(|row| &row.id == id));
         let secrets = self.secrets.clone();
         let host = self.host.clone();
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let local_result = if here.is_empty() {
                 Ok(())
             } else {

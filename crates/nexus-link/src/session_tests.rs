@@ -297,7 +297,7 @@ async fn sends_wait_through_a_drop_and_arrive_after_the_resume() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     const MANY: usize = BUFFER_MESSAGES + 200;
     let outbox = app.outbox.clone();
-    let sending = tokio::spawn(async move {
+    let sending = nexus_task::spawn(async move {
         for _ in 0..MANY {
             assert!(outbox.send(unwatch("t")).await, "the session waits for its phone");
         }

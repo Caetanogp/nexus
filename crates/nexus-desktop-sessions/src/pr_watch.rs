@@ -19,6 +19,7 @@
 //! request section (`workspace/pull_card.rs`) and the sidebar's dot ([`needs_you`]). Its actions are the Nexus app's
 //! `wb_pull_watch*` commands: [`read`], [`send`], [`set_auto`] and [`agent_off`].
 
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -262,7 +263,7 @@ impl Shell for GpuiShell {
 
     fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send + 'static>>) {
         if let Some(runtime) = held().runtime.read().ok().and_then(|runtime| runtime.clone()) {
-            runtime.spawn(task);
+            runtime.spawn_boxed(task);
         }
     }
 }
@@ -295,7 +296,7 @@ fn look_at_launch(runtime: &tokio::runtime::Handle) {
     if let Ok(mut held) = held().runtime.write() {
         *held = Some(runtime.clone());
     }
-    runtime.spawn(async {
+    runtime.spawn_boxed(async {
         tokio::time::sleep(FIRST_LOOK_AFTER).await;
         nexus_pull_requests::watch::watch_at_launch(GpuiShell).await;
     });
@@ -452,7 +453,7 @@ async fn on_runtime<T: Send + 'static>(
         .and_then(|runtime| runtime.clone())
         .filter(|_| GpuiShell::running())
         .ok_or(NOT_RUNNING)?;
-    runtime.spawn(work).await.map_err(|error| error.to_string())?
+    runtime.spawn_boxed(work).await.map_err(|error| error.to_string())?
 }
 
 /// The session's pull request: the watch's last read, or a read now (`wb_pull_watch`).

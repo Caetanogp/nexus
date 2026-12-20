@@ -148,7 +148,7 @@ impl Session {
                 cache().mark_unsupported(&self.binary, version);
                 if let Some(path) = self.profile.clone() {
                     let workbench = workbench.clone();
-                    tokio::spawn(async move {
+                    nexus_task::spawn(async move {
                         if let Some(mut plan) = fallback(path, Instant::now() + LOG_BUDGET).await {
                             explain_empty_reading(&mut plan, NoReading::Unsupported);
                             emit(&workbench, plan);
@@ -247,7 +247,7 @@ async fn cached_log(path: &Path, end: Instant, read: fn(&Path) -> PlanUsage) -> 
             .unwrap_or_else(|| PlanUsage::signed_out(SessionAgent::Grok, None));
         log.insert(path.to_path_buf(), (now, previous));
         let profile = path.to_path_buf();
-        let plan = tokio::task::spawn_blocking(move || read(&profile)).await.ok()?;
+        let plan = nexus_task::spawn_blocking(move || read(&profile)).await.ok()?;
         log.insert(path.to_path_buf(), (now, plan.clone()));
         Some(plan)
     })
@@ -338,7 +338,7 @@ pub(crate) async fn read_live(probe: PlanProbe, tier: TierUpdate) -> PlanUsage {
         (Some(path), TierUpdate::Remember) => cached_log(path, end, read_verified_log).await,
         (Some(path), TierUpdate::Skip) => {
             let path = path.to_path_buf();
-            tokio::time::timeout_at(end, tokio::task::spawn_blocking(move || read_verified_log(&path)))
+            tokio::time::timeout_at(end, nexus_task::spawn_blocking(move || read_verified_log(&path)))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -392,7 +392,7 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
     let (program, cwd, env) = (spawn.program.clone(), spawn.cwd.clone(), spawn.env.clone());
     let checked = tokio::time::timeout_at(
         preflight,
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let limit = preflight.saturating_duration_since(Instant::now());
             if limit.is_zero() {
                 return None;

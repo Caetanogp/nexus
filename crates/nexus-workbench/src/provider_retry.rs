@@ -5,6 +5,7 @@
 //! The agent CLIs retry a request on their own first. This is the next step: their last try failed too, and the
 //! session would otherwise go idle with "API Error: 529 {...}" on screen.
 
+use nexus_task::SpawnBoxed;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -131,7 +132,7 @@ impl Workbench {
         };
         let this = self.clone();
         let id = thread_id.to_string();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             tokio::time::sleep(wait).await;
             if !this.busy_retry_due(&id, ended) {
                 return;

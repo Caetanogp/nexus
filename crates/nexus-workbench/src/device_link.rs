@@ -53,7 +53,7 @@ where
     Fut: Future<Output = bool> + Send + 'static,
 {
     let (queue, mut queued) = mpsc::unbounded_channel::<Message>();
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Some(message) = queued.recv().await {
             if !send(message).await {
                 break;

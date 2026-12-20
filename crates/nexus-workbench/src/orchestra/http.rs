@@ -112,7 +112,7 @@ pub(crate) async fn bind(inner: Weak<Inner>, timing: Timing) -> std::io::Result<
         connections: AtomicUsize::new(0),
         unauthenticated: AtomicUsize::new(0),
     });
-    let accept = tokio::spawn(accept(listener, shared)).abort_handle();
+    let accept = nexus_task::spawn(accept(listener, shared)).abort_handle();
     Ok(Server { port, accept })
 }
 
@@ -135,7 +135,7 @@ async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         let Some(connection) = Connection::open(&shared) else {
             continue;
         };
-        tokio::spawn(serve(stream, connection));
+        nexus_task::spawn(serve(stream, connection));
     }
 }
 
@@ -454,7 +454,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 let access = access.clone();
                 let wb = workbench.clone();
                 let Some(actions) =
-                    tokio::task::spawn_blocking(move || access.while_current(&wb, || access.action_definitions()))
+                    nexus_task::spawn_blocking(move || access.while_current(&wb, || access.action_definitions()))
                         .await
                         .ok()
                         .flatten()
@@ -492,7 +492,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 Caller::LocalMemory(access) => {
                     let name = name.to_owned();
                     let arguments = arguments.cloned().unwrap_or_else(|| json!({}));
-                    let answer = tokio::task::spawn_blocking(move || {
+                    let answer = nexus_task::spawn_blocking(move || {
                         use crate::local_acp::memory_tools::ToolReply;
                         access.call(&workbench, &name, &arguments).map(|reply| match reply {
                             ToolReply::Answer(result) => rpc_result(&id, tools::result(result)),

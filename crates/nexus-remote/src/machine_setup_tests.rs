@@ -23,7 +23,7 @@ impl Link for Behind {
     fn open(&self) -> BoxFuture<'_, Result<Opened>> {
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
         let (setup, running, wanted) = (self.setup, self.running, self.wanted);
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let Ok(mut ws) = tokio_tungstenite::accept_async(theirs).await else {
                 return;
             };
@@ -200,7 +200,7 @@ impl Link for NewMachine {
     fn open(&self) -> BoxFuture<'_, Result<Opened>> {
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
         let machine = self.state.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let Ok(mut ws) = tokio_tungstenite::accept_async(theirs).await else {
                 return;
             };

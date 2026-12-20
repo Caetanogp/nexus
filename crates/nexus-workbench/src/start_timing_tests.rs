@@ -34,7 +34,7 @@ async fn marks_count_only_inside_a_timed_start() {
             name("t_x");
             mark("worktree");
             let carried = current().expect("the start under way");
-            tokio::spawn(carried.scope(async { mark("setup") }))
+            nexus_task::spawn(carried.scope(async { mark("setup") }))
                 .await
                 .expect("the spawned part ran");
         })

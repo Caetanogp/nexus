@@ -162,10 +162,10 @@ async fn page_flow() {
     let paths = Paths::at(home.path().join("host"));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("Gateway");
     let url = format!("http://{}", listener.local_addr().expect("loopback"));
-    let seen = tokio::spawn(gateway(listener));
+    let seen = nexus_task::spawn(gateway(listener));
     let (stop, done) = tokio::sync::watch::channel(false);
     let (ready, listening) = tokio::sync::oneshot::channel();
-    let host = tokio::spawn(nexus_host::serve(
+    let host = nexus_task::spawn(nexus_host::serve(
         paths.clone(),
         home.path().to_owned(),
         nexus_host::Listen::Socket,
@@ -216,7 +216,7 @@ async fn page_flow() {
         listener.local_addr().expect("loopback").port().to_string(),
     )
     .expect("port");
-    let refusing = tokio::spawn(refuse(listener));
+    let refusing = nexus_task::spawn(refuse(listener));
     for _ in 0..2 {
         let refusal = mcp.call("ask", json!({"question":ROTATED}), true).await;
         assert!(!refusal.contains(SECRET) && !refusal.contains(ROTATED));

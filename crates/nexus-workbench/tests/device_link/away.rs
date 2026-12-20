@@ -382,7 +382,7 @@ async fn a_session_started_while_the_desktop_was_away_stays_the_desktops() {
             [format!("gw|org\nperson-a\n{json}")],
         )
         .expect("kept");
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let api = crate::api::api_for(a.s.workbench.clone(), a.s.root.clone());
         async move { api.run_device_link_until_shutdown().await }
     });

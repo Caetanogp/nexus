@@ -1,6 +1,7 @@
 use futures::channel::oneshot;
 use futures::future::{BoxFuture, FutureExt};
 use nexus_remote::machine::Status;
+use nexus_task::SpawnBoxed;
 use nexus_workbench::session_results::snapshot::{self, Failure, Reply, Request};
 use serde_json::Value;
 
@@ -40,7 +41,7 @@ impl ResultReader {
         }
         let settled = settle(read, Some(CALL_LIMIT), |answer| answer);
         let (send, receive) = oneshot::channel();
-        crate::code_run::runtime().spawn(async move {
+        crate::code_run::runtime().spawn_boxed(async move {
             let _ = send.send(decode(settled.await.unwrap_or(Settled::Lost)));
         });
         async move { receive.await.unwrap_or(Err(Failure::Retryable)) }.boxed()

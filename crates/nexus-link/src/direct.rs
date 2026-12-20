@@ -213,7 +213,7 @@ pub async fn run(
                 gate: gate.clone(),
                 rate: rate.clone(),
             };
-            let task = tokio::spawn(serve_limited(listener, direct.clone(), tls.clone(), limits));
+            let task = nexus_task::spawn(serve_limited(listener, direct.clone(), tls.clone(), limits));
             served.insert(interface.clone(), task.abort_handle());
         }
         let mut list: Vec<&Interface> = served.keys().collect();
@@ -268,7 +268,7 @@ async fn serve_limited(listener: TcpListener, direct: Arc<dyn Direct>, tls: Opti
             continue;
         }
         let (direct, tls) = (direct.clone(), tls.clone());
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let opened = handshake(stream, from, direct.as_ref(), tls.as_ref()).await;
             drop(permit);
             if let Some(opened) = opened {

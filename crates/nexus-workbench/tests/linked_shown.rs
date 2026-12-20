@@ -100,7 +100,7 @@ async fn a_dropped_wait_is_shown_ended() {
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
     let workbench = s.workbench.clone();
     let lead_id = lead.id.clone();
-    let waiting = tokio::spawn(async move { workbench.wait_children(&lead_id, Wait::default()).await });
+    let waiting = nexus_task::spawn(async move { workbench.wait_children(&lead_id, Wait::default()).await });
     until("the app shows the lead waiting", || {
         shown(&s, &lead.id).is_some_and(|t| t.waits_on == [c.id.clone()])
     })

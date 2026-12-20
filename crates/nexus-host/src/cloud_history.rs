@@ -449,7 +449,7 @@ impl<L: Log, R: Remote> Pusher<L, R> {
         let secrets = self.secrets.clone();
         let files = self.agent_files.clone();
         let pinned = self.pins.of(&thread.id);
-        let Ok((sent, through, current)) = tokio::task::spawn_blocking(move || {
+        let Ok((sent, through, current)) = nexus_task::spawn_blocking(move || {
             // A provision or edit can replace the files before the next agent launch reads them.
             if let Some(files) = files {
                 files.learn_history_secrets();

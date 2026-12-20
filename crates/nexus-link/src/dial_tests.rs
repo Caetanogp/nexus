@@ -56,9 +56,9 @@ fn the_environment_names_the_proxy_and_its_exceptions() {
 async fn echo_server() -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
                     return;
                 };
@@ -75,10 +75,10 @@ async fn echo_server() -> std::net::SocketAddr {
 async fn connect_proxy(basic: &'static str, seen: std::sync::Arc<Mutex<Vec<String>>>) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((mut client, _)) = listener.accept().await {
             let seen = seen.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let mut head = Vec::new();
                 let mut byte = [0u8; 1];
                 while !head.ends_with(b"\r\n\r\n") {
@@ -132,7 +132,7 @@ async fn a_dial_goes_through_a_connect_proxy_with_basic_auth() {
 async fn a_busy_gateway_says_when_to_come_back() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         if let Ok((mut stream, _)) = listener.accept().await {
             let mut buffer = [0u8; 2048];
             let _ = stream.read(&mut buffer).await;

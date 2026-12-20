@@ -128,7 +128,7 @@ impl Workbench {
             return Err(SIDE_CHATS_LIVE.into());
         }
         let named = branch_for(&self.config().branch_prefix, &record.summary.title, thread_id);
-        let (path, branch, moved) = tokio::task::spawn_blocking({
+        let (path, branch, moved) = nexus_task::spawn_blocking({
             let repo = repo.clone();
             move || {
                 let (path, branch) = free_place(&root, &repo, &named);
@@ -182,7 +182,7 @@ impl Workbench {
         let refname = format!("{}{:010}m", checkpoint_prefix(thread_id), notice.seq);
         let snapshot = moved.snapshot;
         let dir = path.clone();
-        let _ = tokio::task::spawn_blocking(move || git::set_ref(&dir, &refname, &snapshot)).await;
+        let _ = nexus_task::spawn_blocking(move || git::set_ref(&dir, &refname, &snapshot)).await;
         // The project's setup script, as in any new worktree; the next message waits for it.
         self.begin_setup(&summary, &project.path)?;
         self.record(thread_id).map(|record| record.summary)

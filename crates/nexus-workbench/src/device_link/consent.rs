@@ -10,6 +10,7 @@
 //! Remote control on; the Remote control switch still turns it off. The `serve` socket opens only while the answer is
 //! yes and Remote control is on ([`Workbench::serves_sessions`]).
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 
 use crate::session_sync::Backend;
@@ -130,7 +131,7 @@ fn tell_gateway(backend: &Arc<dyn Backend>, accept: bool) {
         return;
     };
     let backend = backend.clone();
-    runtime.spawn(async move {
+    runtime.spawn_boxed(async move {
         if let Err(error) = backend.remote_control_consent(accept).await {
             eprintln!("nexus-workbench: Gateway did not record the Remote control answer: {error}");
         }

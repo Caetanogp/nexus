@@ -238,7 +238,7 @@ mod tests {
         let home = dir.path().into();
         let (stop, done) = tokio::sync::watch::channel(false);
         let (ready, listening) = tokio::sync::oneshot::channel();
-        let host = tokio::spawn(crate::serve(
+        let host = nexus_task::spawn(crate::serve(
             paths.clone(),
             home,
             crate::Listen::Socket,

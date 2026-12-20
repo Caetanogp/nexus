@@ -3,6 +3,7 @@
 //! subsession settings.
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_task::SpawnBoxed;
 
 use nexus_desktop_core::settings::Settings;
 use nexus_desktop_sessions::cloud::CloudAccount;
@@ -68,7 +69,7 @@ impl SubsessionsPage {
             return;
         };
         let (answer, answered) = futures::channel::oneshot::channel();
-        crate::code_run::runtime().spawn(async move {
+        crate::code_run::runtime().spawn_boxed(async move {
             let _ = answer.send(cloud.account().await);
         });
         cx.spawn(async move |this, cx| {

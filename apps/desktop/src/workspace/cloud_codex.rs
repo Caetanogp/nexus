@@ -3,6 +3,7 @@
 //! instead", which starts the session again on Team API. The words and rules are
 //! `crate::cloud::codex_sign_in`'s; the sign-in itself runs in the start (`cloud::project_start`).
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashSet;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -169,7 +170,7 @@ fn restart_on_team_api(view: &mut CodeView) -> Option<(String, CloudStart)> {
     // The old start stops at its next look, and its machine is deleted: it ran nothing yet.
     old.waiting.end();
     if let (Some(cloud), Some(machine)) = (crate::cloud::get(), old.run.machine()) {
-        crate::code_run::runtime().spawn(async move {
+        crate::code_run::runtime().spawn_boxed(async move {
             let machines = crate::machines::get();
             let end = crate::cloud::words::End::Delete;
             if let Err(error) = crate::cloud::end_session(&machines, &cloud, &machine, end, true).await {

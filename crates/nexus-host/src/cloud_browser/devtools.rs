@@ -50,7 +50,7 @@ impl Devtools {
         let (out, mut outgoing) = mpsc::unbounded_channel::<String>();
         let (events, _) = broadcast::channel(256);
         let waiting: Waiting = Arc::default();
-        let writer = tokio::spawn(async move {
+        let writer = nexus_task::spawn(async move {
             while let Some(text) = outgoing.recv().await {
                 if sink.send(Message::text(text)).await.is_err() {
                     break;
@@ -59,7 +59,7 @@ impl Devtools {
         });
         let reader = {
             let (waiting, events) = (waiting.clone(), events.clone());
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 while let Some(Ok(message)) = source.next().await {
                     let Ok(text) = message.to_text() else { continue };
                     let Ok(value) = serde_json::from_str::<Value>(text) else {

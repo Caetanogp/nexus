@@ -788,7 +788,7 @@ async fn acp_setup_refuses_queue_contention_and_keeps_submission_retryable() {
     let queue = fixture.host.queue.clone();
     let (locked, ready) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
-    let holder = tokio::task::spawn_blocking(move || {
+    let holder = nexus_task::spawn_blocking(move || {
         let slot = queue.draft.lock().expect("queue");
         locked.send(()).expect("notify test");
         let _ = released.blocking_recv();

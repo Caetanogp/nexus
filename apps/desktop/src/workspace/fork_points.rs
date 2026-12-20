@@ -3,6 +3,7 @@
 //! shows its progress and its failure in the window's notice (`notice_host.rs`), not only under the composer.
 
 use crate::workspace::overlay::OverlaySlot;
+use nexus_task::SpawnBoxed;
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -147,7 +148,7 @@ impl Workspace {
         };
         let Some(owner) = self.cloud_identity(cx) else { return };
         let revision = crate::pages::CloudRevision::next();
-        let read = crate::code_run::runtime().spawn(async move { cloud.account().await });
+        let read = crate::code_run::runtime().spawn_boxed(async move { cloud.account().await });
         cx.spawn(async move |_, cx| {
             if let Ok(account) = read.await {
                 cx.update(|cx| revision.publish(owner, account, cx));

@@ -3,6 +3,7 @@
 //! relayed through `machine_call`. What a server's command reports comes back to the window as the runner's events do, so a new
 //! session opens and a failure shows the same way.
 
+use nexus_task::SpawnBoxed;
 use std::{path::PathBuf, rc::Rc};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -84,7 +85,7 @@ fn settle<T: Send + 'static>(
             let _ = send.send(then(Settled::Lost));
         }
         Ok(None) => {
-            crate::code_run::runtime().spawn(async move {
+            crate::code_run::runtime().spawn_boxed(async move {
                 let answer = match limit {
                     Some(limit) => match tokio::time::timeout(limit, read).await {
                         Ok(Ok(answer)) => Settled::Answered(answer),
@@ -377,7 +378,7 @@ impl Runs {
             Runs::There(relay) => {
                 let (relay, events) = (relay.clone(), relay.events.clone());
                 let mut place = crate::outbox::join(&thread_id);
-                crate::code_run::runtime().spawn(async move {
+                crate::code_run::runtime().spawn_boxed(async move {
                     place.wait().await;
                     let sent = async {
                         let session = relay
@@ -549,7 +550,7 @@ impl Runs {
             Runs::There(relay) => relay,
         };
         let (machines, machine, events) = (relay.machines.clone(), relay.machine.clone(), relay.events.clone());
-        crate::code_run::runtime().spawn(async move {
+        crate::code_run::runtime().spawn_boxed(async move {
             let lost = |_| "The server's answer was lost.".to_string();
             let approve = json!({ "threadId": thread_id, "requestId": request_id, "decision": Decision::Allow });
             let approved = machines
@@ -791,7 +792,7 @@ impl Runs {
         }
         let (machines, machine, events) = (relay.machines.clone(), relay.machine.clone(), relay.events.clone());
         let prefix = crate::desktop_settings::load().branch_prefix;
-        crate::code_run::runtime().spawn(async move {
+        crate::code_run::runtime().spawn_boxed(async move {
             let created = async {
                 if new.worktree && new.review.is_none() && new.base.is_none() {
                     let value = machines

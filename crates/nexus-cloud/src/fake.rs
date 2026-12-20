@@ -294,13 +294,13 @@ impl FakeBoat {
             next: AtomicU64::new(1),
         });
         let serving = shared.clone();
-        let task = tokio::spawn(async move {
+        let task = nexus_task::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     continue;
                 };
                 let shared = serving.clone();
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let service = service_fn(move |request| {
                         let shared = shared.clone();
                         async move { Ok::<_, Infallible>(handle(&shared, request).await) }

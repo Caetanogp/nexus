@@ -163,7 +163,7 @@ mod carry {
                         leasing: Default::default(),
                     });
                     let (wb, backend, desktop, mut stop) = (wb.clone(), backend.clone(), desktop.clone(), stop.clone());
-                    let task = tokio::spawn(async move {
+                    let task = nexus_task::spawn(async move {
                         let Ok(attachment) = nexus_link::local::attach(&desktop, vec![run.sync_id.clone()]).await
                         else {
                             return;

@@ -14,3 +14,29 @@ reason = "a writing open waits for a running session's write lock: read with cra
 [[disallowed-methods]]
 path = "nexus_workbench::reader::summaries_in"
 reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"
+
+# Every tokio task starts from nexus_task, which boxes it. tokio compiles its task machinery again for each
+# future type it spawns; boxed, that happens once per output type.
+[[disallowed-methods]]
+path = "tokio::spawn"
+reason = "use nexus_task::spawn: it boxes the task, so tokio's task machinery compiles once"
+
+[[disallowed-methods]]
+path = "tokio::task::spawn_blocking"
+reason = "use nexus_task::spawn_blocking: it boxes the task, so tokio's task machinery compiles once"
+
+[[disallowed-methods]]
+path = "tokio::runtime::Handle::spawn"
+reason = "use nexus_task::SpawnBoxed::spawn_boxed: it boxes the task, so tokio's task machinery compiles once"
+
+[[disallowed-methods]]
+path = "tokio::runtime::Handle::spawn_blocking"
+reason = "use nexus_task::SpawnBoxed::spawn_blocking_boxed: it boxes the task, so tokio's task machinery compiles once"
+
+[[disallowed-methods]]
+path = "tokio::runtime::Runtime::spawn"
+reason = "use nexus_task::SpawnBoxed::spawn_boxed: it boxes the task, so tokio's task machinery compiles once"
+
+[[disallowed-methods]]
+path = "tokio::runtime::Runtime::spawn_blocking"
+reason = "use nexus_task::SpawnBoxed::spawn_blocking_boxed: it boxes the task, so tokio's task machinery compiles once"

@@ -21,6 +21,7 @@ path = "src/bin/fake-boat.rs"
 required-features = ["fake"]
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 nexus-credentials.workspace = true
 # The link a cloud machine becomes (`machine::Link`), the explicit SSH address (`ssh::Target::Direct`) and the
 # install over it (`install::Installer`).

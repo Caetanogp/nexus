@@ -7,6 +7,7 @@ use std::sync::{
 
 use nexus_desktop_gateway::account::AccountGateway;
 use nexus_desktop_services::mcp_setup as settings;
+use nexus_task::SpawnBoxed;
 use nexus_workbench::app_actions::{
     ActionRequest,
     mcp::{Definition, Error, Store, Target},
@@ -186,7 +187,7 @@ impl CodeRunner {
     ) -> super::Answer<serde_json::Value> {
         let wb = self.api.workbench().clone();
         let (send, receive) = futures::channel::oneshot::channel();
-        self.runtime.spawn_blocking(move || {
+        self.runtime.spawn_blocking_boxed(move || {
             let result = wb
                 .displayed_mcp_consent(&caller, &displayed)
                 .ok_or_else(|| "This MCP request is no longer available.".to_owned())

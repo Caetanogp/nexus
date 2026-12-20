@@ -421,7 +421,7 @@ pub(crate) async fn antigravity_with_tier(
     let folder = crate::plan_tier::agy_home(&env);
     let home = folder.as_deref().and_then(|path| path.to_str()).map(str::to_owned);
     let cwd = folder.clone().unwrap_or_else(std::env::temp_dir);
-    let read = tokio::task::spawn_blocking(move || match tier {
+    let read = nexus_task::spawn_blocking(move || match tier {
         TierUpdate::Remember => (
             antigravity_usage_with_skip(&program, &env, &cwd),
             antigravity_cloud_project(home.as_deref()),

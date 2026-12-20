@@ -12,9 +12,9 @@ async fn gateway() -> String {
     nexus_client::install_tls();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let mut request = vec![0u8; 64 * 1024];
                 let read = stream.read(&mut request).await.unwrap_or(0);
                 let head = String::from_utf8_lossy(&request[..read]).into_owned();
@@ -97,7 +97,7 @@ fn request(gateway: &str, dir: &Path, via: Via) -> LaunchRequest {
 #[tokio::test]
 async fn a_plan_launch_before_agent_env_waits_and_starts_signed_in() {
     let (dir, host, gateway) = machine(Duration::from_secs(20)).await;
-    let launch = tokio::spawn(host.launch(request(&gateway, dir.path(), Via::Subscription)));
+    let launch = nexus_task::spawn(host.launch(request(&gateway, dir.path(), Via::Subscription)));
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(!launch.is_finished(), "the launch did not wait for the sign-in");
     nexus_client::config::write_private(
@@ -158,7 +158,7 @@ async fn a_codex_plan_launch_waits_for_the_machines_own_sign_in() {
         agent: SessionAgent::Codex,
         ..request(&gateway, dir.path(), Via::Subscription)
     };
-    let launch = tokio::spawn(host.launch(codex));
+    let launch = nexus_task::spawn(host.launch(codex));
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(!launch.is_finished(), "the launch did not wait for Codex's sign-in");
     let folder = dir.path().join("home/.codex");

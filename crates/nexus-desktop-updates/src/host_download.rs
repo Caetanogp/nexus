@@ -59,7 +59,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let address = listener.local_addr().expect("its address");
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("the client");
             let mut request = [0; 1024];
             let _ = socket.read(&mut request).await;

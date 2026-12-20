@@ -187,7 +187,7 @@ impl Workbench {
         if checks.is_empty() {
             return Ok(Vec::new());
         }
-        let merged = tokio::task::spawn_blocking(move || {
+        let merged = nexus_task::spawn_blocking(move || {
             checks
                 .into_iter()
                 .filter_map(|check| check.run().map(|head| (check.id, head)))
@@ -285,7 +285,7 @@ impl Workbench {
         }
         let this = self.clone();
         let id = thread_id.to_string();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             if let Err(error) = this.archive_merged_children(&id).await {
                 eprintln!("nexus-workbench: {id}: merged subsessions: {error}");
             }

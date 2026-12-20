@@ -286,7 +286,7 @@ async fn a_relayed_app_hands_a_cloud_machine_its_mcp_servers() {
 
     let (app, side) = tokio::io::duplex(64 * 1024);
     let (_stop, stopped) = watch::channel(false);
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         let ws = tokio_tungstenite::accept_async(side)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -371,7 +371,7 @@ async fn a_relayed_app_answers_a_cloud_machines_tool_call() {
 
     let (app, side) = tokio::io::duplex(64 * 1024);
     let (_stop, stopped) = watch::channel(false);
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         let ws = tokio_tungstenite::accept_async(side)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -424,7 +424,7 @@ async fn a_relayed_client_cannot_hand_mcp_servers_or_answer_tool_calls() {
     let (app, host) = tokio::io::duplex(64 * 1024);
     let (_stop, stopped) = watch::channel(false);
     let server = Arc::clone(&running.server);
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         let ws = tokio_tungstenite::accept_async(host)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -515,7 +515,7 @@ async fn only_a_relayed_app_takes_a_cloud_machines_kept_note_changes() {
     let token = relay.grant("t1", "gw|acme", "ns_1", "me");
     for text in ["first", "second"] {
         let (address, token) = (relay.address(), token.clone());
-        let kept = tokio::task::spawn_blocking(move || {
+        let kept = nexus_task::spawn_blocking(move || {
             nexus_workbench::memory::relay_write(&address, &token, "remember", &json!({ "text": text }))
         });
         let kept = kept.await.expect("answered");

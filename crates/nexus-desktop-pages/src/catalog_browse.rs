@@ -11,6 +11,7 @@
 //! from the web takes (`import_setup_install.rs`): the same sheet says what adding it does, who published it and its
 //! trust mark, and Add to Nexus records the install and saves the pinned version.
 
+use nexus_task::SpawnBoxed;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -276,7 +277,7 @@ fn public_reader(gateway_url: &str) -> Reader {
     Rc::new(move |path: String| {
         let client = client.clone();
         let (answer, answered) = futures::channel::oneshot::channel();
-        crate::services::runtime::runtime().spawn(async move {
+        crate::services::runtime::runtime().spawn_boxed(async move {
             let _ = answer.send(client.get(&path).await.map_err(|error| Problem::of(&error)));
         });
         Box::pin(async move { answered.await.unwrap_or(Err(Problem::Offline)) })

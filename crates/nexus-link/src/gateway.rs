@@ -345,7 +345,7 @@ async fn control_loop(
                         match control.stream {
                             Some(id) if control.kind == "open" && valid_stream(&id) => {
                                 let (host, target, path) = (host.clone(), target.clone(), format!("{base}/streams/{id}"));
-                                tokio::spawn(async move {
+                                nexus_task::spawn(async move {
                                     match dial_as(host.as_ref(), &target, &path).await {
                                         Ok(socket) => host.stream(socket, control.device),
                                         Err(error) => eprintln!("nexus-link: stream: {error}"),

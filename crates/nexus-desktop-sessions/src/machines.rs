@@ -16,6 +16,7 @@
 //! call the person makes, set them up and follow Gateway's list. Until it runs (this build does not own the store),
 //! a cloud machine is listed as the Nexus app saved it, and its calls say so ([`NOT_HERE`]).
 
+use nexus_task::SpawnBoxed;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -893,7 +894,7 @@ impl Machines {
             return;
         };
         let (machine, thread) = (machine.to_string(), thread.to_string());
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let page = remote_page(&remote, &thread, before).await;
             // The latest page of a session shown from Gateway: Gateway can lag the machine by more than a page.
             let hole = match (&page, before) {
@@ -972,7 +973,7 @@ impl Machines {
         self.hand_mcp_servers_to(machine);
         self.hand_subsessions_to(machine);
         let machine = machine.to_string();
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let Ok(overview) = remote.call("wb_overview", json!({})).await else {
                 machines.with_server(&machine, |server| server.since_read = None);
                 return;
@@ -1188,7 +1189,7 @@ impl Machines {
             }
         };
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let thread = args.get("threadId").and_then(Value::as_str).map(str::to_string);
             let result = remote.call(&call, args).await;
             if let (Ok(value), Some(machines)) = (&result, me.upgrade()) {
@@ -1228,7 +1229,7 @@ impl Machines {
             }
         };
         let call = json!({ "threadId": thread, "op": op, "args": args });
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let answered = remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await;
             let _ = answer.send(answered.map_err(String::from));
         });
@@ -1339,7 +1340,7 @@ impl Machines {
         let (answer, answered) = oneshot::channel();
         match self.remote(machine) {
             Ok(remote) => {
-                self.runtime.spawn(async move {
+                self.runtime.spawn_boxed(async move {
                     let _ = answer.send(remote.update().await);
                 });
             }
@@ -1358,7 +1359,7 @@ impl Machines {
             let _ = answer.send(Err(format!("{ssh:?} is not an SSH host.")));
             return answered;
         }
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let probe = nexus_remote::probe::probe(&Target::Ssh { destination: ssh }).await;
             let _ = answer.send(probe.map(|probe| ServerCheck::of(&probe)));
         });
@@ -1372,7 +1373,7 @@ impl Machines {
             let _ = answer.send(Err("No such machine.".into()));
             return answered;
         };
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let probe = nexus_remote::probe::probe(&Target::Ssh { destination: ssh }).await;
             let _ = answer.send(probe.map(|probe| ServerCheck::of(&probe)));
         });
@@ -1387,7 +1388,7 @@ impl Machines {
             let _ = answer.send(Err("No such machine.".into()));
             return answered;
         };
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let _ = answer.send(nexus_remote::probe::start_on_boot(&installer(&ssh)).await);
         });
         answered
@@ -1417,7 +1418,7 @@ impl Machines {
             return answered;
         };
         let (machine, gateway) = (machine.to_string(), gateway.to_string());
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let signed = machines
                 .logins
                 .sign_in(&machine, installer(&ssh), gateway, move |link, code| {

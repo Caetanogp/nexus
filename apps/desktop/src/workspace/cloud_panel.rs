@@ -18,6 +18,7 @@ mod cloud_files;
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
+use nexus_task::SpawnBoxed;
 use std::time::Duration;
 
 use futures::channel::oneshot;
@@ -98,7 +99,7 @@ fn on_cloud<T, F>(
     match crate::cloud::get() {
         Some(cloud) => {
             let work = work(cloud);
-            crate::code_run::runtime().spawn(async move {
+            crate::code_run::runtime().spawn_boxed(async move {
                 let _ = answer.send(work.await);
             });
         }

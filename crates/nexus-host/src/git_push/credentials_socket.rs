@@ -39,7 +39,7 @@ impl CredentialRecorder {
             let _ = std::fs::remove_file(&socket);
             return Err(error);
         }
-        let task = tokio::spawn(async move {
+        let task = nexus_task::spawn(async move {
             let capacity = Arc::new(Semaphore::new(MAX_CONNECTIONS));
             let warned = Arc::new(Once::new());
             let mut connections = JoinSet::new();

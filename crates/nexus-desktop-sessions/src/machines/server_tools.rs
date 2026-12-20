@@ -19,6 +19,7 @@
 #[path = "window_ids.rs"]
 mod window_ids;
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -239,7 +240,7 @@ impl Machines {
 
     fn send_mcp_servers(&self, machine: &str, remote: Remote, handed: Value) {
         let machine = machine.to_string();
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             // An older host takes none: its agents go on without them, as before.
             if let Err(error) = remote.call(nexus_desktop_mcp::mcp::SERVICE_CALL, handed).await {
                 eprintln!("nexus-desktop-gpui: {machine} took no MCP servers: {error}");

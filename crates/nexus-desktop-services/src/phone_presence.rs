@@ -9,6 +9,7 @@
 //! The check runs every 15 seconds ([`POLL`], paced by [`crate::wakeups::pace`]) while signed in. A 404 or 503 (an
 //! older Gateway, or no push service there) stops the calls for an hour. A failure is logged and never shown.
 
+use nexus_task::SpawnBoxed;
 use std::time::{Duration, Instant};
 
 use gpui_kit::App;
@@ -72,7 +73,7 @@ pub fn start(current_client: fn() -> Option<Client>, cx: &mut App) {
         let mut state = State::default();
         loop {
             let work = state.check(current_client());
-            state = match crate::runtime::runtime().spawn(work).await {
+            state = match crate::runtime::runtime().spawn_boxed(work).await {
                 Ok(state) => state,
                 Err(error) => {
                     log::debug!("the presence check stopped: {error}");

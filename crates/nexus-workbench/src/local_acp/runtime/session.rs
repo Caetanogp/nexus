@@ -1,3 +1,4 @@
+use nexus_task::SpawnBoxed;
 use std::{path::Path, sync::Arc, time::Duration};
 
 use tokio::{
@@ -98,7 +99,7 @@ pub(super) async fn launch(
 
             let wb = wb.clone();
             let control_done = control.stop.clone();
-            runtime.spawn(async move {
+            runtime.spawn_boxed(async move {
                 if let Some(access) = memory {
                     access.attach(&wb, &mut driver).await;
                 }

@@ -25,7 +25,7 @@ impl Api {
         let dir = workbench.workdir(&record).ok_or("This session’s folder is gone.")?;
         let base = record.summary.worktree.map(|worktree| worktree.base);
         let local_id = local.local.clone();
-        let (files, patch, truncated) = tokio::task::spawn_blocking(move || {
+        let (files, patch, truncated) = nexus_task::spawn_blocking(move || {
             let refs = git::refs(&dir, &changes_source::checkpoint_prefix(&local_id))?;
             if refs.is_empty() {
                 return Ok::<_, String>((Vec::new(), String::new(), false));

@@ -85,7 +85,7 @@ pub(super) async fn run(
     let stdout = child.stdout.take().context("open the server's stdout")?;
     let (output, mut messages) = mpsc::channel(4);
     // A separate reader preserves the frame even when a command interrupts the server loop.
-    let reader = tokio::spawn(async move {
+    let reader = nexus_task::spawn(async move {
         let mut stdout = BufReader::new(stdout);
         loop {
             match read_frame(&mut stdout).await {

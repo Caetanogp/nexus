@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 async fn serve(app: Router) -> Client {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
-    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    nexus_task::spawn(async move { axum::serve(listener, app).await.expect("serve") });
     Client::new(ClientOptions::new(&url))
 }
 

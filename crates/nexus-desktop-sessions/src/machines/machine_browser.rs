@@ -3,6 +3,7 @@
 //! ([`machine_tabs`]). A session's Browser tab asks for a frame with [`Machines::browser_frame`], only from a connected
 //! host that runs the browser, so a sleeping machine never wakes for one.
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
@@ -66,7 +67,7 @@ impl Machines {
             thread: thread.into(),
             tab,
         };
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             let result = match serde_json::to_value(ask) {
                 Ok(args) => remote
                     .call(FRAME_CALL, args)

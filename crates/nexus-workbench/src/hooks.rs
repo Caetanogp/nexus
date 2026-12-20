@@ -14,6 +14,7 @@
 //! Each run is kept (its exit, the last lines of its output), the last [`KEEP_RUNS`] per hook, for Settings › Hooks.
 //! A failed run also goes to [`Source::failed`], which shows a notification.
 
+use nexus_task::SpawnBoxed;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -319,7 +320,7 @@ pub async fn run_command(
 ) -> (Option<i32>, bool, String) {
     let (command, cwd, env, login) = (command.to_string(), cwd.to_path_buf(), env.to_vec(), login.clone());
     // Asking the login shell for its `PATH` blocks for a moment the first time.
-    let spawn = match tokio::task::spawn_blocking(move || setup::shell_in(&command, &cwd, &env, &login)).await {
+    let spawn = match nexus_task::spawn_blocking(move || setup::shell_in(&command, &cwd, &env, &login)).await {
         Ok(spawn) => spawn,
         Err(error) => return (None, false, format!("Could not prepare the hook: {error}")),
     };
@@ -431,7 +432,7 @@ impl Workbench {
         let task = async move { workbench.run_hooks(source, fire).await };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                runtime.spawn(task);
+                runtime.spawn_boxed(task);
             }
             // A sync command on the main thread (an archive) has no runtime: a thread of its own.
             Err(_) => {

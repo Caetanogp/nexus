@@ -173,7 +173,7 @@ pub(crate) async fn check_grok_subscription(
     mut env: HashMap<String, String>,
 ) -> Result<(), String> {
     nexus_local_agents::grok::subscription_env(&mut env);
-    tokio::task::spawn_blocking(move || nexus_local_agents::grok::check_subscription(&program, &cwd, &env))
+    nexus_task::spawn_blocking(move || nexus_local_agents::grok::check_subscription(&program, &cwd, &env))
         .await
         .map_err(|_| "Could not verify Grok subscription settings.".to_owned())?
 }
@@ -662,7 +662,7 @@ pub(crate) async fn check_local_subscription(
     // A login probe can outlive a stop request. Only the actual agent gets its launcher token.
     let mut spawn = spawn.clone();
     remove_mcp_grants(&mut spawn.env);
-    let checked = tokio::task::spawn_blocking(move || {
+    let checked = nexus_task::spawn_blocking(move || {
         nexus_local_agents::check_login(coding, &spawn.program, &spawn.env, &spawn.cwd)
     })
     .await
@@ -904,7 +904,7 @@ pub async fn launch(
         None
     };
     // The person's switch is a `git config` run: read on a blocking thread, not on the launch's.
-    if tokio::task::spawn_blocking(move || nexus_client::commit_trailer::enabled_in(&probe))
+    if nexus_task::spawn_blocking(move || nexus_client::commit_trailer::enabled_in(&probe))
         .await
         .unwrap_or(false)
     {
@@ -1245,10 +1245,10 @@ pub(crate) mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let handler = std::sync::Arc::new(handler);
-        let task = tokio::spawn(async move {
+        let task = nexus_task::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let handler = handler.clone();
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 4096];
                     let mut header_end = None;

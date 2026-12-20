@@ -541,7 +541,7 @@ async fn a_refusal_waits_only_until_a_fresh_token_is_written() {
         machine_id: "machine".into(),
     };
     let files = Arc::new(AgentFiles::new(folder.path().to_path_buf()));
-    let task = tokio::spawn(run(Memory::with(&[]), gateway, files, HistorySecrets::default()));
+    let task = nexus_task::spawn(run(Memory::with(&[]), gateway, files, HistorySecrets::default()));
     let seen = tokio::time::timeout(Duration::from_secs(2), heads)
         .await
         .expect("a second call within 2 s, not the 10 minute recheck")

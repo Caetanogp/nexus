@@ -18,10 +18,10 @@ type Calls = Arc<Mutex<Vec<String>>>;
 async fn fake_browser(calls: Calls) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("address").port();
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let calls = calls.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let Ok(socket) = tokio_tungstenite::accept_async(stream).await else {
                     return;
                 };
@@ -431,7 +431,7 @@ async fn a_cloud_relay_runs_browser_calls_on_the_machine_not_in_the_app() {
     relay.browse_here(browsers);
     let token = relay.grant("t1", "gw|acme", "ns_1", "me");
     let address = relay.address();
-    let reply = tokio::task::spawn_blocking(move || {
+    let reply = nexus_task::spawn_blocking(move || {
         let request = json!({"token": token, "message": {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
             "params": {"name": "browser_open", "arguments": {"url": "https://shop.example.com/"}}}});
         app_socket::relay(&address, &request, Duration::from_secs(20)).expect("a reply")
@@ -448,7 +448,7 @@ async fn a_cloud_relay_runs_browser_calls_on_the_machine_not_in_the_app() {
     // Other tools still go to the app: with none connected, they say so at once.
     drop(pushes);
     let token = relay.grant("t1", "gw|acme", "ns_1", "me");
-    let reply = tokio::task::spawn_blocking(move || {
+    let reply = nexus_task::spawn_blocking(move || {
         let request = json!({"token": token, "tools": nexus_workbench::mcp_servers::PULL_REQUEST_TOOLS,
             "message": {"jsonrpc": "2.0", "id": 5}});
         app_socket::relay(&address, &request, Duration::from_secs(20)).expect("a reply")

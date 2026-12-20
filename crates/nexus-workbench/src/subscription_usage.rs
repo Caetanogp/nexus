@@ -129,7 +129,7 @@ impl Reporter {
         if self.agent == SessionAgent::Antigravity {
             let conversations = agy_conversations(spawn);
             let resumed = resumed.map(str::to_owned);
-            let before = tokio::task::spawn_blocking(move || Before::take(conversations, resumed.as_deref(), false))
+            let before = nexus_task::spawn_blocking(move || Before::take(conversations, resumed.as_deref(), false))
                 .await
                 .ok()?;
             Some(self.start(0, Some(before)))
@@ -143,7 +143,7 @@ impl Reporter {
         let (sender, receiver) = mpsc::unbounded_channel();
         let agent = self.agent;
         let agy_before = agy_before.map(Arc::new);
-        let worker = tokio::spawn(self.send_turns(receiver, agy_before.clone()));
+        let worker = nexus_task::spawn(self.send_turns(receiver, agy_before.clone()));
         Run {
             agent,
             next,
@@ -178,7 +178,7 @@ impl Reporter {
                     }) else {
                         continue;
                     };
-                    let read = tokio::task::spawn_blocking(move || {
+                    let read = nexus_task::spawn_blocking(move || {
                         antigravity_usage::read_through(&path, Some(baseline), through)
                     })
                     .await;
@@ -250,7 +250,7 @@ impl Run {
             return;
         };
         // Take the turn's high-water mark even while the previous turn's export is still in flight.
-        let through = tokio::task::spawn_blocking(move || antigravity_usage::max_idx(&path));
+        let through = nexus_task::spawn_blocking(move || antigravity_usage::max_idx(&path));
         let _ = self.sender.send(Turn::Antigravity {
             conversation: conversation.to_string(),
             model: model.unwrap_or("unknown").to_string(),

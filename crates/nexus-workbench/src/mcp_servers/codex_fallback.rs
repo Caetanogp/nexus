@@ -47,7 +47,7 @@ async fn check_in(spawn: &Spawn, skipped: &[String], root: &Path) -> Result<(), 
             check_table(&skipped, arg)?;
         }
     }
-    tokio::task::spawn_blocking(move || {
+    nexus_task::spawn_blocking(move || {
         let cwd = cwd.canonicalize().map_err(|_| UNCHECKED)?;
         #[cfg(unix)]
         check_file(&skipped, &root.join("etc/codex/config.toml"))?;

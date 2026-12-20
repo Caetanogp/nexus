@@ -236,7 +236,7 @@ impl Bench {
     /// The person's answer to `request` of `caller`, on a blocking thread as the app's command runs it.
     async fn answer(&self, caller: &str, request: &str, approve: bool) -> crate::Result<Value> {
         let (workbench, caller, request) = (self.workbench.clone(), caller.to_string(), request.to_string());
-        tokio::task::spawn_blocking(move || workbench.answer_app_action(&caller, &request, approve))
+        nexus_task::spawn_blocking(move || workbench.answer_app_action(&caller, &request, approve))
             .await
             .expect("answered")
     }

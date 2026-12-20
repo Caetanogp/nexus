@@ -1,3 +1,4 @@
+use nexus_task::SpawnBoxed;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -97,7 +98,7 @@ impl Project {
             // The organization read contains no source. Codex handles subscription inference locally.
             let client = match policy.await {
                 Ok(settings) if settings["agentSubscriptions"] == true && valid() => {
-                    let task = crate::code_run::runtime().spawn(plan::Client::discover());
+                    let task = crate::code_run::runtime().spawn_boxed(plan::Client::discover());
                     let _cancel = plan::Abort(task.abort_handle());
                     task.await.unwrap_or(Err(plan::Problem::Unavailable))
                 }
@@ -341,7 +342,7 @@ impl CompletionProvider for Provider {
                 let valid = valid.clone();
                 Arc::new(move || !stopped.load(Ordering::Acquire) && valid()) as Guard
             };
-            let task = crate::code_run::runtime().spawn(client.complete(prompt, permitted));
+            let task = crate::code_run::runtime().spawn_boxed(client.complete(prompt, permitted));
             let _cancel = plan::Abort(task.abort_handle());
             let answer = task.await.unwrap_or(Err(plan::Problem::Unavailable));
             if stopped.load(Ordering::Acquire) || !cx.update(|cx| current(cx)) {

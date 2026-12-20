@@ -11,9 +11,9 @@ use super::*;
 async fn gateway() -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
-    let server = tokio::spawn(async move {
+    let server = nexus_task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let mut buffer = Vec::new();
                 let mut chunk = [0u8; 4096];
                 let head = loop {

@@ -1,5 +1,6 @@
 //! Stage local drafts while a background reader verifies their thread's scope.
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{
@@ -82,7 +83,7 @@ struct Lookup {
 
 impl GpuiHost {
     pub(super) fn start_draft_admission(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
-        runtime.spawn(read_draft_scopes(
+        runtime.spawn_boxed(read_draft_scopes(
             Arc::downgrade(self),
             self.draft_admission.wake.clone(),
         ));
@@ -267,7 +268,7 @@ async fn read_draft_scopes(host: Weak<GpuiHost>, wake: Arc<Notify>) {
             continue;
         };
         let thread = lookup.thread.clone();
-        let scope = match tokio::task::spawn_blocking(move || read_thread_scope(&data, &thread)).await {
+        let scope = match nexus_task::spawn_blocking(move || read_thread_scope(&data, &thread)).await {
             Ok(Ok(scope)) => scope,
             Ok(Err(error)) => {
                 log::debug!("could not read the draft's session scope: {error}");

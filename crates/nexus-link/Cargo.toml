@@ -13,6 +13,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 # X25519 for the Noise ephemerals, the version nexus-client's HPKE already uses.
 curve25519-dalek.workspace = true
 # ChaCha20-Poly1305, HMAC-SHA256 and SHA-256 for Noise; Ed25519 for the identity step. Already in nexus-client.

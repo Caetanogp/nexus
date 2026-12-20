@@ -90,10 +90,10 @@ async fn the_runner_vouches_with_both_halves_and_gateways_refusal_names_its_code
         runner: key.signing_key(),
         cli: cli.signing_key(),
     });
-    let server = tokio::spawn(async move {
+    let server = nexus_task::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let fake = fake.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let service = service_fn(move |request| {
                     let fake = fake.clone();
                     async move { Ok::<_, Infallible>(fake.answer(request).await) }

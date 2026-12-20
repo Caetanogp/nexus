@@ -17,6 +17,7 @@ mod devtools;
 pub(crate) mod launch;
 mod machine;
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -91,7 +92,7 @@ impl Browsers {
             seq: AtomicU64::new(first_seq()),
         });
         let weak: Weak<Browsers> = Arc::downgrade(&browsers);
-        browsers.runtime.spawn(async move {
+        browsers.runtime.spawn_boxed(async move {
             loop {
                 tokio::time::sleep(SWEEP).await;
                 let Some(browsers) = weak.upgrade() else { break };

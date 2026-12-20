@@ -283,7 +283,7 @@ impl nexus_link::serve::Computer for ServeLeg {
         }
         if !self.1.swap(true, Ordering::SeqCst) {
             let backend = state.backend.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = backend.remote_control_consent(true).await {
                     eprintln!("nexus-workbench: Gateway did not record the Remote control answer: {error}");
                 }

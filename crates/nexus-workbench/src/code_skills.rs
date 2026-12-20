@@ -272,7 +272,7 @@ impl Workbench {
     /// workers, so a slow read never holds up session starts and other calls.
     async fn blocking_skill_spawn(&self, target: &Target) -> Result<Option<(SkillProbe, Spawn)>> {
         let (workbench, target) = (self.clone(), target.clone());
-        tokio::task::spawn_blocking(move || workbench.skill_spawn(&target))
+        nexus_task::spawn_blocking(move || workbench.skill_spawn(&target))
             .await
             .map_err(|error| format!("Could not read the agent's launch settings: {error}"))?
     }

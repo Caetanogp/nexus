@@ -10,6 +10,7 @@
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::{self, BoxFuture};
+use nexus_task::SpawnBoxed;
 
 use super::row_exit;
 use super::runs::Runs;
@@ -136,7 +137,7 @@ pub(super) fn cloud_delete(machine: String, wait: std::time::Duration) -> Answer
         return future::ready(Err(NOT_HERE.to_string())).boxed();
     };
     let (answer, answered) = oneshot::channel();
-    crate::code_run::runtime().spawn(async move {
+    crate::code_run::runtime().spawn_boxed(async move {
         tokio::time::sleep(wait).await;
         let machines = crate::machines::get();
         let _ = answer

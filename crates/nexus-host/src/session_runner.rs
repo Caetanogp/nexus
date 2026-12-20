@@ -193,7 +193,7 @@ impl SessionRunners {
             fence.token()
         );
         let holding = runner.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let stopped = holding.hold().await;
             let session = holding.fence().session();
             eprintln!(
@@ -244,7 +244,7 @@ impl SessionRunners {
             fence.token()
         );
         let holding = runner.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let stopped = holding.hold().await;
             let session = holding.fence().session();
             eprintln!(
@@ -381,7 +381,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut buffer = vec![0u8; 16 * 1024];
                 let read = stream.read(&mut buffer).await.unwrap_or(0);

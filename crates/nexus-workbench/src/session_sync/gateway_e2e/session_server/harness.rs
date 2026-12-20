@@ -141,10 +141,10 @@ impl Router {
             links: router.serve_links.clone(),
             serving: router.serving.clone(),
         };
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
                 let routes = routes.clone();
-                tokio::spawn(async move { route(client, routes).await });
+                nexus_task::spawn(async move { route(client, routes).await });
             }
         });
         router
@@ -210,7 +210,7 @@ async fn route(mut client: TcpStream, routes: Routes) {
     }
     serving.fetch_add(1, Ordering::SeqCst);
     let count = serving.clone();
-    let link = tokio::spawn(async move {
+    let link = nexus_task::spawn(async move {
         let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
         let _ = count.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
     });

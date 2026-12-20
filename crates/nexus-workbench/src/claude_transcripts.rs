@@ -11,6 +11,7 @@
 //! project folders, or Nexus's copy. The copy put back is new, so Claude Code's cleanup does not take it at once.
 //! When nothing is found, the resume fails and [`crate::resume_recovery`] starts over from Nexus's log.
 
+use nexus_task::SpawnBoxed;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -260,7 +261,7 @@ impl crate::Workbench {
     pub(crate) async fn restore_transcript(&self, thread_id: &str, place: Place, id: &str) {
         let config = self.config();
         let (thread_id, id) = (thread_id.to_string(), id.to_string());
-        let restored = tokio::task::spawn_blocking(move || {
+        let restored = nexus_task::spawn_blocking(move || {
             let Some(want) = place.expected(&id) else {
                 return Ok(None);
             };
@@ -298,7 +299,7 @@ impl crate::Workbench {
         };
         let thread_id = thread_id.to_string();
         let accounts = config.accounts;
-        runtime.spawn_blocking(move || {
+        runtime.spawn_blocking_boxed(move || {
             let copy = copy_path(&copies, &thread_id, &id);
             let profiles = place.profiles(accounts.as_deref());
             if let Err(error) = keep(&profiles, place.expected(&id).as_deref(), &id, &copy) {

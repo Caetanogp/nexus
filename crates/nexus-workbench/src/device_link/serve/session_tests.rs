@@ -276,7 +276,7 @@ fn open() -> Opened {
     let (down, inbox) = mpsc::unbounded_channel();
     let full = Arc::new(AtomicUsize::new(0));
     let told = full.clone();
-    let socket = tokio::spawn(super::run(
+    let socket = nexus_task::spawn(super::run(
         computer,
         state,
         Link { outbox, inbox },
@@ -664,7 +664,7 @@ async fn a_host(
     let hub = Arc::new(nexus_link::local::Hub::default());
     let (_stop, stop) = tokio::sync::watch::channel(false);
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let runs = tokio::spawn({
+    let runs = nexus_task::spawn({
         let (hub, dir) = (hub.clone(), dir.to_path_buf());
         async move {
             let _stop = _stop;
@@ -673,7 +673,7 @@ async fn a_host(
     });
     let (outbox, up) = mpsc::channel(64);
     let (down, inbox) = mpsc::unbounded_channel();
-    let socket = tokio::spawn(super::run(
+    let socket = nexus_task::spawn(super::run(
         computer,
         state(account),
         Link { outbox, inbox },
@@ -708,7 +708,7 @@ async fn attach(
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         wb.serve_attachment(
             attachment,
             account,
@@ -898,7 +898,7 @@ async fn the_runners_host_offers_its_computer_and_sends_a_runs_vouch_to_gateway(
     let hub = Arc::new(nexus_link::local::Hub::default());
     let (_stop, stop) = tokio::sync::watch::channel(false);
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let runs = tokio::spawn({
+    let runs = nexus_task::spawn({
         let (hub, dir) = (hub.clone(), dir.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
@@ -910,7 +910,7 @@ async fn the_runners_host_offers_its_computer_and_sends_a_runs_vouch_to_gateway(
     };
     let (outbox, up) = mpsc::channel(64);
     let (down, inbox) = mpsc::unbounded_channel();
-    let socket = tokio::spawn(super::run(
+    let socket = nexus_task::spawn(super::run(
         runner.clone(),
         state,
         Link { outbox, inbox },

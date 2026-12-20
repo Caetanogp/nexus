@@ -154,7 +154,7 @@ pub async fn prepare(
         let cwd = request.cwd.clone();
         let config_env = env.clone();
         let mut native = mcp.native;
-        run.native_mcp = tokio::task::spawn_blocking(move || {
+        run.native_mcp = nexus_task::spawn_blocking(move || {
             inspect_native(agent, &cwd, &config_env, variable, &mut native)?;
             native.names.sort_unstable();
             native.names.dedup();

@@ -16,6 +16,7 @@ grok = ["nexus-desktop-sessions/grok", "nexus-workbench/grok", "nexus-desktop-ag
 test-support = ["nexus-desktop-services/test-support", "nexus-desktop-sessions/test-support"]
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
 nexus-credentials.workspace = true
 nexus-client = { path = "../nexus-client", features = ["mcp"] }

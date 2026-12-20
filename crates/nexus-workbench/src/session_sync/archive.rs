@@ -191,7 +191,7 @@ impl Workbench {
         else {
             return true;
         };
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             if !crate::git::is_worktree(&dir) {
                 return true;
             }

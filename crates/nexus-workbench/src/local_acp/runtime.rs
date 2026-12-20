@@ -46,7 +46,7 @@ pub fn install_launch_setup(
 #[cfg(target_os = "linux")]
 async fn prepare_launch() -> Result<(CheckLaunchPolicy, Option<crate::agent_cli_config::EmptyConfig>)> {
     let setup = *LAUNCH_SETUP.get().ok_or(super::UNAVAILABLE)?;
-    tokio::task::spawn_blocking(move || {
+    nexus_task::spawn_blocking(move || {
         (setup.check_policy)()?;
         Ok((setup.check_policy, (setup.prepare_config)()))
     })

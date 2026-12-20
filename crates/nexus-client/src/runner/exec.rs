@@ -174,10 +174,10 @@ pub async fn run_job(
     let (tx, mut rx) = mpsc::unbounded_channel::<Raw>();
     let mut pumps = Vec::new();
     if let Some(stdout) = child.stdout.take() {
-        pumps.push(tokio::spawn(pump(stdout, Stream::Stdout, tx.clone())));
+        pumps.push(nexus_task::spawn(pump(stdout, Stream::Stdout, tx.clone())));
     }
     if let Some(stderr) = child.stderr.take() {
-        pumps.push(tokio::spawn(pump(stderr, Stream::Stderr, tx.clone())));
+        pumps.push(nexus_task::spawn(pump(stderr, Stream::Stderr, tx.clone())));
     }
     drop(tx);
 

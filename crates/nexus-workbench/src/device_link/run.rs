@@ -651,7 +651,7 @@ impl Workbench {
                         let replier = replier.clone();
                         async move { replier.send(peer, message).await }
                     });
-                    tokio::spawn(async move {
+                    nexus_task::spawn(async move {
                         let id = command.id.clone();
                         let state = move |state: &str, reason: Option<&str>| {
                             let _ = states.send(Message::CommandState(CommandState {
@@ -674,7 +674,7 @@ impl Workbench {
                         let replier = replier.clone();
                         Box::pin(async move { replier.send(peer, message).await })
                     });
-                    let task = tokio::spawn(super::watch::watch(
+                    let task = nexus_task::spawn(super::watch::watch(
                         self.clone(),
                         backend.clone(),
                         device,
@@ -760,7 +760,7 @@ impl Carried {
             Serving::Offer(offer) => {
                 if self.vouches && self.ours && self.offered.is_none() {
                     self.offered = Some(offer.clone());
-                    tokio::spawn(answer_offer(run.clone(), backend.clone(), replier.clone(), offer));
+                    nexus_task::spawn(answer_offer(run.clone(), backend.clone(), replier.clone(), offer));
                 }
             }
             Serving::Vouched { computer_id, refused } => {
@@ -783,14 +783,14 @@ impl Carried {
         let (outbox, mut ups) = mpsc::channel::<Up>(64);
         let (inbox, downs) = mpsc::unbounded_channel();
         let replier = replier.clone();
-        let forward = tokio::spawn(async move {
+        let forward = nexus_task::spawn(async move {
             while let Some(up) = ups.recv().await {
                 if !replier.serve_up(up).await {
                     break;
                 }
             }
         });
-        let session = tokio::spawn(super::serve::carried(
+        let session = nexus_task::spawn(super::serve::carried(
             run.clone(),
             backend.clone(),
             nexus_link::serve::Link { outbox, inbox: downs },

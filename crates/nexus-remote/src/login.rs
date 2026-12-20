@@ -38,12 +38,12 @@ impl Logins {
     /// stopped first. It does not clear the entry when the task ends: the caller calls `finish` for that.
     fn start<T: Send + 'static>(&self, id: &str, work: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
         let Ok(mut logins) = self.0.lock() else {
-            return tokio::spawn(work);
+            return nexus_task::spawn(work);
         };
         if let Some(old) = logins.remove(id) {
             old.abort();
         }
-        let task = tokio::spawn(work);
+        let task = nexus_task::spawn(work);
         logins.insert(id.to_string(), task.abort_handle());
         task
     }

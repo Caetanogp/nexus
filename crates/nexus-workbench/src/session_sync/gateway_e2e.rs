@@ -98,12 +98,12 @@ impl Proxy {
         let down = Arc::new(AtomicBool::new(false));
         let links: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
         let (accept_down, accept_links) = (down.clone(), links.clone());
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             while let Ok((mut client, _)) = listener.accept().await {
                 if accept_down.load(Ordering::SeqCst) {
                     continue;
                 }
-                let link = tokio::spawn(async move {
+                let link = nexus_task::spawn(async move {
                     if let Ok(mut server) = TcpStream::connect(("127.0.0.1", upstream)).await {
                         let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
                     }

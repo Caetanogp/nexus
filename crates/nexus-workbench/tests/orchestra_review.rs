@@ -82,7 +82,7 @@ async fn a_remembered_answer_does_not_skip_the_card_of_a_review_start() {
         .expect("saved answer");
     let lead = review_session(&s, &s.project, PermissionMode::AcceptEdits).await;
     let at = first_endpoint(&s).await;
-    let call = tokio::spawn(async move {
+    let call = nexus_task::spawn(async move {
         start_over_mcp(
             &at,
             json!({"agent": "claude", "title": "Second opinion", "prompt": "Review the tests", "key": "second"}),

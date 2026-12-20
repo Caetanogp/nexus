@@ -65,10 +65,10 @@ async fn fake_gateway(state: Arc<Mutex<State>>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap_or_else(|e| panic!("{e}"));
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     let next = Arc::new(AtomicU64::new(1));
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
             let (state, next) = (state.clone(), next.clone());
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let mut route = None;
                 let decide = |request: &Request, response: Response| {
                     let path = request.uri().path().to_string();
@@ -267,7 +267,7 @@ async fn the_app_reaches_the_host_through_gateway() {
     );
 
     let (stop, stopped) = watch::channel(false);
-    let line_out = tokio::spawn(nexus_host::relay::run_with(
+    let line_out = nexus_task::spawn(nexus_host::relay::run_with(
         running.server.clone(),
         sources(&running.root, port),
         stopped,
@@ -366,7 +366,7 @@ async fn a_refused_token_or_a_missing_route_waits_the_long_time() {
         let state = Arc::new(Mutex::new(State::default()));
         let port = fake_gateway(state.clone()).await;
         let (stop, stopped) = watch::channel(false);
-        let line_out = tokio::spawn(nexus_host::relay::run_with(
+        let line_out = nexus_task::spawn(nexus_host::relay::run_with(
             running.server.clone(),
             sources_with(&running.root, port, machine, token),
             stopped,
@@ -395,7 +395,7 @@ async fn a_fresh_token_in_the_credentials_file_dials_again_at_once() {
     let port = fake_gateway(state.clone()).await;
     let sources = sources_with(&running.root, port, MACHINE, STALE);
     let (stop, stopped) = watch::channel(false);
-    let line_out = tokio::spawn(nexus_host::relay::run_with(
+    let line_out = nexus_task::spawn(nexus_host::relay::run_with(
         running.server.clone(),
         sources.clone(),
         stopped,

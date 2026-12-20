@@ -38,7 +38,7 @@ async fn forwarding_never_holds_the_upload_pass() {
     *f.backend.forwardable.lock().expect("plan") = vec!["other".into()];
     f.backend.forward_gate.store(true, Ordering::SeqCst);
     let wb = f.wb.clone();
-    let forwarding = tokio::spawn(async move { wb.forward_keys_once().await });
+    let forwarding = nexus_task::spawn(async move { wb.forward_keys_once().await });
     f.backend.forward_entered.notified().await;
 
     // A forward hangs on Gateway: an upload pass still runs to the end.

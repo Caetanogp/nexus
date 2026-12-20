@@ -23,7 +23,7 @@ pub fn install_service_usage_reader(read: PlanReader) {
 /// Run a blocking plan reader on the host's blocking pool.
 pub fn run_plan_reader(read: PlanReader) -> BoxFuture<'static, Vec<PlanUsage>> {
     Box::pin(async move {
-        tokio::task::spawn_blocking(read)
+        nexus_task::spawn_blocking(read)
             .await
             .ok()
             .and_then(Result::ok)

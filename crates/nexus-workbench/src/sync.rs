@@ -118,7 +118,7 @@ impl Workbench {
     pub async fn fetch(&self, thread_id: &str, repo: Option<&str>) -> Result<GitState> {
         let (dir, own) = self.sync_folder(thread_id, repo)?;
         let skip = self.turn_running_in(&dir)?;
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             if !skip && git::in_repo(&dir) && fetch_due(&dir) {
                 let _ = git::fetch(&dir);
             }
@@ -136,7 +136,7 @@ impl Workbench {
         if self.turn_running_in(&dir)? {
             return Err(BUSY.into());
         }
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let pulled = git::pull(&dir, rebase)?;
             Ok(Pull {
                 git: read_git(&dir, own),
@@ -161,7 +161,7 @@ impl Workbench {
             return Err(BUSY.into());
         }
         let name = name.to_string();
-        let state = tokio::task::spawn_blocking(move || {
+        let state = nexus_task::spawn_blocking(move || {
             git::create_branch(&dir, &name)?;
             Ok::<_, String>(read_git(&dir, false))
         })

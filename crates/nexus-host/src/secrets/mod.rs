@@ -26,7 +26,7 @@ impl UploadSecrets {
     pub(crate) async fn snapshot(&self) -> Result<Redactor, Unavailable> {
         let files = self.files.clone();
         let values = self.values.clone();
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             files.learn_history_secrets();
             values.snapshot()
         })

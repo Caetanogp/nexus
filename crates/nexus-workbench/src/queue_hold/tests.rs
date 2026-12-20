@@ -274,7 +274,7 @@ async fn a_linked_message_waits_for_a_retiring_run_and_attempts_a_fresh_launch()
     live.mark_reaped();
     let record = workbench.record("t").expect("session");
     let retiring = workbench.clone();
-    let finished = tokio::spawn(async move { retiring.finish("t", &live, (0, None), Instant::now()).await });
+    let finished = nexus_task::spawn(async move { retiring.finish("t", &live, (0, None), Instant::now()).await });
     let started = workbench
         .start(record, user_input("linked message"), 1, StartTurn::LINKED, 0, None)
         .await

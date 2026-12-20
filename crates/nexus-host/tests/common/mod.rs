@@ -230,7 +230,7 @@ fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
     let socket = root.join("host.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap_or_else(|e| panic!("{e}"));
     let (stop, stopped) = watch::channel(false);
-    tokio::spawn(serve_unix(listener, server.clone(), stopped));
+    nexus_task::spawn(serve_unix(listener, server.clone(), stopped));
     Running {
         root,
         socket,

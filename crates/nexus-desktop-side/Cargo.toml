@@ -14,6 +14,7 @@ license = "MIT"
 test-support = ["nexus-desktop-services/test-support", "nexus-desktop-sessions/test-support"]
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
 nexus-desktop-pages = { path = "../nexus-desktop-pages" }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }

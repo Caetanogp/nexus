@@ -701,7 +701,7 @@ impl Api {
             Some(consent) => match consent.project(project_id) {
                 Some(project) => {
                     let path = std::path::PathBuf::from(&project.path);
-                    tokio::task::spawn_blocking(move || crate::git::worktree_bases(&path))
+                    nexus_task::spawn_blocking(move || crate::git::worktree_bases(&path))
                         .await
                         .map_err(|error| error.to_string())
                         .and_then(|bases| bases)

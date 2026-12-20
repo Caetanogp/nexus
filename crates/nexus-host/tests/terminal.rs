@@ -77,7 +77,7 @@ async fn a_relayed_client_takes_terminal_actions() {
     let (app, host) = tokio::io::duplex(64 * 1024);
     let (_stop, stopped) = watch::channel(false);
     let server = Arc::clone(&running.server);
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         let ws = tokio_tungstenite::accept_async(host)
             .await
             .unwrap_or_else(|e| panic!("{e}"));

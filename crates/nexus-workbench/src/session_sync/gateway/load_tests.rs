@@ -134,10 +134,10 @@ impl Host for LoadHost {
 async fn serve(stand: Arc<Stand>) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let url = format!("http://{}", listener.local_addr().expect("address"));
-    let server = tokio::spawn(async move {
+    let server = nexus_task::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let stand = stand.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let service = service_fn(move |request| {
                     let stand = stand.clone();
                     async move { Ok::<_, Infallible>(stand.answer(request).await) }
@@ -207,7 +207,7 @@ impl Load {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let running = {
             let wb = wb.clone();
-            tokio::spawn(async move { wb.run_session_sync(stopped).await })
+            nexus_task::spawn(async move { wb.run_session_sync(stopped).await })
         };
         Load {
             stand,

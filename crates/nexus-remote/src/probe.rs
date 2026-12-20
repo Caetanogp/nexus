@@ -308,7 +308,7 @@ pub async fn login(installer: &Installer, gateway: Option<&str>, step: impl Fn(L
         .map_err(|e| format!("Could not run ssh: {e}. Is OpenSSH installed?"))?;
     let stdout = child.stdout.take().ok_or("Could not talk to ssh.")?;
     let mut stderr = child.stderr.take().ok_or("Could not talk to ssh.")?;
-    let errors = tokio::spawn(async move {
+    let errors = nexus_task::spawn(async move {
         let mut text = String::new();
         let _ = stderr.read_to_string(&mut text).await;
         text

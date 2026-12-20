@@ -6,6 +6,7 @@
 //! commits that are on no remote. The lifecycle itself is `crate::cloud`'s.
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
+use nexus_task::SpawnBoxed;
 use std::collections::HashSet;
 
 use futures::channel::oneshot;
@@ -313,7 +314,7 @@ pub(super) fn on_runtime<T: Send + 'static>(
     then: impl FnOnce(&mut Workspace, T, &mut Window, &mut Context<Workspace>) + 'static,
 ) {
     let (answer, answered) = oneshot::channel();
-    crate::code_run::runtime().spawn(async move {
+    crate::code_run::runtime().spawn_boxed(async move {
         let _ = answer.send(work.await);
     });
     cx.spawn_in(window, async move |this, cx| {
@@ -946,7 +947,7 @@ impl Workspace {
             let read = super::cloud_memory::MemoryRead::start(&self.projects, repo, |id| self.runs(id));
             (read, repo.to_string())
         });
-        let task = crate::code_run::runtime().spawn(async move {
+        let task = crate::code_run::runtime().spawn_boxed(async move {
             let mut start = start;
             start.memory = match memory {
                 Some((read, repo)) => super::cloud_memory::cloud_memory(read, repo).await,

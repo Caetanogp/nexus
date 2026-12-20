@@ -43,11 +43,11 @@ impl Gateway {
             .unwrap_or_else(|e| panic!("{e}"));
         let url = format!("http://{}", listener.local_addr().unwrap_or_else(|e| panic!("{e}")));
         let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
-        tokio::spawn({
+        nexus_task::spawn({
             let seen = seen.clone();
             async move {
                 while let Ok((stream, _)) = listener.accept().await {
-                    tokio::spawn(answer(stream, seen.clone()));
+                    nexus_task::spawn(answer(stream, seen.clone()));
                 }
             }
         });
@@ -690,7 +690,7 @@ async fn its_agents_reach_the_apps_tools_through_it() {
     assert!(!launch_token.is_empty());
     let launch = json!({"token": launch_token, "tools": app_socket::LAUNCH_TOOLS,
                         "message": {"jsonrpc": "2.0", "id": 1, "method": "launch", "params": {"name": "nexus"}}});
-    let launched = tokio::task::spawn_blocking(move || app_socket::relay(&address, &launch, REPLY_WAIT))
+    let launched = nexus_task::spawn_blocking(move || app_socket::relay(&address, &launch, REPLY_WAIT))
         .await
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_else(|e| panic!("{e}"));
@@ -714,7 +714,7 @@ async fn its_agents_reach_the_apps_tools_through_it() {
     // comes back.
     let message = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "watch_pull_request"}});
     let request = json!({"token": credential, "tools": PULL_REQUEST_TOOLS, "message": message});
-    let asked = tokio::task::spawn_blocking(move || app_socket::relay(&address, &request, REPLY_WAIT));
+    let asked = nexus_task::spawn_blocking(move || app_socket::relay(&address, &request, REPLY_WAIT));
     let relayed = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             match heard.recv().await {
@@ -741,7 +741,7 @@ async fn its_agents_reach_the_apps_tools_through_it() {
 
     // A credential the service did not hand out gets nothing from the app.
     let forged = json!({"token": "forged", "tools": PULL_REQUEST_TOOLS, "message": message});
-    let refused = tokio::task::spawn_blocking(move || app_socket::relay(&address, &forged, REPLY_WAIT))
+    let refused = nexus_task::spawn_blocking(move || app_socket::relay(&address, &forged, REPLY_WAIT))
         .await
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_else(|e| panic!("{e}"));

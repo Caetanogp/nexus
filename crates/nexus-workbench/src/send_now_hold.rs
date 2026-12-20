@@ -2,6 +2,7 @@
 //! the turn yet, so `Workbench::queue_steer` puts it first in the queue. This file sends it into the turn once the
 //! hold lets go, as the person asked, instead of leaving it to wait for the turn's end.
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,7 +57,7 @@ impl Workbench {
             return;
         };
         let (workbench, id, run) = (self.clone(), thread_id.to_string(), Arc::downgrade(live));
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             let give_up = tokio::time::Instant::now() + OWED_GRACE + RETRY;
             while tokio::time::Instant::now() < give_up {
                 tokio::time::sleep(RETRY).await;

@@ -316,7 +316,7 @@ impl Projects {
     pub fn clean_up_now(&self) -> Answer<LastCleanup> {
         let (host, sweeps, settings) = (self.host.clone(), self.sweeps.clone(), self.settings.clone());
         ask(&self.api, &self.runtime, move |api| async move {
-            let rules = tokio::task::spawn_blocking(move || settings().worktree_cleanup.unwrap_or_default())
+            let rules = nexus_task::spawn_blocking(move || settings().worktree_cleanup.unwrap_or_default())
                 .await
                 .unwrap_or_default();
             if !rules.any() {

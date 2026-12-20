@@ -549,7 +549,7 @@ impl Workbench {
         ) {
             // The walk up the folders reads files, which may be slow (a network mount): off the async workers.
             let cwd = spawn.cwd.clone();
-            let named = tokio::task::spawn_blocking(move || folder_names_server(&cwd))
+            let named = nexus_task::spawn_blocking(move || folder_names_server(&cwd))
                 .await
                 .unwrap_or(true);
             if named {

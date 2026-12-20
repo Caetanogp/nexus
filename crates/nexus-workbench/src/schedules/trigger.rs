@@ -99,7 +99,7 @@ pub(crate) async fn bind(inner: Weak<Inner>, port: u16) -> std::io::Result<Serve
         port,
         connections: AtomicUsize::new(0),
     });
-    let accept = tokio::spawn(accept(listener, shared)).abort_handle();
+    let accept = nexus_task::spawn(accept(listener, shared)).abort_handle();
     Ok(Server { port, accept })
 }
 
@@ -115,7 +115,7 @@ fn accept(listener: TcpListener, shared: Arc<Shared>) -> futures::future::BoxFut
                 shared.connections.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
-            tokio::spawn(serve(stream, shared.clone()));
+            nexus_task::spawn(serve(stream, shared.clone()));
         }
     })
 }

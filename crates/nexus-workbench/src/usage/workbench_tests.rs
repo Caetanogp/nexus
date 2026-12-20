@@ -127,7 +127,7 @@ async fn a_hung_host_times_out_once_for_all_waiters_and_keeps_cached_usage() {
 async fn a_report_worker_survives_a_cancelled_waiter_and_remains_single_flight_past_cooldown() {
     let (workbench, host) = workbench();
     host.used.store(5, Ordering::SeqCst);
-    let first = tokio::spawn({
+    let first = nexus_task::spawn({
         let workbench = workbench.clone();
         async move { codex(&workbench).await }
     });
@@ -570,11 +570,11 @@ async fn codex(workbench: &Workbench) -> Status {
 #[tokio::test(start_paused = true)]
 async fn concurrent_reports_share_one_host_read_and_all_filters_share_the_cooldown() {
     let (workbench, host) = workbench();
-    let first = tokio::spawn({
+    let first = nexus_task::spawn({
         let wb = workbench.clone();
         async move { codex(&wb).await }
     });
-    let second = tokio::spawn({
+    let second = nexus_task::spawn({
         let wb = workbench.clone();
         async move {
             wb.usage_report(Some(SessionAgent::Claude), Some("opus"), None)
@@ -609,7 +609,7 @@ async fn reset_drops_the_old_window_and_discards_a_pre_reset_read_in_flight() {
     host.replies.add_permits(1);
     assert_eq!(codex(&workbench).await, Status::Exhausted);
 
-    let rotation = tokio::spawn({
+    let rotation = nexus_task::spawn({
         let wb = workbench.clone();
         async move { wb.read_plans_for_rotation().await }
     });

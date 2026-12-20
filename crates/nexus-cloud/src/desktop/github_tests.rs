@@ -269,7 +269,7 @@ async fn a_late_empty_answer_cannot_replace_a_new_connection() {
     let previous = cloud.clone();
     // The observer waits synchronously. Keep the runtime free to serve the next Gateway request.
     let runtime = tokio::runtime::Handle::current();
-    let pending = tokio::task::spawn_blocking(move || runtime.block_on(previous.account()));
+    let pending = nexus_task::spawn_blocking(move || runtime.block_on(previous.account()));
     tokio::time::timeout(Duration::from_secs(10), waiting)
         .await
         .expect("response")

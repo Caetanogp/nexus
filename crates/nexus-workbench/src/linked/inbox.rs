@@ -20,6 +20,7 @@ mod nudge;
 pub mod pull;
 mod steer_claim;
 
+use nexus_task::SpawnBoxed;
 use serde::Serialize;
 
 use super::{Halt, OrchCode, OrchError, refuse};
@@ -336,7 +337,7 @@ impl Workbench {
             return;
         };
         let (this, id) = (self.clone(), thread_id.to_string());
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             if let Err(error) = this.pump_inbox(&id).await {
                 eprintln!("nexus-workbench: {id}: {error}");
             }

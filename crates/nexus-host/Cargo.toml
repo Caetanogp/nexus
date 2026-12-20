@@ -30,6 +30,7 @@ path = "../nexus-workbench/src/bin/fake-codex.rs"
 test = false
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 nexus-credentials.workspace = true
 # `mcp`: the built-in `nexus` server a server's agents get (`src/mcp.rs`).
 nexus-client = { path = "../nexus-client", features = ["mcp"] }

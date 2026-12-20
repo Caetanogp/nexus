@@ -59,7 +59,7 @@ pub(super) struct HttpCache(Mutex<HashMap<Binary, Entry>>);
 impl HttpCache {
     pub(super) async fn check(&self, spawn: &Spawn, deadline: Duration) -> Option<AppHttpProbe> {
         let path = spawn.cwd.join(&spawn.program);
-        let binary = tokio::task::spawn_blocking(move || Binary::read(path))
+        let binary = nexus_task::spawn_blocking(move || Binary::read(path))
             .await
             .ok()
             .flatten();

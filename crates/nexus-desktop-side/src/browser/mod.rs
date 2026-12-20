@@ -32,6 +32,7 @@ pub mod width;
 
 use crate::ui::glass::FloatingGround;
 use crate::ui::tooltip::{self, Tip as _};
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -926,7 +927,7 @@ impl Browser {
         let Some(server) = &self.server else {
             return;
         };
-        let job = crate::code_run::runtime().spawn((server.opener)(port));
+        let job = crate::code_run::runtime().spawn_boxed((server.opener)(port));
         self.forwarding = Some(cx.spawn_in(window, async move |this, cx| {
             let opened = job.await.unwrap_or_else(|error| Err(error.to_string()));
             let updated = this.update_in(cx, |this, window, cx| {
@@ -1162,8 +1163,8 @@ impl Browser {
         let jobs: Vec<_> = addresses
             .into_iter()
             .map(|address| match &opener {
-                Some(opener) => runtime.spawn(server_preview::probe(opener.clone(), address)),
-                None => runtime.spawn(async move { (nexus_browser::preview::probe(address).await, None) }),
+                Some(opener) => runtime.spawn_boxed(server_preview::probe(opener.clone(), address)),
+                None => runtime.spawn_boxed(async move { (nexus_browser::preview::probe(address).await, None) }),
             })
             .collect();
         cx.spawn(async move |this, cx| {

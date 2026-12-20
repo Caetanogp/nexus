@@ -1168,7 +1168,7 @@ async fn account_switch_during_key_preparation_prevents_the_upload() {
     f.event("a", "private");
     f.backend.key_gate.store(true, Ordering::SeqCst);
     let wb = f.wb.clone();
-    let task = tokio::spawn(async move { wb.sync_sessions_once().await });
+    let task = nexus_task::spawn(async move { wb.sync_sessions_once().await });
     f.backend.key_entered.notified().await;
     *f.host.0.lock().expect("host") = Some(FakeBackend::new("user-b"));
     f.backend.key_resume.notify_one();
@@ -1267,7 +1267,7 @@ async fn a_live_session_event_reads_the_local_children_queue_before_its_poll() {
     f.wb.set_code_control(true).expect("phone control on");
     let wb = f.wb.clone();
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(async move { wb.run_session_sync(stopped).await });
+    let worker = nexus_task::spawn(async move { wb.run_session_sync(stopped).await });
     async fn until(done: impl Fn() -> bool) {
         for _ in 0..100_000 {
             if done() {
@@ -1305,7 +1305,7 @@ async fn shutdown_cancels_a_hung_upload_and_keeps_its_durable_retry() {
     f.event("a", "keep me");
     f.backend.fault(Fault::Hang);
     let wb = f.wb.clone();
-    let worker = tokio::spawn(async move { wb.run_session_sync_until_shutdown().await });
+    let worker = nexus_task::spawn(async move { wb.run_session_sync_until_shutdown().await });
     f.backend.entered.notified().await;
     f.wb.shutdown().await;
     tokio::time::timeout(Duration::from_secs(1), worker)
@@ -1384,7 +1384,7 @@ async fn policy_change_during_key_preparation_sends_no_content() {
     f.event("a", "private");
     f.backend.key_gate.store(true, Ordering::SeqCst);
     let wb = f.wb.clone();
-    let task = tokio::spawn(async move { wb.sync_sessions_once().await });
+    let task = nexus_task::spawn(async move { wb.sync_sessions_once().await });
     f.backend.key_entered.notified().await;
     *f.backend.policy.lock().expect("policy") = ContentPolicy::NeverLeaves;
     f.backend.key_resume.notify_one();
@@ -1511,7 +1511,7 @@ async fn an_unconfigured_host_keeps_owned_and_new_sessions_local_until_shutdown(
     f.event("local", "local only");
     assert!(f.wb.store().sync_target("local").expect("target").is_none());
     let wb = f.wb.clone();
-    let worker = tokio::spawn(async move { wb.run_session_sync_until_shutdown().await });
+    let worker = nexus_task::spawn(async move { wb.run_session_sync_until_shutdown().await });
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
@@ -1903,7 +1903,7 @@ async fn unrelated_thread_deletion_does_not_wait_for_a_slow_upload() {
     f.event("b", "other");
     f.backend.fault(Fault::Hang);
     let wb = f.wb.clone();
-    let pass = tokio::spawn(async move { wb.sync_sessions_once().await });
+    let pass = nexus_task::spawn(async move { wb.sync_sessions_once().await });
     f.backend.entered.notified().await;
     tokio::time::timeout(Duration::from_millis(100), f.wb.delete_thread("unrelated"))
         .await

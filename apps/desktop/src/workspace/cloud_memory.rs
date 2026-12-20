@@ -52,7 +52,7 @@ pub(super) async fn cloud_memory(read: MemoryRead, repo: String) -> Option<Cloud
         MemoryRead::Unreadable => Some(Err("unreadable".into())),
     };
     let sharing = sharing_for(read);
-    tokio::task::spawn_blocking(move || copy_for(&Store::local().ok()?, &repo, sharing))
+    nexus_task::spawn_blocking(move || copy_for(&Store::local().ok()?, &repo, sharing))
         .await
         .ok()
         .flatten()

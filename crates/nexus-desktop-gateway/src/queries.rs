@@ -1,6 +1,7 @@
 //! Saved reads and local writes share bounded freshness and credential guards.
 use super::{Gateway, Verb};
 use nexus_client::Client;
+use nexus_task::SpawnBoxed;
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -265,7 +266,7 @@ impl Gateway {
     pub fn preload_session(&self, id: String) {
         let path = nexus_client::chat::session(&id);
         let call = self.prepare(Verb::Get, path, None);
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let saved =
                 crate::warm_cache::key(&call.client, &call.path).is_some_and(|key| call.cache.get(&key).is_some());
             if !saved {
@@ -303,7 +304,7 @@ impl Gateway {
         let offline = self.inner.offline.load(Ordering::SeqCst);
         #[cfg(not(any(test, feature = "test-support")))]
         let offline = false;
-        let first = (!offline).then(|| self.inner.runtime.spawn(call.clone().execute()));
+        let first = (!offline).then(|| self.inner.runtime.spawn_boxed(call.clone().execute()));
         let runtime = self.inner.runtime.clone();
         async move {
             let Some(mut task) = first else {
@@ -329,7 +330,7 @@ impl Gateway {
                         return call.failed("The data changed while refreshing. Try again.");
                     }
                     retries -= 1;
-                    task = runtime.spawn(call.clone().execute());
+                    task = runtime.spawn_boxed(call.clone().execute());
                     continue;
                 }
                 return result;

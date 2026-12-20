@@ -601,7 +601,7 @@ fn notices(wb: &Workbench, caller: &str, id: &str) -> Vec<String> {
 #[tokio::test(start_paused = true)]
 async fn protocol_schedules_each_timeout_even_when_a_summary_sweeps_both() {
     // Keep time under the test's control while loopback and blocking calls run.
-    let clock = tokio::spawn(async {
+    let clock = nexus_task::spawn(async {
         loop {
             tokio::task::yield_now().await;
         }

@@ -1,5 +1,6 @@
 //! The order in which watched exits are delivered.
 
+use nexus_task::SpawnBoxed;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
@@ -36,7 +37,7 @@ impl ExitQueue {
         let queue = self.clone();
         match runtime {
             Some(runtime) => {
-                runtime.spawn(async move { queue.drain() });
+                runtime.spawn_boxed(async move { queue.drain() });
             }
             None => {
                 std::thread::spawn(move || queue.drain());

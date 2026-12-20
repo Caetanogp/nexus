@@ -12,6 +12,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 # The wire types (`api::{Request, Reply, HostInfo, PROTOCOL}`) and `process::async_command` (no console on Windows).
 nexus-workbench = { path = "../nexus-workbench" }
 # Pinned to the desktop app's versions.

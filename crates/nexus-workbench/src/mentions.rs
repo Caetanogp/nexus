@@ -341,7 +341,7 @@ where
     let until = tokio::time::Instant::now() + deadline;
     let lookups = numbers.iter().map(|&number| {
         let lookup = lookup.clone();
-        tokio::time::timeout_at(until, tokio::task::spawn_blocking(move || lookup(number)))
+        tokio::time::timeout_at(until, nexus_task::spawn_blocking(move || lookup(number)))
     });
     futures::future::join_all(lookups)
         .await

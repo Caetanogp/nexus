@@ -32,11 +32,11 @@ async fn a_copy_received_without_acknowledgement_remains_an_exposure_before_the_
     let proxy_url = format!("http://{}", listener.local_addr().expect("address"));
     let serving = client.clone();
     let refusing = fail.clone();
-    let proxy = tokio::spawn(async move {
+    let proxy = nexus_task::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let upstream = serving.clone();
             let refusing = refusing.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let service = service_fn(move |request: Request<Incoming>| {
                     let upstream = upstream.clone();
                     let refusing = refusing.clone();

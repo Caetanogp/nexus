@@ -23,6 +23,7 @@ mod revoked_tests;
 pub mod team_sessions;
 mod theme_save;
 
+use nexus_task::SpawnBoxed;
 pub use theme_save::ThemeSaved;
 use theme_save::theme_saved;
 
@@ -860,7 +861,7 @@ impl Gateway {
         }
         let refresh = self.request_result(Verb::Get, path, None);
         let gateway = self.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let reply = refresh.await;
             let answer = reply.answer;
             if epoch.load(Ordering::SeqCst) != expected {
@@ -891,7 +892,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::notifications::INBOX);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let path = nexus_client::notifications::mark(&id, mark.path());
             let item = client
                 .post(&path, json!({}))
@@ -914,7 +915,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::notifications::INBOX);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             use futures::StreamExt;
             let mut results = Vec::new();
             let mut ids = known;
@@ -969,7 +970,7 @@ impl Gateway {
     pub fn docs_index(&self) {
         let gateway = self.clone();
         let site = self.site();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let index = read_text(&site, "/llms.txt")
                 .await
                 .map(|text| crate::docs::sections(&text));
@@ -981,7 +982,7 @@ impl Gateway {
     pub fn docs_page(&self, path: String) {
         let gateway = self.clone();
         let site = self.site();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let page = read_text(&site, &crate::docs::markdown_path(&path))
                 .await
                 .map(|markdown| (path, markdown));
@@ -1124,7 +1125,7 @@ impl Gateway {
         }
         let refresh = self.request_result(Verb::Get, path.to_string(), None);
         let gateway = self.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let reply = refresh.await;
             let answer = reply.answer.map_err(|error| error.to_string());
             if epoch.load(Ordering::SeqCst) != expected
@@ -1171,7 +1172,7 @@ impl Gateway {
     /// The start-readiness spend check has its own deadline, below the client's general request timeout.
     pub fn start_budget_snapshot(&self) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
         let client = self.client();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             tokio::time::timeout(
                 std::time::Duration::from_secs(25),
                 client.get(nexus_client::spend::SPEND),
@@ -1191,7 +1192,7 @@ impl Gateway {
         body: Option<Value>,
     ) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
         let client = self.client();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             let body = body.unwrap_or_else(|| json!({}));
             match verb {
                 Verb::Get => client.get(&path).await,
@@ -1270,7 +1271,7 @@ impl Gateway {
             agent
         };
         let awake = matches!(call, crate::agent::Call::Ask { .. }).then(crate::keep_awake::Request::start);
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             let _awake = awake;
             use futures::StreamExt as _;
             let headers = [
@@ -1379,7 +1380,7 @@ impl Gateway {
     pub fn search(&self, seq: u64, query: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let path = nexus_client::library::search(&query);
             let results = client
                 .get(&path)
@@ -1394,7 +1395,7 @@ impl Gateway {
     pub fn frame_artifact(&self, id: String, path: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let mint = nexus_client::library::artifact_frame(&id);
             let frame = client
                 .get(&mint)
@@ -1439,7 +1440,7 @@ impl Gateway {
         }
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let frame = client
                 .get(&mint)
                 .await
@@ -1474,7 +1475,7 @@ impl Gateway {
         };
         let inner = self.inner.clone();
         let client = self.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let answer = client
                 .get(&nexus_client::library::page_frame(&id, version))
                 .await
@@ -1492,7 +1493,7 @@ impl Gateway {
     pub fn frame_page(&self, id: String, path: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let frame = client
                 .get(&nexus_client::library::page_frame(&id, "latest"))
                 .await
@@ -1548,7 +1549,7 @@ impl Gateway {
         }
         let reads = self.request_batch(PATHS.iter().map(|path| path.to_string()).collect());
         let gateway = self.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let lists = match reads.await {
                 Ok(replies) => match replies.as_slice() {
                     [with, by, pages] => match (&with.answer, &by.answer) {
@@ -1581,7 +1582,7 @@ impl Gateway {
     pub fn text(&self, path: impl Into<String>) -> impl std::future::Future<Output = Result<String, String>> + 'static {
         let client = self.client();
         let path = path.into();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             let exchange = client
                 .exchange(nexus_client::Method::GET, &path, &[], None)
                 .await
@@ -1599,7 +1600,7 @@ impl Gateway {
     pub fn chat_text(&self, id: String, title: String, path: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let path_md = nexus_client::library::artifact_markdown(&id);
             let read = client
                 .exchange(nexus_client::Method::GET, &path_md, &[], None)
@@ -1830,7 +1831,7 @@ impl Gateway {
             Event::SignedOut
         });
         if warms(client.options().api_key.as_deref()) {
-            self.inner.runtime.spawn(async move {
+            self.inner.runtime.spawn_boxed(async move {
                 let _ = client.warm().await;
             });
         }
@@ -1851,7 +1852,7 @@ impl Gateway {
         };
         let gateway = self.clone();
         let client = self.client().with_api_key(None);
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let label = format!("Nexus for desktop on {}", crate::computer_name::name_or_os());
             let client_id = Some(device::DESKTOP_CLIENT_ID);
             let failed = |error| {
@@ -1984,7 +1985,7 @@ impl Gateway {
         let gateway = self.clone();
         let client = self.client();
         let authority = self.account_epoch();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let Some(token) = switch_org_token(&client, id).await else {
                 return;
             };
@@ -2045,7 +2046,7 @@ impl Gateway {
         }
         let gateway = self.clone();
         let client = self.client().with_api_key(Some(key.clone()));
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let me = client.get(nexus_client::account::TENANT).await;
             if let Err(error) = &me {
                 nexus_desktop_core::signals::key_sign_in_failed(error);
@@ -2094,7 +2095,7 @@ impl Gateway {
     /// keychain entry goes.
     pub fn sign_out(&self) {
         let gateway = self.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             // Reserve sign-out before revocation waits on the network. An earlier organization
             // switch either already completed or must wait and see this credential invalidated.
             let _write = gateway.inner.credential_writes.lock().await;
@@ -2141,7 +2142,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(&nexus_client::chat::session(&session));
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let reads = attachments.iter().map(|attachment| {
                 let path = nexus_client::chat::attachment(&session, attachment);
                 let client = &client;
@@ -2221,7 +2222,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::notifications::SETTINGS);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let body = json!({ "settings": [{ "group": group, "channel": channel, "setting": if on { "on" } else { "off" } }] });
             let settings = client
                 .put(nexus_client::notifications::SETTINGS, body)
@@ -2246,7 +2247,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(MONTH_REPORT);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let saved = client
                 .put(MONTH_REPORT, json!({ "on": on }))
                 .await
@@ -2272,7 +2273,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::account::THEME);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let saved = theme_saved(client.put(nexus_client::account::THEME, choice).await);
             write.finish();
             let (epoch, expected) = write.scope();
@@ -2296,7 +2297,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::account::TOKENS);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let made = client
                 .post(nexus_client::account::TOKENS, json!({ "label": label }))
                 .await
@@ -2316,7 +2317,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::account::TOKENS);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let mut failed = 0;
             let mut first_error = None;
             for id in &ids {
@@ -2345,7 +2346,7 @@ impl Gateway {
     pub fn suggest(&self, session: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let path = nexus_client::chat::suggest(&session);
             let Ok(suggested) = client.post(&path, json!({})).await else {
                 return;
@@ -2394,7 +2395,7 @@ impl Gateway {
         }
         let auth = epoch.clone();
         let awake = crate::keep_awake::Request::start();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             let _awake = awake;
             let model = model.filter(|model| model != AUTO);
             let mut body = crate::attachments::chat_body(&prompt, model.as_deref(), &attachments);
@@ -3882,8 +3883,8 @@ mod live_turn_tests {
     #[tokio::test]
     async fn stop_cancels_one_turn_and_sign_out_cancels_every_remaining_turn() {
         let (events, _receiver) = unbounded();
-        let first = tokio::spawn(std::future::pending::<()>());
-        let second = tokio::spawn(std::future::pending::<()>());
+        let first = nexus_task::spawn(std::future::pending::<()>());
+        let second = nexus_task::spawn(std::future::pending::<()>());
         let side = Side {
             execution_epoch: None,
             events,
@@ -3914,7 +3915,7 @@ impl crate::backend::SessionArtifacts for FrozenSessionArtifacts {
     fn share(&self, body: Value) -> crate::backend::Request {
         let client = self.client.clone();
         let write = self.gateway.begin_frozen_write(client.clone(), "/v1/artifacts");
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_boxed(async move {
             let _write = write;
             client
                 .post("/v1/artifacts/sessions", body)
@@ -3928,7 +3929,7 @@ impl crate::backend::SessionArtifacts for FrozenSessionArtifacts {
         let client = self.client.clone();
         let path = format!("/v1/artifacts/sessions/{}", nexus_client::url::enc(session_key));
         let write = self.gateway.begin_frozen_write(client.clone(), "/v1/artifacts");
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_boxed(async move {
             let _write = write;
             client.delete(&path).await.map_err(|error| error.to_string())
         });

@@ -99,7 +99,7 @@ async fn reconnect_wait_rechecks_frozen_authority_before_real_service_enqueue() 
     let connected = Arc::new(Connected::default());
     let calls = Arc::new(Mutex::new(Vec::<Request>::new()));
     let seen = calls.clone();
-    let host = tokio::spawn(async move {
+    let host = nexus_task::spawn(async move {
         let mut socket = tokio_tungstenite::accept_async(server)
             .await
             .expect("actual WebSocket upgrade");

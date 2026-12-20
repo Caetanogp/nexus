@@ -5,6 +5,7 @@ use crate::draft_boundary::{DraftBoundary, DraftTarget, Publication, ReplyStop};
 use crate::event::{Delta, WbEvent};
 use crate::reply_stream::{Key, ReplyStreaming};
 use crate::{Emit, Live, LiveState, Sent, Workbench, delta_due, delta_suffix};
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -83,7 +84,7 @@ impl Workbench {
         };
         let this = self.clone();
         let thread_id = thread_id.to_string();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             loop {
                 let next = {
                     let state = &mut *live.state();

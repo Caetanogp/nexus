@@ -399,7 +399,7 @@ pub async fn begin(paths: Paths) {
         }
     };
     let pairs = config_pairs(&exe);
-    let unset = tokio::task::spawn_blocking(move || {
+    let unset = nexus_task::spawn_blocking(move || {
         for (key, value) in pairs {
             if !set(key, &value) {
                 eprintln!("nexus-host: could not set git's {key}");
@@ -426,7 +426,7 @@ pub async fn begin(paths: Paths) {
         };
         match person {
             Ok((name, email)) => {
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = nexus_task::spawn_blocking(move || {
                     let now = (git_value("user.name"), git_value("user.email"));
                     set_author(still_default(unset, &now), (&name, &email));
                 })
@@ -722,7 +722,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut buffer = vec![0u8; 16 * 1024];
                 let read = stream.read(&mut buffer).await.unwrap_or(0);

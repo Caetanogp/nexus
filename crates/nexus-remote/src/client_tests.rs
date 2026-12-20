@@ -32,7 +32,7 @@ async fn host(server: tokio::io::DuplexStream) {
 #[tokio::test]
 async fn a_call_fails_as_refused_lost_or_never_sent() {
     let (client, server) = tokio::io::duplex(16 * 1024);
-    let host = tokio::spawn(host(server));
+    let host = nexus_task::spawn(host(server));
     let (connection, _, _pushes) = open(Box::new(client), "token", None).await.expect("hello");
 
     let refused = connection.call("wb_refused", Value::Null).await;

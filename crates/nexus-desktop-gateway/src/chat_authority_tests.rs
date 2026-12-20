@@ -46,10 +46,10 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("local fixture listener");
         let url = format!("http://{}", listener.local_addr().expect("local fixture address"));
         let (send, calls) = mpsc::unbounded_channel();
-        let accept = tokio::spawn(async move {
+        let accept = nexus_task::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let send = send.clone();
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let mut request = vec![];
                     let (head, body) = loop {
                         let mut buffer = [0; 2048];
@@ -356,7 +356,7 @@ fn gateway_switch_invalidates_old_scope_and_cancels_its_pending_create() {
         let (_next, _events) = gateway.switched("http://127.0.0.1:1");
         assert_ne!(epoch.load(Ordering::SeqCst), expected);
         // A handle arriving after the switch's abort fanout still carries the old scope.
-        let late = tokio::spawn(std::future::pending::<()>());
+        let late = nexus_task::spawn(std::future::pending::<()>());
         gateway.side.register(14, late.abort_handle(), &epoch, expected);
         assert!(
             late.await
@@ -376,7 +376,7 @@ fn late_aba_registration_is_canceled_and_old_cleanup_cannot_remove_a_replacement
         let (gateway, _) = gateway(&server);
         let epoch = gateway.inner.cache_epoch.clone();
         let expected = epoch.load(Ordering::SeqCst);
-        let stale = tokio::spawn(std::future::pending::<()>());
+        let stale = nexus_task::spawn(std::future::pending::<()>());
         gateway.set_token(Some("fixture-key-b".into()));
         gateway.set_token(Some("fixture-key-a".into()));
         gateway.side.register(17, stale.abort_handle(), &epoch, expected);
@@ -388,10 +388,10 @@ fn late_aba_registration_is_canceled_and_old_cleanup_cannot_remove_a_replacement
         );
 
         let expected = epoch.load(Ordering::SeqCst);
-        let old = tokio::spawn(std::future::pending::<()>());
+        let old = nexus_task::spawn(std::future::pending::<()>());
         let old_id = old.id();
         gateway.side.register(17, old.abort_handle(), &epoch, expected);
-        let replacement = tokio::spawn(std::future::pending::<()>());
+        let replacement = nexus_task::spawn(std::future::pending::<()>());
         let replacement_id = replacement.id();
         gateway.side.register(17, replacement.abort_handle(), &epoch, expected);
         gateway.side.finished(17, old_id);

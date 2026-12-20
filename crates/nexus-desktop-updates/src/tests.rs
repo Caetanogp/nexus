@@ -159,7 +159,7 @@ async fn concurrent_windows_coalesce_until_download_and_verification_finish() {
     for _ in 0..16 {
         let c = c.clone();
         let barrier = barrier.clone();
-        tasks.push(tokio::spawn(async move {
+        tasks.push(nexus_task::spawn(async move {
             barrier.wait().await;
             c.lock().unwrap().begin(Trigger::Manual, 0)
         }));

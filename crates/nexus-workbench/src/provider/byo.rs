@@ -118,7 +118,7 @@ async fn read_key(keys: Option<&Arc<dyn KeySource>>, key: &KeyRef) -> Result<Opt
         .ok_or_else(|| ProviderError::KeychainUnread("Nexus cannot open the OS key store.".into()))?
         .clone();
     let key = key.clone();
-    tokio::task::spawn_blocking(move || keys.read(&key))
+    nexus_task::spawn_blocking(move || keys.read(&key))
         .await
         .map_err(|_| ProviderError::KeychainUnread("Nexus could not read the provider key.".into()))?
 }
@@ -577,7 +577,7 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("server");
         let addr = listener.local_addr().expect("address");
-        let server = tokio::spawn(async move {
+        let server = nexus_task::spawn(async move {
             let (conn, _) = listener.accept().await.expect("request");
             let mut conn = tokio::io::BufReader::new(conn);
             let mut line = String::new();
@@ -623,7 +623,7 @@ mod tests {
             .await
             .expect("redirect target");
         let redirected = target.local_addr().expect("address");
-        let server = tokio::spawn(async move {
+        let server = nexus_task::spawn(async move {
             let (mut conn, _) = listener.accept().await.expect("check");
             let mut buf = vec![0; 1024];
             let n = conn.read(&mut buf).await.expect("read");

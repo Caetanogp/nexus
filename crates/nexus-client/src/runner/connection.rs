@@ -223,7 +223,7 @@ impl Shared {
             attempt: job.attempt,
         });
         let shared = self.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let secret = job.inputs.bootstrap_token.clone().unwrap_or_default();
             let finished = run_job(&shared.script, &job, &secret, shared.limits, |stream, line, send| {
                 (shared.on_event)(Event::JobLine {

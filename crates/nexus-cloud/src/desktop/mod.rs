@@ -66,6 +66,7 @@ pub use bot_plan::{BotAccounts, PlanLogin, PlanLogins};
 pub use plan_accounts::MAIN as MAIN_ACCOUNT;
 pub use repos::RepositoryList;
 
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -824,7 +825,7 @@ async fn personal_files(on: bool) -> Option<nexus_workbench::personal_files::Per
     let home = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)?;
-    let files = tokio::task::spawn_blocking(move || gather(&home, |var| std::env::var_os(var)))
+    let files = nexus_task::spawn_blocking(move || gather(&home, |var| std::env::var_os(var)))
         .await
         .ok()?;
     if !files.left_out.is_empty() {
@@ -1089,7 +1090,7 @@ impl Cloud {
         let poll = {
             let weak = inner.me.clone();
             let every = inner.options.poll;
-            inner.runtime.spawn(async move {
+            inner.runtime.spawn_boxed(async move {
                 loop {
                     if let Some(inner) = weak.upgrade() {
                         let _ = inner.sync().await;
@@ -1106,7 +1107,7 @@ impl Cloud {
         // A sign-in, a sign-out or an organization switch: a local look every 2 seconds, no call.
         let session = {
             let weak = inner.me.clone();
-            inner.runtime.spawn(async move {
+            inner.runtime.spawn_boxed(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     let Some(inner) = weak.upgrade() else { return };
@@ -1242,7 +1243,7 @@ impl Cloud {
     pub fn focused(&self) {
         if self.inner.stale() {
             let inner = self.inner.clone();
-            self.inner.runtime.spawn(async move {
+            self.inner.runtime.spawn_boxed(async move {
                 let _ = inner.sync().await;
             });
         }
@@ -1253,7 +1254,7 @@ impl Cloud {
     pub fn session_changed(&self) {
         let _ = self.inner.owner();
         let inner = self.inner.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let _ = inner.sync().await;
         });
     }
@@ -1395,7 +1396,7 @@ impl Cloud {
         // Follow it until it is asleep, so `cloud:state` says so without waiting for the next poll.
         let weak = inner.me.clone();
         let id = id.to_string();
-        inner.runtime.spawn(async move {
+        inner.runtime.spawn_boxed(async move {
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(180) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1685,7 +1686,7 @@ impl Cloud {
         let env = self.inner.env.clone();
         let weak = self.inner.me.clone();
         let machine = id.to_string();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             // Nothing of it reaches the webview or the keychain once the person left the sign-in.
             let owned = || weak.upgrade().is_some_and(|inner| inner.owns(owner));
             let emit = |payload: Value| {
@@ -2630,7 +2631,7 @@ impl Inner {
     fn spawn_bring_up(&self, owner: Owner, id: &str, live: &Arc<Live>) {
         let weak = self.me.clone();
         let machine = id.to_string();
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_boxed(async move {
             if let Some(inner) = weak.upgrade() {
                 inner.bring_up(owner, &machine).await;
             }

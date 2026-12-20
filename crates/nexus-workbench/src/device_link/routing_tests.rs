@@ -259,7 +259,7 @@ async fn a_cli_host_hands_another_runs_thread_to_that_run() {
     let _ = std::fs::remove_dir_all(&dir);
     let (stop_tx, stop) = watch::channel(false);
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let (hub, dir) = (host.hub.clone(), dir.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
@@ -362,7 +362,7 @@ async fn a_backlog_larger_than_the_outbox_waits_and_arrives_whole() {
     let (outbox, mut phone, _to_computer) = session(1);
     let send = super::peer::link_send(outbox);
     const BACKLOG: i64 = 300;
-    let sending = tokio::spawn(async move {
+    let sending = nexus_task::spawn(async move {
         for t in 0..BACKLOG {
             assert!(send(Message::Pong { t }).await, "the link is up");
         }

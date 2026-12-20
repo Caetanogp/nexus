@@ -92,7 +92,7 @@ pub(crate) async fn call(
             let args = args.clone();
             let grant = grant.cloned();
             // Store work is blocking (SQLite): off the async workers.
-            tokio::task::spawn_blocking(move || {
+            nexus_task::spawn_blocking(move || {
                 run(&workbench, &caller, grant.as_ref(), origin.as_ref(), &args, acp_turn)
             })
             .await

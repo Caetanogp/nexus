@@ -58,8 +58,8 @@ impl Desktop {
         let api = Api::new(wb.clone(), machine);
         let (link, computer) = (api.clone(), api.clone());
         let loops = vec![
-            tokio::spawn(async move { link.run_device_link_until_shutdown().await }),
-            tokio::spawn(async move { computer.run_computer_control_until_shutdown().await }),
+            nexus_task::spawn(async move { link.run_device_link_until_shutdown().await }),
+            nexus_task::spawn(async move { computer.run_computer_control_until_shutdown().await }),
         ];
         Desktop { wb, api, loops }
     }

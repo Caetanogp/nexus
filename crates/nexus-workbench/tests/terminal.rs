@@ -387,7 +387,7 @@ async fn changing_sign_in_revokes_a_read_already_waiting_for_output() {
     let workbench = s.workbench.clone();
     let caller = thread.clone();
     let id = command["id"].clone();
-    let waiting = tokio::spawn(async move {
+    let waiting = nexus_task::spawn(async move {
         workbench
             .terminal(&caller, "read", json!({"id":id,"wait_ms":1000}), false)
             .await

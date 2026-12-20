@@ -1,6 +1,7 @@
 //! A bot on the person's plan: its runs wait in Gateway's queue until this app asks for them (`nexus_cloud`'s
 //! `claim_bot_runs`). The app asks every 30 seconds by itself. While the chat shows a run that waits, it asks sooner.
 
+use nexus_task::SpawnBoxed;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
@@ -52,7 +53,7 @@ impl BotPage {
         let Some(cloud) = nexus_desktop_sessions::cloud::get() else {
             return;
         };
-        nexus_desktop_sessions::code_run::runtime().spawn(async move {
+        nexus_desktop_sessions::code_run::runtime().spawn_boxed(async move {
             if let Err(error) = cloud.claim_bot_runs().await {
                 eprintln!("nexus-desktop: bot runs on the plan: {error}");
             }

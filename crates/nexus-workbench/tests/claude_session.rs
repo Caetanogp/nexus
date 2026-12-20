@@ -1041,7 +1041,7 @@ async fn an_answer_that_lands_after_the_turn_ended_leaves_the_session_idle() {
     let workbench = s.workbench.clone();
     let (thread_id, request) = (id.clone(), request_id.clone());
     let answer =
-        tokio::task::spawn_blocking(move || workbench.approve(&thread_id, &request, Decision::Allow, None, None, None));
+        nexus_task::spawn_blocking(move || workbench.approve(&thread_id, &request, Decision::Allow, None, None, None));
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
     answer
         .await
@@ -1611,7 +1611,7 @@ async fn a_run_that_ends_answers_a_waiting_stop() {
     let workbench = s.workbench.clone();
     let task = id.clone();
     let started = std::time::Instant::now();
-    let waiting = tokio::spawn(async move { workbench.task_stop(&task, "helper").await });
+    let waiting = nexus_task::spawn(async move { workbench.task_stop(&task, "helper").await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     // The task stops with its agent: a stop asked now, or one still waiting, has nothing left to do.
@@ -3388,11 +3388,11 @@ async fn a_followup_in_the_first_turns_start_does_not_overtake_the_opening_messa
     *s.host.first_turn_gate.lock().unwrap_or_else(|p| p.into_inner()) = Some((gate.clone(), None));
     let held = HeldEmit(gate);
     let (workbench, new) = (s.workbench.clone(), new_thread(&s.project, "queue-probe"));
-    let create = tokio::spawn(async move { workbench.create_thread(new).await });
+    let create = nexus_task::spawn(async move { workbench.create_thread(new).await });
     // The first turn is recorded and its thread update is held.
     tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || waiting.blocking_recv()),
+        nexus_task::spawn_blocking(move || waiting.blocking_recv()),
     )
     .await
     .expect("the first turn never reached emit")
@@ -4216,7 +4216,7 @@ async fn two_restarts_at_the_same_moment_add_one_notice() {
     let both: Vec<_> = (0..2)
         .map(|_| {
             let (workbench, id, barrier) = (s.workbench.clone(), id.clone(), barrier.clone());
-            tokio::task::spawn_blocking(move || {
+            nexus_task::spawn_blocking(move || {
                 barrier.wait();
                 workbench.restart(&id)
             })
@@ -4372,7 +4372,7 @@ async fn send_now_as_a_turn_ends_does_not_overtake_the_message_already_on_its_wa
     // The turn ended and its thread update is held: queued messages have not reached the agent.
     tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || arrived.blocking_recv()),
+        nexus_task::spawn_blocking(move || arrived.blocking_recv()),
     )
     .await
     .expect("the interrupted turn never reached emit")
@@ -4404,7 +4404,7 @@ async fn a_stop_names_a_send_now_message_the_agent_never_read() {
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
     tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || arrived.blocking_recv()),
+        nexus_task::spawn_blocking(move || arrived.blocking_recv()),
     )
     .await
     .expect("the interrupted turn never reached emit")
@@ -6413,7 +6413,7 @@ async fn a_message_sent_while_a_crashed_agent_cleans_up_starts_after_it() {
 async fn launching(s: &Setup, text: &str) -> (String, tokio::task::JoinHandle<Result<ThreadSummary, String>>) {
     *s.host.launch_delay.lock().unwrap_or_else(|p| p.into_inner()) = Some(Duration::from_millis(400));
     let (workbench, new) = (s.workbench.clone(), new_thread(&s.project, text));
-    let create = tokio::spawn(async move { workbench.create_thread(new).await });
+    let create = nexus_task::spawn(async move { workbench.create_thread(new).await });
     for _ in 0..200 {
         if let Some(summary) = s.workbench.threads().unwrap_or_default().into_iter().next()
             && s.workbench.is_live(&summary.id)

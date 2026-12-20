@@ -134,7 +134,7 @@ async fn serve(
     let Link { outbox, mut inbox } = link;
     // One queue, sent in order: a command's states, replies and uploads never pass each other.
     let (up, mut queued) = mpsc::unbounded_channel::<Up>();
-    let forward = tokio::spawn(async move {
+    let forward = nexus_task::spawn(async move {
         while let Some(message) = queued.recv().await {
             if outbox.send(message).await.is_err() {
                 break;
@@ -252,7 +252,7 @@ impl Serving {
     /// answer. Only a host that offered its computer gets one ([`Hub::offer`]).
     fn vouch(&self, hub: Arc<Hub>, run: u64, proof: Vouch) {
         let Some(state) = self.state.clone() else { return };
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let answer = crate::device_link::machine::vouch(&state, &proof).await;
             if let Err(code) = &answer {
                 eprintln!("nexus-workbench: device link: Gateway did not take a vouch for a device here ({code})");
@@ -623,7 +623,7 @@ impl Serving {
         let backend = self.backend.clone();
         let performer = self.computer.performer();
         let up = self.up.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let command = nexus_link::message::Command {
                 id: id.clone(),
                 thread_id: sync_id,
@@ -652,7 +652,7 @@ impl Serving {
         let body = request_body(state, &id, request, &device, now, expiry);
         let computer = self.computer.clone();
         let up = self.up.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let reply = computer.request(&device, body).await;
             let _ = up.send(Up::Reply { id, reply });
         });

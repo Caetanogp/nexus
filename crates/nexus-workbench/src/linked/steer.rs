@@ -273,7 +273,7 @@ impl Workbench {
         started: crate::Result<Option<oneshot::Receiver<bool>>>,
     ) -> Result<SentMessage, OrchError> {
         let (this, child_id) = (self.clone(), child_id.to_owned());
-        let settle = tokio::spawn(async move {
+        let settle = nexus_task::spawn(async move {
             let taken = match started {
                 Ok(Some(answer)) => answer.await.unwrap_or(false),
                 Err(error) if super::halts::is_refusal(&error) => {
@@ -351,7 +351,7 @@ mod tests {
     async fn steer_reply_timeout_keeps_the_settlement_task_running() {
         let (finish, wait) = oneshot::channel();
         let (settled, receipt) = oneshot::channel();
-        let task = tokio::spawn(async move {
+        let task = nexus_task::spawn(async move {
             wait.await.expect("finish settlement");
             settled.send(()).expect("report settlement");
             Ok(SentMessage {

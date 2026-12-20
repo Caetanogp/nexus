@@ -665,7 +665,7 @@ mod tests {
         let mut copier = Copier::new(root.clone(), dir.path().join("outputs.json"), remote);
         // As if the folder had been listed once already: the file is ready to send on the first round.
         copier.last = list(&root);
-        let task = tokio::spawn(run(copier));
+        let task = nexus_task::spawn(run(copier));
         let seen = tokio::time::timeout(Duration::from_secs(2), heads)
             .await
             .expect("a second upload within 2 s, not the 10 minute recheck")

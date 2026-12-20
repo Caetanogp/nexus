@@ -273,7 +273,7 @@ async fn agent_choices(
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let probe_env = auth_env.clone();
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             // An agent without a sign-in check (`None`) cannot be verified here either.
             nexus_client::local_agents::login_with(client_agent, &program, &probe_env, &cwd)
                 .map_or(Login::Unknown, |(login, _, _)| login)
@@ -440,7 +440,7 @@ pub(crate) async fn check_spawn_payer(
     let agent = agent.coding().ok_or("This agent cannot use direct provider billing.")?;
     crate::agent_launch::remove_mcp_grants(&mut env);
     let checked =
-        tokio::task::spawn_blocking(move || nexus_client::local_agents::check_login(agent, &program, &env, &cwd))
+        nexus_task::spawn_blocking(move || nexus_client::local_agents::check_login(agent, &program, &env, &cwd))
             .await
             .map_err(|_| "Could not verify this computer's provider sign-in.")?;
     // A check that gave no answer in time does not stop the start: the agent's own sign-in error says what is wrong.

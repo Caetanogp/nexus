@@ -13,7 +13,7 @@ pub(super) fn check<'a>(host: &'a dyn crate::Host, spawn: &'a Spawn) -> BoxFutur
     Box::pin(async move {
         let config = spawn.clone();
         let roots = host.opencode_config_roots(&spawn.env);
-        tokio::task::spawn_blocking(move || check_app_config(&config, &roots))
+        nexus_task::spawn_blocking(move || check_app_config(&config, &roots))
             .await
             .map_err(|_| "Nexus skipped its app tools because it could not check the OpenCode config.".to_owned())??;
         super::acp_http::check_http(&probe_spawn(spawn))

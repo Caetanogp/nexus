@@ -36,6 +36,7 @@
 //! `idle` means the machine has no setup of its own: no `cloud.json` setup (the feature is off, or the person's GitHub
 //! access was not proven), an older host, or Gateway withdrew the grant. The apps then clone as before.
 
+use nexus_task::SpawnBoxed;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -506,7 +507,7 @@ impl Setup {
             return;
         };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(source.clone_done());
+            runtime.spawn_boxed(source.clone_done());
         }
     }
 

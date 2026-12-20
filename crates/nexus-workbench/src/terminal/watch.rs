@@ -7,6 +7,7 @@
 //! When the session's agent stopped meanwhile, the notice starts it again as a turn Nexus logs in its own
 //! name, unless the session is halted or dormant (archived or settled).
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -649,7 +650,7 @@ impl Workbench {
             return false;
         }
         let (this, exit) = (self.clone(), exit.clone());
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             // The agent and the person read the same notice: no row in the person's name.
             let notice = format_notice(&exit);
             let row = NoticeKind::Watch(exit.notice(true)).notice(notice.clone());

@@ -655,7 +655,7 @@ impl Server {
             let accounts = provision.plan_accounts.iter();
             secrets.remember(accounts.filter_map(|account| account.token.as_deref()).map(str::trim));
         }
-        let report = tokio::task::spawn_blocking(move || crate::provision::apply(&places, &provision))
+        let report = nexus_task::spawn_blocking(move || crate::provision::apply(&places, &provision))
             .await
             .map_err(|e| format!("The machine setup stopped: {e}"))??;
         // The person's credentials are in place now: the repository's `.agents/resume` runs (nothing before the setup is ready).
@@ -677,7 +677,7 @@ impl Server {
         let store = nexus_agent_memory::Store::new(places.root.join(crate::files::MEMORY_COPY));
         let report = json!({ "notes": copy.notes.len(), "leftOut": copy.left_out });
         let queue = self.memory_queue();
-        tokio::task::spawn_blocking(move || match queue {
+        nexus_task::spawn_blocking(move || match queue {
             // With the changes the app has not taken yet, so the copy hides none of them.
             Some(queue) => queue.install(copy),
             None => store.install_copy(&copy),
@@ -742,7 +742,7 @@ impl Server {
         }
         workbench.set_scope(&body.scope);
         // Once per run: the list of lost sessions is taken by the first call.
-        tokio::spawn(async move { workbench.end_lost_sessions().await });
+        nexus_task::spawn(async move { workbench.end_lost_sessions().await });
         Ok(())
     }
 
@@ -891,7 +891,7 @@ pub async fn serve_unix(listener: UnixListener, server: Arc<Server>, mut stop: w
             _ = stopped(&mut stop) => return,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    tokio::spawn(connection(stream, server.clone(), stop.clone()));
+                    nexus_task::spawn(connection(stream, server.clone(), stop.clone()));
                 }
                 Err(error) => {
                     eprintln!("nexus-host: accept: {error}");
@@ -909,7 +909,7 @@ pub async fn serve_tcp(listener: TcpListener, server: Arc<Server>, mut stop: wat
             _ = stopped(&mut stop) => return,
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) if peer.ip().is_loopback() => {
-                    tokio::spawn(connection(stream, server.clone(), stop.clone()));
+                    nexus_task::spawn(connection(stream, server.clone(), stop.clone()));
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -1268,7 +1268,7 @@ pub async fn serve_socket<S>(
                         let relay=server.app_tools().and_then(|tools| tools.relay.clone());
                         let owner=authority.clone();
                         let replies=replies.clone();
-                        tokio::task::spawn_blocking(move||{
+                        nexus_task::spawn_blocking(move||{
                             let answer=match (controls,relay,owner) {
                                 (true,Some(relay),Some(owner))=>match relay.active_secrets(&owner,&request.call,request.args) {
                                     Ok(value)=>Answer::Ok(value),
@@ -1282,7 +1282,7 @@ pub async fn serve_socket<S>(
                     // Each call runs on its own: a long one (starting a session) does not hold up the others.
                     Ok(request) => {
                         let (server, replies) = (server.clone(), replies.clone());
-                        tokio::spawn(async move {
+                        nexus_task::spawn(async move {
                             let _ = replies.send(server.answer(request, peer).await);
                         });
                     }
@@ -1464,7 +1464,7 @@ mod tests {
         let (_stop, stopped) = watch::channel(false);
         let connect = |auth: Value| {
             let (client, stream) = tokio::io::duplex(65536);
-            tokio::spawn(connection(stream, server.clone(), stopped.clone()));
+            nexus_task::spawn(connection(stream, server.clone(), stopped.clone()));
             let token = server.token.clone();
             async move {
                 let (socket, info, pushes) = nexus_remote::client::open(Box::new(client), &token, Some(&auth))
@@ -1532,7 +1532,7 @@ mod tests {
         let ask = || {
             let address = relay.address();
             let token = relay.grant("thread", "scope", "run", "me");
-            tokio::task::spawn_blocking(move || {
+            nexus_task::spawn_blocking(move || {
                 let input = json!({"token":token,"tools":SECRET_TOOLS,"message":{"jsonrpc":"2.0","id":1}});
                 let reply = app_socket::relay(&address, &input, REPLY_WAIT).expect("reply");
                 serde_json::from_str::<Value>(&reply).expect("JSON reply")
@@ -1859,7 +1859,7 @@ mod tests {
         let (near, mut far) = tokio::io::duplex(64);
         let mut stream = WriteDeadline::new(near, Duration::from_secs(30));
         // 64 bytes every 20 s: the whole write takes far longer than the limit, but no wait is longer than it.
-        let reader = tokio::spawn(async move {
+        let reader = nexus_task::spawn(async move {
             let mut got = 0;
             let mut chunk = [0; 64];
             while got < 1024 {

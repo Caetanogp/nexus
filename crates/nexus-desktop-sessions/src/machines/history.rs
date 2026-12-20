@@ -12,6 +12,7 @@
 //!   ([`Machines::read_history_again`]).
 //! - **An event over Gateway's per-event cap** keeps its place as a [`OMITTED`] notice, drawn as its own row.
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 
 use nexus_cloud::desktop::history::{HistoryPage, MAX_PAGE, Page};
@@ -198,7 +199,7 @@ impl Machines {
             return false;
         }
         let (machine, thread) = (machine.to_string(), thread.to_string());
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             match before {
                 None => latest(machines, cloud, machine, thread).await,
                 Some(before) => older(machines, cloud, machine, thread, before).await,

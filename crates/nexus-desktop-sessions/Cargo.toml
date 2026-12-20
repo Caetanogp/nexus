@@ -16,6 +16,7 @@ grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setu
 test-support = []
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 nexus-credentials.workspace = true
 # `mcp`: the built-in Nexus MCP server Code sessions get (`crates/nexus-desktop-services/src/mcp.rs`).
 nexus-client = { path = "../nexus-client", features = ["mcp"] }

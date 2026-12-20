@@ -13,6 +13,7 @@ license = "MIT"
 net = ["dep:reqwest", "dep:rustls", "dep:tokio"]
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 base64 = "=0.22.1"
 minisign-verify = "=0.2.5"
 serde = { version = "=1.0.230", features = ["derive"] }

@@ -6,6 +6,7 @@
 //! The backend is `nexus_workbench::session_sync::slot`'s, as the app resolves its own: one per sign-in and device, built
 //! in the background, dropped at once for another. With no device key, nothing syncs.
 
+use nexus_task::SpawnBoxed;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
@@ -61,7 +62,7 @@ impl LocalSync {
         self.slot.current(
             &slot::sign_in(&scope, &format!("{identity}\n{fingerprint}")),
             |task| {
-                runtime.spawn(task);
+                runtime.spawn_boxed(task);
             },
             move || {
                 Box::pin(async move {

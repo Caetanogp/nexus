@@ -7,6 +7,7 @@ use std::{
 
 use futures::channel::mpsc;
 use nexus_desktop_gateway::{Account, account::AccountGateway, backend::ExecutionAuthority};
+use nexus_task::SpawnBoxed;
 use nexus_workbench::{
     acp_profile::{
         LocalScope,
@@ -154,7 +155,7 @@ impl Adapter {
             return;
         };
         let adapter = self.clone();
-        runtime.spawn_blocking(move || {
+        runtime.spawn_blocking_boxed(move || {
             if !local_acp::allowed_policy() {
                 return;
             }
@@ -445,7 +446,7 @@ impl AcpProposalSurface {
         let adapter = self.adapter.clone();
         let surface = self.id;
         self.runtime
-            .spawn_blocking(move || action(&adapter, surface))
+            .spawn_blocking_boxed(move || action(&adapter, surface))
             .await
             .map_err(|_| UNAVAILABLE)?
             .map_err(str::to_owned)

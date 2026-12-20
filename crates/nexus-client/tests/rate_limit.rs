@@ -95,7 +95,7 @@ async fn serve() -> (String, Calls) {
         .with_state(calls.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
-    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    nexus_task::spawn(async move { axum::serve(listener, app).await.expect("serve") });
     (url, calls)
 }
 
@@ -136,7 +136,7 @@ async fn other_clients_of_the_credential_hold_until_the_window_starts_over() {
     let first = client(&url, "nx_shared");
     // Another window or loop of the same app, with its own client of the same credential.
     let second = client(&url, "nx_shared");
-    let refused = tokio::spawn(async move { first.get("/v1/limited").await });
+    let refused = nexus_task::spawn(async move { first.get("/v1/limited").await });
     while calls.limited.load(Ordering::SeqCst) == 0 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -196,7 +196,7 @@ async fn serve_over_the_limit() -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) 
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
-    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    nexus_task::spawn(async move { axum::serve(listener, app).await.expect("serve") });
     (url, settings, mints)
 }
 

@@ -244,7 +244,7 @@ impl UpdateCommand {
         let planned = self.installation.clone();
         let agent = self.agent;
         let current =
-            tokio::task::spawn_blocking(move || Installation::detect(agent, &planned.launcher, planned.context))
+            nexus_task::spawn_blocking(move || Installation::detect(agent, &planned.launcher, planned.context))
                 .await
                 .map_err(|_| "The installation could not be checked. Press Update again.".to_owned())?;
         self.check_installation(&current)?;

@@ -36,7 +36,7 @@ pub(crate) async fn discover_with_env(
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let (program, asked) = (program.to_path_buf(), version.map(String::from));
-    let listed = tokio::task::spawn_blocking(move || crate::antigravity_models(&program, asked.as_deref(), &env, &cwd))
+    let listed = nexus_task::spawn_blocking(move || crate::antigravity_models(&program, asked.as_deref(), &env, &cwd))
         .await
         .ok()??;
     Some(fold(&listed, !has_full_acp_catalog(version)))

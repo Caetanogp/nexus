@@ -372,7 +372,7 @@ pub(crate) async fn available(wb: &Workbench, caller: &str, grant: Option<&Grant
     };
     let wb = wb.clone();
     let caller = caller.to_owned();
-    tokio::task::spawn_blocking(move || context(&wb, &caller, &grant, review.as_ref()).is_some())
+    nexus_task::spawn_blocking(move || context(&wb, &caller, &grant, review.as_ref()).is_some())
         .await
         .unwrap_or(false)
 }

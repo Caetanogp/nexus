@@ -422,7 +422,7 @@ fn parse<T>(value: &str, parse: fn(&str) -> Option<T>, what: &str) -> Result<T> 
 
 /// Store work (SQLite) and other blocking work off the async runtime's workers.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work)
+    nexus_task::spawn_blocking(work)
         .await
         .map_err(|error| error.to_string())?
 }
@@ -886,7 +886,15 @@ impl Api {
     /// The caller owns the scope: `call` never sets one, so sessions are listed and emitted under whatever scope the
     /// [`Workbench`] holds. Call [`Workbench::set_scope`] before each command (the app does it in `bench()`), or a
     /// host would see no sessions or another organization's.
-    pub async fn call(&self, name: &str, args: Value) -> Result<Value> {
+    ///
+    /// Boxed behind a function that is never inlined: rustc compiles an `async fn`'s body again in every crate that
+    /// polls it, and this one reaches most of the Workbench. Boxed, each caller compiles only a call through the box.
+    #[inline(never)]
+    pub fn call<'a>(&'a self, name: &'a str, args: Value) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(self.call_unboxed(name, args))
+    }
+
+    async fn call_unboxed(&self, name: &str, args: Value) -> Result<Value> {
         check_legacy_create(name, &args)?;
         match name {
             "wb_computer_list" => json(self.computer_list().await),
@@ -1926,7 +1934,7 @@ impl Api {
             return;
         };
         let api = self.clone();
-        tokio::spawn(async move { api.run_cloud_setup(start).await });
+        nexus_task::spawn(async move { api.run_cloud_setup(start).await });
     }
 
     /// The project's saved setup script, run in the project's folder; none runs the Nexus default.
@@ -1965,7 +1973,7 @@ impl Api {
     /// them) it runs as before, and the host logs why.
     pub fn resume_cloud(&self) {
         let (setup, home) = (self.setup.clone(), self.machine.home());
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let Ok(home) = home else {
                 return;
             };
@@ -2019,7 +2027,7 @@ impl Api {
     pub fn cloud_setup_retry(&self) -> cloud_setup::View {
         if let Some(start) = self.setup.restart() {
             let api = self.clone();
-            tokio::spawn(async move { api.run_cloud_setup(start).await });
+            nexus_task::spawn(async move { api.run_cloud_setup(start).await });
         }
         self.cloud_setup()
     }
@@ -2382,11 +2390,10 @@ impl Api {
                 let project = self.wb.project(&args.project_id)?;
                 let path = self.machine.tool_path();
                 let tool_path = path.clone();
-                let info = tokio::task::spawn_blocking(move || {
-                    git::pull_request_info(Path::new(&project.path), number, &path)
-                })
-                .await
-                .map_err(|e| e.to_string())??;
+                let info =
+                    nexus_task::spawn_blocking(move || git::pull_request_info(Path::new(&project.path), number, &path))
+                        .await
+                        .map_err(|e| e.to_string())??;
                 Some(NewReview {
                     number: info.number,
                     url: info.url,

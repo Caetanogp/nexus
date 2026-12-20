@@ -6,6 +6,7 @@
 //! and the messages as the composer's drafts are kept (`drafts/storage.rs`), attachments included. The scope is the
 //! drafts' own: one Gateway, organization and sign-in. Nothing is kept while local caching is off.
 
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -295,7 +296,7 @@ impl SavedStarts {
     /// Writes what changed, off the window's thread. A start that is over leaves the disk before this returns.
     pub fn sync(workspace: &mut Workspace) {
         for save in SavedStarts::changes(workspace, false) {
-            crate::code_run::runtime().spawn_blocking(move || save.write());
+            crate::code_run::runtime().spawn_blocking_boxed(move || save.write());
         }
     }
 

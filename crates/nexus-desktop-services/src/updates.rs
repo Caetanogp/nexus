@@ -18,6 +18,7 @@
 
 pub mod install;
 
+use nexus_task::SpawnBoxed;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -141,9 +142,9 @@ pub fn start() {
     }
     if let Some(keep) = keep {
         // Logged by the save. The next launch tries again.
-        runtime.spawn_blocking(move || crate::paths::save_update_channel(keep));
+        runtime.spawn_blocking_boxed(move || crate::paths::save_update_channel(keep));
     }
-    runtime.spawn(async {
+    runtime.spawn_boxed(async {
         let mut previous = now();
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
@@ -365,7 +366,7 @@ pub fn request(trigger: Trigger) {
     let installed = coordinator.snapshot.installed_version.clone();
     let generation = coordinator.generation;
     drop(coordinator);
-    let task = updates.runtime.spawn(async move {
+    let task = updates.runtime.spawn_boxed(async move {
         let result = check_feed(updates, generation, &installed).await;
         let mut coordinator = lock(&updates.coordinator);
         if coordinator.generation != generation {

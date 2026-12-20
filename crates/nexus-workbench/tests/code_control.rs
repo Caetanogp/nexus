@@ -747,7 +747,7 @@ async fn a_command_read_before_phone_control_is_turned_off_is_rejected_not_run()
         },
     );
     let workbench = s.workbench.clone();
-    let pass = tokio::spawn(async move { workbench.control_sessions_once().await });
+    let pass = nexus_task::spawn(async move { workbench.control_sessions_once().await });
     backend.entered.notified().await;
     s.workbench
         .set_code_control(false)

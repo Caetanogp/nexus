@@ -17,7 +17,7 @@ async fn gateway(tools: (u16, Value)) -> (String, Arc<Mutex<Vec<Value>>>, tokio:
     let url = format!("http://{}", listener.local_addr().expect("addr"));
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let seen = bodies.clone();
-    let server = tokio::spawn(async move {
+    let server = nexus_task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let mut buffer = Vec::new();
             let mut chunk = [0u8; 4096];

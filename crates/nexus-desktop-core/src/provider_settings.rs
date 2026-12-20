@@ -64,7 +64,7 @@ pub struct ProviderSettingsStore {
 
 /// Read the app's current saved providers in the process that will launch the agent.
 pub async fn read_for_launch() -> Result<ProviderSettings, String> {
-    tokio::task::spawn_blocking(read_saved_providers)
+    nexus_task::spawn_blocking(read_saved_providers)
         .await
         .map_err(|_| "Nexus could not read the provider settings.".to_string())?
 }

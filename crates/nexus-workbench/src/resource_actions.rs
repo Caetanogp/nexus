@@ -22,7 +22,7 @@ impl Workbench {
             return Err("Its agent is running: stop the session first.".into());
         }
         let dir = PathBuf::from(path);
-        tokio::task::spawn_blocking(move || clear_output(&dir))
+        nexus_task::spawn_blocking(move || clear_output(&dir))
             .await
             .map_err(|error| error.to_string())?
     }

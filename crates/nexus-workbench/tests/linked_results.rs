@@ -340,7 +340,7 @@ async fn u1_dead_wait_is_cut_at_turn_end() {
         wait_for(&s.workbench, &c.id, started).await;
         let workbench = s.workbench.clone();
         let lead_id = lead.id.clone();
-        let waiting = tokio::spawn(async move { workbench.wait_children(&lead_id, Wait::default()).await });
+        let waiting = nexus_task::spawn(async move { workbench.wait_children(&lead_id, Wait::default()).await });
         until("the lead waits on its child", || {
             thread(&s.workbench, &lead.id).waits_on == [c.id.clone()]
         })
@@ -736,7 +736,7 @@ async fn a_new_wait_supersedes_the_open_one() {
     wait_for(&s.workbench, &b.id, started).await;
     let workbench = s.workbench.clone();
     let (lead_id, ids) = (lead.id.clone(), [a.id.clone(), b.id.clone()]);
-    let first = tokio::spawn(async move {
+    let first = nexus_task::spawn(async move {
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
         workbench.wait_children(&lead_id, all(&ids)).await
     });

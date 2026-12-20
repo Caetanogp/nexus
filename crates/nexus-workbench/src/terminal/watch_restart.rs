@@ -7,6 +7,7 @@
 use super::super::{Execution, Info, Terminals};
 use super::notice_name;
 use crate::Workbench;
+use nexus_task::SpawnBoxed;
 
 /// A watched command Nexus closed on, found at startup.
 pub(crate) struct Restarted {
@@ -90,7 +91,7 @@ impl Workbench {
             match tokio::runtime::Handle::try_current() {
                 Ok(runtime) if wakes => {
                     let this = self.clone();
-                    runtime.spawn(async move { this.wake_restarted(&thread, text).await });
+                    runtime.spawn_boxed(async move { this.wake_restarted(&thread, text).await });
                 }
                 _ => self.owe_restart_notice(&thread, text),
             }

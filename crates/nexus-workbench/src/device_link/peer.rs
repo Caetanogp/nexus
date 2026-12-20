@@ -144,7 +144,7 @@ impl Host {
         match message {
             Message::Request { id, request } => {
                 let (host, outbox, device) = (self.clone(), outbox.clone(), device.to_string());
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let reply = host.computer.request(&device, request).await;
                     outbox.send(Message::Reply { id, reply }).await;
                 });
@@ -174,7 +174,7 @@ impl Host {
                     let session = session.clone();
                     async move { session.send(message).await }
                 });
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let id = command.id.clone();
                     let send = move |state: &str, reason: Option<&str>| {
                         let _ = states.send(Message::CommandState(CommandState {
@@ -200,7 +200,7 @@ impl Host {
                     }
                     return;
                 };
-                let task = tokio::spawn(super::watch::watch(
+                let task = nexus_task::spawn(super::watch::watch(
                     wb.clone(),
                     state.backend.clone(),
                     device.to_string(),

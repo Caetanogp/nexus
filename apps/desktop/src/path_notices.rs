@@ -12,6 +12,7 @@
 //! - **The switch** is "Your organization" in Settings › Notifications (`pathNotifications` in `settings.json`): it mutes
 //!   this computer only. A click opens the notice's page: natively when this build draws it, else in the browser.
 
+use nexus_task::SpawnBoxed;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nexus_client::Client;
@@ -102,7 +103,7 @@ pub fn start(client: Client) {
     host.set_client(Some(client));
     let shared = Arc::new(PathNotices::default());
     if RUNNING.set((shared.clone(), host.clone())).is_ok() {
-        crate::code_run::runtime().spawn(async move { shared.run(&*host).await });
+        crate::code_run::runtime().spawn_boxed(async move { shared.run(&*host).await });
     }
 }
 

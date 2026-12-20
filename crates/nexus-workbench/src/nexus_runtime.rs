@@ -536,7 +536,7 @@ pub async fn install_from(gateway: &str, env: HashMap<String, String>, fetch: Fe
         ));
     }
     let dir = install_dir(&env).ok_or("There is no home folder to install the nexus CLI in.")?;
-    tokio::task::spawn_blocking(move || install(&dir, &binary, &base, &env, cfg!(windows)))
+    nexus_task::spawn_blocking(move || install(&dir, &binary, &base, &env, cfg!(windows)))
         .await
         .map_err(|error| error.to_string())?
 }

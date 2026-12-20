@@ -22,6 +22,7 @@ mcp = []
 runner = ["dep:tokio-tungstenite", "dep:tokio-rustls", "dep:rustls-platform-verifier", "dep:nix"]
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 nexus-credentials.workspace = true
 nexus-agents.workspace = true
 nexus-local-agents.workspace = true

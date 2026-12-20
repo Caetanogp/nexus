@@ -61,7 +61,7 @@ impl Workbench {
         }
         let this = self.clone();
         let grace = self.config().interrupt_grace;
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             tokio::time::sleep(grace).await;
             this.stop_live(&live, StopReason::Stop, Some((&turn, &source)));
         });

@@ -156,7 +156,7 @@ const PIECE: usize = 8 * 1024;
 /// Sends what `pipe` prints, line by line (a line longer than [`PIECE`] in pieces), until it closes. Both streams
 /// share one channel, so a line over [`PIECE`] on one can have the other's output between its pieces in the log.
 fn pump(pipe: impl AsyncRead + Unpin + Send + 'static, tx: mpsc::UnboundedSender<String>) {
-    tokio::spawn(pieces(pipe, PIECE, move |piece| tx.send(piece).is_ok()));
+    nexus_task::spawn(pieces(pipe, PIECE, move |piece| tx.send(piece).is_ok()));
 }
 
 /// Reads `pipe` to its end, giving `send` each line, or each `max` bytes of a longer one (cut between characters).
@@ -393,9 +393,9 @@ impl Workbench {
             PathBuf::from(&worktree.path),
             crate::worktree_repo(Path::new(project), Path::new(&worktree.path)),
         );
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let _update_activity = update_activity;
-            let spawn = tokio::task::spawn_blocking(move || shell(&script, &worktree, &project, &login)).await;
+            let spawn = nexus_task::spawn_blocking(move || shell(&script, &worktree, &project, &login)).await;
             let outcome = match spawn {
                 Ok(spawn) => {
                     run_until_silent(&spawn, SILENCE, stop.notified(), |output| {
@@ -464,7 +464,7 @@ impl Workbench {
                 let _ = wb.append(&thread_id, WbEvent::Error { text, detail: None });
             }
         };
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let send = async {
                 match timing {
                     Some(timing) => timing.scope(send).await,

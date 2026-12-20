@@ -183,7 +183,7 @@ async fn fake_gateway(status: u16) -> (String, Arc<Mutex<Vec<String>>>) {
     let url = format!("http://{}", listener.local_addr().expect("address"));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let kept = seen.clone();
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             let mut request = Vec::new();
             let mut chunk = [0u8; 8192];
@@ -308,7 +308,7 @@ async fn a_gateway_that_does_not_answer_costs_five_seconds_at_most() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
     // Accepts and never answers.
-    let _hold = tokio::spawn(async move {
+    let _hold = nexus_task::spawn(async move {
         let mut sockets = Vec::new();
         while let Ok((socket, _)) = listener.accept().await {
             sockets.push(socket);

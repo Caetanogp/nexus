@@ -90,7 +90,7 @@ impl Machines {
             })
             .flatten();
         let data = data.to_path_buf();
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let sharing = sharing_here(&data, repository.as_ref());
             Store::local()?.apply_queued(&change, repository.as_ref(), sharing)
         })

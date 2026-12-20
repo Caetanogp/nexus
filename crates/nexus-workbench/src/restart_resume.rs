@@ -17,6 +17,7 @@
 //! ([`crate::lease::Work::Starting`]). A cloud machine's first heartbeat says busy, so Gateway does not sleep the
 //! machine that just woke to finish it.
 
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -284,7 +285,7 @@ impl Workbench {
                 None
             };
             let this = self.clone();
-            runtime.spawn(async move {
+            runtime.spawn_boxed(async move {
                 let sent = match notice {
                     Some(notice) => this.continue_by_nexus(&id, ByNexus::Logged(notice)).await,
                     None => Ok(()),
@@ -355,7 +356,7 @@ impl Workbench {
         };
         let this = self.clone();
         let id = thread_id.to_string();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             // The person's Stop can land between the crash and this send. Look again before and after the send.
             let halted = |this: &Workbench| {
                 this.record(&id)

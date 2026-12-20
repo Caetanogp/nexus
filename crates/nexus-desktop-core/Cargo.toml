@@ -11,6 +11,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 # Persisted query answers.
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 # The managed config (`config`) and the device key's crypto (`e2e`).

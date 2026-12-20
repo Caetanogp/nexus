@@ -21,6 +21,7 @@ use gpui_kit::*;
 use nexus_credentials::person_github::KEYCHAIN_ACCOUNT as GITHUB_ACCOUNT;
 use nexus_credentials::plan_sign_in::ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT;
 use nexus_desktop_core::settings::Settings;
+use nexus_task::SpawnBoxed;
 
 use super::desktop_app::{off_thread, read_only_note};
 use super::{Ctx, palette, ui};
@@ -206,7 +207,7 @@ fn on_runtime<T: Send + 'static>(
     then: impl FnOnce(&mut CloudPage, T, &mut Context<CloudPage>) + 'static,
 ) {
     let (answer, answered) = futures::channel::oneshot::channel();
-    crate::code_run::runtime().spawn(async move {
+    crate::code_run::runtime().spawn_boxed(async move {
         let _ = answer.send(work.await);
     });
     cx.spawn(async move |this, cx| {

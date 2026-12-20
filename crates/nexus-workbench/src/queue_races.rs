@@ -13,6 +13,7 @@
 use crate::event::{Image, StoredEvent, WbEvent};
 use crate::queued_delivery::{Delivery, Queue};
 use crate::{LiveState, Result, Workbench};
+use nexus_task::SpawnBoxed;
 
 /// The refusal for a number that names no queued message of the person's, or one taken back.
 pub(crate) const NOT_WAITING: &str = "That message is no longer waiting.";
@@ -174,7 +175,7 @@ impl Workbench {
             return Err(NOT_WAITING.into());
         };
         let (this, thread_id) = (self.clone(), thread_id.to_string());
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             let Resend {
                 text,
                 images,

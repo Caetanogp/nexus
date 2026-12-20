@@ -154,7 +154,7 @@ async fn serve(args: &[String]) -> Result<(), String> {
         None => Listen::Socket,
     };
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         use tokio::signal::unix::{SignalKind, signal};
         let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
             signal(SignalKind::terminate()),
@@ -521,6 +521,7 @@ async fn live_status(paths: &Paths) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_task::SpawnBoxed;
 
     #[test]
     fn a_blocking_task_that_never_ends_does_not_keep_the_process() {
@@ -530,7 +531,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         let (release, stuck) = std::sync::mpsc::channel::<()>();
         let (started, running) = std::sync::mpsc::channel();
-        runtime.spawn_blocking(move || {
+        runtime.spawn_blocking_boxed(move || {
             let _ = started.send(());
             let _ = stuck.recv();
         });

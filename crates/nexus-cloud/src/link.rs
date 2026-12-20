@@ -697,7 +697,7 @@ pub async fn provision(target: &Target, provision: &Provision) -> Result<HashMap
             // The machine's own setup runs repository code: nothing secret is on it yet. Ask again until it ends.
             let target = target.clone();
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            tokio::spawn(provision_after_setup(target, args, input));
+            nexus_task::spawn(provision_after_setup(target, args, input));
             return Ok(fields);
         }
         if tries >= PREPARE_TRIES {

@@ -155,7 +155,7 @@ async fn gateway() -> (Client, Shared) {
         .with_state(shared.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
-    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    nexus_task::spawn(async move { axum::serve(listener, app).await.expect("serve") });
     let options = ClientOptions {
         api_key: Some("nxc_runner".into()),
         ..ClientOptions::new(&url)
@@ -196,7 +196,7 @@ async fn a_runner_takes_renews_and_fences_its_changes() {
     );
 
     a.renew().await.expect("renewed");
-    let holding = tokio::spawn({
+    let holding = nexus_task::spawn({
         let a = a.clone();
         async move { a.hold_every(Duration::from_millis(20)).await }
     });
@@ -217,7 +217,7 @@ async fn a_second_runner_waits_for_the_lease_then_the_first_loses_its_changes_an
     let a = Runner::take(&client, "cs_one", "host-a", None)
         .await
         .expect("A takes it");
-    let holding = tokio::spawn({
+    let holding = nexus_task::spawn({
         let a = a.clone();
         async move { a.hold_every(Duration::from_millis(20)).await }
     });

@@ -200,7 +200,7 @@ pub fn main(args: &[String]) -> i32 {
     };
     let served = runtime.block_on(async move {
         let (stop, stopped) = watch::channel(false);
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             use tokio::signal::unix::{SignalKind, signal};
             let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
                 signal(SignalKind::terminate()),

@@ -1,3 +1,4 @@
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
@@ -248,7 +249,7 @@ impl crate::Workbench {
             state.steered_notices.expiry_armed = true;
         }
         let (workbench, id, live) = (self.clone(), id.to_owned(), std::sync::Arc::downgrade(&live));
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             loop {
                 let Some(run) = live.upgrade() else { break };
                 let deadline = {

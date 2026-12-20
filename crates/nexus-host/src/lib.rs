@@ -54,6 +54,7 @@ mod subsession_settings;
 #[cfg(test)]
 mod test_http;
 
+use nexus_task::SpawnBoxed;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -491,7 +492,7 @@ pub async fn serve_as(
         let mut asked = stop;
         let (quit, stop) = watch::channel(false);
         let forward = quit.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let _ = asked.wait_for(|stopped| *stopped).await;
             let _ = forward.send(true);
         });
@@ -512,7 +513,7 @@ pub async fn serve_as(
                 std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
                     .map_err(|e| format!("Could not protect {}: {e}", socket.display()))?;
             }
-            let accept = tokio::spawn(server::serve_unix(listener, server.clone(), stop.clone()));
+            let accept = nexus_task::spawn(server::serve_unix(listener, server.clone(), stop.clone()));
             (Listening::Socket(socket), accept)
         }
         Listen::Port(port) => {
@@ -522,7 +523,7 @@ pub async fn serve_as(
             let port = listener.local_addr().map_err(|e| e.to_string())?.port();
             nexus_client::config::write_private(&paths.port(), format!("{port}\n").as_bytes())
                 .map_err(|e| e.to_string())?;
-            let accept = tokio::spawn(server::serve_tcp(listener, server.clone(), stop.clone()));
+            let accept = nexus_task::spawn(server::serve_tcp(listener, server.clone(), stop.clone()));
             (Listening::Port(port), accept)
         }
     };
@@ -539,7 +540,7 @@ pub async fn serve_as(
         });
     ready(&listening);
 
-    let upkeep = tokio::spawn({
+    let upkeep = nexus_task::spawn({
         let workbench = workbench.clone();
         let signed_in = local.is_none();
         let shells = shells.clone();
@@ -553,7 +554,7 @@ pub async fn serve_as(
                 workbench.reap_idle();
                 // Shells an app left open and stopped reading.
                 if let Some(shells) = shells.clone() {
-                    let reaped = tokio::task::spawn_blocking(move || shells.reap()).await;
+                    let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
                     if let Err(error) = reaped {
                         eprintln!("nexus-host: reaping shells: {error}");
                     }
@@ -577,7 +578,7 @@ pub async fn serve_as(
             memory_events: cloud::MEMORY_EVENTS.into(),
             vmstat: cloud::VMSTAT.into(),
         };
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             loop {
                 // The heartbeat is the cheap clock that notices a wake's fresh token: agent launches use it from the
                 // next start, and the history and outputs uploads read it for each call of their own.
@@ -602,7 +603,7 @@ pub async fn serve_as(
         };
         let runtime = tokio::runtime::Handle::current();
         workbench.set_first_action(Arc::new(move |_thread: &str| {
-            runtime.spawn(cloud::first_action(sources.clone()));
+            runtime.spawn_boxed(cloud::first_action(sources.clone()));
         }));
     }
 
@@ -615,22 +616,22 @@ pub async fn serve_as(
             memory_events: cloud::MEMORY_EVENTS.into(),
             vmstat: cloud::VMSTAT.into(),
         };
-        tokio::spawn(cloud::begin_setup(server.clone(), host.clone(), sources, paths.setup()))
+        nexus_task::spawn(cloud::begin_setup(server.clone(), host.clone(), sources, paths.setup()))
     });
 
     // A cloud session's `git push` and `gh`: git's helper points at this binary, and the agents' token stays in
     // memory. A machine whose `cloud.json` has no push grant does nothing; the app's own service never does.
     let pushing = history_inputs.as_ref().map(|(_, secrets)| {
         (
-            tokio::spawn(git_push::begin(paths.clone())),
-            tokio::spawn(git_push::keep_token(paths.clone(), secrets.clone())),
+            nexus_task::spawn(git_push::begin(paths.clone())),
+            nexus_task::spawn(git_push::keep_token(paths.clone(), secrets.clone())),
         )
     });
 
     // A cloud machine's session history, sent to Gateway so the apps read it while the machine sleeps. A
     // server without `cloud.json` looks for one, as the setup does; the app's own service never sends it.
     let history = history_inputs.map(|(files, secrets)| {
-        tokio::spawn(cloud_history::begin(
+        nexus_task::spawn(cloud_history::begin(
             log,
             paths.cloud(),
             paths.credentials(),
@@ -642,7 +643,7 @@ pub async fn serve_as(
 
     // A cloud machine's outputs folder, copied to Nexus as files appear, so the person downloads them later.
     let outputs = host.upload_secrets().map(|secrets| {
-        tokio::spawn(outputs::begin(
+        nexus_task::spawn(outputs::begin(
             paths.cloud(),
             paths.credentials(),
             paths.dir.join("outputs.json"),
@@ -659,7 +660,7 @@ pub async fn serve_as(
             cloud: if paired.exists() { paired } else { paths.cloud() },
             credentials: paths.credentials(),
         };
-        tokio::spawn(relay::run(server.clone(), sources, stop.clone()))
+        nexus_task::spawn(relay::run(server.clone(), sources, stop.clone()))
     });
 
     // Session sync, on a server behind its switch. The app's own service syncs as the app's computer, with the device
@@ -677,17 +678,18 @@ pub async fn serve_as(
         (None, true, Some(_)) => {
             // A wake writes a fresh token: each pass takes the host's sign-in again, so sync follows it.
             let fresh_host = host.clone();
-            let watcher =
-                tokio::spawn(
-                    host.sync()
-                        .watch(move || fresh_host.client(), paths.clone(), host.scope(), stop.clone()),
-                );
+            let watcher = nexus_task::spawn(host.sync().watch(
+                move || fresh_host.client(),
+                paths.clone(),
+                host.scope(),
+                stop.clone(),
+            ));
             Some((Some(watcher), workbench.clone()))
         }
     }
     .map(|(watcher, worker)| {
         let computer = server.clone();
-        let worker = tokio::spawn(async move {
+        let worker = nexus_task::spawn(async move {
             tokio::join!(
                 worker.run_session_sync_until_shutdown(),
                 computer.api.run_computer_control_until_shutdown()
@@ -697,7 +699,7 @@ pub async fn serve_as(
     });
 
     let idle =
-        local.map(|options| tokio::spawn(local::exit_when_idle(server.clone(), options.idle_exit, quit.clone())));
+        local.map(|options| nexus_task::spawn(local::exit_when_idle(server.clone(), options.idle_exit, quit.clone())));
 
     let _ = stop.wait_for(|stopped| *stopped).await;
     let _ = accept.await;
@@ -733,7 +735,7 @@ pub async fn serve_as(
     drop(credential_recorder);
     if let Some(shells) = shells {
         // Nothing an app left open outlives the host.
-        if let Err(error) = tokio::task::spawn_blocking(move || shells.close_all()).await {
+        if let Err(error) = nexus_task::spawn_blocking(move || shells.close_all()).await {
             eprintln!("nexus-host: closing shells: {error}");
         }
     }

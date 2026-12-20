@@ -29,6 +29,7 @@
 //! `{"type":"vouchRefused","computerId":"…","code":"…"}` (Gateway's error code). A vouched run may host the link under
 //! that computer while no host runs there ([`Offer`]).
 
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
@@ -508,7 +509,7 @@ impl Hub {
                 },
             );
         }
-        let writer = tokio::spawn(async move {
+        let writer = nexus_task::spawn(async move {
             while let Some(line) = queue.recv().await {
                 let Ok(mut bytes) = serde_json::to_vec(&line) else {
                     continue;
@@ -598,7 +599,7 @@ impl Drop for Attached {
         let Some(writer) = self.writer.take() else { return };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                runtime.spawn(async move {
+                runtime.spawn_boxed(async move {
                     tokio::time::sleep(DRAIN).await;
                     writer.abort();
                 });
@@ -705,7 +706,7 @@ pub async fn attach(dir: &Path, threads: Vec<String>) -> io::Result<Attachment> 
     lines
         .try_send(Line::Attach { threads })
         .map_err(|_| io::Error::other("link: the attachment closed"))?;
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Some(line) = queue.recv().await {
             let Ok(mut bytes) = serde_json::to_vec(&line) else {
                 continue;
@@ -716,7 +717,7 @@ pub async fn attach(dir: &Path, threads: Vec<String>) -> io::Result<Attachment> 
             }
         }
     });
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         let mut reader = tokio::io::BufReader::new(read);
         while let Some(line) = read_line(&mut reader).await {
             match line {
@@ -843,7 +844,7 @@ mod tests {
             let _ = replied.send((peer, message));
             Box::pin(async {})
         });
-        let serving = tokio::spawn({
+        let serving = nexus_task::spawn({
             let (hub, dir) = (hub.clone(), dir.clone());
             async move { hub.serve(&dir, reply, stop).await }
         });
@@ -875,7 +876,7 @@ mod tests {
         assert_eq!(replies.recv().await, Some((7, Message::Pong { t: 1 })));
         hub.gone(7);
         assert_eq!(run.gone.recv().await, Some(7));
-        let noticed = tokio::spawn({
+        let noticed = nexus_task::spawn({
             let hub = hub.clone();
             async move { hub.sleep_noticed().await }
         });
@@ -885,7 +886,7 @@ mod tests {
             .await
             .expect("the will-sleep notice reaches the host")
             .expect("task");
-        let wanted = tokio::spawn({
+        let wanted = nexus_task::spawn({
             let hub = hub.clone();
             async move { hub.wanted().await }
         });
@@ -909,7 +910,7 @@ mod tests {
         let hub = Arc::new(Hub::default());
         let (stop_tx, stop) = watch::channel(false);
         let reply: Reply = Arc::new(|_, _| Box::pin(async {}));
-        let serving = tokio::spawn({
+        let serving = nexus_task::spawn({
             let (hub, dir) = (hub.clone(), dir.clone());
             async move { hub.serve(&dir, reply, stop).await }
         });
@@ -1001,7 +1002,7 @@ mod tests {
         let hub = Arc::new(Hub::default());
         let (stop_tx, stop) = watch::channel(false);
         let reply: Reply = Arc::new(|_, _| Box::pin(async {}));
-        let serving = tokio::spawn({
+        let serving = nexus_task::spawn({
             let (hub, dir) = (hub.clone(), dir.clone());
             async move { hub.serve(&dir, reply, stop).await }
         });
@@ -1078,7 +1079,7 @@ mod tests {
         let hub = Arc::new(Hub::default());
         let (stop_tx, stop) = watch::channel(false);
         let reply: Reply = Arc::new(|_, _| Box::pin(async {}));
-        let serving = tokio::spawn({
+        let serving = nexus_task::spawn({
             let (hub, dir) = (hub.clone(), dir.clone());
             async move { hub.serve(&dir, reply, stop).await }
         });
@@ -1195,7 +1196,7 @@ mod tests {
                 let _ = replied.send((peer, message)).await;
             })
         });
-        let serving = tokio::spawn({
+        let serving = nexus_task::spawn({
             let (hub, dir) = (hub.clone(), dir.clone());
             async move { hub.serve(&dir, reply, stop).await }
         });
@@ -1207,7 +1208,7 @@ mod tests {
         };
         const MANY: i64 = 2_000;
         let replier = run.replier();
-        let sending = tokio::spawn(async move {
+        let sending = nexus_task::spawn(async move {
             for t in 0..MANY {
                 assert!(replier.send(7, Message::Pong { t }).await, "the host is up");
             }

@@ -211,7 +211,7 @@ impl Workbench {
             }
             let decision = {
                 let (merged, thread, dir) = (merged.clone(), thread.clone(), dir.clone());
-                tokio::task::spawn_blocking(move || decide(local, &merged, &thread, &dir))
+                nexus_task::spawn_blocking(move || decide(local, &merged, &thread, &dir))
                     .await
                     .map_err(|error| error.to_string())?
             };
@@ -229,7 +229,7 @@ impl Workbench {
                 continue;
             }
             let prefix = checkpoint_prefix(&thread.id);
-            let removed = tokio::task::spawn_blocking(move || {
+            let removed = nexus_task::spawn_blocking(move || {
                 git::remove_worktree_beyond(&repo, &dir, pushed.as_deref())?;
                 // The worktree's checkpoints went with it.
                 git::drop_refs(&repo, &prefix)
@@ -380,7 +380,7 @@ impl Workbench {
         {
             return Err("That folder holds a project: remove the project first.".into());
         }
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let repo = repository_of(&dir)?;
             git::remove_worktree(&repo, &dir)
         })

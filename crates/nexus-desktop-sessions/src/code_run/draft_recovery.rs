@@ -1,5 +1,6 @@
 //! Reloads live session fields and drafts from the workbench that owns the local store.
 
+use nexus_task::SpawnBoxed;
 use std::{collections::BTreeSet, sync::Arc};
 
 use nexus_remote::machine::{Backoff, Remote, Status};
@@ -41,7 +42,7 @@ impl LocalRunner {
             }) as Guard
         };
         let mark = crate::live_fields::mark();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             let backoff = Backoff::default();
             let mut retry = backoff.first;
             let threads = loop {
@@ -96,7 +97,7 @@ impl LocalRunner {
                 let scope = {
                     let data = data.clone();
                     let thread = thread.clone();
-                    tokio::task::spawn_blocking(move || read_thread_scope(&data, &thread)).await
+                    nexus_task::spawn_blocking(move || read_thread_scope(&data, &thread)).await
                 };
                 let Ok(Ok(Some(scope))) = scope else {
                     continue;
@@ -119,7 +120,7 @@ impl LocalRunner {
         match self {
             Self::InProcess(workbench) => {
                 let workbench = workbench.clone();
-                tokio::task::spawn_blocking(move || workbench.threads())
+                nexus_task::spawn_blocking(move || workbench.threads())
                     .await
                     .map_err(|error| error.to_string())?
             }
@@ -137,7 +138,7 @@ impl LocalRunner {
         match self {
             Self::InProcess(workbench) => {
                 let workbench = workbench.clone();
-                tokio::task::spawn_blocking(move || workbench.holds())
+                nexus_task::spawn_blocking(move || workbench.holds())
                     .await
                     .map_err(|error| error.to_string())
             }

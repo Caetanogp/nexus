@@ -107,7 +107,7 @@ async fn listen(name: &str) -> Listening {
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let task = tokio::spawn(direct::serve(listener, Arc::new(computer), Some(tls.clone())));
+    let task = nexus_task::spawn(direct::serve(listener, Arc::new(computer), Some(tls.clone())));
     Listening {
         addr,
         linked,

@@ -13,6 +13,7 @@
 //! logged and never shown. A 404 or 503 (an older Gateway, or no push service there) stops the calls for an hour
 //! ([`Pause`]).
 
+use nexus_task::SpawnBoxed;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -142,7 +143,7 @@ impl Workbench {
             return;
         };
         let body = Push { kind, ..push };
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             let Ok(body) = serde_json::to_value(&body) else {
                 return;
             };

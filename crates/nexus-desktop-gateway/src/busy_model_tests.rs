@@ -15,11 +15,11 @@ async fn serve(answers: Vec<(u16, &'static str)>) -> (String, Arc<Mutex<Vec<Stri
     let url = format!("http://{}", listener.local_addr().expect("address"));
     let keys = Arc::new(Mutex::new(Vec::new()));
     let seen = keys.clone();
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let seen = seen.clone();
             let answers = answers.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let mut request = Vec::new();
                 loop {
                     let mut buffer = [0; 4096];

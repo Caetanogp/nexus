@@ -764,7 +764,7 @@ async fn installs_at_once_take_turns() {
                 env.clone(),
                 gateway_serving((200, published(&binary, &target)), binary.clone()),
             );
-            tokio::spawn(async move { nexus_runtime::install_from("https://gw.example", env, fetch).await })
+            nexus_task::spawn(async move { nexus_runtime::install_from("https://gw.example", env, fetch).await })
         })
         .collect();
     for install in installs {

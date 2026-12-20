@@ -28,7 +28,7 @@ pub(crate) async fn gateway_replies(
     response: impl Fn(&str, &str) -> (u16, Value) + Send + 'static,
 ) -> (String, JoinHandle<Requests>) {
     let (url, heads) = gateway_replies_heads(count, response).await;
-    let requests = tokio::spawn(async move {
+    let requests = nexus_task::spawn(async move {
         heads
             .await
             .expect("the stand-in Gateway's requests")
@@ -48,7 +48,7 @@ pub(crate) async fn gateway_replies_heads(
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
     let base = url.clone();
-    let task = tokio::spawn(async move {
+    let task = nexus_task::spawn(async move {
         let mut seen = Vec::new();
         for _ in 0..count {
             let (stream, _) = listener.accept().await.expect("request");

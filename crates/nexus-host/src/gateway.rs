@@ -487,7 +487,7 @@ impl HeadlessHost {
     pub(crate) async fn redact_mcp_body(&self, mut body: Value) -> Result<Value, String> {
         let secrets = self.upload_secrets().ok_or(UNAVAILABLE)?;
         let redactor = secrets.snapshot().await.map_err(|_| UNAVAILABLE)?;
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             redactor.json_content(&mut body).map_err(|_| UNAVAILABLE)?;
             Ok(body)
         })
@@ -715,7 +715,7 @@ impl Host for HeadlessHost {
         let shell = self.shell.clone();
         Box::pin(async move {
             let env = agent_env(&shell);
-            let infos = tokio::task::spawn_blocking({
+            let infos = nexus_task::spawn_blocking({
                 let env = env.clone();
                 move || {
                     agents
@@ -763,7 +763,7 @@ impl Host for HeadlessHost {
             let Some(probe) = probe else {
                 return Vec::new();
             };
-            let readings = tokio::task::spawn_blocking(move || probe()).await.unwrap_or_default();
+            let readings = nexus_task::spawn_blocking(move || probe()).await.unwrap_or_default();
             if !readings.is_empty()
                 && let Ok(mut held) = cache.write()
             {
@@ -777,7 +777,7 @@ impl Host for HeadlessHost {
         let signed_in = self.client().is_some();
         Box::pin(async move {
             signed_in
-                && tokio::task::spawn_blocking(commit_trailer::enabled)
+                && nexus_task::spawn_blocking(commit_trailer::enabled)
                     .await
                     .unwrap_or(false)
         })
@@ -1037,7 +1037,7 @@ impl Host for HeadlessHost {
                 // Every signed-in person's commits name Nexus as a co-author, unless they turned it off. The switch
                 // is a `git config` run: read on a blocking thread, as `marks_commits` does.
                 let probe = env.clone();
-                if tokio::task::spawn_blocking(move || commit_trailer::enabled_in(&probe))
+                if nexus_task::spawn_blocking(move || commit_trailer::enabled_in(&probe))
                     .await
                     .unwrap_or(false)
                 {
@@ -1063,7 +1063,7 @@ impl Host for HeadlessHost {
                 if let Some(secrets) = &history_secrets {
                     secrets.remember_agent_env(&env);
                 }
-                let runtime = tokio::task::spawn_blocking({
+                let runtime = nexus_task::spawn_blocking({
                     let env = env.clone();
                     move || nexus_runtime::select(&env)
                 })
@@ -1102,7 +1102,7 @@ impl Host for HeadlessHost {
                             Some(readings) => readings,
                             None => match crate::local::plans() {
                                 Some(probe) => {
-                                    let fresh = tokio::task::spawn_blocking(move || probe()).await.unwrap_or_default();
+                                    let fresh = nexus_task::spawn_blocking(move || probe()).await.unwrap_or_default();
                                     if !fresh.is_empty()
                                         && let Ok(mut held) = plans_cache.write()
                                     {
@@ -1302,7 +1302,7 @@ impl Host for HeadlessHost {
             // With the switch on, an agent's `nexus` does not use a sign-in saved on this computer; Nexus's own agent
             // takes its conversation along, a file copy, so off the async workers.
             if let Some(dir) = empty_cli_config {
-                launch = tokio::task::spawn_blocking(move || {
+                launch = nexus_task::spawn_blocking(move || {
                     let spawn = &mut launch.spawn;
                     agent_cli_config::apply(&mut spawn.env, &spawn.args, agent_kind, Some(&dir));
                     launch
@@ -1883,7 +1883,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(async move {
+        let server = nexus_task::spawn(async move {
             let (mut stream, _) = listener.accept().await.expect("accept");
             let mut request = Vec::new();
             let mut chunk = [0u8; 4096];
@@ -2037,7 +2037,7 @@ mod tests {
         saved(OLD).save(&path).expect("credentials");
         let auths = Arc::new(StdMutex::new(Vec::new()));
         let recorded = auths.clone();
-        let server = tokio::spawn(async move {
+        let server = nexus_task::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     return;
@@ -2488,10 +2488,10 @@ mod tests {
             let addr = listener.local_addr().expect("addr");
             let routed = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let routed_flag = routed.clone();
-            let server = tokio::spawn(async move {
+            let server = nexus_task::spawn(async move {
                 while let Ok((mut stream, _)) = listener.accept().await {
                     let routed_flag = routed_flag.clone();
-                    tokio::spawn(async move {
+                    nexus_task::spawn(async move {
                         let mut buf = Vec::new();
                         let mut chunk = [0u8; 4096];
                         let mut header_end = None;

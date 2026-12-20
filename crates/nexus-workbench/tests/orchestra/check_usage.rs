@@ -183,7 +183,7 @@ async fn pending_usage(lead: &Lead) -> (Arc<tokio::sync::Semaphore>, tokio::task
     *lead.s.host.plan_read_gate.lock().expect("fixture plan gate") = Some(gate.clone());
 
     let at = lead.at.clone();
-    let pending = tokio::spawn(async move { post(&at, &usage_call(None)).await });
+    let pending = nexus_task::spawn(async move { post(&at, &usage_call(None)).await });
     tokio::time::timeout(Duration::from_secs(5), async {
         while lead.s.host.plan_reads.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;

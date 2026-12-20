@@ -1,6 +1,7 @@
 //! The Desktop-owned action route. The app may supply a settings writer, and only
 //! the displayed Desktop card receives a consent capability.
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -231,7 +232,7 @@ impl Session<'_> {
         };
         let answer = Status::Pending.response(Some(&timeout.id));
         let wb = Arc::downgrade(&self.wb.inner);
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             tokio::time::sleep_until(timeout.deadline).await;
             if let Some(inner) = wb.upgrade() {
                 Workbench { inner }.expire_mcp_setup(&timeout);

@@ -163,7 +163,7 @@ impl Server {
             .and_then(|relay| relay.memory_queue().map(|queue| (relay, queue)))
             .ok_or("This Nexus host keeps no note changes.")?;
         let taken: Taken = serde_json::from_value(args).map_err(|error| format!("Not a note change: {error}."))?;
-        let next = tokio::task::spawn_blocking(move || queue.next(taken.done))
+        let next = nexus_task::spawn_blocking(move || queue.next(taken.done))
             .await
             .map_err(|error| format!("Reading the note changes stopped: {error}"))?
             .map_err(|error| format!("Could not read the note changes: {error}"))?;

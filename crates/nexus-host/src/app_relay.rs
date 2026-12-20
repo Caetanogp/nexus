@@ -27,6 +27,7 @@
 //! The service's `do_app_action` hands an agent's window command to the app the same way ([`AppRelay::window`],
 //! [`WINDOW_EVENT`]): with no app connected, no window takes it, and the agent hears `ui_unavailable`.
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -443,7 +444,7 @@ impl AppRelay {
         let files = Arc::downgrade(&self.written);
         let expires = tokio::time::Instant::now() + SECRET_TTL;
         let expired = issued.path.clone();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             tokio::time::sleep_until(expires).await;
             if let Some(files) = files.upgrade()
                 && files.discard(&expired)
@@ -876,7 +877,7 @@ mod tests {
             let run = if ended { "ended" } else { "live" };
             let token = relay.grant("t1", "gw|acme", run, "me");
             let address = relay.address();
-            let caller = tokio::task::spawn_blocking(move || {
+            let caller = nexus_task::spawn_blocking(move || {
                 let input = json!({"token":token, "tools":SECRET_TOOLS, "message":{"jsonrpc":"2.0","id":1}});
                 let reply = app_socket::relay(&address, &input, REPLY_WAIT).expect("relay reply");
                 serde_json::from_str::<Value>(&reply).expect("JSON reply")

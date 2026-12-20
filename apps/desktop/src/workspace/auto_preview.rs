@@ -2,6 +2,7 @@
 //! Readiness does not select a tool or change execution permissions.
 
 use gpui_kit::*;
+use nexus_task::SpawnBoxed;
 
 use super::{View, Workspace};
 use crate::side::browser::auto_preview::{self, Offer};
@@ -32,7 +33,7 @@ impl Workspace {
         };
         let url = offer.url.clone();
         let checked = offer.clone();
-        let job = crate::code_run::runtime().spawn(async move {
+        let job = crate::code_run::runtime().spawn_boxed(async move {
             let (within, every) = (auto_preview::READY_WITHIN, auto_preview::ASK_EVERY);
             match server {
                 Some(opener) => {

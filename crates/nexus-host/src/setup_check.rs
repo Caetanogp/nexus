@@ -229,7 +229,7 @@ async fn send_report(
             return;
         };
         let report = outcome.cloned();
-        let Ok(Ok(report)) = tokio::task::spawn_blocking(move || redact_report(report, &redactor)).await else {
+        let Ok(Ok(report)) = nexus_task::spawn_blocking(move || redact_report(report, &redactor)).await else {
             eprintln!("nexus-host: setup report withheld. {UNAVAILABLE}");
             return;
         };

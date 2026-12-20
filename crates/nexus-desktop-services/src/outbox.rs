@@ -37,6 +37,7 @@ impl Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_task::SpawnBoxed;
     use std::sync::Arc;
 
     #[test]
@@ -51,7 +52,7 @@ mod tests {
         for (label, delay) in [("files", 60u64), ("text", 0), ("more", 0)] {
             let mut place = join("outbox-order-test");
             let order = order.clone();
-            tasks.push(runtime.spawn(async move {
+            tasks.push(runtime.spawn_boxed(async move {
                 place.wait().await;
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                 order.lock().expect("order").push(label);

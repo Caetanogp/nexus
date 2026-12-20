@@ -5,6 +5,7 @@
 //! Only the runner that takes the store clears files at startup.
 //! Reconnecting windows leave the service's files and expiration timers alone.
 
+use nexus_task::SpawnBoxed;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -144,7 +145,7 @@ impl Shell for GpuiSecrets {
     }
 
     fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send + 'static>>) {
-        self.0.runtime.spawn(task);
+        self.0.runtime.spawn_boxed(task);
     }
 }
 

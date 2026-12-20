@@ -410,7 +410,7 @@ pub async fn begin_setup(
     if file.check.is_some()
         && let Some(secrets) = report_secrets
     {
-        tokio::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
+        nexus_task::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
     }
 }
 

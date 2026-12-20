@@ -1304,7 +1304,7 @@ mod tests {
             Some(Client::new(nexus_client::ClientOptions::new("http://127.0.0.1:9")))
         };
         let (stop, stopped) = watch::channel(false);
-        let task = tokio::spawn(sync.watch_every(
+        let task = nexus_task::spawn(sync.watch_every(
             Duration::from_millis(5),
             sign_in,
             paths.clone(),

@@ -350,7 +350,7 @@ async fn a_parent_that_fails_its_first_launch_is_not_armed() {
 
     let workbench = s.workbench.clone();
     let new = new_root(&s.project, "Coordinate");
-    let starting = tokio::spawn(async move { workbench.create_thread(new).await });
+    let starting = nexus_task::spawn(async move { workbench.create_thread(new).await });
     until("the parent is waiting to launch", || {
         !s.host.launches.lock().expect("launches").is_empty()
     })

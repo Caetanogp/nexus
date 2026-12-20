@@ -3,6 +3,7 @@
 use super::CodeRunner;
 #[cfg(unix)]
 use super::{CodeEvent, GpuiHost, SessionScope};
+use nexus_task::SpawnBoxed;
 #[cfg(unix)]
 use std::sync::{
     Mutex,
@@ -47,7 +48,7 @@ impl CodeRunner {
             }
             let state = self.service_handoff.clone();
             let host = self.host.clone();
-            self.runtime.spawn(async move {
+            self.runtime.spawn_boxed(async move {
                 remote.wait_for_link().await;
                 let result = local.stop_for_sign_out().await;
                 {
@@ -77,7 +78,7 @@ impl CodeRunner {
                         let expected = generation.fetch_add(1, SeqCst).wrapping_add(1);
                         let state = self.service_handoff.clone();
                         remote.hold();
-                        self.runtime.spawn(async move {
+                        self.runtime.spawn_boxed(async move {
                             resume_after_account_change(&state, &generation, expected, &remote).await;
                         });
                     }

@@ -39,10 +39,10 @@ async fn the_consent_calls_send_the_serve_contract_and_read_viewers_ready() {
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let url = format!("http://{}", listener.local_addr().expect("address"));
-    let server = tokio::spawn(async move {
+    let server = nexus_task::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let device = device.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let service = service_fn(move |request| {
                     let answer = answer(&device, &request);
                     async move { Ok::<_, Infallible>(answer) }

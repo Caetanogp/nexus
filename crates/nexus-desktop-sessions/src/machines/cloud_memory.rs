@@ -183,7 +183,7 @@ impl Machines {
         else {
             return;
         };
-        let fresh = tokio::task::spawn_blocking(move || {
+        let fresh = nexus_task::spawn_blocking(move || {
             let sharing = sharing_here(&data, Some(&repository));
             Store::local()
                 .map(|store| copy(&store, Some(&repository), sharing))

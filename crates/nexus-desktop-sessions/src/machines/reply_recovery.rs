@@ -1,5 +1,6 @@
 //! Restores reply drafts withdrawn when a machine's relay disconnects.
 
+use nexus_task::SpawnBoxed;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -183,7 +184,7 @@ impl ReplyRecovery {
             return;
         }
         let recovery = self.clone();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             for thread in threads {
                 let current = || {
                     recovery.state.lock().is_ok_and(|state| {

@@ -334,7 +334,7 @@ async fn quit_restores_an_inbox_carrier_when_the_host_launch_stalls() {
     let id = queue_inbox_message(&workbench);
     let (entered, release) = hold_call(&host.launch_gate);
     let sending = workbench.clone();
-    let launch = tokio::spawn(async move { sending.pump_inbox("t").await });
+    let launch = nexus_task::spawn(async move { sending.pump_inbox("t").await });
     entered.await.expect("entered the host launch");
 
     quit_at_deadline(&workbench, id).await;
@@ -361,7 +361,7 @@ async fn quit_restores_the_inbox_carrier_while_recovery_waits_for_host_cleanup()
     live.state().nexus_session = Some("old-nexus-session".into());
     let (entered, release) = hold_call(&host.ended_gate);
     let recovering = workbench.clone();
-    let cleanup = tokio::spawn(async move { recovering.finish("t", &live, (1, None), Instant::now()).await });
+    let cleanup = nexus_task::spawn(async move { recovering.finish("t", &live, (1, None), Instant::now()).await });
     entered.await.expect("entered host cleanup");
     assert!(workbench.live("t").is_none());
 

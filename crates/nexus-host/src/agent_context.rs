@@ -159,7 +159,7 @@ pub async fn refresh(dir: &Path, places: Places, now_ms: i64) -> Outcome {
         Ok(context) => context,
         Err(error) => return unreachable(last, format!("an answer this host cannot read: {error}")),
     };
-    tokio::task::spawn_blocking(move || apply_and_keep(&places, &cache, last, context, now_ms))
+    nexus_task::spawn_blocking(move || apply_and_keep(&places, &cache, last, context, now_ms))
         .await
         .unwrap_or_else(|error| Outcome::Written {
             failed: vec![error.to_string()],

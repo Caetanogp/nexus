@@ -150,7 +150,7 @@ where
     let pending: Pending = Arc::default();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
     let (pushes, pushed) = mpsc::unbounded_channel::<Pushed>();
-    let writer = tokio::spawn(async move {
+    let writer = nexus_task::spawn(async move {
         let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + relay::PING, relay::PING);
         loop {
             let message = tokio::select! {
@@ -166,7 +166,7 @@ where
         }
         let _ = sink.close().await;
     });
-    let reader = tokio::spawn({
+    let reader = nexus_task::spawn({
         let pending = pending.clone();
         async move {
             loop {

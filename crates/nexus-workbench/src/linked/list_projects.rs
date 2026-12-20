@@ -16,7 +16,7 @@ impl Workbench {
         let caller = caller.to_owned();
         let query = query.map(|query| query.trim().to_lowercase());
         // Reading the project list also reads git metadata for each folder.
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let caller = workbench.orchestrating_parent(&caller)?;
             let ancestors = workbench.ancestors(&caller)?;
             let own = caller.summary.project_id.as_str();

@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use nexus_task::SpawnBoxed;
 use nexus_workbench::acp_profile::{Declaration, ProfileId, Profiles, ToolGroup, setup::SaveReview};
 
 use super::{AcpProposalReview, AcpProposalSurface, Adapter, Authority, STALE, UNAVAILABLE, Uuid, local_acp};
@@ -137,7 +138,7 @@ impl AcpProposalSurface {
         let adapter = self.adapter.clone();
         let surface = self.id;
         self.runtime
-            .spawn_blocking(move || adapter.approve(surface, save))
+            .spawn_blocking_boxed(move || adapter.approve(surface, save))
             .await
             .map_err(|_| AcpProposalSaveError::Stale)?
     }

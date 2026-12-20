@@ -56,7 +56,7 @@ pub(super) fn refresh_secrets(inner: &Arc<Inner>, connection: &Arc<Connection>) 
     let seq = connection.active.begin();
     let inner = Arc::downgrade(inner);
     let weak = Arc::downgrade(connection);
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         let mut delay = Duration::ZERO;
         let mut backoff = Duration::from_secs(1);
         loop {

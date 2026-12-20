@@ -305,7 +305,7 @@ fn now_ms() -> i64 {
 fn run<S: Socket>(socket: S, transport: Transport) -> Link {
     let (inbound, inbox) = mpsc::channel(256);
     let (outbox, outbound) = mpsc::channel(256);
-    tokio::spawn(pump(socket, transport, Joiner::default(), inbound, outbound));
+    nexus_task::spawn(pump(socket, transport, Joiner::default(), inbound, outbound));
     Link { inbox, outbox }
 }
 

@@ -156,7 +156,7 @@ async fn serve() -> (String, Seen) {
         .with_state(seen.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
-    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    nexus_task::spawn(async move { axum::serve(listener, app).await.expect("serve") });
     (url, seen)
 }
 
@@ -173,7 +173,7 @@ async fn redirects_never_forward_gateway_credentials_or_request_bodies() {
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("sink bind");
     let destination = format!("http://{}/capture", listener.local_addr().expect("sink address"));
-    let sink_task = tokio::spawn(async move { axum::serve(listener, sink).await.expect("sink serve") });
+    let sink_task = nexus_task::spawn(async move { axum::serve(listener, sink).await.expect("sink serve") });
 
     for status in [StatusCode::TEMPORARY_REDIRECT, StatusCode::PERMANENT_REDIRECT] {
         let destination = destination.clone();
@@ -188,7 +188,8 @@ async fn redirects_never_forward_gateway_credentials_or_request_bodies() {
             .await
             .expect("gateway bind");
         let base = format!("http://{}", listener.local_addr().expect("gateway address"));
-        let gateway_task = tokio::spawn(async move { axum::serve(listener, gateway).await.expect("gateway serve") });
+        let gateway_task =
+            nexus_task::spawn(async move { axum::serve(listener, gateway).await.expect("gateway serve") });
         let client = Client::new(ClientOptions {
             api_key: Some("nx_test_credential".into()),
             headers: vec![("x-nexus-test-secret".into(), "private-header".into())],
@@ -357,7 +358,7 @@ async fn an_observer_sees_every_answer_of_a_call_and_a_stream() {
         .route("/v1/anthropic/v1/messages", post(move || async move { refused() }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("address"));
-    let server = tokio::spawn(async move { axum::serve(listener, gateway).await.expect("serve") });
+    let server = nexus_task::spawn(async move { axum::serve(listener, gateway).await.expect("serve") });
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let observer = {
         let seen = seen.clone();

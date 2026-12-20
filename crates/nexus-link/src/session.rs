@@ -358,7 +358,7 @@ impl Sessions {
             inbound,
             first_unacked: None,
         };
-        tokio::spawn(driver.run(link, hello, attaches, message_rx, close_rx));
+        nexus_task::spawn(driver.run(link, hello, attaches, message_rx, close_rx));
         App {
             session: id,
             device,

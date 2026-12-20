@@ -123,7 +123,7 @@ impl Workbench {
         }
         for task in agents {
             let (this, id, run, root) = (self.clone(), thread_id.to_string(), live.clone(), root.to_string());
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = this.ask_about_task_on(&id, &run, TaskAsk::Stop(&task)).await {
                     eprintln!("nexus-workbench: {id}: {task}: {error}");
                 }

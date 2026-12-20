@@ -109,7 +109,7 @@ impl Machine {
         let state = Arc::new(Mutex::new(State::default()));
         let mut events = devtools.events();
         let followed = state.clone();
-        let watcher = tokio::spawn(async move {
+        let watcher = nexus_task::spawn(async move {
             loop {
                 match events.recv().await {
                     Ok(event) => follow(&mut lock(&followed), &event),

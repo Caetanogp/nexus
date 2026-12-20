@@ -342,7 +342,7 @@ impl Workbench {
         };
         state.report_read = Some(read.clone());
         let workbench = self.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             workbench.complete_report_read(deadline).await;
             finished.send_replace(());
         });

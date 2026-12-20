@@ -11,6 +11,7 @@
 //! While one is set, the idle reaper leaves the agent running until that grace after its time
 //! (`Workbench::reap_idle`).
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -224,7 +225,7 @@ impl Workbench {
         };
         let inner = Arc::downgrade(&self.inner);
         let thread_id = thread_id.to_string();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             tokio::time::sleep(after).await;
             if let Some(inner) = inner.upgrade() {
                 Workbench { inner }.check_wake(&thread_id, generation);

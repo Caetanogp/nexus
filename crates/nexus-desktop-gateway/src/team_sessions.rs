@@ -4,6 +4,7 @@ use futures::{
     StreamExt,
     channel::mpsc::{UnboundedReceiver, unbounded},
 };
+use nexus_task::SpawnBoxed;
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -39,7 +40,7 @@ impl Gateway {
         let client = self.client();
         let path = nexus_client::team::thread_stream(thread);
         let (out, events) = unbounded();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             let headers = [("accept".to_string(), "text/event-stream".to_string())];
             match client.stream(nexus_client::Method::GET, &path, &headers, None).await {
                 Ok((200, _, body)) => {

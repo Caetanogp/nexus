@@ -11,6 +11,7 @@ use nexus_desktop_ui::gauge_popover::{
 };
 use nexus_desktop_ui::menu::{MenuTrigger as _, glass_menu_box};
 use nexus_desktop_ui::usage_donut::usage_gauge;
+use nexus_task::SpawnBoxed;
 
 use super::NewBotForm;
 use super::model::{agent_key, over_dialog};
@@ -92,7 +93,7 @@ impl NewBotForm {
             return;
         };
         let bot = id.to_string();
-        nexus_desktop_sessions::code_run::runtime().spawn_blocking(move || {
+        nexus_desktop_sessions::code_run::runtime().spawn_blocking_boxed(move || {
             if let Err(error) = cloud.set_bot_login(&bot, Some(&login)) {
                 eprintln!("nexus-desktop: new bot account: {error}");
             }

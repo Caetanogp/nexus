@@ -14,6 +14,7 @@
 //! The pane polls [`Speaker::speaking`] on the main thread: each poll also moves the sentences on, so nothing here needs
 //! a task of its own. The fetches run on the Gateway's runtime; dropping one cancels it.
 
+use nexus_task::SpawnBoxed;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -167,7 +168,7 @@ impl Drop for Abort {
 /// Fetch `ask`'s speech from the Gateway on `runtime`.
 pub fn fetch(runtime: &tokio::runtime::Handle, client: nexus_client::Client, ask: SpeechAsk) -> Fetching {
     let (out, answer) = oneshot::channel();
-    let task = runtime.spawn(async move {
+    let task = runtime.spawn_boxed(async move {
         let body = serde_json::to_vec(&ask.body()).unwrap_or_default();
         let said = client
             .exchange(

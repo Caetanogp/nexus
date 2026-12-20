@@ -182,12 +182,12 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
         let _ = replied.send((peer, message));
         Box::pin(async {})
     });
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let (hub, dir, stop) = (hub.clone(), dir.clone(), stop.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
     let agent = Arc::new(Agent::default());
-    let run = tokio::spawn({
+    let run = nexus_task::spawn({
         let (workbench, local, agent, dir, stop) = (
             s.workbench.clone(),
             thread.id.clone(),
@@ -326,11 +326,11 @@ async fn a_watch_backlog_larger_than_the_outbox_arrives_whole() {
             let _ = replied.send((peer, message)).await;
         })
     });
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let (hub, dir, stop) = (hub.clone(), dir.clone(), stop.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
-    let run = tokio::spawn({
+    let run = nexus_task::spawn({
         let (workbench, local, dir, stop) = (s.workbench.clone(), thread.id.clone(), dir.clone(), stop.clone());
         async move {
             workbench
@@ -417,11 +417,11 @@ async fn a_run_moves_to_the_desktops_host_while_it_carries_the_runs_account() {
     let hub = Arc::new(Hub::default());
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let (hub, desktop, stop) = (hub.clone(), desktop.clone(), stop.clone());
         async move { hub.serve(&desktop, reply, stop).await }
     });
-    let run = tokio::spawn({
+    let run = nexus_task::spawn({
         let (workbench, local, cli, desktop, stop) = (
             s.workbench.clone(),
             thread.id.clone(),
@@ -505,7 +505,7 @@ async fn a_run_hosting_the_link_hands_it_over_and_attaches() {
     let dir = std::path::PathBuf::from("/tmp").join(format!("nxl-hand-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
-    let run = tokio::spawn({
+    let run = nexus_task::spawn({
         let (workbench, local, dir, stop) = (s.workbench.clone(), thread.id.clone(), dir.clone(), stop.clone());
         async move {
             workbench
@@ -550,7 +550,7 @@ async fn a_run_hosting_the_link_hands_it_over_and_attaches() {
     // The new host serves the socket; the run attaches to it as a run.
     let hub = Arc::new(Hub::default());
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let (hub, dir, stop) = (hub.clone(), dir.clone(), stop.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
@@ -593,7 +593,7 @@ async fn a_stopped_run_ends_the_lease_it_published() {
             let dir = std::path::PathBuf::from("/tmp").join(format!("nxl-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let (stop_tx, stop) = tokio::sync::watch::channel(false);
-            let run = tokio::spawn({
+            let run = nexus_task::spawn({
                 let (workbench, dir) = (workbench.clone(), dir.clone());
                 async move {
                     workbench
@@ -676,7 +676,7 @@ async fn only_the_last_run_on_a_computer_ends_its_lease() {
     let start = |local: String| {
         let (workbench, dir) = (s.workbench.clone(), dir.clone());
         let (stop_tx, stop) = tokio::sync::watch::channel(false);
-        let run = tokio::spawn(async move {
+        let run = nexus_task::spawn(async move {
             workbench
                 .run_thread_link(
                     local,
@@ -747,7 +747,7 @@ impl FakeGateway {
         let url = format!("http://{}", listener.local_addr().expect("address"));
         let dials: Arc<Mutex<Vec<String>>> = Arc::default();
         let refused: Arc<Mutex<Vec<String>>> = Arc::default();
-        let task = tokio::spawn({
+        let task = nexus_task::spawn({
             let (dials, refused) = (dials.clone(), refused.clone());
             async move {
                 while let Ok((mut stream, _)) = listener.accept().await {
@@ -837,7 +837,7 @@ impl Desktop {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
         let _ = std::fs::remove_file(dir.join(nexus_link::local::SOCKET_FILE));
-        let serving = tokio::spawn({
+        let serving = nexus_task::spawn({
             let (hub, dir) = (hub.clone(), dir.to_path_buf());
             async move { hub.serve(&dir, reply, stopped).await }
         });
@@ -967,7 +967,7 @@ impl Machine {
             self.cli.clone(),
             self.desktop.clone(),
         );
-        let run = tokio::spawn(async move {
+        let run = nexus_task::spawn(async move {
             workbench
                 .run_thread_link(
                     local,
@@ -1267,7 +1267,7 @@ async fn devices_serve_hosts_the_desktops_computer_while_the_desktop_app_is_away
         )
         .expect("kept");
     let api = crate::api::api_for(s.workbench.clone(), s.root.clone());
-    let serving = tokio::spawn(async move { api.run_device_link_until_shutdown().await });
+    let serving = nexus_task::spawn(async move { api.run_device_link_until_shutdown().await });
 
     until("the service hosts the desktop's computer", || {
         held(&desktop) && gateway.dials_of("c_desk") > 0

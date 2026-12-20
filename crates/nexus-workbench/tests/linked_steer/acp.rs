@@ -241,7 +241,7 @@ async fn in_flight_steer_blocks_edits_and_newer_steers_from_the_same_parent() {
     let request = approval(wb, &child.id).await;
     let send = {
         let (wb, lead, child) = (wb.clone(), lead.id.clone(), child.id.clone());
-        tokio::spawn(async move { wb.send_to_session(&lead, &child, "Redirect", Some("first")).await })
+        nexus_task::spawn(async move { wb.send_to_session(&lead, &child, "Redirect", Some("first")).await })
     };
     until("OpenCode receives the steer", || s.host.memory.join("steers").exists()).await;
     let first = wb

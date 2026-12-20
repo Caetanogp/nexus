@@ -3,6 +3,7 @@
 //! host applies them under its own ceiling (nexus-workbench `orchestra::handed_subsessions`). A host that is older
 //! keeps its fixed limits.
 
+use nexus_task::SpawnBoxed;
 use nexus_workbench::orchestra::handed_subsessions::{HandedSubsessions, SUBSESSIONS_CALL, SUBSESSIONS_FEATURE};
 use serde_json::Value;
 
@@ -42,7 +43,7 @@ impl Machines {
         }
         let Ok(remote) = self.remote(machine) else { return };
         let machine = machine.to_string();
-        self.runtime.spawn(async move {
+        self.runtime.spawn_boxed(async move {
             if let Err(error) = remote.call(SUBSESSIONS_CALL, handed).await {
                 eprintln!("nexus-desktop-gpui: {machine} took no subsession settings: {error}");
             }

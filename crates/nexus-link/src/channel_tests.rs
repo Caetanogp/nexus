@@ -147,7 +147,7 @@ async fn an_unauthenticated_peer_receives_nothing() {
         sign: computer_sign,
     };
     let phones = Phones(vec![("dev_phone".into(), phone_key)]);
-    let computer = tokio::spawn(async move { accept(computer_socket, &responder, &phones).await.err() });
+    let computer = nexus_task::spawn(async move { accept(computer_socket, &responder, &phones).await.err() });
     // Even with the right prologue, a peer without a trusted phone's key learns nothing.
     let mut handshake = Handshake::new(Role::Initiator, &binding().prologue());
     let first = handshake.write_message(&[]).expect("message 1");
@@ -243,7 +243,7 @@ async fn a_peer_that_has_not_signed_in_cannot_send_a_large_message() {
         device: "dev_computer".into(),
         sign: computer_sign,
     };
-    let computer = tokio::spawn(async move { accept(computer_socket, &responder, &Never).await.err() });
+    let computer = nexus_task::spawn(async move { accept(computer_socket, &responder, &Never).await.err() });
     let mut handshake = Handshake::new(Role::Initiator, &binding().prologue());
     let first = handshake.write_message(&[]).expect("message 1");
     phone_socket.send(Frame::Binary(first.into())).await.expect("send");

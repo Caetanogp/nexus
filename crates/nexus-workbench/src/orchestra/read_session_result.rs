@@ -60,7 +60,7 @@ pub(super) async fn call(workbench: &Workbench, caller: &str, arguments: Option<
     let workbench = workbench.clone();
     let caller = caller.to_owned();
     let run = run.map(str::to_owned);
-    let page = tokio::task::spawn_blocking(move || {
+    let page = nexus_task::spawn_blocking(move || {
         workbench.read_session_result_in_run(
             &caller,
             &input.session_id,

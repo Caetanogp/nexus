@@ -509,7 +509,7 @@ impl Host {
     /// be read or made: the listener then speaks plain WebSocket only, and `hello` names no `directTls`.
     async fn direct_tls(&self) -> Option<nexus_link::direct_tls::Tls> {
         let dir = self.dir.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
-        let made = tokio::task::spawn_blocking(move || nexus_link::direct_tls::Tls::load_or_create(&dir)).await;
+        let made = nexus_task::spawn_blocking(move || nexus_link::direct_tls::Tls::load_or_create(&dir)).await;
         match made {
             Ok(Ok(tls)) => Some(tls),
             Ok(Err(error)) => {
@@ -673,7 +673,7 @@ impl nexus_link::gateway::Host for GatewayLeg {
     fn stream(&self, socket: nexus_link::dial::Socket, device: Option<String>) {
         // Gateway names the device each relay stream is for: its own source.
         let source = format!("relay:{}", device.unwrap_or_default());
-        tokio::spawn(self.0.clone().accept(socket, source));
+        nexus_task::spawn(self.0.clone().accept(socket, source));
     }
 
     fn refused(&self) {
@@ -694,7 +694,7 @@ impl nexus_link::direct::Direct for DirectLeg {
     }
 
     fn linked(&self, accepted: Accepted, _from: std::net::SocketAddr) {
-        tokio::spawn(self.0.clone().serve_peer(accepted));
+        nexus_task::spawn(self.0.clone().serve_peer(accepted));
     }
 }
 

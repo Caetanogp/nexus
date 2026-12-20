@@ -83,7 +83,7 @@ impl Workbench {
             crate::linked::MessageTiming::Normal,
         );
         let (this, thread_id) = (self.clone(), thread_id.to_owned());
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let taken = match started {
                 Ok(Some(answer)) => answer.await.unwrap_or(false),
                 Ok(None) => false,

@@ -945,7 +945,7 @@ mod tests {
 
     fn run(shared: &Arc<PathNotices>, host: &Arc<TestHost>) -> tokio::task::JoinHandle<()> {
         let (shared, host) = (shared.clone(), host.clone());
-        tokio::spawn(async move { shared.run(&*host).await })
+        nexus_task::spawn(async move { shared.run(&*host).await })
     }
 
     /// Waits up to five seconds for `done`.

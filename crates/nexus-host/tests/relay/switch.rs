@@ -117,7 +117,7 @@ async fn switching_codex_and_claude_code_opus_keeps_files_history_and_the_live_t
     };
 
     let (stop, stopped) = watch::channel(false);
-    let line_out = tokio::spawn(nexus_host::relay::run_with(
+    let line_out = nexus_task::spawn(nexus_host::relay::run_with(
         running.server.clone(),
         sources(&running.root, port),
         stopped,

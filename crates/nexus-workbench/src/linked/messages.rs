@@ -399,7 +399,7 @@ impl Workbench {
         }
         for subscriber in ready {
             let this = self.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = this.deliver_peer_result(&subscriber).await {
                     eprintln!("nexus-workbench: {subscriber}: {error}");
                 }
@@ -491,7 +491,7 @@ impl Workbench {
             Ok(subscribers) => {
                 for subscriber in subscribers {
                     let this = self.clone();
-                    tokio::spawn(async move {
+                    nexus_task::spawn(async move {
                         if let Err(error) = this.deliver_peer_result(&subscriber).await {
                             eprintln!("nexus-workbench: {subscriber}: {error}");
                         }

@@ -262,7 +262,7 @@ async fn control_loop(
                         match control.stream {
                             Some(id) if control.kind == "open" && valid_stream(&id) => {
                                 let stream_url = format!("{url}/streams/{id}");
-                                tokio::spawn(serve_stream(server.clone(), stream_url, token.to_string(), streams_stop.clone()));
+                                nexus_task::spawn(serve_stream(server.clone(), stream_url, token.to_string(), streams_stop.clone()));
                             }
                             _ => {}
                         }

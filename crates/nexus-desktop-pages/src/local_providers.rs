@@ -4,6 +4,7 @@ mod form;
 mod store;
 mod view;
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -429,7 +430,7 @@ impl Editor {
             Saved::Server(server) => server.models.clone(),
             Saved::Key(_) => vec![],
         };
-        let check = crate::code_run::runtime().spawn(check_saved(file, keys, saved));
+        let check = crate::code_run::runtime().spawn_boxed(check_saved(file, keys, saved));
         cx.spawn(async move |this, cx| {
             let result = check.await.unwrap_or_else(|_| {
                 Some(Err(ProviderError::Refused(
@@ -503,7 +504,7 @@ async fn check_current(
 ) -> Option<Result<Vec<String>, ProviderError>> {
     let read = |file: Arc<nexus_desktop_core::provider_settings::ProviderSettingsStore>| {
         let id = saved.id().clone();
-        tokio::task::spawn_blocking(move || file.read().map(|settings| Saved::from_settings(&settings, &id)))
+        nexus_task::spawn_blocking(move || file.read().map(|settings| Saved::from_settings(&settings, &id)))
     };
     match read(file.clone()).await {
         Ok(Ok(Some(current))) if current == saved => {}

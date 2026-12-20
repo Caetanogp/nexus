@@ -820,7 +820,7 @@ async fn a_host_of_another_protocol_needs_an_update() {
     let socket = root.join("old.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap_or_else(|e| panic!("{e}"));
     let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    tokio::spawn({
+    nexus_task::spawn({
         let accepted = accepted.clone();
         async move {
             while let Ok((stream, _)) = listener.accept().await {

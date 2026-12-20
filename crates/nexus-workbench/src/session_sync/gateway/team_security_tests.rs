@@ -128,10 +128,10 @@ impl Fixture {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
         let url = format!("http://{}", listener.local_addr().expect("address"));
         let serving = hostile.clone();
-        let listener = tokio::spawn(async move {
+        let listener = nexus_task::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let serving = serving.clone();
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let service = service_fn(move |request| {
                         let serving = serving.clone();
                         async move { Ok::<_, Infallible>(serving.answer(request).await) }
@@ -306,7 +306,7 @@ async fn policy_changes_during_directory_reads_stop_epoch_creation_and_handover(
             let trusted = fixture.runner.directory().await.expect("personal directory");
             fixture.hostile.pause_directory.store(true, Ordering::SeqCst);
             let runner = fixture.runner.clone();
-            let pending = tokio::spawn(async move {
+            let pending = nexus_task::spawn(async move {
                 if create {
                     runner.team_epoch(&trusted).await.map(|_| ())
                 } else {
@@ -359,7 +359,7 @@ async fn a_policy_change_during_the_final_team_read_opens_no_content_key() {
         fixture.hostile.pause_team.store(true, Ordering::SeqCst);
         let runner = fixture.runner.clone();
         let thread = fixture.thread.clone();
-        let pending = tokio::spawn(async move { runner.team_content_key(&thread, 1, "invented", &trusted).await });
+        let pending = nexus_task::spawn(async move { runner.team_content_key(&thread, 1, "invented", &trusted).await });
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
             fixture.hostile.team_entered.notified(),

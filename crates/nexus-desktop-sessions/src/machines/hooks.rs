@@ -12,6 +12,7 @@
 //! A hook runs in the folder this computer has for the session's repository, else in an empty private folder in the
 //! app's data ([`DataFolder::no_folder`]).
 
+use nexus_task::SpawnBoxed;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -79,7 +80,7 @@ impl MachineHooks {
         }
         // The settings, the store and each project's remotes are read from the disk.
         let me = self.clone();
-        let Ok(Some((matching, ready))) = tokio::task::spawn_blocking(move || me.ready(told)).await else {
+        let Ok(Some((matching, ready))) = nexus_task::spawn_blocking(move || me.ready(told)).await else {
             return;
         };
         let shell = crate::code_run::shell();
@@ -253,7 +254,7 @@ impl Machines {
             return;
         };
         for told in told {
-            self.runtime.spawn(hooks.clone().run(told, Instant::now()));
+            self.runtime.spawn_boxed(hooks.clone().run(told, Instant::now()));
         }
     }
 

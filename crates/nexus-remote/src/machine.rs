@@ -435,7 +435,7 @@ impl Remote {
             silent: Mutex::new(SilentUpdate::default()),
             replacing: AtomicBool::new(false),
         });
-        tokio::spawn(run(inner.clone()));
+        nexus_task::spawn(run(inner.clone()));
         Remote { inner }
     }
 
@@ -916,7 +916,7 @@ async fn run(inner: Arc<Inner>) {
                 drop(busy);
                 if let Some(Replace { setup_held, wait }) = session.replace {
                     let (inner, connection) = (inner.clone(), session.connection.clone());
-                    tokio::spawn(async move {
+                    nexus_task::spawn(async move {
                         if setup::until_replaceable(&connection, setup_held, wait).await {
                             inner.replacing.store(true, Ordering::SeqCst);
                             connection.abort();

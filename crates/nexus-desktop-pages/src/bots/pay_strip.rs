@@ -4,6 +4,7 @@
 //! in `who_pays.rs`. The popover opens over `MENU_IN` and leaves over `MENU_OUT` (`motion::presence`); with less
 //! motion it shows at once.
 
+use nexus_task::SpawnBoxed;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -100,7 +101,7 @@ impl BotPage {
             return;
         };
         let bot = self.id.clone();
-        let read = nexus_desktop_sessions::code_run::runtime().spawn_blocking(move || cloud.bot_accounts(&bot));
+        let read = nexus_desktop_sessions::code_run::runtime().spawn_blocking_boxed(move || cloud.bot_accounts(&bot));
         cx.spawn(async move |this, cx| {
             let Ok(accounts) = read.await else {
                 return;
@@ -131,8 +132,8 @@ impl BotPage {
         };
         self.pay.accounts.get_or_insert_default().pinned = Some(login.clone());
         let bot = self.id.clone();
-        let saved =
-            nexus_desktop_sessions::code_run::runtime().spawn_blocking(move || cloud.set_bot_login(&bot, Some(&login)));
+        let saved = nexus_desktop_sessions::code_run::runtime()
+            .spawn_blocking_boxed(move || cloud.set_bot_login(&bot, Some(&login)));
         cx.spawn(async move |this, cx| {
             let failed = match saved.await {
                 Ok(Ok(())) => return,

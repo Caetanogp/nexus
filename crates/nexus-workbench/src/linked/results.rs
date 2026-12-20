@@ -10,6 +10,7 @@
 //! the parent read it, cancelled when its way is cut.
 
 mod setup;
+use nexus_task::SpawnBoxed;
 use setup::PendingResult;
 
 mod notes;
@@ -1549,7 +1550,7 @@ impl Workbench {
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
             && let Some(resume) = ResultResume::try_start(self, id)
         {
-            runtime.spawn(resume.run());
+            runtime.spawn_boxed(resume.run());
         }
         Ok(())
     }
@@ -1946,7 +1947,7 @@ impl Workbench {
             return;
         };
         let (this, id) = (self.clone(), thread_id.to_string());
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             tokio::time::sleep(OWED_GRACE).await;
             let Some(live) = this.live(&id) else {
                 return;

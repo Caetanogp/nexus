@@ -8,6 +8,7 @@
 //! (`Termination`) the ears open a new one with a new token, and the microphone stays open. A socket that drops is
 //! opened again too; after `MAX_DROPS` drops in a row with nothing heard, the connection counts as lost.
 
+use nexus_task::SpawnBoxed;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -186,7 +187,7 @@ pub fn hear(runtime: &tokio::runtime::Handle, token: Token) -> Hearing {
     let (stop_tx, mut stop) = oneshot::channel();
     let microphone = Arc::new(AtomicBool::new(true));
     let running = microphone.clone();
-    runtime.spawn(async move {
+    runtime.spawn_boxed(async move {
         // The microphone opens while the token is fetched, as dictation's does, so the first words are not lost.
         let (audio_tx, mut audio) = mpsc::unbounded_channel::<Vec<i16>>();
         let (opened_tx, opened) = oneshot::channel();

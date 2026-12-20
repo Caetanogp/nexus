@@ -86,7 +86,7 @@ pub(super) struct Client {
 
 impl Client {
     pub(super) async fn discover() -> Result<Self, Problem> {
-        let client = tokio::task::spawn_blocking(|| {
+        let client = nexus_task::spawn_blocking(|| {
             let mut env = crate::code_run::agent_env();
             let program = nexus_workbench::agent_launch::find(SessionAgent::Codex, &env, &std::env::temp_dir())
                 .ok_or(Problem::Missing)?;
@@ -219,7 +219,7 @@ impl Server {
         let output = child.stdout.take().ok_or(Problem::Unavailable)?;
         if let Some(mut stderr) = child.stderr.take() {
             // Drain protocol diagnostics without putting prompts, credentials or tool output in logs.
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 drop(tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await);
             });
         }

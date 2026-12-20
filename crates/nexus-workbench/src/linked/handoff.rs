@@ -95,7 +95,7 @@ impl Workbench {
         let old = caller_id.to_string();
         let native_id = record.native_id;
         let prompt = hand_off.prompt.trim().to_string();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let _account_lock = account_lock;
             let start = async {
                 this.finish_archived_run(&old).await?;
@@ -355,7 +355,7 @@ impl Workbench {
         )?;
         if id == caller_id && running {
             let this = self.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = this.finish_archived_run(&id).await {
                     eprintln!("nexus-workbench: {id}: {error}");
                 }

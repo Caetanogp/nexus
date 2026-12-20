@@ -153,7 +153,7 @@ fn size_of(args: &Value) -> Result<(u16, u16)> {
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work)
+    nexus_task::spawn_blocking(work)
         .await
         .map_err(|e| format!("The shell's work stopped: {e}"))?
 }

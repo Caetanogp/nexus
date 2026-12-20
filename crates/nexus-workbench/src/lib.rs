@@ -211,6 +211,7 @@ pub mod wake;
 pub mod work_folds;
 
 use crate::session_scope::SessionScope;
+use nexus_task::SpawnBoxed;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -2833,7 +2834,7 @@ impl Workbench {
         };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                runtime.spawn_blocking(link);
+                runtime.spawn_blocking_boxed(link);
             }
             Err(_) => {
                 std::thread::spawn(link);
@@ -3571,7 +3572,7 @@ impl Workbench {
     /// too ([`rotate::Accounts::saw`]), so the moves end when no account has room.
     fn continue_elsewhere(&self, thread_id: &str) {
         let (this, id) = (self.clone(), thread_id.to_string());
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             // Archived or settled meanwhile: it never continues by itself (`snooze.rs`).
             if this.shutting_down() || this.is_dormant(&id) {
                 return;
@@ -4132,7 +4133,7 @@ impl Workbench {
             .map(|branch| branch.trim().to_string())
             .filter(|branch| !branch.is_empty())
             .unwrap_or_else(|| branch_for(&prefix, text, id));
-        let worktree = tokio::task::spawn_blocking(move || {
+        let worktree = nexus_task::spawn_blocking(move || {
             let repo = worktree_source(
                 &repo,
                 wanted.repo.as_deref().map(str::trim).filter(|name| !name.is_empty()),
@@ -4177,7 +4178,7 @@ impl Workbench {
         let gate = self.creation_gate(&format!("review:{}", project.path));
         let guard = gate.lock_owned().await;
         let repo = PathBuf::from(&project.path);
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let _guard = guard;
             let (path, branch) = review_place(&root, &repo, review.number);
             git::add_review_worktree(
@@ -4230,7 +4231,7 @@ impl Workbench {
             .ok_or_else(|| "This session's project is no longer open.".to_string())?;
         let path = worktree.path.clone();
         let prefix = checkpoint_prefix(thread_id);
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let repo = &worktree_repo(Path::new(&project.path), Path::new(&path));
             git::remove_worktree(repo, Path::new(&path))?;
             // The worktree's checkpoints went with it.
@@ -4269,7 +4270,7 @@ impl Workbench {
         let mut left = self.delete_thread_with_options(thread_id, discard_uncommitted).await?;
         let id = thread_id.to_string();
         let attached = match attachments {
-            Ok(root) => tokio::task::spawn_blocking(move || attachments::remove(&root, &id))
+            Ok(root) => nexus_task::spawn_blocking(move || attachments::remove(&root, &id))
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|removed| removed),
@@ -4299,7 +4300,7 @@ impl Workbench {
             .map(|worktree| PathBuf::from(&worktree.path));
         // A folder git no longer reads as a worktree has nothing to check: an earlier delete removed what it could.
         if !discard_uncommitted && let Some(dir) = known_worktree.clone().filter(|dir| git::is_worktree(dir)) {
-            tokio::task::spawn_blocking(move || git::would_lose_work(&dir))
+            nexus_task::spawn_blocking(move || git::would_lose_work(&dir))
                 .await
                 .map_err(|error| error.to_string())??;
         }
@@ -4319,7 +4320,7 @@ impl Workbench {
         let mut left = Vec::new();
         if let Some(project) = project {
             let prefix = checkpoint_prefix(thread_id);
-            left = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+            left = nexus_task::spawn_blocking(move || -> Result<Vec<String>> {
                 let repo = &match &worktree {
                     Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
                     None => PathBuf::from(&project.path),
@@ -4446,7 +4447,7 @@ impl Workbench {
         let prefix = checkpoint_prefix(source_id);
         let names = {
             let (dir, prefix) = (dir.clone(), prefix.clone());
-            tokio::task::spawn_blocking(move || git::refs(&dir, &prefix))
+            nexus_task::spawn_blocking(move || git::refs(&dir, &prefix))
                 .await
                 .map_err(|error| error.to_string())?
                 .unwrap_or_default()
@@ -4495,7 +4496,7 @@ impl Workbench {
             .as_ref()
             .and_then(|worktree| worktree.review.clone());
         let refname = format!("{prefix}{at:010}");
-        let worktree = tokio::task::spawn_blocking(move || {
+        let worktree = nexus_task::spawn_blocking(move || {
             let base = base
                 .or_else(|| git::default_base(&repo))
                 .ok_or_else(|| format!("{} has no branch to start a worktree from.", repo.display()))?;
@@ -4627,7 +4628,7 @@ impl Workbench {
         if let Err(error) = saved {
             if let Some(worktree) = record.summary.worktree.clone() {
                 let repo = worktree_repo(Path::new(&project.path), Path::new(&worktree.path));
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = nexus_task::spawn_blocking(move || {
                     git::discard_worktree(&repo, Path::new(&worktree.path), &worktree.branch)
                 })
                 .await;
@@ -4637,7 +4638,7 @@ impl Workbench {
         // The folder the fork starts from, for its first turn's diff.
         if let Some(dir) = self.workdir(&record) {
             let prefix = checkpoint_prefix(&id);
-            let _ = tokio::task::spawn_blocking(move || git::checkpoint(&dir, &format!("{prefix}{:010}", 0))).await;
+            let _ = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &format!("{prefix}{:010}", 0))).await;
         }
         if self.emits_scope(&record.scope) {
             self.inner.host.emit(Emit::Thread(Box::new(record.summary.clone())));
@@ -4780,7 +4781,7 @@ impl Workbench {
         // Only git runs off the runtime: saving the changes and telling the parent go back on it, where every other
         // save and offer runs, so their locks are never taken from two threads at once.
         let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let mut checkpointed = false;
             if git::in_repo(&dir) {
                 match git::checkpoint(&dir, &refname) {
@@ -4797,7 +4798,7 @@ impl Workbench {
                     }
                 }
             });
-            runtime.spawn(async move {
+            runtime.spawn_boxed(async move {
                 if let Some(changes) = changes {
                     let saved = this.change_at(&id, false, |record| {
                         if let Some(worktree) = record.summary.worktree.as_mut()
@@ -4848,7 +4849,7 @@ impl Workbench {
         }
         let (body, path, footer) = (body.to_string(), path.to_string(), footer.cloned());
         let marked = self.inner.host.marks_commits().await;
-        let url = tokio::task::spawn_blocking(move || {
+        let url = nexus_task::spawn_blocking(move || {
             let dir = Path::new(&worktree.path);
             git::commit_all(dir, &title, marked)?;
             git::push(dir, &worktree.branch)?;
@@ -4897,7 +4898,7 @@ impl Workbench {
         let record = self.record(thread_id)?;
         let dir = self.git_folder(thread_id, repo)?;
         let own = repo.is_none() && record.summary.worktree.is_some();
-        tokio::task::spawn_blocking(move || read_git(&dir, own))
+        nexus_task::spawn_blocking(move || read_git(&dir, own))
             .await
             .map_err(|error| error.to_string())
     }
@@ -4920,7 +4921,7 @@ impl Workbench {
             return Err(REVIEW_NO_PUSH.into());
         }
         let marked = self.inner.host.marks_commits().await;
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             if !message.is_empty() && !git::commit_all(&dir, &message, marked)? && !push {
                 return Err("Nothing to commit.".to_string());
             }
@@ -4958,7 +4959,7 @@ impl Workbench {
         };
         // What the worktree was made from, for a pull request whose base was never recorded (`open_pull_request`).
         let made_from = record.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
-        tokio::task::spawn_blocking(move || draft_context_in(&dir, kind, made_from))
+        nexus_task::spawn_blocking(move || draft_context_in(&dir, kind, made_from))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -4989,7 +4990,7 @@ impl Workbench {
             return Err("Wait for the agents in this folder to finish their turns.".into());
         }
         let name = name.to_string();
-        let state = tokio::task::spawn_blocking(move || {
+        let state = nexus_task::spawn_blocking(move || {
             git::switch(&dir, &name)?;
             Ok::<_, String>(read_git(&dir, false))
         })
@@ -5006,7 +5007,7 @@ impl Workbench {
             return Ok(vec![]);
         };
         let thread_id = thread_id.to_string();
-        tokio::task::spawn_blocking(move || changes_source::changed_turns(&dir, &thread_id))
+        nexus_task::spawn_blocking(move || changes_source::changed_turns(&dir, &thread_id))
             .await
             .map_err(|error| error.to_string())
     }
@@ -5022,7 +5023,7 @@ impl Workbench {
             .ok_or_else(|| "This session's folder is gone.".to_string())?;
         let base = record.summary.worktree.map(|worktree| worktree.base);
         let thread_id = thread_id.to_string();
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let (diff, truncated) = changes_source::session_diff(&dir, &thread_id, base.as_deref(), turn)?;
             Ok(Changes { diff, truncated })
         })
@@ -5038,7 +5039,7 @@ impl Workbench {
             .workdir(&record)
             .ok_or_else(|| "This session's folder is gone.".to_string())?;
         let thread_id = thread_id.to_string();
-        tokio::task::spawn_blocking(move || turn_files::turn_files(&dir, &thread_id, turn))
+        nexus_task::spawn_blocking(move || turn_files::turn_files(&dir, &thread_id, turn))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -5048,7 +5049,7 @@ impl Workbench {
     pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32> {
         self.checkpoint_written(thread_id).await;
         let (dir, target) = self.revert_target(thread_id, turn)?;
-        let plan = tokio::task::spawn_blocking(move || git::revert_plan(&dir, &target))
+        let plan = nexus_task::spawn_blocking(move || git::revert_plan(&dir, &target))
             .await
             .map_err(|error| error.to_string())??;
         Ok(plan.len() as u32)
@@ -5093,7 +5094,7 @@ impl Workbench {
         if busy(self)? {
             return Err("The agent started working again. Wait for the turn to end, then revert.".into());
         }
-        let files = tokio::task::spawn_blocking(move || git::revert_files(&dir, &target))
+        let files = nexus_task::spawn_blocking(move || git::revert_files(&dir, &target))
             .await
             .map_err(|error| error.to_string())??;
         let files = files as u32;
@@ -5107,7 +5108,7 @@ impl Workbench {
         // Named apart from turn ends (a letter after the number), so it is never listed as a turn of its own.
         if let Some(dir) = self.workdir(&self.record(thread_id)?) {
             let refname = format!("{}{:010}r", checkpoint_prefix(thread_id), logged.seq);
-            let _ = tokio::task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
+            let _ = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
         }
         Ok(files)
     }
@@ -5526,7 +5527,7 @@ impl Workbench {
             } else {
                 format!("{prefix}{:010}", 0)
             };
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = nexus_task::spawn_blocking(move || {
                 // In a repository at all: a folder below its top, or a detached HEAD, has turns to show too.
                 if git::in_repo(&dir) && git::refs(&dir, &prefix).is_ok_and(|names| names.is_empty()) {
                     let _ = git::checkpoint(&dir, &refname);
@@ -6121,7 +6122,7 @@ impl Workbench {
             return;
         };
         let (this, thread_id) = (self.clone(), thread_id.to_string());
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             // A dropped sender (the checkpoint task panicked) also ends the wait.
             let _ = checkpoint.wait_for(|written| *written).await;
             if let Err(error) = this.send_lined_up(&thread_id, &live) {
@@ -6538,7 +6539,7 @@ impl Workbench {
         let footer = match instruction_channel {
             harness::Instructions::All { .. } => {
                 let (dir, path) = (cwd.clone(), self.inner.host.tool_path());
-                tokio::task::spawn_blocking(move || attribution::agent_instruction_for(&dir, &path))
+                nexus_task::spawn_blocking(move || attribution::agent_instruction_for(&dir, &path))
                     .await
                     .ok()
                     .flatten()
@@ -7309,7 +7310,7 @@ impl Workbench {
         if !stopped {
             self.arm_live_result_resume(&thread_id, &live);
             let owner = live.saved_provider.then(|| self.inner.host.clone());
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 while let Some(input) = rx.recv().await {
                     match input {
                         Input::Line(line) => {
@@ -7330,7 +7331,7 @@ impl Workbench {
             });
         }
         let stderr_live = live.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let mut buffer = [0u8; 4096];
             while let Ok(read) = stderr.read(&mut buffer).await {
                 if read == 0 {
@@ -7349,7 +7350,7 @@ impl Workbench {
             }
         });
         let this = self.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let pid = child.id();
             let mut exit = Box::pin(async move { child.wait().await.ok() });
             let mut status = None;
@@ -8727,7 +8728,7 @@ impl Workbench {
         self.queue_denial_reason(thread_id, request_id, decision, message.as_deref())
             .await?;
         let (this, thread_id, request_id) = (self.clone(), thread_id.to_string(), request_id.to_string());
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             this.approve(&thread_id, &request_id, decision, message, suggestion, answers)
         })
         .await
@@ -9247,7 +9248,7 @@ impl Workbench {
         let _ = live.tx.send(Input::Close);
         let mut exited = live.exited.clone();
         let live = live.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             // `exited` also waits for Gateway to hear the session ended; `reaped` is the process alone, and a reaped
             // pid is never signalled.
             if tokio::time::timeout(process::GRACE, exited.wait_for(|done| *done))

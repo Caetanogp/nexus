@@ -513,7 +513,7 @@ async fn an_open_wait_carries_an_owed_turn_and_report_in_order() {
     let lead = root_at_work(&s, new_root(&s.project, "relay Coordinate")).await;
     let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
     let running = start(&s, &lead.id, SessionAgent::Claude, "Second", "relay Finish later").await;
-    let waiting = tokio::spawn({
+    let waiting = nexus_task::spawn({
         let workbench = s.workbench.clone();
         let lead = lead.id.clone();
         async move { workbench.wait_children(&lead, Wait::default()).await.expect("wait") }
@@ -857,7 +857,7 @@ async fn an_open_wait_reports_a_parent_halt_with_a_pending_result() {
         events.iter().any(|event| matches!(event.event, WbEvent::Text { .. }))
     })
     .await;
-    let waiting = tokio::spawn({
+    let waiting = nexus_task::spawn({
         let workbench = s.workbench.clone();
         let lead = lead.id.clone();
         async move {
@@ -916,7 +916,7 @@ async fn an_open_wait_skips_a_report_that_will_not_fit_and_takes_a_smaller_one()
             .expect("fill the wait");
     }
 
-    let waiting = tokio::spawn({
+    let waiting = nexus_task::spawn({
         let workbench = s.workbench.clone();
         let lead = lead.id.clone();
         async move {

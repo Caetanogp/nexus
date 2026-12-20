@@ -1,6 +1,7 @@
 //! Contract tests for the Gateway guest routes used by Nexus UI and mobile. The desktop Workspace
 //! no longer opens a guest view before sign-in.
 
+use nexus_task::SpawnBoxed;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -252,7 +253,7 @@ fn kept_id(file: Option<PathBuf>) -> String {
 pub fn status(gateway: &str) -> impl Future<Output = StatusRead> + 'static {
     let client = client(gateway);
     let (done, answer) = oneshot::channel();
-    runtime().spawn(async move {
+    runtime().spawn_boxed(async move {
         let header = [(GUEST_HEADER.to_string(), guest_id())];
         let read = read_status(client.call_with(Method::GET, STATUS_PATH, &header, None).await);
         // The window may have closed meanwhile; nobody waits then.
@@ -272,7 +273,7 @@ pub enum RoundEvent {
 pub fn send_round(gateway: &str, messages: Vec<Message>, token: String) -> mpsc::UnboundedReceiver<RoundEvent> {
     let client = client(gateway);
     let (out, events) = mpsc::unbounded();
-    runtime().spawn(async move {
+    runtime().spawn_boxed(async move {
         let body = RoundBody {
             messages: &messages,
             turnstile: &token,

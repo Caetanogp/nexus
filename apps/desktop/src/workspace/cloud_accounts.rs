@@ -10,6 +10,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::gauge_popover::{PlanRow, RowEnd, click};
+use nexus_task::SpawnBoxed;
 
 use super::overlay::OverlaySlot as _;
 use super::session_accounts::{Chip, chip_for};
@@ -121,7 +122,8 @@ pub(super) fn send(machine: String, account: String) -> BoxFuture<'static, Resul
     let Some(cloud) = crate::cloud::get() else {
         return async { Err(NOT_HERE.to_string()) }.boxed();
     };
-    let sent = crate::code_run::runtime().spawn(async move { cloud.use_claude_account(&machine, &account).await });
+    let sent =
+        crate::code_run::runtime().spawn_boxed(async move { cloud.use_claude_account(&machine, &account).await });
     async move {
         sent.await
             .unwrap_or_else(|_| Err("The machine's answer was lost.".into()))
