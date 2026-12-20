@@ -948,8 +948,8 @@ async fn run(inner: Arc<Inner>) {
                 {
                     *current = None;
                 }
-                // A session that ended quickly waits like a failed connect, so a host that drops the stream at
-                // once does not cost a full ensure over ssh in a tight loop.
+                // A session that ended quickly waits, and says Unreachable, like a failed connect, so a host that drops
+                // the stream at once does not cost a full ensure over ssh in a tight loop.
                 if inner.replacing.swap(false, Ordering::SeqCst) {
                     attempt = 0;
                 } else if inner.manual_retry {
@@ -963,6 +963,18 @@ async fn run(inner: Arc<Inner>) {
                     delay = inner.backoff.first;
                     attempt = 0;
                 } else {
+                    // Replace only Connected. Hold, update and close set their own status
+                    // before they end the connection, and that status stays.
+                    if inner
+                        .status
+                        .lock()
+                        .is_ok_and(|s| matches!(s.0, Status::Connected { .. }))
+                    {
+                        inner.set_status(Status::Unreachable {
+                            error: "The connection to this computer closed.".into(),
+                            retry_in_secs: delay.as_secs().max(1),
+                        });
+                    }
                     tokio::select! {
                         _ = tokio::time::sleep(delay) => {}
                         _ = inner.wake.notified() => {}
