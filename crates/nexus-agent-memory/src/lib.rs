@@ -3,6 +3,7 @@
 mod catalog;
 mod cloud;
 mod exchange;
+pub mod project;
 mod queue;
 mod repository;
 mod sharing;

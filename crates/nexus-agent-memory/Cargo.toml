@@ -12,10 +12,13 @@ readme = "README.md"
 
 [dependencies]
 hex.workspace = true
+# The same range and features as the CLI and nexus-workbench, so the lock keeps one rusqlite. Bundled SQLite builds
+# on every target the CLI and the cloud host ship, static musl included.
+rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile = "=3.27.0"
 time.workspace = true
 url.workspace = true
-uuid = { workspace = true, features = ["serde"] }
+uuid = { workspace = true, features = ["serde", "v5"] }
