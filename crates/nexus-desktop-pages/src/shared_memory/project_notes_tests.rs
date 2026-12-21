@@ -257,6 +257,134 @@ fn a_confirm_drawn_for_another_note_deletes_nothing() {
     assert_eq!(confirming, None);
 }
 
+/// The confirm follows its note through a refresh and a reorder, and goes with the note, its version or its Delete.
+#[test]
+fn a_confirm_lasts_only_while_its_row_still_shows_that_note_with_delete() {
+    use super::project_notes::{Target, confirm_still_shown};
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = synced(dir.path(), Access::Write);
+    let other = tempfile::tempdir().expect("temp dir");
+    let other_path = synced(other.path(), Access::Write);
+    let page = |path: &Path| {
+        load("Atlas".into(), path.to_path_buf())
+            .expect("read")
+            .expect("a cache")
+    };
+    let a: Target = (path.clone(), "a".into(), shown(&path, "a").expect("note a").seen);
+    let keeps = |projects: &[ProjectNotes]| confirm_still_shown(Some(a.clone()), projects);
+
+    // A refresh, notes reordered, another project first: the same note at the same version keeps its confirm.
+    let mut reordered = page(&path);
+    reordered.notes.reverse();
+    assert_eq!(keeps(&[page(&other_path), reordered]), Some(a.clone()));
+    // Note `a` of another project is not this note.
+    assert_eq!(keeps(&[page(&other_path)]), None);
+    // The project leaves the page.
+    assert_eq!(keeps(&[]), None);
+    // The person can only read now: the row loses Delete.
+    let mut cache = ProjectCache::open(&path).expect("open");
+    let generation = cache.generation().expect("generation");
+    cache.set_access(generation, Access::Read).expect("read only");
+    assert_eq!(keeps(&[page(&path)]), None);
+    // A newer version syncs: the confirm showed another one.
+    cache.set_access(generation, Access::Write).expect("write again");
+    cache
+        .apply_changes(
+            generation,
+            "c0",
+            &[nexus_agent_memory::project::Change::Upsert {
+                note: Box::new(note("a", 2, "a2")),
+            }],
+            "c1",
+        )
+        .expect("a newer change");
+    assert_eq!(keeps(&[page(&path)]), None);
+}
+
+/// The only delete queued in `path`, as (note ID, base revision).
+fn queued_delete(path: &Path) -> Vec<(String, Option<i64>)> {
+    let sent = ProjectCache::open(path).expect("open").claim_next().expect("claim");
+    sent.into_iter()
+        .filter(|op| op.kind == nexus_agent_memory::project::OpKind::Delete)
+        .map(|op| (op.note_id, op.base_revision))
+        .collect()
+}
+
+/// A confirm pressed while another Memory action runs deletes nothing yet, and stays; pressed again once the page is
+/// free, it queues the delete of the version it showed.
+#[gpui_kit::test]
+fn a_confirm_pressed_while_the_page_is_busy_stays_open(cx: &mut super::TestAppContext) {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let path = synced(temp.path(), Access::Write);
+    let target: super::project_notes::Target = (path.clone(), "a".into(), shown(&path, "a").expect("note a").seen);
+    let store = super::Store::new(temp.path().join("memory"));
+    let page = cx.update(|cx| super::build_view(Ok(store), None, cx));
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        page.busy = true;
+        page.confirming_note = Some(target.clone());
+        page.delete_note(&target, cx);
+        assert_eq!(page.confirming_note.as_ref(), Some(&target), "the confirm waits");
+    });
+    assert!(shown(&path, "a").is_some(), "nothing deleted while busy");
+    page.update(cx, |page, cx| {
+        page.busy = false;
+        page.delete_note(&target, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(queued_delete(&path), [("a".to_string(), Some(1))]);
+}
+
+/// On the page: a refresh where the note lost Delete drops its confirm, which doesn't come back with Delete. A confirm
+/// opened again lasts through a refresh that reorders the notes and puts another project first, and pressing it
+/// queues the delete of that note at the version it showed.
+#[gpui_kit::test]
+fn the_page_drops_a_stale_confirm_and_deletes_the_shown_version_after_a_reorder(cx: &mut super::TestAppContext) {
+    use super::project_notes::Target;
+    let temp = tempfile::tempdir().expect("temp dir");
+    let path = synced(temp.path(), Access::Write);
+    let other_dir = tempfile::tempdir().expect("temp dir");
+    let other = synced(other_dir.path(), Access::Write);
+    let read = |path: &Path| {
+        load("Atlas".into(), path.to_path_buf())
+            .expect("read")
+            .expect("a cache")
+    };
+    let a: Target = (path.clone(), "a".into(), shown(&path, "a").expect("note a").seen);
+    let store = super::Store::new(temp.path().join("memory"));
+    let page = cx.update(|cx| super::build_view(Ok(store), None, cx));
+    cx.run_until_parked();
+    let access = |value| {
+        let mut cache = ProjectCache::open(&path).expect("open");
+        let generation = cache.generation().expect("generation");
+        cache.set_access(generation, value).expect("access");
+    };
+
+    page.update(cx, |page, _| page.confirming_note = Some(a.clone()));
+    access(Access::Read);
+    page.update(cx, |page, _| {
+        page.show_project_memory(vec![read(&path)]);
+        assert_eq!(page.confirming_note, None, "no Delete, no confirm");
+    });
+    access(Access::Write);
+    page.update(cx, |page, _| {
+        page.show_project_memory(vec![read(&path)]);
+        assert_eq!(page.confirming_note, None, "it doesn't come back with Delete");
+    });
+
+    page.update(cx, |page, cx| {
+        page.confirming_note = Some(a.clone());
+        let mut reordered = read(&path);
+        reordered.notes.reverse();
+        page.show_project_memory(vec![read(&other), reordered]);
+        assert_eq!(page.confirming_note.as_ref(), Some(&a), "a reorder keeps it");
+        page.delete_note(&a, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(queued_delete(&path), [("a".to_string(), Some(1))]);
+    assert!(queued_delete(&other).is_empty(), "the other project's `a` stays");
+}
+
 #[test]
 fn a_delete_waits_while_an_edit_of_the_note_is_in_review() {
     let dir = tempfile::tempdir().expect("temp dir");

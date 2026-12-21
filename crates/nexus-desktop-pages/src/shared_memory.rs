@@ -332,7 +332,7 @@ impl SharedMemory {
                                 return;
                             }
                         };
-                        snapshot.project_memory = project_notes::settled(
+                        let projects = project_notes::settled(
                             std::mem::take(&mut snapshot.project_memory),
                             started,
                             std::mem::take(&mut this.snapshot.project_memory),
@@ -342,6 +342,7 @@ impl SharedMemory {
                         this.confirming_off = snapshot.enabled && confirm_disable;
                         let filter = snapshot.selection.filter.clone();
                         this.snapshot = snapshot;
+                        this.show_project_memory(projects);
                         this.editor = None;
                         this.set_filter(filter, cx);
                         if forget_all {

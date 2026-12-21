@@ -216,9 +216,35 @@ pub(super) fn take_confirmed(confirming: &mut Option<Target>, clicked: &Target) 
     }
 }
 
+/// Keeps the confirm only while a row still shows its note at that version, with Delete: a note that left the page,
+/// changed, or lost Delete takes its confirm with it, and the confirm doesn't come back when the row does.
+pub(super) fn confirm_still_shown(confirming: Option<Target>, projects: &[ProjectNotes]) -> Option<Target> {
+    confirming.filter(|(cache, note_id, seen)| {
+        projects
+            .iter()
+            .filter(|project| &project.cache == cache)
+            .any(|project| {
+                project
+                    .notes
+                    .iter()
+                    .any(|note| note.delete && &note.note_id == note_id && &note.seen == seen)
+            })
+    })
+}
+
 impl SharedMemory {
-    /// Delete `clicked`, the note its confirm showed, as the page showed it when Delete opened.
-    fn delete_note(&mut self, clicked: &Target, cx: &mut Context<Self>) {
+    /// Show `projects`, and drop a confirm whose note they no longer show.
+    pub(super) fn show_project_memory(&mut self, projects: Vec<ProjectNotes>) {
+        self.confirming_note = confirm_still_shown(self.confirming_note.take(), &projects);
+        self.snapshot.project_memory = projects;
+    }
+
+    /// Delete `clicked`, the note its confirm showed, as the page showed it when Delete opened. While another action
+    /// runs, the click does nothing and the confirm stays, so the person can press it once that action ends.
+    pub(super) fn delete_note(&mut self, clicked: &Target, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let Some((cache, note_id, seen)) = take_confirmed(&mut self.confirming_note, clicked) else {
             log::info!("memory page: a confirm drawn for another note was clicked; nothing deleted");
             return;
@@ -268,6 +294,7 @@ impl SharedMemory {
             )
             .child(
                 button("Delete for everyone", "confirm", true)
+                    .when(self.busy, |button| button.opacity(0.5))
                     .on_click(cx.listener(move |this, _, _, cx| this.delete_note(&target, cx))),
             )
     }
@@ -297,7 +324,7 @@ impl SharedMemory {
                 if this
                     .update(cx, |this, cx| {
                         let shown = std::mem::take(&mut this.snapshot.project_memory);
-                        this.snapshot.project_memory = settled(read, now, shown, latest, &ready);
+                        this.show_project_memory(settled(read, now, shown, latest, &ready));
                         cx.notify();
                     })
                     .is_err()
@@ -312,7 +339,7 @@ impl SharedMemory {
         let ready = nexus_workbench::project_memory_launch::ready();
         let shown = std::mem::take(&mut self.snapshot.project_memory);
         let before = shown.len();
-        self.snapshot.project_memory = still_ready(shown, &ready);
+        self.show_project_memory(still_ready(shown, &ready));
         if self.snapshot.project_memory.len() != before {
             cx.notify();
         }
