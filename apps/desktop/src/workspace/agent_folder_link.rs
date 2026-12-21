@@ -91,14 +91,20 @@ pub(super) fn link(
         return Err(OrchError::new(OrchCode::Failed, notice));
     }
     let was = workspace.groups.groups.gateway_link(local).map(str::to_string);
-    let changed = was.as_deref() != gateway;
-    if changed {
-        match gateway {
-            Some(gateway) => workspace.groups.groups.set_gateway_link(local, gateway),
-            None => drop(workspace.groups.groups.remove_gateway_link(local)),
+    let differs = was.as_deref() != gateway;
+    // A pick whose save failed, or one made before a failed first read, is still here unsaved (`GroupsState::reread`):
+    // this call saves it, a retry of it included. A retry that writes this folder's pick changed it on disk.
+    let changed = differs || workspace.groups.groups.pick_unsaved(local);
+    if changed || workspace.groups.unsaved || workspace.groups.groups.has_changed_picks() {
+        match (differs, gateway) {
+            (false, _) => {}
+            (true, Some(gateway)) => workspace.groups.groups.set_gateway_link(local, gateway),
+            (true, None) => drop(workspace.groups.groups.remove_gateway_link(local)),
         }
         // A save that fails answers the failure: the agent must not report a link that is gone at the next launch.
-        let saved = workspace.groups.save_with(project_groups::load, project_groups::save);
+        let saved = workspace
+            .groups
+            .save_with(project_groups::load, super::sidebar_groups::save_file);
         cx.notify();
         if let Some(notice) = saved {
             workspace.notice = Some(notice.clone().into());

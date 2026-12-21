@@ -463,6 +463,41 @@ fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
     assert_eq!(names(&workspace, cx), ["Web App", "Payments"]);
 }
 
+/// An agent's link whose save failed answers the failure, and its retry writes the link, though the window shows it.
+#[gpui_kit::test]
+fn an_agent_link_retried_after_a_failed_save_reaches_the_file(cx: &mut TestAppContext) {
+    use nexus_workbench::app_actions::WindowCommand;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("agent-retry", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("agent-retry", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.load_groups("agent-retry", None);
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        let link = WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: "web".into(),
+            restore: false,
+        };
+        crate::workspace::sidebar_groups::FAIL_NEXT_SAVE.with(|fail| fail.set(true));
+        assert!(workspace.on_window_command(&link, window, cx).is_err());
+        assert_eq!(
+            crate::project_groups::load("agent-retry")
+                .unwrap()
+                .gateway_link("l-mine"),
+            None
+        );
+        let retry = workspace.on_window_command(&link, window, cx).expect("the retry");
+        assert_eq!(retry["changed"], true, "the retry wrote the link");
+        assert_eq!(
+            crate::project_groups::load("agent-retry")
+                .unwrap()
+                .gateway_link("l-mine"),
+            Some("web")
+        );
+    });
+}
+
 /// An agent's `project.link_folder` puts a folder in a listed project as Import's Link does, and its unlink takes it
 /// out; each answers the project it was in, which the undo goes back to.
 #[gpui_kit::test]
@@ -491,7 +526,7 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
         );
         assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("web"));
         // This window read its picks before another one linked the folder: the next change starts from the file.
-        workspace.groups.groups.remove_gateway_link("l-mine");
+        workspace.groups.groups = crate::project_groups::Groups::default();
         let moved = workspace.on_window_command(&link("pay"), window, cx).expect("moved");
         assert_eq!(moved["was"], "web");
         let again = workspace.on_window_command(&link("pay"), window, cx).expect("the same");

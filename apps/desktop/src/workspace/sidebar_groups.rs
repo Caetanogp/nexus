@@ -72,8 +72,9 @@ pub(super) struct GroupsState {
     /// The organization's groups didn't read, so they show empty. No save runs until a read succeeds: a save would
     /// write the empty groups over the organization's projects once the file reads again.
     unread: bool,
-    /// A change came before the organization's groups were read, so nothing was written yet (`save_with`).
-    unsaved: bool,
+    /// A change isn't written yet: it came before the organization's groups were read, or its save failed
+    /// (`save_with`).
+    pub(super) unsaved: bool,
     /// The picks made before the first read, with the organization whose projects were drawn then: they join that
     /// organization's groups once a read of them succeeds, and no other organization's (`take_load`).
     early: Option<(String, Groups)>,
@@ -121,6 +122,22 @@ impl Default for GroupsState {
     }
 }
 
+/// Writes the organization's groups to the file (`project_groups::save`). A test can make the next write fail
+/// (`FAIL_NEXT_SAVE`).
+pub(super) fn save_file(org: &str, groups: &Groups) -> Result<Groups, String> {
+    #[cfg(test)]
+    if FAIL_NEXT_SAVE.with(|fail| fail.replace(false)) {
+        return Err("refused by the test".into());
+    }
+    project_groups::save(org, groups)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next `save_file` on this thread fails, once.
+    pub(super) static FAIL_NEXT_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl GroupsState {
     /// Whether the organization's groups are read: before the account read, a change has nowhere to save.
     pub(super) fn loaded(&self) -> bool {
@@ -128,12 +145,19 @@ impl GroupsState {
     }
 
     /// Reads the organization's groups again with `load`, before a change from outside this window (an agent's), so it
-    /// starts from what another window saved since. A change here whose save failed goes. Answers a notice when the file
-    /// doesn't read; the groups stay as they were.
+    /// starts from what another window saved since. A project pick here whose save failed stays, and saves with the next
+    /// change (`Groups::keep_picks`); any other such change goes. Answers a notice when the file doesn't read; the groups
+    /// stay as they were.
     pub(super) fn reread(&mut self, load: impl FnOnce(&str) -> Result<Groups, String>) -> Option<String> {
         let org = self.org.clone()?;
         match load(&org) {
-            Ok(groups) => {
+            Ok(mut groups) => {
+                // The picks made before a first read that failed are this organization's: they join too.
+                if let Some(early) = self.take_early(&org) {
+                    groups.keep_picks(&early);
+                    self.unsaved = true;
+                }
+                groups.keep_picks(&self.groups);
                 self.groups = groups;
                 self.unread = false;
                 self.ensure_default_section();
@@ -152,6 +176,8 @@ impl GroupsState {
     /// read of the drawn organization that works.
     fn take_load(&mut self, org: &str, read: Result<Groups, String>, drawn: Option<&str>) -> Option<String> {
         let first = self.org.is_none();
+        // A read of the same organization after one failed: the project picks made over the empty groups since stay.
+        let since_failed_read = (self.unread && self.org.as_deref() == Some(org)).then(|| self.groups.clone());
         if first && self.unsaved {
             match drawn {
                 Some(drawn) => self.early = Some((drawn.to_string(), std::mem::take(&mut self.groups))),
@@ -171,6 +197,10 @@ impl GroupsState {
                 } else if self.early.is_some() {
                     log::info!("project picks made before the account read are another organization's: they wait");
                 }
+                if let Some(since) = since_failed_read.filter(Groups::has_changed_picks) {
+                    groups.keep_picks(&since);
+                    self.unsaved = true;
+                }
                 self.groups = groups;
                 self.unread = false;
                 None
@@ -179,7 +209,12 @@ impl GroupsState {
                 if self.early.is_some() {
                     log::warn!("project groups didn't read: the picks made before stay until a read works");
                 }
-                self.groups = Groups::default();
+                // Another failed read: the project picks made since the last one still wait for a read that works.
+                let mut empty = Groups::default();
+                if let Some(since) = since_failed_read.filter(Groups::has_changed_picks) {
+                    empty.keep_picks(&since);
+                }
+                self.groups = empty;
                 self.unread = true;
                 Some(tr("Couldn't read your projects: {error}").replace("{error}", &error.to_string()))
             }
@@ -204,14 +239,15 @@ impl GroupsState {
         self.groups.ensure_default_section(&tr("General"));
     }
 
-    /// Saves the groups with `save`. After a failed read it reads again with `load` first and writes nothing: a read
-    /// that works now takes the file's groups, and the change made over the empty ones is dropped. Before the groups
+    /// Saves the groups with `save`. After a failed read it reads again with `load` first: a read that works now takes
+    /// the file's groups, and the change made over the empty ones is dropped, except project picks, which save then
+    /// with the picks made before the first read (`Groups::keep_picks`). Before the groups
     /// are read at all there is no file to write yet: the change waits (`unsaved`), and the account read keeps its
     /// Gateway picks and saves them (`take_load`). Answers a notice.
     pub(super) fn save_with(
         &mut self,
         load: impl FnOnce(&str) -> Result<Groups, String>,
-        save: impl FnOnce(&str, &Groups) -> Result<(), String>,
+        save: impl FnOnce(&str, &Groups) -> Result<Groups, String>,
     ) -> Option<String> {
         let Some(org) = self.org.clone() else {
             log::info!("project groups changed before their organization was read: saved once it is");
@@ -221,30 +257,52 @@ impl GroupsState {
         if self.unread {
             return match load(&org) {
                 Ok(mut groups) => {
-                    // The picks made before the first read, which failed, are saved now.
+                    // The picks made before the first read, which failed, and those made since, are saved now.
                     let early = self.take_early(&org);
                     if let Some(early) = &early {
                         groups.keep_picks(early);
                     }
+                    let picked_since = self.groups.has_changed_picks();
+                    groups.keep_picks(&self.groups);
                     self.groups = groups;
                     self.unread = false;
                     self.ensure_default_section();
-                    if early.is_some() && save(&org, &self.groups).is_err() {
-                        log::warn!("project groups: the picks made before the first read didn't save");
-                        self.unsaved = true;
+                    let mut pick_saved = false;
+                    // An early closed offer saves too, though it changed no folder.
+                    if early.is_some() || self.groups.has_changed_picks() {
+                        match save(&org, &self.groups) {
+                            Ok(saved) => {
+                                self.groups = saved;
+                                pick_saved = picked_since;
+                            }
+                            Err(_) => {
+                                log::warn!("project groups: the project picks made while they didn't read didn't save");
+                                self.unsaved = true;
+                            }
+                        }
                     }
-                    Some(tr("Your projects loaded just now, so that change wasn't saved. Make it again.").to_string())
+                    // A project pick made over the empty groups saved: nothing to make again.
+                    (!pick_saved).then(|| {
+                        tr("Your projects loaded just now, so that change wasn't saved. Make it again.").to_string()
+                    })
                 }
                 Err(error) => {
                     Some(tr("Couldn't save your projects, as they didn't read: {error}").replace("{error}", &error))
                 }
             };
         }
-        let saved = save(&org, &self.groups);
-        self.unsaved = saved.is_err();
-        saved
-            .err()
-            .map(|error| tr("Couldn't save your projects: {error}").replace("{error}", &error))
+        // The groups as saved: the picks another window saved since this one read them come along.
+        match save(&org, &self.groups) {
+            Ok(saved) => {
+                self.groups = saved;
+                self.unsaved = false;
+                None
+            }
+            Err(error) => {
+                self.unsaved = true;
+                Some(tr("Couldn't save your projects: {error}").replace("{error}", &error))
+            }
+        }
     }
 }
 
@@ -272,7 +330,7 @@ impl Workspace {
     }
 
     pub(super) fn save_groups(&mut self) {
-        if let Some(notice) = self.groups.save_with(project_groups::load, project_groups::save) {
+        if let Some(notice) = self.groups.save_with(project_groups::load, save_file) {
             self.notice = Some(notice.into());
         }
     }
@@ -1446,6 +1504,65 @@ mod tests {
         assert_eq!(state.take_load("org-a", load_at(&file, "org-a"), None), None);
         assert!(state.unsaved);
         assert_eq!(state.groups.gateway_link("l-web"), Some("prj_web"));
+        // Or an agent's reread is the first read of A that works: the picks join it, still to save.
+        let mut state = picked();
+        assert!(state.take_load("org-a", Err("locked".into()), Some("org-a")).is_some());
+        assert_eq!(state.reread(|org| load_at(&file, org)), None);
+        assert!(state.early.is_none());
+        assert!(state.unsaved);
+        assert_eq!(state.groups.gateway_link("l-web"), Some("prj_web"));
+        // An offer closed before a first read that failed saves with the next save, though no folder changed.
+        let _ = std::fs::remove_file(&file);
+        let mut state = GroupsState::default();
+        state.groups.dismiss_import("scope-a");
+        assert_eq!(state.save_with(|_| unreachable!(), |_, _| unreachable!()), None);
+        assert!(state.take_load("org-a", Err("locked".into()), Some("org-a")).is_some());
+        let _ = state.save_with(|org| load_at(&file, org), |org, groups| save_at(&file, org, groups));
+        assert!(load_at(&file, "org-a").unwrap().import_dismissed("scope-a"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A project pick whose save failed, or that was made over groups that didn't read, outlasts the next read.
+    #[test]
+    fn an_unsaved_pick_outlasts_a_reread_and_a_failed_read() {
+        let dir = std::env::temp_dir().join(format!("nexus-groups-unsaved-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("project-groups.json");
+        let load = |org: &str| load_at(&file, org);
+        let save = |org: &str, groups: &Groups| save_at(&file, org, groups);
+        let mut state = GroupsState::default();
+        assert_eq!(state.take_load("org", load("org"), Some("org")), None);
+        // The save fails; an agent's link then rereads the file, and saves.
+        state.groups.set_gateway_link("l-a", "prj_a");
+        assert!(state.save_with(load, |_, _| Err("disk full".into())).is_some());
+        assert_eq!(state.reread(load), None);
+        state.groups.set_gateway_link("l-b", "prj_b");
+        assert_eq!(state.save_with(load, save), None);
+        let read = load_at(&file, "org").unwrap();
+        assert_eq!(
+            (read.gateway_link("l-a"), read.gateway_link("l-b")),
+            (Some("prj_a"), Some("prj_b"))
+        );
+        // A read fails, and a folder goes in a project over the empty groups: the next save, which reads, keeps it.
+        assert!(state.take_load("org", Err("locked".into()), None).is_some());
+        state.groups.set_gateway_link("l-c", "prj_c");
+        assert_eq!(
+            state.save_with(load, save),
+            None,
+            "the pick saved: nothing to make again"
+        );
+        assert_eq!(load_at(&file, "org").unwrap().gateway_link("l-c"), Some("prj_c"));
+        // Or the next read of the organization works: the pick joins it, still to save.
+        assert!(state.take_load("org", Err("locked".into()), None).is_some());
+        state.groups.set_gateway_link("l-d", "prj_d");
+        // Another failed read first: the pick still waits.
+        assert!(state.take_load("org", Err("locked".into()), None).is_some());
+        assert_eq!(state.groups.gateway_link("l-d"), Some("prj_d"));
+        assert_eq!(state.take_load("org", load("org"), None), None);
+        assert!(state.unsaved);
+        assert_eq!(state.groups.gateway_link("l-d"), Some("prj_d"));
+        assert_eq!(state.groups.gateway_link("l-c"), Some("prj_c"));
         let _ = std::fs::remove_dir_all(&dir);
     }
     use crate::code::CodeProject;
