@@ -123,23 +123,32 @@ fn a_failed_try_never_leads_straight_to_another_try() {
     });
 }
 
-/// P3. While held, only `Resume` or `Close` change the phase.
+/// P3. `Hold` enters `Held` from every phase but `Closed`. While held, only `Resume` or `Close` change the phase.
 #[test]
-fn while_held_only_resume_or_close_change_the_phase() {
+fn hold_enters_held_and_only_resume_or_close_leave_it() {
     reachable().check_each_transition(
-        "P3: an event other than Resume or Close changes a held phase.",
+        "P3: Hold does not enter Held, or an event other than Resume or Close leaves Held.",
         |before, event, after| {
-            before.phase != Phase::Held || matches!(event, Event::Resume | Event::Close) || after.phase == Phase::Held
+            let hold_misses = before.phase != Phase::Closed && event == Event::Hold && after.phase != Phase::Held;
+            let held_leaves = before.phase == Phase::Held
+                && !matches!(event, Event::Resume | Event::Close)
+                && after.phase != Phase::Held;
+            !hold_misses && !held_leaves
         },
     );
 }
 
-/// P4. `Closed` is final.
+/// P4. `Close` enters `Closed` from every phase. `Closed` is final.
 #[test]
-fn closed_is_final() {
-    reachable().check_each_transition("P4: an event leaves Closed.", |before, _, after| {
-        before.phase != Phase::Closed || after == before
-    });
+fn close_enters_closed_and_closed_is_final() {
+    reachable().check_each_transition(
+        "P4: Close does not enter Closed, or an event leaves Closed.",
+        |before, event, after| {
+            let close_misses = event == Event::Close && after.phase != Phase::Closed;
+            let closed_changes = before.phase == Phase::Closed && after != before;
+            !close_misses && !closed_changes
+        },
+    );
 }
 
 /// P5. From every reachable state but `Closed`, a path leads to `Connected`.
