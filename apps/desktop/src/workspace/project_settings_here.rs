@@ -50,9 +50,6 @@ pub(super) struct Here {
     pub trust_reading: bool,
     pub memory: Option<Sharing>,
     pub memory_saving: bool,
-    pub pinned: bool,
-    /// A Gateway project hidden on this computer; None for a local project.
-    pub hidden: Option<bool>,
     /// Its set-up dialog, minimized while it clones: what the Folder section shows in place of the two choices.
     pub setting_up: Option<SettingUp>,
 }
@@ -183,44 +180,33 @@ impl Here {
             locals: locals.clone(),
             ..Here::default()
         };
-        match gateway {
-            Some(id) => {
-                let mode = workspace.org_scope.projects_mode.read(cx);
-                let project = mode
-                    .gateway_projects()
-                    .and_then(|listed| listed.projects.iter().find(|project| project.id == id));
-                let repos: Vec<(String, String)> = project
-                    .map(|project| {
-                        project
-                            .repos
-                            .iter()
-                            .map(|repo| (repo.key.clone(), repo.full_name.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let folder_key = first
-                    .and_then(|local| workspace.projects.iter().find(|project| &project.id == local))
-                    .and_then(|project| remotes_key(&project.remotes));
-                here.repos = repos_in(here.folder.as_deref(), folder_key.as_deref(), &repos);
-                if here.folder.is_none() {
-                    here.clone_to = project.and_then(|project| default_project_folder(&mode.name_of(project)));
-                    here.setting_up = setting_up(workspace, id, cx);
-                }
-                let blocked = cloud_blocked(mode.offline());
-                here.runs = Some(RunsHere {
-                    cloud: blocked.is_none() && !workspace.groups.groups.runs_here(id),
-                    blocked,
-                });
-                here.pinned = workspace.groups.groups.gateway_pin(id).unwrap_or(false);
-                here.hidden = Some(workspace.groups.groups.gateway_hidden(id));
+        if let Some(id) = gateway {
+            let mode = workspace.org_scope.projects_mode.read(cx);
+            let project = mode
+                .gateway_projects()
+                .and_then(|listed| listed.projects.iter().find(|project| project.id == id));
+            let repos: Vec<(String, String)> = project
+                .map(|project| {
+                    project
+                        .repos
+                        .iter()
+                        .map(|repo| (repo.key.clone(), repo.full_name.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let folder_key = first
+                .and_then(|local| workspace.projects.iter().find(|project| &project.id == local))
+                .and_then(|project| remotes_key(&project.remotes));
+            here.repos = repos_in(here.folder.as_deref(), folder_key.as_deref(), &repos);
+            if here.folder.is_none() {
+                here.clone_to = project.and_then(|project| default_project_folder(&mode.name_of(project)));
+                here.setting_up = setting_up(workspace, id, cx);
             }
-            None => {
-                here.pinned = workspace
-                    .projects
-                    .iter()
-                    .find(|project| project.id == row)
-                    .is_some_and(|project| project.pinned);
-            }
+            let blocked = cloud_blocked(mode.offline());
+            here.runs = Some(RunsHere {
+                cloud: blocked.is_none() && !workspace.groups.groups.runs_here(id),
+                blocked,
+            });
         }
         here
     }
@@ -274,19 +260,6 @@ impl Here {
             workspace.save_groups();
         }
         cx.notify();
-    }
-
-    pub(super) fn set_pinned(
-        workspace: &mut Workspace,
-        row: &str,
-        gateway: Option<&str>,
-        pinned: bool,
-        cx: &mut Context<Workspace>,
-    ) {
-        match gateway {
-            Some(id) => workspace.pin_gateway_project(id, pinned, cx),
-            None => workspace.update_project(row.to_string(), Some(pinned), None, cx),
-        }
     }
 
     /// Show the folder in the system's file manager.

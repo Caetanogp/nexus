@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use super::Workspace;
 use super::project_page::{Dialog, ProjectPage, Tab};
-use super::project_settings_here::Here;
 use crate::gateway::Verb;
 use crate::models::project_create::{Candidate, MemberRole, Subject};
 use crate::models::project_parts_parse::{MemberRow, Setup};
@@ -919,7 +918,10 @@ fn this_computer_offers_to_set_up_a_project_with_no_copy_here(cx: &mut TestAppCo
         );
         assert_eq!(workspace.groups.groups.gateway_link("other"), None);
     });
-    assert!(drawn(cx, "project-here-pin-row") && drawn(cx, "project-here-hide-row"));
+    assert!(
+        !drawn(cx, "project-here-pin-row") && !drawn(cx, "project-here-hide-row"),
+        "pinning and hiding stay in the sidebar's menu"
+    );
     assert!(!drawn(cx, "project-here-trust-row"), "no folder: nothing to trust");
 }
 
@@ -1042,14 +1044,6 @@ fn this_computer_shows_the_own_copy_and_its_run_place(cx: &mut TestAppContext) {
     assert!(drawn(cx, "project-here-runs"));
     // No checked setup yet: new sessions still run in the cloud, and nothing blocks it.
     assert_eq!(here.runs.map(|runs| (runs.cloud, runs.blocked)), Some((true, None)));
-    // Pinning goes to this computer's groups.
-    page.update_in(cx, |page, window, cx| {
-        page.here_do(window, cx, |workspace, row, gateway, _, cx| {
-            Here::set_pinned(workspace, row, gateway, true, cx)
-        })
-    });
-    let pinned = workspace.read_with(cx, |workspace, _| workspace.groups.groups.gateway_pin("web"));
-    assert_eq!(pinned, Some(true));
 }
 
 #[gpui_kit::test]

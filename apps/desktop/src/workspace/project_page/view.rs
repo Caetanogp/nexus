@@ -12,10 +12,12 @@ use super::{ProjectPage, Tab, Target};
 use crate::models::project_repo_base::shown_base;
 use crate::palette::Palette;
 
-/// The page's side padding and the gap between its column and its side.
+/// The head's and the tabs' side padding.
 const GUTTER: f32 = 28.;
-/// The main column's width; the side takes the rest.
-pub(super) const COLUMN: f32 = 600.;
+/// The main column's width: a settings form's (`SettingsWidth::Form`).
+pub(super) const COLUMN: f32 = crate::pages::ui::SETTINGS_COLUMN;
+/// The column and its side together: a settings table's width (`SettingsWidth::Table`).
+const WITH_SIDE: f32 = crate::pages::ui::PLACE_WIDTH - 2. * crate::pages::ui::PAGE_GUTTER;
 
 impl Render for ProjectPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -39,6 +41,7 @@ impl Render for ProjectPage {
             Tab::Instructions => self.render_instructions(palette, window, cx),
             Tab::Computer => self.render_computer(palette, cx),
         };
+        let narrow = window.viewport_size().width / px(1.) < super::super::settings_results::NARROW_WIDTH;
         v_flex()
             .id("project-page")
             .debug_selector(|| "project-page".into())
@@ -69,7 +72,15 @@ impl Render for ProjectPage {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(div().px(px(GUTTER)).pt(px(24.)).pb(px(40.)).child(body)),
+                    // Gutters and room as a settings page's; each tab centres its own column (`body`, `column`).
+                    .child(
+                        div()
+                            .w_full()
+                            .px(super::super::settings_results::settings_gutter(narrow))
+                            .pt(px(super::super::settings_results::SETTINGS_TOP))
+                            .pb(px(64.))
+                            .child(body),
+                    ),
             )
             .children(self.render_dialog(palette, window, cx))
     }
@@ -235,9 +246,23 @@ fn head_chip(icon: Lucide, text: SharedString, palette: Palette) -> Div {
         .child(text)
 }
 
-/// The body: the main column and, when given, the side.
+/// A tab's lone column, centred in the pane at a settings form's width.
+pub(super) fn column() -> Div {
+    centred(v_flex())
+}
+
+/// `element` at most a settings form wide, centred in its parent: a whole tab's column, or a box that can stand in
+/// for one (empty, failed, loading). Inside a column it only fills the column, as before.
+pub(super) fn centred<E: Styled>(element: E) -> E {
+    element.w_full().min_w(px(0.)).max_w(px(COLUMN)).mx_auto()
+}
+
+/// The body: the main column and, when given, the side, centred in the pane as a settings page is.
 pub(super) fn body(column: impl IntoElement, side: Option<AnyElement>) -> Div {
     h_flex()
+        .w_full()
+        .max_w(px(if side.is_some() { WITH_SIDE } else { COLUMN }))
+        .mx_auto()
         .items_start()
         .gap(px(32.))
         .child(
@@ -417,7 +442,7 @@ pub(super) fn info_line(
     actions: Option<AnyElement>,
     palette: Palette,
 ) -> Stateful<Div> {
-    h_flex()
+    centred(h_flex())
         .id(id)
         .debug_selector(move || id.into())
         .items_start()
@@ -563,7 +588,7 @@ pub(super) fn empty_box(
     actions: Option<AnyElement>,
     palette: Palette,
 ) -> Stateful<Div> {
-    v_flex()
+    centred(v_flex())
         .id(id)
         .debug_selector(move || id.into())
         .px(px(24.))
@@ -590,7 +615,7 @@ pub(super) fn empty_box(
 pub(super) fn skeleton_list(rows: usize, palette: Palette) -> Div {
     let widths = [0.38, 0.30, 0.44];
     let bar = |width: Length| div().h(px(10.)).w(width).rounded(px(5.)).bg(palette.hover);
-    v_flex()
+    centred(v_flex())
         .debug_selector(|| "project-page-loading".into())
         .child(h_flex().mb(px(12.)).h(px(20.)).child(bar(px(280.).into())))
         .child(list(

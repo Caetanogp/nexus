@@ -621,7 +621,7 @@ impl ProjectPage {
         let name = self.name(cx);
         let people = mode.org_people();
         let teams = mode.org_teams();
-        let mut column = v_flex().child(info_line(
+        let mut column = super::view::column().child(info_line(
             "project-page-unavailable",
             Lucide::Info,
             line,

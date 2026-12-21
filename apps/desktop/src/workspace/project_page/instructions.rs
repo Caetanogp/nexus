@@ -234,7 +234,7 @@ impl ProjectPage {
 
 fn loading(palette: Palette) -> AnyElement {
     let bar = |width: f32| div().h(px(10.)).w(px(width)).rounded(px(5.)).bg(palette.hover);
-    v_flex()
+    super::view::column()
         .debug_selector(|| "project-page-loading".into())
         .gap(px(12.))
         .child(bar(360.))
