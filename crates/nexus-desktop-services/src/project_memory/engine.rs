@@ -165,13 +165,21 @@ pub fn start(target: Target, on_status: impl Fn(Status, Option<String>, &mut App
     }
 }
 
-/// The instance of a cache that finished a sync at some time, while it keeps read access; None for a first sync. A
-/// cursor that expired since, with its new snapshot not read yet, still leaves the notes it brought.
+/// The instance of a cache that finished a sync at some time, while it keeps read access or memory is off; None for
+/// a first sync. A cursor that expired since, with its new snapshot not read yet, still leaves the notes it brought.
 fn restored(target: &Target) -> Option<String> {
     let cache = target.open_existing()?.ok()??;
-    let synced = cache.finished_a_sync().ok()?;
-    let access = cache.access().ok()? != Access::None;
-    (synced && access).then(|| cache.instance().ok().flatten()).flatten()
+    let open = cache.access().ok()? != Access::None || cache.memory_off().ok()?;
+    open.then(|| synced_instance(&cache)).flatten()
+}
+
+/// The cache's instance once it finished a sync at some time.
+fn synced_instance(cache: &ProjectCache) -> Option<String> {
+    cache
+        .finished_a_sync()
+        .ok()?
+        .then(|| cache.instance().ok().flatten())
+        .flatten()
 }
 
 /// The client, refusing each request while the sync's sign-in is not the app's, and each answer that arrives after it
@@ -224,6 +232,8 @@ async fn once(gateway: Fenced<Client>, target: Target) -> (Status, Option<String
             Ok(Some(instance)) => (Status::Synced, Some(instance)),
             _ => (Status::Retry, None),
         },
+        // Off keeps a synced cache's notes: its sessions keep their tools, which say memory is off.
+        Ok(Status::Off) => (Status::Off, synced_instance(&cache)),
         Ok(status) => (status, None),
         Err(error) => {
             log::warn!("project memory: a sync pass failed: {}", error.kind());

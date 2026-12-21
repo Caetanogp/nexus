@@ -368,28 +368,29 @@ impl Session {
     }
 
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
-        let answer = self.call_here(name, args);
-        let Some(not_ready) = self.project.as_ref().and_then(ProjectMemory::not_ready) else {
+        let notice = self.project.as_ref().and_then(ProjectMemory::notice);
+        let answer = self.call_here(name, args, notice.as_deref());
+        let Some(notice) = notice else {
             return answer;
         };
-        // A session started before the project's memory first synced says so, rather than seem to have none.
+        // A session that can't reach the project's notes says why, rather than seem to have none.
         match answer {
             Ok(Value::Object(mut answer)) => {
-                answer.insert("projectMemory".into(), not_ready.into());
+                answer.insert("projectMemory".into(), notice.into());
                 Ok(Value::Object(answer))
             }
             Ok(Value::Array(mut answer)) => {
-                answer.push(json!({"scope": "project", "message": not_ready}));
+                answer.push(json!({"scope": "project", "message": notice}));
                 Ok(Value::Array(answer))
             }
             Ok(other) => Ok(other),
-            Err(error) if error == not_ready => Err(error),
-            Err(error) => Err(format!("{error} {not_ready}")),
+            Err(error) if error == notice => Err(error),
+            Err(error) => Err(format!("{error} {notice}")),
         }
     }
 
-    fn call_here(&self, name: &str, args: &Value) -> Result<Value, String> {
-        if let Some(answer) = self.call_project(name, args) {
+    fn call_here(&self, name: &str, args: &Value, notice: Option<&str>) -> Result<Value, String> {
+        if let Some(answer) = self.call_project(name, args, notice) {
             return answer;
         }
         if self.sharing == Sharing::Off {

@@ -94,6 +94,27 @@ impl ProjectMemory {
         })
     }
 
+    /// What each answer says while the session can't reach the project's notes: their first sync had not finished
+    /// when it started, or the project turned its memory off. Calls work again once it is on.
+    pub(crate) fn notice(&self) -> Option<String> {
+        self.not_ready().or_else(|| self.off())
+    }
+
+    fn off(&self) -> Option<String> {
+        let cache = ProjectCache::open_existing(&self.cache).ok().flatten()?;
+        let bound = cache
+            .instance()
+            .ok()
+            .flatten()
+            .is_some_and(|instance| *self.bound == *instance);
+        (bound && cache.memory_off().ok()?).then(|| {
+            format!(
+                "Project memory is off for this project ({}), so this session reads and saves local notes only. Its notes come back when the project turns memory on again.",
+                self.name
+            )
+        })
+    }
+
     /// The cache as it is now. None when the app removed it, never made it, or made another one since. Its writes
     /// pass the same deadline and write admission as the session's local notes (`store`), inside their transaction.
     fn open(&self, store: &crate::Store) -> Option<ProjectCache> {
@@ -127,7 +148,7 @@ impl ProjectMemory {
 
 impl Session {
     /// Answer a call that is for the project's notes. None: it is for the local notes.
-    pub(crate) fn call_project(&self, name: &str, args: &Value) -> Option<Result<Value, String>> {
+    pub(crate) fn call_project(&self, name: &str, args: &Value, notice: Option<&str>) -> Option<Result<Value, String>> {
         let scope = match optional_string(args, "scope") {
             Ok(scope) => scope,
             Err(error) => return Some(Err(error)),
@@ -141,10 +162,10 @@ impl Session {
             }
             return (name == "remember" && scope == Some("project")).then(|| Err(NO_PROJECT.into()));
         };
-        if let Some(not_ready) = project.not_ready() {
+        if let Some(notice) = notice {
             // Nothing reaches the project's notes; the rest goes to the local notes, and each answer says why.
             let project_only = (name == "remember" && scope == Some("project")) || versioned;
-            return project_only.then_some(Err(not_ready));
+            return project_only.then(|| Err(notice.to_owned()));
         }
         let cache = project.open(&self.store);
         match name {

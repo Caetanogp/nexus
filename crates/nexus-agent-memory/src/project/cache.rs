@@ -273,8 +273,30 @@ impl ProjectCache {
     /// `generation`: an answer from before a purge can't bring access back. When it becomes read-only, the edits
     /// waiting to be sent go to review: Gateway would refuse them.
     pub fn set_access(&mut self, generation: i64, value: Access) -> io::Result<()> {
+        self.set_access_marked(generation, value, false)
+    }
+
+    /// The project turned its memory off: no access, as [`Self::set_access`] with [`Access::None`] gives, and the
+    /// sessions that can reach the cache say memory is off ([`Self::memory_off`]). The notes and the outbox stay for
+    /// when it is on again; the next access Gateway gives ends it.
+    pub fn set_memory_off(&mut self, generation: i64) -> io::Result<()> {
+        self.set_access_marked(generation, Access::None, true)
+    }
+
+    /// Whether the project's memory is off now ([`Self::set_memory_off`]).
+    pub fn memory_off(&self) -> io::Result<bool> {
+        Ok(meta(&self.db, "memory_off")?.is_some())
+    }
+
+    fn set_access_marked(&mut self, generation: i64, value: Access, off: bool) -> io::Result<()> {
         let tx = self.write()?;
         current(&tx, generation)?;
+        if off {
+            set_meta(&tx, "memory_off", "1")?;
+        } else {
+            tx.execute("delete from meta where key = 'memory_off'", [])
+                .map_err(sql)?;
+        }
         set_meta(
             &tx,
             "access",

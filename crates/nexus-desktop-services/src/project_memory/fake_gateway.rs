@@ -41,6 +41,8 @@ pub struct State {
     pub state_fails: u32,
     /// The state route answers this body instead of the state.
     pub state_answer: Option<Value>,
+    /// The state route refuses with 409 `project_memory_off`.
+    pub state_says_off: bool,
 }
 
 pub struct Fake {
@@ -119,6 +121,9 @@ impl State {
         }
         if self.gone {
             return Ok(refused(404, "project_not_found", json!({})));
+        }
+        if call.verb == Verb::Get && call.path == base && self.state_says_off {
+            return Ok(refused(409, "project_memory_off", json!({})));
         }
         if call.verb == Verb::Get
             && call.path == base

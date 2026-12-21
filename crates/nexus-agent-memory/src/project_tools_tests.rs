@@ -219,6 +219,47 @@ fn a_session_started_before_the_first_sync_says_project_memory_was_not_ready() {
     assert_eq!(last["message"], not_ready.as_str());
 }
 
+/// D140: a session keeps its tools while the project's memory is off. Each answer says it is off, nothing reaches
+/// the project's notes, and they come back when it is on again.
+#[test]
+fn a_session_says_project_memory_is_off_and_works_again_once_it_is_on() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    handle.set_memory_off(generation).expect("off");
+
+    let saved = tools.call("remember", &json!({"text": "A fact"})).expect("saved here");
+    assert_ne!(saved["scope"], "project");
+    let off = saved["projectMemory"].as_str().expect("says why").to_owned();
+    assert!(off.starts_with("Project memory is off for this project (Atlas)"));
+    let refused = tools
+        .call("remember", &json!({"text": "A fact", "scope": "project"}))
+        .expect_err("no project notes");
+    assert_eq!(refused, off);
+    let listed = tools.call("recall", &json!({})).expect("recall");
+    assert!(!ids(&listed).contains(&"project:p1".to_owned()));
+    assert_eq!(
+        listed.as_array().and_then(|list| list.last()).expect("an entry")["message"],
+        off.as_str()
+    );
+    assert_eq!(pending(&cache), 0);
+
+    handle.set_access(generation, Access::Write).expect("on again");
+    let listed = tools.call("recall", &json!({})).expect("recall");
+    assert!(ids(&listed).contains(&"project:p1".to_owned()));
+    let saved = tools
+        .call("remember", &json!({"text": "Back", "scope": "project"}))
+        .expect("saved to the project");
+    assert_eq!(
+        (saved["scope"].as_str(), saved.get("projectMemory")),
+        (Some("project"), None)
+    );
+}
+
 /// The Memory page waits for an edit in review before it deletes (`ProjectCache::delete_confirmed`); an agent's forget
 /// doesn't: it still answers, on the version it recalled.
 #[test]
