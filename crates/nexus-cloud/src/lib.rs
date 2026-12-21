@@ -121,7 +121,7 @@ impl Error {
                         | "sandbox_direct_failed"
                         | "idempotency_in_progress"
                 ) || *status == 502
-                    || (*status == 503 && code != "cloud_unavailable")
+                    || (*status == 503 && !UNUSABLE.contains(&code.as_str()))
             }
             Error::Network(_) => true,
             _ => false,
@@ -137,7 +137,7 @@ impl Error {
             Error::Api { status, code, .. } => {
                 self.is_retryable()
                     || matches!(status, 408 | 409 | 429)
-                    || (*status >= 500 && code != "cloud_unavailable")
+                    || (*status >= 500 && !UNUSABLE.contains(&code.as_str()))
             }
             Error::RateLimited { .. } | Error::Network(_) => true,
             Error::DataExpired | Error::OverBudget | Error::NotFound | Error::Unauthorized(_) => false,
@@ -145,6 +145,10 @@ impl Error {
         }
     }
 }
+
+/// Gateway's 503s that no wait fixes: it has no cloud provider account (`cloud_unavailable`), or the provider refuses
+/// its key (`cloud_misconfigured`). An operator must act, so nothing retries them.
+pub(crate) const UNUSABLE: [&str; 2] = ["cloud_unavailable", "cloud_misconfigured"];
 
 /// Gateway's refusals that last hours or until a person acts: a connect stops on them
 /// instead of asking again every 30 seconds, and each ask would count as a start.
@@ -391,6 +395,7 @@ mod tests {
             api(403, "cloud_not_enabled"),
             api(400, "bad_request"),
             api(503, "cloud_unavailable"),
+            api(503, "cloud_misconfigured"),
             api(429, "cloud_trial_limit"),
             api(429, "cloud_daily_starts"),
             api(429, "cloud_machine_limit"),

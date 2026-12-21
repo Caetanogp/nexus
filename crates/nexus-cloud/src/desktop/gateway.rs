@@ -55,7 +55,8 @@ pub struct GatewayMachine {
 /// Whether cloud machines can be used at all, as Gateway answered: the screens' `CloudAvailability`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unavailable {
-    /// 503 `cloud_unavailable`: this Gateway has no provider account.
+    /// 503 `cloud_unavailable`: this Gateway has no provider account. 503 `cloud_misconfigured`: the provider refuses
+    /// its key. Either way only an operator fixes it, and no wait retries it.
     Unconfigured,
     /// 403 `cloud_not_enabled`: cloud machines are off for this organization.
     NotEnabled,
@@ -81,7 +82,7 @@ impl Unavailable {
     /// What a refused call means for availability, if anything.
     pub fn of(error: &Error) -> Option<Unavailable> {
         match error {
-            Error::Api { code, .. } if code == "cloud_unavailable" => Some(Unavailable::Unconfigured),
+            Error::Api { code, .. } if crate::UNUSABLE.contains(&code.as_str()) => Some(Unavailable::Unconfigured),
             Error::Api { code, .. } if code == "cloud_not_enabled" => Some(Unavailable::NotEnabled),
             Error::Api { status: 403, .. } => Some(Unavailable::NotAllowed),
             Error::Api { status: 503, .. } => Some(Unavailable::Degraded),
@@ -102,7 +103,7 @@ pub struct MachineList {
 fn list_unavailable(answer: &Value) -> Option<Unavailable> {
     Some(match answer.get("unavailable")?.as_str()? {
         "cloud_not_enabled" => Unavailable::NotEnabled,
-        "cloud_unavailable" => Unavailable::Unconfigured,
+        "cloud_unavailable" | "cloud_misconfigured" => Unavailable::Unconfigured,
         _ => Unavailable::Degraded,
     })
 }
@@ -218,6 +219,13 @@ pub fn error(error: ClientError) -> Error {
                     status,
                     code,
                     message: "Cloud machines aren't available on this Nexus yet.".into(),
+                },
+                (503, "cloud_misconfigured") => Error::Api {
+                    status,
+                    code,
+                    message:
+                        "Cloud machines can't start: the cloud provider refused Nexus's account. Nexus must fix this."
+                            .into(),
                 },
                 (503, _) => Error::Api {
                     status,
@@ -743,6 +751,12 @@ mod tests {
         let unavailable = error(core(503, "cloud_unavailable"));
         assert_eq!(Unavailable::of(&unavailable), Some(Unavailable::Unconfigured));
         assert!(!unavailable.is_retryable(), "no provider account is not a blip");
+        // The provider refused Gateway's key: an operator fixes it, so a start stops and says so instead of retrying.
+        let refused = error(core(503, "cloud_misconfigured"));
+        assert_eq!(Unavailable::of(&refused), Some(Unavailable::Unconfigured));
+        assert!(!refused.is_retryable() && !refused.heals(), "{refused:?}");
+        assert!(refused.to_string().contains("refused"), "{refused}");
+        assert!(!refused.to_string().contains("keeps trying"), "{refused}");
         let role = error(core(403, "forbidden"));
         assert_eq!(Unavailable::of(&role), Some(Unavailable::NotAllowed));
         assert!(role.to_string().contains("role"));
