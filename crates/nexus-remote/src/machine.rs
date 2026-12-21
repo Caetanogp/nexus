@@ -700,11 +700,6 @@ impl Inner {
         self.set_status_with(status, false);
     }
 
-    /// A manual remote's failure that waiting can fix: the open view tries again ([`Remote::retry_if_due`]).
-    fn set_view_wait(&self, status: Status) {
-        self.set_status_with(status, true);
-    }
-
     fn set_status_with(&self, status: Status, view_wait: bool) {
         self.write_status(status, view_wait, false);
     }
@@ -1004,15 +999,7 @@ async fn run(inner: Arc<Inner>) {
                     Mode::Manual => "The connection to this computer closed. Click Retry to reconnect.",
                     Mode::Automatic => "The connection to this computer closed.",
                 };
-                // Waiting replaces only Connected.
-                // Hold, update and close set their own status before they end the connection.
-                let connected = inner
-                    .status
-                    .lock()
-                    .is_ok_and(|s| matches!(s.0, Status::Connected { .. }));
-                if connected || state.phase != Phase::Waiting {
-                    show_unreachable(&inner, state, error.into());
-                }
+                show_unreachable(&inner, state, error.into(), true);
             }
             Err(Failure::Again) => {}
             Err(Failure::NeedsUpdate { host, error }) => {
@@ -1023,12 +1010,12 @@ async fn run(inner: Arc<Inner>) {
             Err(Failure::Other(_) | Failure::Stopped(_)) if inner.held.load(Ordering::SeqCst) => {}
             Err(Failure::Stopped(error)) => {
                 state = next(state, Event::Failed { heals: false });
-                show_unreachable(&inner, state, error);
+                show_unreachable(&inner, state, error, false);
                 attempt = 0;
             }
             Err(Failure::Other(error)) => {
                 state = next(state, Event::Failed { heals: true });
-                show_unreachable(&inner, state, error);
+                show_unreachable(&inner, state, error, false);
                 if state.phase != Phase::Waiting {
                     attempt = 0;
                 }
@@ -1039,21 +1026,23 @@ async fn run(inner: Arc<Inner>) {
 }
 
 /// Writes the `Unreachable` status of a phase that waits after a failure or a drop. Other phases keep their status.
-fn show_unreachable(inner: &Inner, state: State, error: String) {
-    match state.phase {
-        Phase::Waiting => inner.set_status(Status::Unreachable {
-            error,
-            retry_in_secs: inner.backoff.wait(state.step).as_secs().max(1),
-        }),
-        Phase::AskRetry => inner.set_view_wait(Status::Unreachable {
-            error,
-            retry_in_secs: 0,
-        }),
-        Phase::GaveUp => inner.set_status(Status::Unreachable {
-            error,
-            retry_in_secs: 0,
-        }),
-        Phase::Connecting | Phase::Connected | Phase::NeedsUpdate | Phase::Updating | Phase::Held | Phase::Closed => {}
+/// After a drop, it replaces only `Connected`: hold, update and close set their own status before they end the
+/// connection, and that status stays.
+fn show_unreachable(inner: &Inner, state: State, error: String, after_drop: bool) {
+    let (retry_in_secs, view_wait) = match state.phase {
+        Phase::Waiting => (inner.backoff.wait(state.step).as_secs().max(1), false),
+        // A manual remote's failure that waiting can fix: the open view tries again ([`Remote::retry_if_due`]).
+        Phase::AskRetry => (0, true),
+        Phase::GaveUp => (0, false),
+        Phase::Connecting | Phase::Connected | Phase::NeedsUpdate | Phase::Updating | Phase::Held | Phase::Closed => {
+            return;
+        }
+    };
+    let status = Status::Unreachable { error, retry_in_secs };
+    if after_drop {
+        inner.replace_connected(status, view_wait);
+    } else {
+        inner.set_status_with(status, view_wait);
     }
 }
 
