@@ -635,11 +635,7 @@ pub(crate) fn auto_mode_refusal(
 }
 
 /// Refuse a mode the agent does not offer before it can start or change a session.
-pub(crate) fn check_mode(
-    agent: SessionAgent,
-    mode: PermissionMode,
-    ceiling: Option<PermissionMode>,
-) -> Result<(), String> {
+pub fn check_mode(agent: SessionAgent, mode: PermissionMode, ceiling: Option<PermissionMode>) -> Result<(), String> {
     let behavior = harness(agent);
     if behavior.offered_modes().contains(&mode) {
         return Ok(());

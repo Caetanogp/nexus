@@ -3941,7 +3941,7 @@ impl Workbench {
         Ok(())
     }
 
-    pub(crate) fn check_start_scope(&self, source: &api::StartAuthority) -> Result<()> {
+    pub fn check_start_scope(&self, source: &api::StartAuthority) -> Result<()> {
         if self.in_scope(&source.scope) && self.inner.host.session_choice_identity() == source.identity {
             Ok(())
         } else {

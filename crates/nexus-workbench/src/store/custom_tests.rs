@@ -421,9 +421,9 @@ fn previous_custom_schema_gains_session_details() -> Result<()> {
         CustomEventBody::Event(Box::new(message))
     );
 
-    store.set_custom_archived(&scope, &id, true)?;
-    store.set_custom_pinned(&scope, &id, true)?;
-    store.set_custom_name(&scope, &id, Some("saved"))?;
+    store.update_custom_details(&scope, &id, Some(true), None, None, None)?;
+    store.update_custom_details(&scope, &id, None, Some(true), None, None)?;
+    store.update_custom_details(&scope, &id, None, None, Some(Some("saved")), None)?;
     drop(store);
     let store = Store::open(&path)?;
     let saved = store.custom_thread(&scope, &id)?;
@@ -464,13 +464,13 @@ fn archiving_moves_activity_time_and_pin_and_name_preserve_it() -> Result<()> {
     let initial = store.custom_thread(&row.scope, &row.id)?.updated_at;
     let before_archive = crate::now_ms();
     assert!(initial < before_archive);
-    store.set_custom_archived(&row.scope, &row.id, true)?;
+    store.update_custom_details(&row.scope, &row.id, Some(true), None, None, None)?;
     let archived = store.custom_thread(&row.scope, &row.id)?;
     assert!(archived.archived);
     assert!((before_archive..=crate::now_ms()).contains(&archived.updated_at));
 
-    store.set_custom_pinned(&row.scope, &row.id, true)?;
-    store.set_custom_name(&row.scope, &row.id, Some("saved"))?;
+    store.update_custom_details(&row.scope, &row.id, None, Some(true), None, None)?;
+    store.update_custom_details(&row.scope, &row.id, None, None, Some(Some("saved")), None)?;
     assert_eq!(
         store.custom_thread(&row.scope, &row.id)?.updated_at,
         archived.updated_at
@@ -489,9 +489,21 @@ fn session_details_require_every_scope_field() -> Result<()> {
         history("org", 3, 2)?,
         history("org", 1, 3)?,
     ] {
-        assert!(store.set_custom_archived(&wrong, &row.id, true).is_err());
-        assert!(store.set_custom_pinned(&wrong, &row.id, true).is_err());
-        assert!(store.set_custom_name(&wrong, &row.id, Some("wrong-owner")).is_err());
+        assert!(
+            store
+                .update_custom_details(&wrong, &row.id, Some(true), None, None, None)
+                .is_err()
+        );
+        assert!(
+            store
+                .update_custom_details(&wrong, &row.id, None, Some(true), None, None)
+                .is_err()
+        );
+        assert!(
+            store
+                .update_custom_details(&wrong, &row.id, None, None, Some(Some("wrong-owner")), None)
+                .is_err()
+        );
     }
     let saved = store.custom_thread(&row.scope, &row.id)?;
     assert!(!saved.archived && !saved.pinned && saved.name.is_none());
@@ -509,12 +521,20 @@ fn names_are_validated_and_unique_within_custom_history() -> Result<()> {
     builtin.summary.name = Some("Build".into());
     store.insert_thread(&builtin)?;
 
-    assert!(store.set_custom_name(&first.scope, &first.id, Some(" Build ")).is_err());
-    store.set_custom_name(&first.scope, &first.id, Some("Build"))?;
-    assert!(store.set_custom_name(&second.scope, &second.id, Some("build")).is_err());
+    assert!(
+        store
+            .update_custom_details(&first.scope, &first.id, None, None, Some(Some(" Build ")), None)
+            .is_err()
+    );
+    store.update_custom_details(&first.scope, &first.id, None, None, Some(Some("Build")), None)?;
+    assert!(
+        store
+            .update_custom_details(&second.scope, &second.id, None, None, Some(Some("build")), None)
+            .is_err()
+    );
     assert!(store.custom_thread(&second.scope, &second.id)?.name.is_none());
-    store.set_custom_name(&first.scope, &first.id, None)?;
-    store.set_custom_name(&second.scope, &second.id, Some("build"))?;
+    store.update_custom_details(&first.scope, &first.id, None, None, Some(None), None)?;
+    store.update_custom_details(&second.scope, &second.id, None, None, Some(Some("build")), None)?;
     Ok(())
 }
 

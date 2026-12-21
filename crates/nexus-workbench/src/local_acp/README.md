@@ -63,8 +63,9 @@ On Linux, the dedicated [local runtime](runtime.rs) starts and resumes sessions.
 Its process handle accepts prompts, interrupts and approval responses.
 Custom history returns `CustomThread` and `CustomEvent` from the separate store.
 Custom threads store creation and activity times, archive and pin flags, and an optional name.
-The shared projection and dispatcher are the intended design.
-Today the picker, sidebar, transcript and outside-access tools call the built-in session paths.
+Desktop projects custom history for transcript reads through its local session layer.
+The layer also dispatches starts, messages, interrupts, stops, approval responses and session updates.
+The picker, sidebar and outside-access tools still use the built-in session paths.
 
 ## Capability and boundary checks
 

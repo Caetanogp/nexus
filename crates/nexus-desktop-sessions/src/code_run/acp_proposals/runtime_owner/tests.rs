@@ -37,6 +37,12 @@ impl Fixture {
     }
 
     pub(in crate::code_run) async fn new() -> Self {
+        Self::with_host(|host| host).await
+    }
+
+    pub(in crate::code_run) async fn with_host(
+        wrap: impl FnOnce(Arc<GpuiHost>) -> Arc<dyn nexus_workbench::Host>,
+    ) -> Self {
         let dir = tempfile::tempdir().expect("create a profile fixture directory");
         let mut host = crate::code_run::fixture_host(Arc::new(|| None));
         let adapter = Self::new_adapter(dir.path(), host.mcp_setup.clone());
@@ -45,7 +51,7 @@ impl Fixture {
         let host = Arc::new(host);
         let wb = Workbench::new(
             nexus_workbench::app_store::open(dir.path(), true).expect("open fixture workbench store"),
-            host.clone(),
+            wrap(host.clone()),
             Config {
                 scope: SCOPE.into(),
                 ..Config::default()
@@ -86,6 +92,14 @@ impl Fixture {
 
     pub(in crate::code_run) fn adapter(&self) -> &Arc<Adapter> {
         self.host.acp_proposals.as_ref().expect("fixture has local ACP enabled")
+    }
+
+    pub(in crate::code_run) fn disallow_by_policy(&self) {
+        self.owner()
+            .test_policy
+            .as_ref()
+            .unwrap()
+            .store(false, Ordering::SeqCst);
     }
 
     fn owner(&self) -> &Owner {

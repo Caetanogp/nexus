@@ -404,20 +404,35 @@ impl History<'_> {
         self.with_owner(|store, _, scope| store.custom_threads(&scope))
     }
 
+    pub fn thread(&self, id: &str) -> Result<CustomThread> {
+        self.with_owner(|store, _, scope| store.custom_thread(&scope, id))
+    }
+
+    pub fn update_details(
+        &self,
+        id: &str,
+        archived: Option<bool>,
+        pinned: Option<bool>,
+        name: Option<Option<&str>>,
+        title: Option<&str>,
+    ) -> Result<CustomThread> {
+        self.with_owner(|store, _, scope| store.update_custom_details(&scope, id, archived, pinned, name, title))
+    }
+
     pub fn events(&self, id: &str) -> Result<Vec<CustomEvent>> {
         self.with_owner(|store, _, scope| store.custom_events(&scope, id))
     }
 
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
-        self.with_owner(|store, _, scope| store.set_custom_archived(&scope, id, archived))
+        self.update_details(id, Some(archived), None, None, None).map(drop)
     }
 
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<()> {
-        self.with_owner(|store, _, scope| store.set_custom_pinned(&scope, id, pinned))
+        self.update_details(id, None, Some(pinned), None, None).map(drop)
     }
 
     pub fn set_name(&self, id: &str, name: Option<&str>) -> Result<()> {
-        self.with_owner(|store, _, scope| store.set_custom_name(&scope, id, name))
+        self.update_details(id, None, None, Some(name), None).map(drop)
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {

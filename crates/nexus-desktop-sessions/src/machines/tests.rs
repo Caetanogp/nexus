@@ -25,6 +25,7 @@ mod draft_order;
 #[derive(Default)]
 pub struct Host {
     pub threads: Vec<Value>,
+    pub calls: Vec<String>,
     /// The texts `wb_send` took, in order.
     pub sent: Vec<String>,
     /// The arguments each `wb_send_files` took, in order: a message with files.
@@ -175,6 +176,7 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
     let Ok(mut host) = fake.host.lock() else {
         return Err("poisoned".into());
     };
+    host.calls.push(call.to_owned());
     match call {
         "host_status" => Ok(json!({ "sessions": [], "holds": host.recovery_holds })),
         "wb_threads" if std::mem::take(&mut host.refuse_threads_once) => Err("Could not read sessions yet.".into()),

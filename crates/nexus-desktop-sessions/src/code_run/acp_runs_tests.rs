@@ -16,16 +16,22 @@ use crate::{
     outside::GpuiOutside,
 };
 
-struct SessionFixture {
-    bound: Fixture,
-    runner: AcpRunner,
-    project: String,
+pub(in crate::code_run) struct SessionFixture {
+    pub(in crate::code_run) bound: Fixture,
+    pub(in crate::code_run) runner: AcpRunner,
+    pub(in crate::code_run) project: String,
 }
 
 impl SessionFixture {
     async fn new() -> Self {
+        Self::with_host(|host| host).await
+    }
+
+    pub(in crate::code_run) async fn with_host(
+        wrap: impl FnOnce(Arc<crate::code_run::GpuiHost>) -> Arc<dyn nexus_workbench::Host>,
+    ) -> Self {
         install_launch_setup(|| Ok(()), || None);
-        let bound = Fixture::new().await;
+        let bound = Fixture::with_host(wrap).await;
         let project = bound.wb.add_project(bound.dir.path()).expect("add project");
         let runner = AcpRunner {
             adapter: bound.adapter().clone(),
@@ -39,7 +45,7 @@ impl SessionFixture {
         }
     }
 
-    async fn approve(&self, peer: &'static str, needs_env: bool) -> ProfileId {
+    pub(in crate::code_run) async fn approve(&self, peer: &'static str, needs_env: bool) -> ProfileId {
         self.change_profiles(move |owner, profiles| {
             let id = ProfileId::generate();
             profiles.insert(id, owner, profile(peer, needs_env))?;
@@ -65,7 +71,7 @@ impl SessionFixture {
             .expect("write fixture profiles")
     }
 
-    async fn start(&self, profile: ProfileId, prompt: &str) -> String {
+    pub(in crate::code_run) async fn start(&self, profile: ProfileId, prompt: &str) -> String {
         self.runner
             .start(profile, self.project.clone(), prompt.into())
             .await
@@ -104,7 +110,7 @@ impl SessionFixture {
         .await;
     }
 
-    async fn ask(&self, id: &str) -> String {
+    pub(in crate::code_run) async fn ask(&self, id: &str) -> String {
         wait_until(|| async {
             let id = id.to_owned();
             self.runner
@@ -144,7 +150,7 @@ impl SessionFixture {
         .await;
     }
 
-    async fn switch(&self, person: &str) {
+    pub(in crate::code_run) async fn switch(&self, person: &str) {
         tokio::time::timeout(Duration::from_secs(10), self.bound.switch(person))
             .await
             .expect("drain custom runs on account change")
@@ -153,7 +159,7 @@ impl SessionFixture {
     }
 }
 
-async fn wait_until<T, F: Future<Output = Option<T>>>(mut read: impl FnMut() -> F) -> T {
+pub(in crate::code_run) async fn wait_until<T, F: Future<Output = Option<T>>>(mut read: impl FnMut() -> F) -> T {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Some(result) = read().await {

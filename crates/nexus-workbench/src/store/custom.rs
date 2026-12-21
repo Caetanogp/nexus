@@ -394,48 +394,47 @@ impl Store {
             .ok_or_else(|| "Unknown custom session.".into())
     }
 
-    pub(crate) fn set_custom_archived(&self, scope: &HistoryScope, id: &str, archived: bool) -> Result<()> {
-        let (workbench, installation, owner, id) = scope.params(id);
-        let changed = self
-            .db
-            .execute(
-                "update custom_threads set archived=?5, updated_at=max(updated_at,?6)
-                 where scope=?1 and installation=?2 and owner=?3 and id=?4",
-                params![workbench, installation, owner, id, archived, crate::now_ms()],
-            )
-            .map_err(sql)?;
-        if changed != 1 {
-            return Err("Unknown custom session.".into());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn set_custom_pinned(&self, scope: &HistoryScope, id: &str, pinned: bool) -> Result<()> {
-        self.set_custom_detail(scope, id, "pinned", pinned)
-    }
-
-    pub(crate) fn set_custom_name(&self, scope: &HistoryScope, id: &str, name: Option<&str>) -> Result<()> {
-        if let Some(name) = name {
-            crate::session_name::check(name)?;
-        }
-        self.set_custom_detail(scope, id, "name", name)
-    }
-
-    fn set_custom_detail(
+    pub(crate) fn update_custom_details(
         &self,
         scope: &HistoryScope,
         id: &str,
-        column: &str,
-        value: impl rusqlite::ToSql,
-    ) -> Result<()> {
+        archived: Option<bool>,
+        pinned: Option<bool>,
+        name: Option<Option<&str>>,
+        title: Option<&str>,
+    ) -> Result<CustomThread> {
+        if let Some(Some(name)) = name {
+            crate::session_name::check(name)?;
+        }
         let (workbench, installation, owner, id) = scope.params(id);
-        let changed = self
-            .db
-            .prepare_cached(&format!(
-                "update custom_threads set {column}=?5 where scope=?1 and installation=?2 and owner=?3 and id=?4"
-            ))
+        self.db
+            .prepare_cached(
+                "update custom_threads
+                 set archived=coalesce(?5,archived), pinned=coalesce(?6,pinned),
+                     name=case when ?7 then ?8 else name end,
+                     updated_at=case when ?5 is null and ?10 is null then updated_at else max(updated_at,?9) end,
+                     title=coalesce(?10,title)
+                 where scope=?1 and installation=?2 and owner=?3 and id=?4
+                 returning id,profile,revision,native_id,project_id,title,status,run_token is not null,
+                           created_at,updated_at,archived,pinned,name",
+            )
             .map_err(sql)?
-            .execute((workbench, installation, owner, id, value))
+            .query_row(
+                params![
+                    workbench,
+                    installation,
+                    owner,
+                    id,
+                    archived,
+                    pinned,
+                    name.is_some(),
+                    name.flatten(),
+                    crate::now_ms(),
+                    title.map(str::trim).filter(|title| !title.is_empty())
+                ],
+                thread,
+            )
+            .optional()
             .map_err(|error| match error {
                 rusqlite::Error::SqliteFailure(code, _)
                     if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
@@ -443,11 +442,8 @@ impl Store {
                     "This custom session name is already taken.".into()
                 }
                 error => sql(error),
-            })?;
-        if changed != 1 {
-            return Err("Unknown custom session.".into());
-        }
-        Ok(())
+            })?
+            .ok_or_else(|| "Unknown custom session.".into())
     }
 
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
