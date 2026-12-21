@@ -1,5 +1,6 @@
 //! Shared tool contracts for the local Desktop and CLI MCP servers.
 
+use crate::project::ProjectCache;
 pub use crate::project_tools::{
     PAUSED, PROJECT_CACHE_ENV, PROJECT_INSTANCE_ENV, PROJECT_NAME_ENV, PROJECT_PAUSED_ENV, PROJECT_PENDING_ENV,
     ProjectMemory,
@@ -369,9 +370,13 @@ impl Session {
     }
 
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
-        let notice = self.project.as_ref().and_then(ProjectMemory::notice);
-        let answer = self.call_here(name, args, notice.as_deref());
-        let Some(notice) = notice else {
+        // One cache for the whole call. Memory going off commits the off mark and the lost access together, so a
+        // call that found its notes hidden or its write refused finds the mark after it, on the same connection.
+        let mut cache = self.project.as_ref().and_then(|project| project.open(&self.store));
+        let notice = |cache: Option<&ProjectCache>| self.project.as_ref().and_then(|project| project.notice(cache));
+        let before = notice(cache.as_ref());
+        let answer = self.call_here(name, args, before.as_deref(), cache.as_mut());
+        let Some(notice) = before.or_else(|| notice(cache.as_ref())) else {
             return answer;
         };
         // A session that can't reach the project's notes says why, rather than seem to have none.
@@ -390,8 +395,14 @@ impl Session {
         }
     }
 
-    fn call_here(&self, name: &str, args: &Value, notice: Option<&str>) -> Result<Value, String> {
-        if let Some(answer) = self.call_project(name, args, notice) {
+    fn call_here(
+        &self,
+        name: &str,
+        args: &Value,
+        notice: Option<&str>,
+        cache: Option<&mut ProjectCache>,
+    ) -> Result<Value, String> {
+        if let Some(answer) = self.call_project(name, args, notice, cache) {
             return answer;
         }
         if self.sharing == Sharing::Off {

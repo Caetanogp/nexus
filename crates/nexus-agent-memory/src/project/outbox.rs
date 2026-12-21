@@ -563,8 +563,13 @@ impl ProjectCache {
     }
 
     /// The person drops their draft. Edits queued on top of it wait for review; with a create gone, they go too.
+    /// Refused while the person can't read the project (no access, or its memory is off): a page drawn before then
+    /// can't drop a draft it should no longer show.
     pub fn discard(&mut self, op_id: &str) -> io::Result<()> {
         let tx = self.write()?;
+        if access(&tx)? == Access::None {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, NO_READ));
+        }
         let Some(op) = one(&tx, op_id)? else {
             return Ok(());
         };
@@ -628,6 +633,9 @@ fn writable(tx: &Connection) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// The error of a change to a project's drafts the person can't read now.
+const NO_READ: &str = "You can't reach this project's memory now, so its drafts stay as they are.";
 
 /// The error of a write made before the project's memory first synced.
 pub const NOT_SYNCED: &str = "This project's memory has not synced yet. Try again in a moment.";

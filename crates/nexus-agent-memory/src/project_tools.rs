@@ -5,8 +5,8 @@
 //! write there, and every answer names where a note went. `recall` lists both kinds of notes. `edit` and `forget` act
 //! where the note lives. Local notes stay as they were: nothing copies them to the project.
 //!
-//! Each call opens the cache again and reads access in its own transaction, so a session follows a lost access, a
-//! sign-out or a removed project at its next call.
+//! Each call opens the cache once, checks its instance, and reads access in the transaction of each operation, so a
+//! session follows a lost access, a sign-out or a removed project at its next call.
 
 use std::io;
 use std::path::PathBuf;
@@ -109,19 +109,14 @@ impl ProjectMemory {
 
     /// What each answer says while the session can't reach the project's notes: their first sync had not finished
     /// when it started, a sign-out's cleanup is unfinished ([`Self::not_ready`]), or the project turned its memory
-    /// off. Calls work again once it is on.
-    pub(crate) fn notice(&self) -> Option<String> {
-        self.not_ready().or_else(|| self.off())
+    /// off. `cache` is the call's own ([`Self::open`]), so the answer reads the state the call acts on. Calls work
+    /// again once it is on.
+    pub(crate) fn notice(&self, cache: Option<&ProjectCache>) -> Option<String> {
+        self.not_ready().or_else(|| self.off(cache?))
     }
 
-    fn off(&self) -> Option<String> {
-        let cache = ProjectCache::open_existing(&self.cache).ok().flatten()?;
-        let bound = cache
-            .instance()
-            .ok()
-            .flatten()
-            .is_some_and(|instance| *self.bound == *instance);
-        (bound && cache.memory_off().ok()?).then(|| {
+    fn off(&self, cache: &ProjectCache) -> Option<String> {
+        cache.memory_off().ok()?.then(|| {
             format!(
                 "Project memory is off for this project ({}), so this session reads and saves local notes only. Its notes come back when the project turns memory on again.",
                 self.name
@@ -129,10 +124,10 @@ impl ProjectMemory {
         })
     }
 
-    /// The cache as it is now. None when the app removed it, never made it, or made another one since, and while a
-    /// sign-out's cleanup is unfinished. Its writes pass the same deadline and write admission as the session's local
-    /// notes (`store`), inside their transaction.
-    fn open(&self, store: &crate::Store) -> Option<ProjectCache> {
+    /// The cache as it is now, opened once per call. None when the app removed it, never made it, or made another one
+    /// since, and while a sign-out's cleanup is unfinished. Its writes pass the same deadline and write admission as
+    /// the session's local notes (`store`), inside their transaction.
+    pub(crate) fn open(&self, store: &crate::Store) -> Option<ProjectCache> {
         if self.pending || ProjectCache::sign_out_pending(&self.cache) {
             return None;
         }
@@ -162,8 +157,14 @@ impl ProjectMemory {
 }
 
 impl Session {
-    /// Answer a call that is for the project's notes. None: it is for the local notes.
-    pub(crate) fn call_project(&self, name: &str, args: &Value, notice: Option<&str>) -> Option<Result<Value, String>> {
+    /// Answer a call that is for the project's notes, on the call's `cache`. None: it is for the local notes.
+    pub(crate) fn call_project(
+        &self,
+        name: &str,
+        args: &Value,
+        notice: Option<&str>,
+        cache: Option<&mut ProjectCache>,
+    ) -> Option<Result<Value, String>> {
         let scope = match optional_string(args, "scope") {
             Ok(scope) => scope,
             Err(error) => return Some(Err(error)),
@@ -182,10 +183,9 @@ impl Session {
             let project_only = (name == "remember" && scope == Some("project")) || versioned;
             return project_only.then(|| Err(notice.to_owned()));
         }
-        let cache = project.open(&self.store);
         match name {
             "remember" => {
-                let writable = cache.as_ref().and_then(|cache| cache.access().ok()) == Some(Access::Write);
+                let writable = cache.as_deref().and_then(|cache| cache.access().ok()) == Some(Access::Write);
                 match scope {
                     Some("project") => Some(self.remember_in_project(project, cache, args)),
                     None if writable => Some(self.remember_in_project(project, cache, args)),
@@ -204,7 +204,7 @@ impl Session {
                 // A version names a project note: such a call never reaches the local notes, even when the note
                 // is gone. Without one, a call on a local note stays local, and one on a project note is refused:
                 // the agent may not have seen the newest version.
-                let (mut cache, seen) = match (cache, seen) {
+                let (cache, seen) = match (cache, seen) {
                     (Some(cache), Some(seen)) => (cache, seen),
                     (None, Some(_)) => return Some(Err(UNAVAILABLE.into())),
                     (cache, None) => {
@@ -216,9 +216,9 @@ impl Session {
                     }
                 };
                 Some(if name == "edit" {
-                    edit(project, &mut cache, id, &seen, args)
+                    edit(project, cache, id, &seen, args)
                 } else {
-                    forget(project, &mut cache, id, &seen)
+                    forget(project, cache, id, &seen)
                 })
             }
             _ => None,
@@ -228,11 +228,11 @@ impl Session {
     fn remember_in_project(
         &self,
         project: &ProjectMemory,
-        cache: Option<ProjectCache>,
+        cache: Option<&mut ProjectCache>,
         args: &Value,
     ) -> Result<Value, String> {
         let text = args["text"].as_str().ok_or(NO_TEXT)?;
-        let mut cache = cache.ok_or(UNAVAILABLE)?;
+        let cache = cache.ok_or(UNAVAILABLE)?;
         let draft = Draft {
             title: title_for(
                 optional_string(args, "name")?,
@@ -247,7 +247,12 @@ impl Session {
     }
 
     /// The local notes the session may read, then the project's.
-    fn recall_with_project(&self, instance: &str, cache: Option<ProjectCache>, args: &Value) -> Result<Value, String> {
+    fn recall_with_project(
+        &self,
+        instance: &str,
+        cache: Option<&mut ProjectCache>,
+        args: &Value,
+    ) -> Result<Value, String> {
         let full = |view: &NoteView| full(instance, view);
         let id = optional_string(args, "id")?;
         let query = optional_string(args, "query")?;

@@ -471,6 +471,27 @@ fn a_save_on_a_dropped_draft_goes_to_review() {
     assert_eq!(cache.review().expect("review").len(), 2);
 }
 
+/// A Discard from a page drawn before memory went off, or access went, drops nothing; once read access is back it
+/// works.
+#[test]
+fn a_draft_stays_while_the_person_cannot_read_the_project() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut cache = synced(&dir);
+    feed(&mut cache, &[upsert("a", 1, "one")]);
+    let queued = cache.edit("a", draft("mine")).expect("edit");
+    let generation = cache.generation().expect("generation");
+    cache.set_memory_off(generation).expect("off");
+    let refused = cache.discard(&queued.op_id).expect_err("refused while off");
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    cache.set_access(generation, Access::None).expect("no access");
+    cache.discard(&queued.op_id).expect_err("refused without access");
+    assert_eq!(cache.pending().expect("pending"), 1, "the draft stays");
+    cache.set_access(generation, Access::Read).expect("read again");
+    cache.discard(&queued.op_id).expect("discard");
+    assert_eq!(cache.review().expect("review").len(), 0);
+    assert_eq!(cache.pending().expect("pending"), 0);
+}
+
 /// Round 5 (3): dropping an unrelated draft in review leaves an edit that waits for another one waiting.
 #[test]
 fn dropping_another_draft_leaves_a_waiting_edit_waiting() {

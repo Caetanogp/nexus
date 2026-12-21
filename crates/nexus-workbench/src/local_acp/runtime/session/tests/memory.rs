@@ -271,6 +271,7 @@ pub async fn with_local_memory_off_the_tools_reach_only_the_project() {
     crate::project_memory_launch::set_project(
         &project,
         Some(crate::project_memory_launch::ProjectMemoryLaunch::Ready {
+            off: false,
             cache: cache.clone(),
             name: "Atlas".into(),
             instance,
