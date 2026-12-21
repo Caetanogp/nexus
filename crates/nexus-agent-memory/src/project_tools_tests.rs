@@ -219,6 +219,43 @@ fn a_session_started_before_the_first_sync_says_project_memory_was_not_ready() {
     assert_eq!(last["message"], not_ready.as_str());
 }
 
+/// The Memory page waits for an edit in review before it deletes (`ProjectCache::delete_confirmed`); an agent's forget
+/// doesn't: it still answers, on the version it recalled.
+#[test]
+fn forget_still_answers_while_an_edit_of_the_note_is_in_review() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    let first = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    tools
+        .call(
+            "edit",
+            &json!({"id": "p1", "text": "Mine.", "version": first["version"]}),
+        )
+        .expect("edit");
+    let mut handle = ProjectCache::open(&cache).expect("open");
+    let generation = handle.generation().expect("generation");
+    for op in handle.claim_next().expect("claim") {
+        let changed = crate::project::Outcome::Conflict {
+            revision: Some(2),
+            deleted: false,
+        };
+        handle.settle(generation, &op.op_id, changed).expect("settle");
+    }
+    assert_eq!(handle.review().expect("review").len(), 1, "the edit waits for review");
+    let shown = handle.note("p1").expect("read").expect("shown").seen;
+    let refused = handle.delete_confirmed("p1", &shown).expect_err("the page waits");
+    assert_eq!(refused.to_string(), crate::project::IN_REVIEW);
+    drop(handle);
+    let read = tools.call("recall", &json!({"id": "p1"})).expect("read");
+    let forgot = tools
+        .call("forget", &json!({"id": "p1", "version": read["version"]}))
+        .expect("forget answers, not a tool error");
+    assert!(forgot["deleted"].is_boolean(), "{forgot}");
+}
+
 #[test]
 fn edit_and_forget_act_on_the_project_note_they_name() {
     let tmp = tempfile::tempdir().expect("temp dir");

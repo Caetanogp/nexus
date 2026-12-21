@@ -74,6 +74,7 @@ fn build_view_with(
             checkout_menu_focus: cx.focus_handle(),
             confirming_off: false,
             confirming_forget: None,
+            confirming_note: None,
             entries_scroll: UniformListScrollHandle::new(),
             editor: None,
             notice: None,
@@ -189,6 +190,9 @@ struct SharedMemory {
     checkout_menu_focus: FocusHandle,
     confirming_off: bool,
     confirming_forget: Option<ForgetConfirmation>,
+    /// The synced project note whose Delete asks, by its project's cache and its id, with the version Delete opened on
+    /// (`project_notes.rs`).
+    confirming_note: Option<(PathBuf, String, nexus_agent_memory::project::Seen)>,
     entries_scroll: UniformListScrollHandle,
     editor: Option<(Option<Uuid>, Entity<TextareaState>)>,
     notice: Option<String>,
