@@ -103,6 +103,16 @@ impl Peek {
     }
 }
 
+pub(super) fn session_agent_label(
+    session: &crate::code::CodeSession,
+    builtin: impl FnOnce(nexus_workbench::event::SessionAgent) -> &'static str,
+) -> &str {
+    session
+        .profile_name
+        .as_deref()
+        .unwrap_or_else(|| builtin(session.agent))
+}
+
 impl Workspace {
     /// A session row's `on_hover`.
     pub(super) fn hover_session_row(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
@@ -228,10 +238,10 @@ impl Workspace {
         let agent = match &session.model {
             Some(model) => format!(
                 "{} · {}",
-                super::code_title::code_meter::agent_name(session.agent),
+                session_agent_label(session, super::code_title::code_meter::agent_name),
                 code::model_label(model)
             ),
-            None => super::code_title::code_meter::agent_name(session.agent).to_string(),
+            None => session_agent_label(session, super::code_title::code_meter::agent_name).to_string(),
         };
         // What a cloud session waits for, in its machine's words (`cloud_row_state.rs`).
         let (cloud_label, cloud_detail) = self
@@ -359,7 +369,10 @@ impl Workspace {
                     .when_some(session.branch.clone(), |lines, branch| {
                         lines.child(line(Lucide::GitBranch, branch))
                     })
-                    .when(self.agent_known(session), |lines| lines.child(row(harness, agent))),
+                    .when(self.agent_known(session), |lines| {
+                        let selector = || format!("session-peek-agent={agent}");
+                        lines.child(row(harness, agent.clone()).debug_selector(selector))
+                    }),
             )
             .when_some(pull, |card, pull| {
                 card.child(div().pt(px(10.)).border_t_1().border_color(palette.border).child(pull))

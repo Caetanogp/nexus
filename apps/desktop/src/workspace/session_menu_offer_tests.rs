@@ -102,3 +102,14 @@ fn a_stand_in_carries_gateway_s_id_title_and_machine() {
     assert!(!session.archived && !session.pinned && session.branch.is_none());
     assert!(session.parent.is_none() && !session.has_worktree);
 }
+
+#[test]
+fn a_custom_session_menu_keeps_local_changes_and_omits_engine_actions() {
+    for in_title in [false, true] {
+        let custom = offer(MenuPlace::Custom, in_title);
+        let builtin = offer(MenuPlace::Here, in_title);
+        assert!(custom.change && custom.read);
+        assert!(builtin.engine_actions && builtin.open_editor && builtin.keep_awake);
+        assert!(!custom.engine_actions && !custom.open_editor && !custom.keep_awake);
+    }
+}

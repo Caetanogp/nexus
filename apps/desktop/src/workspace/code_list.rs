@@ -14,6 +14,7 @@ pub(in crate::workspace) struct CodeList {
     pub(in crate::workspace) error: Option<SharedString>,
     /// The first read for this scope landed.
     pub(in crate::workspace) loaded: bool,
+    pub(in crate::workspace) custom_epoch: Option<uuid::Uuid>,
     /// This computer's and the servers' archived sessions, newest first.
     pub(in crate::workspace) archived: Vec<CodeSession>,
     /// This computer's archived projects, each with Unarchive in the "Archived" group.

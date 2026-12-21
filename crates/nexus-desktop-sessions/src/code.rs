@@ -78,7 +78,20 @@ pub struct Transcript {
 impl Transcript {
     /// The transcript of `events`, oldest first, that hold every event from the first one's to the session's end.
     pub fn of(events: Vec<(i64, i64, WbEvent)>) -> Transcript {
-        let queue = Queue::of(&events);
+        Self::fold(events, true)
+    }
+
+    /// Custom ACP records each prompt only when its runtime takes it from the queue.
+    pub(crate) fn of_delivered(events: Vec<(i64, i64, WbEvent)>) -> Transcript {
+        Self::fold(events, false)
+    }
+
+    fn fold(events: Vec<(i64, i64, WbEvent)>, track_queue: bool) -> Transcript {
+        let queue = if track_queue {
+            Queue::of(&events)
+        } else {
+            Queue::default()
+        };
         let reads = reads(&events);
         let context_estimate =
             nexus_workbench::context_breakdown::Estimate::of(events.iter().map(|(_, _, event)| event));
@@ -99,8 +112,10 @@ impl Transcript {
         // The agent only names the lead and its controls; the counts read the same for each.
         let crew = fold_crew(&stored, SessionAgent::Claude).counts;
         let interrupted = interrupted_since_message(&stored);
-        let (blocks, starts, turn_cost) =
-            read_blocks(stored.into_iter().map(|stored| (stored.seq, stored.at, stored.event)));
+        let (blocks, starts, turn_cost) = read_blocks(
+            stored.into_iter().map(|stored| (stored.seq, stored.at, stored.event)),
+            track_queue,
+        );
         Transcript {
             queue,
             reads,
@@ -514,24 +529,72 @@ impl CodeReader {
     /// The sidebar's active projects and archived sessions, from one scoped thread snapshot.
     /// A project read failure still leaves the archived sessions available.
     pub fn overview(&self) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
-        let threads = match self.visible_threads() {
-            Ok(threads) => threads,
-            Err(error) => return (Err(error.to_string()), Err(error.to_string())),
+        self.overview_from(self.sidebar_threads(), HashMap::new())
+    }
+
+    pub async fn sidebar_overview(
+        &self,
+        local: Option<&crate::code_run::LocalSessions>,
+    ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
+        let epoch = local.and_then(|local| local.sidebar_epoch(self.scope.as_str()));
+        let Some((local, epoch)) = local.zip(epoch) else {
+            return self.overview();
         };
-        let (archived, active): (Vec<_>, Vec<_>) = threads
+        let threads = match self.sidebar_threads() {
+            Ok(threads) => threads,
+            Err(error) => return (Err(error.clone()), Err(error)),
+        };
+        let sessions = local.list_from(threads, Some(epoch)).await;
+        let admitted = local.sidebar_epoch(self.scope.as_str()) == Some(epoch);
+        let mut names = HashMap::new();
+        let threads = sessions
+            .into_iter()
+            .filter_map(|session| {
+                if let Some(name) = session.profile_name {
+                    if !admitted {
+                        return None;
+                    }
+                    names.insert(session.summary.id.clone(), name);
+                }
+                Some(session.summary)
+            })
+            .collect();
+        self.overview_from(Ok(threads), names)
+    }
+
+    fn sidebar_threads(&self) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
+        Ok(self
+            .visible_threads()?
             .into_iter()
             .map(|record| live(record.summary))
-            .partition(|thread| thread.archived);
+            .collect())
+    }
+
+    fn overview_from(
+        &self,
+        threads: Result<Vec<nexus_workbench::event::ThreadSummary>, String>,
+        mut names: HashMap<String, String>,
+    ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
+        let threads = match threads {
+            Ok(threads) => threads,
+            Err(error) => return (Err(error.clone()), Err(error)),
+        };
+        let (archived, active): (Vec<_>, Vec<_>) = threads.into_iter().partition(|thread| thread.archived);
+        let mut row = |thread| {
+            let mut session = CodeSession::of(thread);
+            session.profile_name = names.remove(&session.id);
+            session
+        };
         let mut archived: Vec<_> = archived
             .into_iter()
             .filter(|thread| !thread.side_chat)
-            .map(CodeSession::of)
+            .map(&mut row)
             .collect();
         archived.sort_by(list_order);
         let projects = self
             .store()
             .projects()
-            .map(|projects| group(projects, active, None))
+            .map(|projects| group_rows(projects, active, None, row))
             .map_err(|error| error.to_string());
         (projects, Ok(archived))
     }
@@ -759,6 +822,15 @@ pub fn group(
     threads: impl IntoIterator<Item = nexus_workbench::event::ThreadSummary>,
     machine: Option<&str>,
 ) -> Vec<CodeProject> {
+    group_rows(projects, threads, machine, CodeSession::of)
+}
+
+fn group_rows(
+    projects: Vec<nexus_workbench::event::Project>,
+    threads: impl IntoIterator<Item = nexus_workbench::event::ThreadSummary>,
+    machine: Option<&str>,
+    mut row: impl FnMut(nexus_workbench::event::ThreadSummary) -> CodeSession,
+) -> Vec<CodeProject> {
     let mut sessions: HashMap<String, Vec<CodeSession>> = HashMap::new();
     let mut sides: HashMap<String, Vec<SideChatActivity>> = HashMap::new();
     for thread in threads {
@@ -774,7 +846,7 @@ pub fn group(
             }
             continue;
         }
-        let mut session = CodeSession::of(thread);
+        let mut session = row(thread);
         session.machine = machine.map(str::to_string);
         sessions.entry(session.project_id.clone()).or_default().push(session);
     }
@@ -814,7 +886,7 @@ pub fn blocks(events: impl IntoIterator<Item = (i64, WbEvent)>) -> Vec<Block> {
 
 /// [`blocks`] from events with their times (ms since 1970): a message shows when it was sent.
 pub fn blocks_at(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> Vec<Block> {
-    read_blocks(events).0
+    read_blocks(events, true).0
 }
 
 /// Where an event shows, using its block's first event or the closest earlier event.
@@ -831,12 +903,15 @@ pub fn locate(starts: &[i64], seq: i64) -> Option<usize> {
 
 /// Nested blocks and their starting events, kept together when the tree changes reading order.
 pub fn blocks_and_starts(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Block>, Vec<i64>) {
-    let (blocks, starts, _) = read_blocks(events);
+    let (blocks, starts, _) = read_blocks(events, true);
     (blocks, starts)
 }
 
 /// Fold nested blocks, their first events, and the running turn's cost.
-fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Block>, Vec<i64>, Option<f64>) {
+fn read_blocks(
+    events: impl IntoIterator<Item = (i64, i64, WbEvent)>,
+    track_queue: bool,
+) -> (Vec<Block>, Vec<i64>, Option<f64>) {
     let mut running = false;
     let mut before: Option<i64> = None;
     let events: Vec<(i64, i64, WbEvent)> = events.into_iter().collect();
@@ -898,7 +973,9 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             WbEvent::Read { seq: read } if queue.sending.iter().any(|message| message.seq == *read) => Some(*read),
             _ => None,
         };
-        queue.apply(seq, at, &event);
+        if track_queue {
+            queue.apply(seq, at, &event);
+        }
         plan.apply(&event);
         if let Some(read) = read_now {
             move_to_end(&mut blocks, &mut users, read);

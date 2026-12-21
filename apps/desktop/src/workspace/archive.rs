@@ -194,7 +194,7 @@ impl Workspace {
         let asked: Vec<_> = ids
             .into_iter()
             .filter_map(|id| {
-                let answer = self.runs(&id)?.call("wb_thread_update", json!(archived(&id, false)));
+                let answer = self.runs(&id)?.update_session_answer(archived(&id, false));
                 Some(((id, String::new()), answer))
             })
             .collect();
@@ -255,7 +255,7 @@ impl Workspace {
                 let asked = leaving
                     .into_iter()
                     .map(|row| {
-                        let answer = row.runs.call("wb_thread_update", json!(row.args));
+                        let answer = row.runs.update_session_answer(row.args);
                         ((row.id, row.title), answer)
                     })
                     .collect();

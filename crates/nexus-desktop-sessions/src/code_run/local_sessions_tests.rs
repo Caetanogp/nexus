@@ -93,6 +93,7 @@ impl Pair {
             Arc::new(move || service.load(Ordering::SeqCst))
         };
         let layer = LocalSessions::new(engine, Some(fixture.runner.clone()), keep_running);
+        assert!(fixture.runner.check_sidebar_admission(layer.keep_running.as_ref()));
         let builtin_identity = SessionIdentity::new(SessionAgent::Antigravity, None).unwrap();
         let custom_identity = SessionIdentity::Acp(fixture.approve("load", false).await);
         let builtin = layer
@@ -131,6 +132,13 @@ impl Pair {
 
     fn db_path(&self) -> std::path::PathBuf {
         self.fixture.bound.dir.path().join(nexus_workbench::reader::STORE_FILE)
+    }
+
+    fn sidebar_reader(&self) -> crate::code::CodeReader {
+        crate::code::CodeStore::open_in(self.fixture.bound.dir.path(), self.fixture.bound.host.scope())
+            .unwrap()
+            .unwrap()
+            .reader()
     }
 
     fn ids(&self) -> [&str; 2] {
@@ -259,6 +267,127 @@ async fn list_preserves_the_builtin_prefix_when_custom_activity_is_newer() {
         assert_eq!(actual.summary.id, builtin.id);
     }
     pair.finish().await;
+}
+
+#[tokio::test]
+async fn sidebar_projects_keep_the_builtin_rows_in_order() {
+    let pair = Pair::new().await;
+    let builtin = &pair.builtin.summary.id;
+    let store = nexus_workbench::store::Store::open(&pair.db_path()).unwrap();
+    let mut newer = store.thread(builtin).unwrap().unwrap();
+    newer.summary.id = "t_newer".into();
+    newer.summary.title = "A newer built-in".into();
+    newer.summary.pinned = true;
+    store.insert_thread(&newer).unwrap();
+
+    let reader = pair.sidebar_reader();
+    let (without, archived_without) = reader.overview();
+    let (with, archived_with) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let mut with = with.unwrap();
+    let rows = &mut with.iter_mut().find(|p| p.id == pair.fixture.project).unwrap().sessions;
+    let custom = rows.remove(rows.iter().position(|row| row.id == pair.custom.summary.id).unwrap());
+    assert_eq!(custom.title, pair.custom.summary.title);
+    assert_eq!(custom.profile_name.as_deref(), Some("load"));
+    assert_eq!(with, without.unwrap());
+    assert_eq!(archived_with.unwrap(), archived_without.unwrap());
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn sidebar_reads_a_custom_session_created_after_the_first_read() {
+    let pair = Pair::new().await;
+    let reader = pair.sidebar_reader();
+    let profile = pair.fixture.approve("load", false).await;
+    let (before, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let history = pair.fixture.bound.wb.local_acp_history_changes();
+    let id = pair.fixture.start(profile, "New custom session").await;
+    assert!(history.has_changed().unwrap());
+    let (after, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let count = |projects: Vec<crate::code::CodeProject>| {
+        projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|row| row.id == id)
+            .count()
+    };
+    assert_eq!(count(before.unwrap()), 0);
+    assert_eq!(count(after.unwrap()), 1);
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn sidebar_commands_pin_rename_archive_and_delete_custom_history() {
+    let pair = Pair::new().await;
+    let helper_data = tempfile::tempdir().unwrap();
+    let (mut runner, _) = crate::code_run::test_runner(helper_data.path().into(), &pair.fixture.bound.host.scope());
+    runner.api = pair.layer.engine.clone();
+    runner.host = pair.fixture.bound.host.clone();
+    runner.runtime = tokio::runtime::Handle::current();
+    let runs = crate::runs::Runs::Here(std::rc::Rc::new(runner));
+    let reader = pair.sidebar_reader();
+    let id = &pair.custom.summary.id;
+    for args in [
+        UpdateArgs {
+            pinned: Some(true),
+            ..UpdateArgs::default()
+        },
+        UpdateArgs {
+            title: Some("A new title".into()),
+            ..UpdateArgs::default()
+        },
+    ] {
+        runs.update_session(UpdateArgs {
+            thread_id: id.clone(),
+            ..args.clone()
+        });
+        wait_until(|| async {
+            let (projects, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+            projects.unwrap().into_iter().flat_map(|p| p.sessions).find(|row| {
+                &row.id == id
+                    && if args.pinned.is_some() {
+                        row.pinned
+                    } else {
+                        Some(&row.title) == args.title.as_ref()
+                    }
+            })
+        })
+        .await;
+    }
+
+    let db = rusqlite::Connection::open(pair.db_path()).unwrap();
+    db.execute("update custom_threads set profile='unreadable' where id=?1", [id])
+        .unwrap();
+    runs.update_session_answer(UpdateArgs {
+        thread_id: id.clone(),
+        pinned: Some(false),
+        ..UpdateArgs::default()
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let (projects, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let row = projects
+        .unwrap()
+        .into_iter()
+        .flat_map(|p| p.sessions)
+        .find(|row| &row.id == id)
+        .unwrap();
+    assert_eq!(row.profile_name.as_deref(), Some("Unreadable ACP profile"));
+    runs.update_session_answer(UpdateArgs {
+        thread_id: id.clone(),
+        archived: Some(true),
+        ..UpdateArgs::default()
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let (_, archive) = reader.sidebar_overview(Some(&pair.layer)).await;
+    assert!(archive.unwrap().iter().any(|row| &row.id == id));
+    runs.delete_session_answer(id, false).await.unwrap().unwrap();
+    let (_, archive) = reader.sidebar_overview(Some(&pair.layer)).await;
+    assert!(archive.unwrap().iter().all(|row| &row.id != id));
+    pair.finish().await;
+    drop(runs);
 }
 
 #[tokio::test]
@@ -478,12 +607,29 @@ async fn name_can_be_set_and_cleared() {
 #[tokio::test]
 async fn switching_accounts_withdraws_the_custom_row() {
     let pair = Pair::new().await;
-    assert_eq!(pair.layer.list().await.unwrap().len(), 2);
+    let reader = pair.sidebar_reader();
+    let scope = pair.fixture.bound.host.scope();
+    let first = pair.layer.sidebar_epoch(&scope).unwrap();
     let switch = pair.fixture.bound.switch("account B");
-    let sessions = pair.layer.list().await.unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].summary.id, pair.builtin.summary.id);
+    assert_ne!(pair.layer.sidebar_epoch(&scope), Some(first));
     switch.await.unwrap().unwrap();
+    pair.fixture
+        .runner
+        .check_sidebar_admission(pair.layer.keep_running.as_ref());
+    assert_ne!(pair.layer.sidebar_epoch(&scope).unwrap(), first);
+    let rows = pair.layer.list().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].summary.id, pair.builtin.summary.id);
+    assert!(pair.layer.sidebar_epoch("different scope").is_none());
+    let (projects, archived) = reader.sidebar_overview(Some(&pair.layer)).await;
+    assert!(
+        projects
+            .unwrap()
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .all(|row| row.profile_name.is_none())
+    );
+    assert!(archived.unwrap().is_empty());
     pair.finish().await;
 }
 
@@ -506,8 +652,20 @@ async fn a_stale_custom_id_cannot_send_after_switching_accounts() {
 #[tokio::test]
 async fn switching_to_service_mode_withdraws_custom_sessions_from_the_retained_layer() {
     let pair = Pair::new().await;
+    let reader = pair.sidebar_reader();
+    let scope = pair.fixture.bound.host.scope();
+    assert!(pair.layer.sidebar_epoch(&scope).is_some());
     pair.service.store(true, Ordering::SeqCst);
-    assert_eq!(pair.layer.list().await.unwrap().len(), 1);
+    assert!(
+        pair.fixture
+            .runner
+            .check_sidebar_admission(pair.layer.keep_running.as_ref())
+    );
+    assert!(pair.layer.sidebar_epoch(&scope).is_none());
+    let rows = pair.layer.list().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].summary.id, pair.builtin.summary.id);
+    assert_eq!(reader.sidebar_overview(Some(&pair.layer)).await, reader.overview());
     assert!(pair.layer.resolve(&pair.custom.summary.id).await.is_err());
     pair.finish().await;
 }
@@ -635,6 +793,37 @@ async fn the_custom_start_guard_is_rechecked_before_sending_the_prompt() {
     let rejected = rows.iter().find(|row| &row.id != original).unwrap();
     let log = pair.layer.events(rejected.id.clone(), 0).await.unwrap();
     assert!(!log.iter().any(|row| matches!(row.event, WbEvent::User { .. })));
+    pair.finish().await;
+}
+
+#[tokio::test]
+async fn custom_transcript_keeps_the_prompt_and_marks_unreadable_history() {
+    use crate::code::Block;
+
+    let pair = Pair::new().await;
+    let id = &pair.custom.summary.id;
+    let db = rusqlite::Connection::open(pair.db_path()).unwrap();
+    db.execute(
+        "update custom_events set body='not json' where thread_id=?1 and seq=(
+            select max(seq) from custom_events where thread_id=?1
+        )",
+        [id],
+    )
+    .unwrap();
+    let transcript = pair.layer.transcript(id.clone(), None, false).await.unwrap();
+    assert!(transcript.queue.waiting.is_empty());
+    assert!(
+        transcript
+            .blocks
+            .iter()
+            .any(|block| matches!(block, Block::User { text, .. } if text == "ask"))
+    );
+    assert!(
+        transcript
+            .blocks
+            .iter()
+            .any(|block| { matches!(block, Block::Notice(text) if text == nexus_workbench::event::UNREADABLE) })
+    );
     pair.finish().await;
 }
 

@@ -13,6 +13,7 @@ use nexus_workbench::{
     local_acp::is_custom_thread_id,
 };
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 
 use super::GpuiOutside;
 use crate::code_run::LocalSessions;
@@ -77,12 +78,28 @@ pub(super) async fn run(host: &GpuiOutside, name: &str, args: &Map<String, Value
                     };
                 }
             } else if pull.is_none() {
-                let mut custom = Vec::new();
-                local.append_custom(&mut custom, |session| session.summary).await;
+                let mut profiles = HashMap::new();
+                let custom = local
+                    .custom_rows(None)
+                    .await
+                    .into_iter()
+                    .map(|session| {
+                        if let Some(name) = session.profile_name {
+                            profiles.insert(session.summary.id.clone(), name);
+                        }
+                        session.summary
+                    })
+                    .collect();
                 sessions.extend(
                     listed(custom, project.as_deref(), archived, limit)
                         .iter()
-                        .map(|thread| summary(thread, &projects, facts)),
+                        .map(|thread| {
+                            let mut shown = summary(thread, &projects, facts);
+                            if let Some(name) = profiles.remove(&thread.id) {
+                                shown["profileName"] = json!(name);
+                            }
+                            shown
+                        }),
                 );
             }
             Ok(json!({"sessions": sessions}))

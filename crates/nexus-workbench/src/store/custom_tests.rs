@@ -91,6 +91,23 @@ fn latest_custom_events_are_bounded_ordered_and_scoped() -> Result<()> {
 }
 
 #[test]
+fn custom_order_records_the_persons_send_without_using_agent_activity() -> Result<()> {
+    let store = Store::in_memory()?;
+    let row = thread(history("org", 1, 1)?, "one", "current", ThreadStatus::Idle);
+    insert(&store, &row)?;
+    assert!(store.custom_thread(&row.scope, &row.id)?.acted_at.is_none());
+    let other = history("org", 1, 2)?;
+    assert!(store.custom_send_recorded(&other, &row.id, 20).is_err());
+
+    store.custom_send_recorded(&row.scope, &row.id, 10)?;
+    store.append_custom(&row.scope, &row.id, Uuid::nil(), 30, &text("agent output"), row.status)?;
+    store.custom_send_recorded(&row.scope, &row.id, 5)?;
+    let saved = store.custom_thread(&row.scope, &row.id)?;
+    assert_eq!((saved.acted_at, saved.updated_at), (Some(10), 30));
+    Ok(())
+}
+
+#[test]
 fn custom_thread_lookup_requires_the_current_claim() -> Result<()> {
     let store = Store::in_memory()?;
     let row = thread(history("org", 1, 1)?, "one", "current", ThreadStatus::Idle);

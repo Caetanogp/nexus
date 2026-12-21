@@ -116,6 +116,7 @@ async fn outside_list_preserves_a_full_builtin_page() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["id"], "t_newer");
     assert_eq!(rows[1]["id"], id);
+    assert_eq!(rows[1]["profileName"], "fresh");
     fixture.runner.wb.drain_local_acp().await;
 }
 

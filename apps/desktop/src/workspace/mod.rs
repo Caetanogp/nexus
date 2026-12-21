@@ -2413,7 +2413,10 @@ impl Workspace {
 
     /// The window got the focus: what the unfocused polls skipped, read now.
     fn activated(&mut self, cx: &mut Context<Self>) {
-        if self.runner.is_none() {
+        if let Some(runner) = &self.runner {
+            runner.refresh_acp_sidebar_admission();
+            self.poll_custom_sidebar(false, cx);
+        } else {
             self.refresh_code(cx);
         }
         if let Some(account) = self.account_gateway() {
@@ -2443,6 +2446,9 @@ impl Workspace {
 
     fn open_code(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_allowed() {
+            return;
+        }
+        if nexus_workbench::local_acp::is_custom_thread_id(id) && !self.may_open_custom_session(id, cx) {
             return;
         }
         // A cloud session still starting here opens where its messages wait.

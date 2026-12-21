@@ -390,6 +390,7 @@ mod tests {
 
     fn session(id: &str) -> crate::code::CodeSession {
         crate::code::CodeSession {
+            profile_name: None,
             saved_provider: false,
             linked: None,
             created_at: 0,

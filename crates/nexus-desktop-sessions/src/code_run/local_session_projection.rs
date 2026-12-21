@@ -12,6 +12,14 @@ pub(super) fn session(thread: CustomThread) -> LocalSession {
     let identity = ProfileId::parse(&thread.profile).map(SessionIdentity::Acp);
     let agent = SessionAgent::Acp;
     LocalSession {
+        profile_name: Some(
+            if identity.is_some() {
+                "Custom ACP"
+            } else {
+                "Unreadable ACP profile"
+            }
+            .into(),
+        ),
         identity,
         summary: ThreadSummary {
             id: thread.id,
@@ -37,7 +45,7 @@ pub(super) fn session(thread: CustomThread) -> LocalSession {
             created_at: thread.created_at,
             updated_at: thread.updated_at,
             listed_at: None,
-            acted_at: None,
+            acted_at: thread.acted_at,
             archived: thread.archived,
             pinned: thread.pinned,
             worktree: None,

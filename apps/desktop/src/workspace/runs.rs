@@ -430,11 +430,25 @@ impl Workspace {
             self.sync_stream(cx);
             return;
         }
+        if events.iter().all(|event| {
+            matches!(
+                event,
+                CodeEvent::LocalAcpAdmissionChanged | CodeEvent::LocalAcpHistoryChanged
+            )
+        }) {
+            self.poll_custom_sidebar(
+                events
+                    .iter()
+                    .any(|event| matches!(event, CodeEvent::LocalAcpHistoryChanged)),
+                cx,
+            );
+            return;
+        }
         for event in events {
             match event {
                 // A command answered: a queued row's Send now or take back is over (`queue_actions_answered`).
                 CodeEvent::Changed => self.queue_actions_answered(),
-                CodeEvent::Streamed => {}
+                CodeEvent::Streamed | CodeEvent::LocalAcpAdmissionChanged | CodeEvent::LocalAcpHistoryChanged => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
                 // (`outgoing.rs`). The next message held here behind it goes.
                 CodeEvent::Sent { thread_id, message_id } => {

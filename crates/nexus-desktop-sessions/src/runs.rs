@@ -700,6 +700,36 @@ impl Runs {
         }
     }
 
+    /// The sidebar waits for the update before settling its row or offering Undo.
+    pub fn update_session_answer(&self, args: UpdateArgs) -> oneshot::Receiver<Result<Value, String>> {
+        if let Self::Here(runner) = self
+            && nexus_workbench::local_acp::is_custom_thread_id(&args.thread_id)
+        {
+            return runner.update_custom_session(args);
+        }
+        self.call("wb_thread_update", json!(args))
+    }
+
+    pub fn delete_session_answer(
+        &self,
+        id: &str,
+        discard_uncommitted: bool,
+    ) -> oneshot::Receiver<Result<Value, String>> {
+        if let Self::Here(runner) = self
+            && nexus_workbench::local_acp::is_custom_thread_id(id)
+        {
+            return runner.delete_custom_session(id.to_owned());
+        }
+        self.call(
+            "wb_thread_delete",
+            json!({
+                "threadId": id,
+                "discardUncommitted": discard_uncommitted,
+                "offerDiscardUncommitted": !discard_uncommitted,
+            }),
+        )
+    }
+
     pub fn remove_worktree(&self, thread_id: String) {
         match self {
             Runs::Here(runner) => runner.remove_worktree(thread_id),

@@ -46,3 +46,26 @@ pub fn store_changes() -> Option<(RecommendedWatcher, UnboundedReceiver<()>)> {
     watcher.watch(&dir, RecursiveMode::NonRecursive).ok()?;
     Some((watcher, rx))
 }
+
+/// Settings and managed policy change whether this app owns custom ACP history.
+pub fn local_acp_admission_changes() -> Option<(RecommendedWatcher, UnboundedReceiver<()>)> {
+    let settings = crate::desktop_settings::file();
+    let (_, managed) = nexus_desktop_core::settings::managed();
+    let files: Vec<_> = settings.into_iter().chain([managed]).collect();
+    let paths = files.clone();
+    let (tx, rx) = unbounded();
+    let mut watcher = file_watch::recommended_watcher(move |event: file_watch::Result<file_watch::Event>| {
+        if event.is_ok_and(|event| {
+            event.need_rescan() || (!event.kind.is_access() && event.paths.iter().any(|path| paths.contains(path)))
+        }) {
+            let _ = tx.unbounded_send(());
+        }
+    })
+    .ok()?;
+    for parent in files.iter().filter_map(|path| path.parent()) {
+        if let Err(error) = watcher.watch(parent, RecursiveMode::NonRecursive) {
+            log::debug!("Could not watch local ACP admission settings: {error}");
+        }
+    }
+    Some((watcher, rx))
+}

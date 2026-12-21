@@ -18,11 +18,15 @@ use crate::machines::CloudView;
 pub(super) enum MenuPlace {
     /// On this computer.
     Here,
+    Custom,
     /// On a server reached over SSH.
     Server,
     /// On a cloud machine. `read`: the app has the session from its machine. `thread_known`: this device knows the
     /// session's id on its machine (`t_…`), so a change can reach it before it is read.
-    Cloud { read: bool, thread_known: bool },
+    Cloud {
+        read: bool,
+        thread_known: bool,
+    },
 }
 
 /// The menu's rows, as groups that show or not. Archive and Delete always show.
@@ -39,6 +43,8 @@ pub(super) struct MenuOffer {
     /// What needs the session as its machine reports it: Select, Copy branch name, Move to section, Snooze, Settle,
     /// Fork, Share, Export, Archive with subsessions and the top bar's own rows.
     pub read: bool,
+    /// Actions backed by the built-in session engine.
+    pub engine_actions: bool,
     /// "Keep awake": it holds this computer awake, so it means nothing for a cloud session.
     pub keep_awake: bool,
     /// "Copy session ID": Gateway's id of a cloud session.
@@ -53,7 +59,17 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             open_editor: true,
             change: true,
             read: true,
+            engine_actions: true,
             keep_awake: true,
+            copy_id: false,
+        },
+        MenuPlace::Custom => MenuOffer {
+            open: false,
+            open_editor: false,
+            change: true,
+            read: true,
+            engine_actions: false,
+            keep_awake: false,
             copy_id: false,
         },
         MenuPlace::Cloud { read: true, .. } => MenuOffer {
@@ -61,6 +77,7 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             open_editor: false,
             change: true,
             read: true,
+            engine_actions: true,
             keep_awake: false,
             copy_id: true,
         },
@@ -73,6 +90,7 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             open_editor: false,
             change: thread_known,
             read: false,
+            engine_actions: false,
             keep_awake: false,
             copy_id: true,
         },

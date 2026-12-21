@@ -164,6 +164,7 @@ impl AcpRunner {
 
     pub async fn prompt(&self, id: String, text: String) -> Result<(), String> {
         let runner = self.clone();
+        let at = nexus_workbench::now_ms();
         self.adapter
             .run_operation(&self.runtime, move |adapter, epoch, installation| {
                 let history = runner.wb.custom_acp_history();
@@ -190,10 +191,8 @@ impl AcpRunner {
                         None,
                     )?;
                 }
-                if thread.archived
-                    && let Err(error) = history.set_archived(&id, false)
-                {
-                    log::warn!("Could not unarchive local ACP session {id} after accepting its prompt: {error}");
+                if let Err(error) = history.record_send(&id, at) {
+                    log::warn!("Could not record the send time for local ACP session {id}: {error}");
                 }
                 Ok(())
             })
@@ -206,6 +205,79 @@ impl AcpRunner {
 
     pub async fn threads(&self) -> Result<Vec<CustomThread>, String> {
         self.read_history(|history| history.threads()).await
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn check_sidebar_admission(&self, keep_running: &dyn Fn() -> bool) -> bool {
+        self.adapter.check_sidebar_admission(keep_running)
+    }
+
+    pub(super) fn sidebar_epoch(&self, scope: &str) -> Option<Uuid> {
+        self.adapter.sidebar_epoch(scope)
+    }
+
+    pub(super) async fn session_rows(&self, sidebar_epoch: Option<Uuid>) -> Result<Vec<super::LocalSession>, String> {
+        let revision = *self.wb.local_acp_history_changes().borrow();
+        if let Some(rows) = sidebar_epoch.and_then(|epoch| self.adapter.sidebar_rows(epoch, revision)) {
+            return Ok(rows);
+        }
+        let wb = self.wb.clone();
+        let rows = self
+            .adapter
+            .run_operation(&self.runtime, move |adapter, epoch, installation| {
+                let threads = wb.custom_acp_history().threads()?;
+                if threads.is_empty() {
+                    return Ok((true, Vec::new()));
+                }
+                let profiles = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new());
+                if let Err(error) = &profiles {
+                    log::warn!("Could not read local ACP profile names: {error}");
+                }
+                Ok((
+                    profiles.is_ok(),
+                    threads
+                        .into_iter()
+                        .map(|thread| {
+                            let mut session = super::local_session_projection::session(thread);
+                            let name = match (session.identity, &profiles) {
+                                (Some(SessionIdentity::Acp(id)), Ok((owner, profiles))) => {
+                                    profiles.get(id, *owner).map(|saved| saved.profile().name())
+                                }
+                                _ => None,
+                            };
+                            if let Some(name) = name {
+                                session.profile_name = Some(name.to_owned());
+                            }
+                            session
+                        })
+                        .collect(),
+                ))
+            })
+            .await?;
+        if let Some(epoch) = sidebar_epoch.filter(|_| rows.0) {
+            self.adapter.remember_sidebar_rows(epoch, revision, &rows.1);
+        }
+        Ok(rows.1)
+    }
+
+    pub(super) async fn delete(&self, id: String) -> Result<(), String> {
+        let runner = self.clone();
+        self.adapter
+            .run_operation(&self.runtime, move |adapter, epoch, _| {
+                let history = runner.wb.custom_acp_history();
+                history.thread(&id)?;
+                if let Some(process) = adapter.with_runs(epoch, |runs| Ok(runs.remove(&id)))?
+                    && let Err(error) = runner.runtime.block_on(process.stop())
+                {
+                    adapter.with_runs(epoch, |runs| {
+                        runs.entry(id.clone()).or_insert(process);
+                        Ok(())
+                    })?;
+                    return Err(error);
+                }
+                history.delete(&id)
+            })
+            .await
     }
 
     pub(super) async fn read_history<T: Send + 'static>(

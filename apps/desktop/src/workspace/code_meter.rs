@@ -183,7 +183,9 @@ impl Workspace {
         let facts = [
             (
                 "Who pays",
-                if session.saved_provider {
+                if session.profile_name.is_some() {
+                    "Local agent".to_string()
+                } else if session.saved_provider {
                     match session.agent {
                         SessionAgent::Opencode => "Your model server",
                         _ => "Your API key",
@@ -196,7 +198,10 @@ impl Workspace {
                     }
                 },
             ),
-            ("Agent", agent_name(session.agent).to_string()),
+            (
+                "Agent",
+                crate::workspace::session_peek::session_agent_label(session, agent_name).to_string(),
+            ),
             ("Model", model),
             (
                 "Effort",
@@ -222,7 +227,7 @@ impl Workspace {
                         .into(),
                 ))
             })
-            .when(!session.plan_billed(), |card| {
+            .when(session.profile_name.is_none() && !session.plan_billed(), |card| {
                 card.child(
                     v_flex()
                         .gap(px(4.))
@@ -310,6 +315,7 @@ impl Workspace {
                                 .min_w(px(0.))
                                 .truncate()
                                 .text_color(palette.foreground)
+                                .debug_selector(|| format!("code-meter-{term}={value}"))
                                 .child(value),
                         )
                 })),

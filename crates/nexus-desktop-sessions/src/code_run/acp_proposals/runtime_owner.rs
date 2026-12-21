@@ -11,7 +11,7 @@ use nexus_workbench::{
 use uuid::Uuid;
 
 use super::{AccountBinding, Adapter, Control, SESSION_AUTH_TRANSITION, local_acp};
-use crate::code_run::{CodeRunner, GpuiHost};
+use crate::code_run::{CodeEvent, CodeRunner, GpuiHost};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Admission {
@@ -30,8 +30,23 @@ pub(super) struct Owner {
     #[cfg(all(test, target_os = "linux"))]
     activated: tokio::sync::Notify,
     drain: tokio::sync::Mutex<()>,
+    sidebar: std::sync::Mutex<SidebarAdmission>,
+    sidebar_check: std::sync::Mutex<()>,
     #[cfg(test)]
     test_policy: Option<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Default)]
+struct SidebarAdmission {
+    watching: bool,
+    epoch: Option<Uuid>,
+    rows: Option<SidebarRows>,
+}
+
+struct SidebarRows {
+    epoch: Uuid,
+    revision: u64,
+    rows: Vec<crate::code_run::LocalSession>,
 }
 
 struct Admitted {
@@ -221,6 +236,60 @@ impl Adapter {
         Ok((ready.owner, profiles))
     }
 
+    pub(in crate::code_run) fn sidebar_rows(
+        &self,
+        epoch: Uuid,
+        revision: u64,
+    ) -> Option<Vec<crate::code_run::LocalSession>> {
+        let sidebar = self.runtime_owner.sidebar.lock().ok()?;
+        let cached = sidebar.rows.as_ref()?;
+        (cached.epoch == epoch && cached.revision == revision).then(|| cached.rows.clone())
+    }
+
+    pub(in crate::code_run) fn remember_sidebar_rows(
+        &self,
+        epoch: Uuid,
+        revision: u64,
+        rows: &[crate::code_run::LocalSession],
+    ) {
+        if let Ok(mut sidebar) = self.runtime_owner.sidebar.lock()
+            && sidebar.epoch == Some(epoch)
+        {
+            sidebar.rows = Some(SidebarRows {
+                epoch,
+                revision,
+                rows: rows.to_vec(),
+            });
+        }
+    }
+
+    pub(in crate::code_run) fn sidebar_epoch(&self, scope: &str) -> Option<Uuid> {
+        let control = self.control.lock().ok()?;
+        let (active, _) = control.ready().ok()?;
+        let checked = self.runtime_owner.sidebar.lock().ok()?.epoch;
+        checked.filter(|epoch| active == scope && *epoch == control.epoch)
+    }
+
+    pub(in crate::code_run) fn check_sidebar_admission(&self, keep_running: &dyn Fn() -> bool) -> bool {
+        let _check = self
+            .runtime_owner
+            .sidebar_check
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let epoch = self.ready_epoch().ok().filter(|epoch| {
+            !keep_running()
+                && self
+                    .checked_installation()
+                    .is_ok_and(|installation| self.require_epoch(*epoch, installation).is_ok())
+        });
+        let mut sidebar = self.runtime_owner.sidebar.lock().unwrap_or_else(|err| err.into_inner());
+        let changed = std::mem::replace(&mut sidebar.epoch, epoch) != epoch;
+        if changed {
+            sidebar.rows = None;
+        }
+        changed
+    }
+
     fn ready_epoch(&self) -> Result<Uuid, String> {
         let control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
         control.ready()?;
@@ -319,15 +388,94 @@ impl Adapter {
 }
 
 impl CodeRunner {
+    fn watch_acp_sidebar(&self, adapter: &Arc<Adapter>) {
+        {
+            let mut sidebar = adapter
+                .runtime_owner
+                .sidebar
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if std::mem::replace(&mut sidebar.watching, true) {
+                return;
+            }
+        }
+        let adapter = Arc::downgrade(adapter);
+        let keep_running = self.keep_running.clone();
+        let events = self.host.events();
+        let mut history = self.api.workbench().local_acp_history_changes();
+        self.runtime.spawn_boxed(async move {
+            use futures::StreamExt as _;
+
+            let watch = nexus_task::spawn_blocking(crate::services::wakeups::local_acp_admission_changes)
+                .await
+                .ok()
+                .flatten();
+            let (_watcher, mut settings) = watch.unzip();
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                tokio::select! {
+                    changed = history.changed() => {
+                        if changed.is_err() || events.unbounded_send(CodeEvent::LocalAcpHistoryChanged).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    _ = interval.tick() => {}
+                    change = async {
+                        match settings.as_mut() {
+                            Some(settings) => settings.next().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if change.is_none() {
+                            settings = None;
+                        }
+                    }
+                }
+                let Some(adapter) = adapter.upgrade() else { break };
+                let keep_running = keep_running.clone();
+                if nexus_task::spawn_blocking(move || adapter.check_sidebar_admission(keep_running.as_ref()))
+                    .await
+                    .is_ok_and(|changed| changed)
+                    && events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged).is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+
+    pub fn refresh_acp_sidebar_admission(&self) {
+        let Some(adapter) = self.host.acp_proposals.clone() else {
+            return;
+        };
+        let keep_running = self.keep_running.clone();
+        let events = self.host.events();
+        self.runtime.spawn_blocking_boxed(move || {
+            if adapter.check_sidebar_admission(keep_running.as_ref()) {
+                let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
+            }
+        });
+    }
+
     pub(super) fn update_acp_account(&self, adapter: &Arc<Adapter>, account: Option<AccountBinding>) {
         let wb = self.api.workbench();
         let Some(epoch) = adapter.set_account(account, || wb.request_stop_local_acp()) else {
             return;
         };
-        let (wb, adapter) = (wb.clone(), adapter.clone());
+        self.watch_acp_sidebar(adapter);
+        let (wb, adapter, events) = (wb.clone(), adapter.clone(), self.host.events());
+        let keep_running = self.keep_running.clone();
+        let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
         self.runtime.spawn_boxed(async move {
-            if let Err(error) = adapter.transition(wb, epoch).await {
+            if let Err(error) = adapter.clone().transition(wb, epoch).await {
                 log::debug!("local ACP account transition: {error}");
+            }
+            if nexus_task::spawn_blocking(move || adapter.check_sidebar_admission(keep_running.as_ref()))
+                .await
+                .is_ok_and(|changed| changed)
+            {
+                let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
             }
         });
     }

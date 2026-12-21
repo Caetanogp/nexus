@@ -145,6 +145,10 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
+    /// The local ACP owner began or finished changing its admission.
+    LocalAcpAdmissionChanged,
+    /// Only custom ACP history changed.
+    LocalAcpHistoryChanged,
     /// Session `thread_id`, here or on another machine, took message `message_id` (`Runs::send`). The UI also reads
     /// the store again.
     Sent { thread_id: String, message_id: String },
@@ -1878,6 +1882,16 @@ impl CodeRunner {
     pub fn update_session(&self, args: UpdateArgs) {
         let sessions = self.local_sessions();
         self.run(move |_| async move { sessions.update(args).await.map(|_| None) });
+    }
+
+    pub(crate) fn update_custom_session(&self, args: UpdateArgs) -> Answer<Value> {
+        let sessions = self.local_sessions();
+        self.ask(move |_| async move { sessions.update(args).await.map(|_| Value::Null) })
+    }
+
+    pub(crate) fn delete_custom_session(&self, id: String) -> Answer<Value> {
+        let sessions = self.local_sessions();
+        self.ask(move |_| async move { sessions.delete_custom(id).await.map(|()| Value::Null) })
     }
 
     /// Take the session's worktree off the disk, unless that would lose work (`wb_worktree_remove`).
