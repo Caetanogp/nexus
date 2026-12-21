@@ -198,6 +198,11 @@ pub fn scope(gateway: &str, person_id: Option<&str>, user_id: Option<&str>, org:
     Some(format!("{}|{person}|{org}", gateway.trim_end_matches('/')))
 }
 
+/// The organization of a saved mode's key ([`scope`]): its last part.
+pub fn scope_org(scope: &str) -> &str {
+    scope.rsplit('|').next().unwrap_or(scope)
+}
+
 /// The one quiet line in Local mode. `org` is the organization's display name.
 pub fn unavailable_line(org: &str) -> String {
     format!("Cloud projects aren't on for {org} yet.")

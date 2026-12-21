@@ -223,6 +223,8 @@ impl Workspace {
         // The new session form asked for this before the runner was here (`open_new_code_form`).
         self.refresh_auto_route(cx);
         self.update_code_blocker();
+        // Links found while read-only, such as Import's, reach the store now.
+        self.link_project_folders(cx);
         cx.notify();
     }
 

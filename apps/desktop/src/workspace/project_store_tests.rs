@@ -474,7 +474,7 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
     answer(&backend, Ok(seeded()), cx);
     workspace.update_in(cx, |workspace, window, cx| {
         // This fixture reads no account into the window, so its organization's groups are read here.
-        workspace.load_groups("agent-links");
+        workspace.load_groups("agent-links", None);
         workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
         let link = |gateway: &str| WindowCommand::LinkFolder {
             project_id: "l-mine".into(),
@@ -559,6 +559,55 @@ fn a_pick_keeps_its_time_so_a_stale_window_cannot_outrun_an_unlink() {
     fresh.set_gateway_link("l-mine", "web");
     let sent = super::link_rows(vec![link(true)], &fresh, later);
     assert!(sent[0].linked_at > dropped_at, "a pick made after the drop goes in");
+}
+
+/// Import's links found while no runner holds the store (the window is read-only) are kept for the runner: the next
+/// call once one holds it writes them, though they didn't change since.
+#[gpui_kit::test]
+fn links_found_before_the_runner_are_written_once_it_holds_the_store(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("unwritten", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("unwritten", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert!(workspace.runner.is_none(), "this fixture holds no runner");
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        workspace.groups.groups.set_gateway_link("l-mine", "web");
+        workspace.link_project_folders(cx);
+        // A list read again finds the same links: nothing new, and they still wait.
+        workspace.link_project_folders(cx);
+        // The runner arrives (`adopt_runner` sends with it): the links are written, once.
+        let sink = std::rc::Rc::new(Sink::default());
+        workspace.send_links(None, Some(sink.clone()), cx);
+        workspace.send_links(None, Some(sink.clone()), cx);
+        let writes = sink.writes.borrow();
+        assert_eq!(writes.len(), 1, "written once");
+        assert_eq!(writes[0].0, scope("unwritten", "p1"));
+        let manual: Vec<_> = writes[0]
+            .1
+            .iter()
+            .map(|link| {
+                (
+                    link.local_project_id.as_str(),
+                    link.gateway_project_id.as_str(),
+                    link.manual,
+                )
+            })
+            .collect();
+        assert_eq!(manual, [("l-mine", "web", true)]);
+    });
+}
+
+/// The runner's side of the window's links, for a test.
+#[derive(Default)]
+struct Sink {
+    writes: std::cell::RefCell<Vec<(String, Vec<nexus_workbench::project_links::ProjectLink>)>>,
+}
+
+impl super::LinkSink for Sink {
+    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>) {
+        self.writes.borrow_mut().push((scope, rows));
+    }
 }
 
 #[gpui_kit::test]

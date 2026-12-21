@@ -727,7 +727,31 @@ impl Workspace {
             None => (None, Vec::new()),
         };
         crate::services::project_memory::linked::update(account, memory, sign_in, cx);
-        let (Some((scope, links)), Some(runner)) = (changed, &self.runner) else {
+        let runner = self.runner.clone().map(|runner| runner as Rc<dyn LinkSink>);
+        self.send_links(changed, runner, cx);
+    }
+
+    /// Send the window's `changed` links to the store through `runner`. Links found before the runner held the store
+    /// (the window was read-only then) are written once it does: the next call with a runner sends them, once.
+    pub(super) fn send_links(
+        &mut self,
+        changed: Option<(String, Vec<crate::models::project_store::AutoLink>)>,
+        runner: Option<Rc<dyn LinkSink>>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .org_scope
+            .projects_mode
+            .update(cx, |mode, _| match (changed, &runner) {
+                (Some(changed), Some(_)) => Some(changed),
+                (Some(_), None) => {
+                    mode.mark_unwritten();
+                    None
+                }
+                (None, Some(_)) => mode.take_unwritten(),
+                (None, None) => None,
+            });
+        let (Some((scope, links)), Some(runner)) = (changed, runner) else {
             return;
         };
         let rows = link_rows(links, &self.groups.groups, crate::code::now_ms());
@@ -883,6 +907,17 @@ fn link_rows(
             manual: link.manual,
         })
         .collect()
+}
+
+/// Where the window's links go: the runner, which writes them to the store (`project_links`).
+pub(super) trait LinkSink {
+    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>);
+}
+
+impl LinkSink for crate::code_run::CodeRunner {
+    fn set_project_links(&self, scope: String, rows: Vec<nexus_workbench::project_links::ProjectLink>) {
+        crate::code_run::CodeRunner::set_project_links(self, scope, rows);
+    }
 }
 
 #[cfg(test)]

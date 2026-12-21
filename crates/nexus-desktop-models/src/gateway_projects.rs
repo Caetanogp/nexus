@@ -76,6 +76,8 @@ pub struct ProjectStore {
     writes: HashMap<String, Task<()>>,
     /// The links last written to the workbench store, with the scope they were written for.
     sent: Option<(String, Vec<AutoLink>)>,
+    /// `sent` changed while nothing could write the store (no runner yet): the next chance writes it.
+    unwritten: bool,
     /// The next refresh.
     next: Option<Task<()>>,
     /// Each linked local project's folder, read once.
@@ -367,6 +369,21 @@ impl ProjectsMode {
             return None;
         }
         self.store.sent = Some((scope.clone(), links.clone()));
+        self.store.unwritten = false;
         Some((scope, links))
+    }
+
+    /// The links [`Self::link`] returned could not be written: no runner held the store yet. The next
+    /// [`Self::take_unwritten`] gives them again.
+    pub fn mark_unwritten(&mut self) {
+        self.store.unwritten = self.store.sent.is_some();
+    }
+
+    /// The last links returned, once, when they were never written ([`Self::mark_unwritten`]).
+    pub fn take_unwritten(&mut self) -> Option<(String, Vec<AutoLink>)> {
+        if !std::mem::take(&mut self.store.unwritten) {
+            return None;
+        }
+        self.store.sent.clone()
     }
 }

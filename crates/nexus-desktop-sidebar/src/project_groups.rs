@@ -454,6 +454,16 @@ impl Groups {
         self.set_gateway_link(local, gateway);
     }
 
+    /// Takes the Gateway picks `before` holds into these groups: where each folder was put, and the accounts that
+    /// closed the import offer. `before`'s pick of a folder wins. The groups the window had before its organization's
+    /// file was read hold only those, as the Gateway projects can draw before that read.
+    pub fn keep_picks(&mut self, before: &Groups) {
+        for (local, gateway) in &before.gateway_links {
+            self.gateway_links.insert(local.clone(), gateway.clone());
+        }
+        self.import_dismissed.extend(before.import_dismissed.iter().cloned());
+    }
+
     /// Whether account `scope` dismissed the offer to import this computer's projects.
     pub fn import_dismissed(&self, scope: &str) -> bool {
         self.import_dismissed.contains(scope)
