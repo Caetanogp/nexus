@@ -27,6 +27,11 @@ pub const PROJECT_INSTANCE_ENV: &str = "NEXUS_MEMORY_PROJECT_INSTANCE";
 /// The project's name, when it turned project memory on but its first sync had not finished when the session started.
 /// The session has no project notes then, and its answers say so ([`ProjectMemory::not_ready`]).
 pub const PROJECT_PENDING_ENV: &str = "NEXUS_MEMORY_PROJECT_PENDING";
+/// Set with [`PROJECT_PENDING_ENV`] when the project's memory waits for a sign-out's cleanup, not for a first sync.
+pub const PROJECT_PAUSED_ENV: &str = "NEXUS_MEMORY_PROJECT_PAUSED";
+
+/// What each answer says while a sign-out's cleanup is unfinished ([`ProjectCache::sign_out_pending`]).
+pub const PAUSED: &str = "Project memory is paused: data from a signed-out account is still being removed from this computer. This session reads and saves local notes only until it is.";
 
 const NO_PROJECT: &str = "This session has no project memory. Save the note without a scope.";
 const UNAVAILABLE: &str = "Project memory isn't available in this session now. The person may have signed out, or lost access to the project.";
@@ -45,6 +50,8 @@ pub struct ProjectMemory {
     bound: Arc<str>,
     /// The project's memory was not synced yet when the session started: no cache, and answers say so.
     pending: bool,
+    /// With `pending`: it waited for a sign-out's cleanup ([`PAUSED`]).
+    paused: bool,
 }
 
 impl ProjectMemory {
@@ -56,6 +63,7 @@ impl ProjectMemory {
                 name,
                 bound: Arc::from(""),
                 pending: true,
+                paused: env(PROJECT_PAUSED_ENV).is_some_and(|paused| !paused.is_empty()),
             });
         };
         let cache = PathBuf::from(cache);
@@ -81,11 +89,16 @@ impl ProjectMemory {
             name,
             bound: Arc::from(bound),
             pending: false,
+            paused: false,
         })
     }
 
-    /// What a session started before the project's memory first synced says in each answer.
+    /// What a session started before the project's memory first synced says in each answer; and what any session
+    /// says while a sign-out's cleanup is unfinished.
     pub(crate) fn not_ready(&self) -> Option<String> {
+        if self.paused || (!self.pending && ProjectCache::sign_out_pending(&self.cache)) {
+            return Some(PAUSED.to_owned());
+        }
         self.pending.then(|| {
             format!(
                 "The project memory of {} wasn't ready when this session started, so this session reads and saves local notes only. A new session will have it.",
@@ -95,7 +108,8 @@ impl ProjectMemory {
     }
 
     /// What each answer says while the session can't reach the project's notes: their first sync had not finished
-    /// when it started, or the project turned its memory off. Calls work again once it is on.
+    /// when it started, a sign-out's cleanup is unfinished ([`Self::not_ready`]), or the project turned its memory
+    /// off. Calls work again once it is on.
     pub(crate) fn notice(&self) -> Option<String> {
         self.not_ready().or_else(|| self.off())
     }
@@ -115,10 +129,11 @@ impl ProjectMemory {
         })
     }
 
-    /// The cache as it is now. None when the app removed it, never made it, or made another one since. Its writes
-    /// pass the same deadline and write admission as the session's local notes (`store`), inside their transaction.
+    /// The cache as it is now. None when the app removed it, never made it, or made another one since, and while a
+    /// sign-out's cleanup is unfinished. Its writes pass the same deadline and write admission as the session's local
+    /// notes (`store`), inside their transaction.
     fn open(&self, store: &crate::Store) -> Option<ProjectCache> {
-        if self.pending {
+        if self.pending || ProjectCache::sign_out_pending(&self.cache) {
             return None;
         }
         let cache = ProjectCache::open_existing(&self.cache).ok().flatten()?;

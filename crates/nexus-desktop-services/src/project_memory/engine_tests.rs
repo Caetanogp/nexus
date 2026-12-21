@@ -56,6 +56,116 @@ fn a_fenced_gateway_sends_nothing_once_its_sign_in_ended() {
     assert_eq!(fenced.inner.calls.lock().expect("calls").len(), 1);
 }
 
+/// #2063: a cache that would not go at sign-out never comes back on a sign-in to the same account, with its notes or
+/// its unsent changes. No cache opens until the cleanup finishes; the next open after it finishes finds none.
+#[test]
+fn a_cache_left_by_a_failed_sign_out_is_never_restored_or_synced() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let root = tmp.path();
+    let account = "gw|person|org";
+    let leftover = ProjectCache::path(root, account, PROJECT);
+    let stuck = ProjectCache::path(root, account, "prj_stuck");
+    let synced_with_a_change = || {
+        let mut cache = ProjectCache::open(&leftover).expect("open");
+        let gateway = Fake::new();
+        assert_eq!(
+            block_on(sync_once(&mut cache, &gateway, PROJECT, now)).expect("pass"),
+            Status::Synced
+        );
+        cache
+            .create(nexus_agent_memory::project::Draft::default())
+            .expect("an unsent change");
+    };
+    synced_with_a_change();
+    // A folder where a cache file should be: its removal fails.
+    std::fs::create_dir_all(&stuck).expect("stuck");
+    assert_eq!(gate::advance(root, |_| super::super::cleanup::begin(root)), 1);
+    // The leftover would not go either: it is back as it was.
+    synced_with_a_change();
+
+    // The same account signs in again: a new epoch.
+    let target = Target {
+        project_id: PROJECT.into(),
+        cache: leftover.clone(),
+        root: root.to_path_buf(),
+        sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
+        epoch: gate::advance(root, |epoch| epoch),
+    };
+    assert_eq!(restored(&target), None, "never restored");
+    assert!(target.open().is_none(), "never synced");
+    assert!(
+        !leftover.exists(),
+        "each open tries the cleanup again: the leftover went, unread"
+    );
+    assert!(
+        target.open().is_none(),
+        "still nothing opens while the stuck entry stays"
+    );
+
+    // The stuck entry goes: the next open finishes the cleanup first, and finds no cache.
+    std::fs::remove_dir(&stuck).expect("unstick");
+    assert!(matches!(target.open_existing(), Some(Ok(None))));
+    assert!(
+        target.open().is_some_and(|opened| opened.is_ok()),
+        "a fresh cache opens"
+    );
+}
+
+/// #2072 judge item 8: the populated cache itself won't go at sign-out. The same account signs in again before the
+/// background retry runs: nothing opens or restores it, and the retry, which outlives the sign-in, deletes it unread.
+#[test]
+fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
+    use super::super::cleanup::REFUSED;
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let root = tmp.path().to_path_buf();
+    let account = "gw|person|org";
+    let leftover = ProjectCache::path(&root, account, PROJECT);
+    {
+        let mut cache = ProjectCache::open(&leftover).expect("open");
+        let gateway = Fake::new();
+        assert_eq!(
+            block_on(sync_once(&mut cache, &gateway, PROJECT, now)).expect("pass"),
+            Status::Synced
+        );
+        cache
+            .create(nexus_agent_memory::project::Draft::default())
+            .expect("an unsent change");
+    }
+    // The disk refuses to remove it now.
+    let stick = |on: bool| {
+        let mut refused = REFUSED.lock().expect("seam");
+        if on {
+            refused.insert(leftover.clone());
+        } else {
+            refused.remove(&leftover);
+        }
+    };
+    stick(true);
+    // The production sign-out: its removal fails, and it schedules the background retry (a second apart in tests).
+    super::super::cleanup::sign_out(root.clone());
+    assert!(leftover.exists(), "the removal failed");
+
+    // The same account signs in again before the first retry.
+    let target = Target {
+        project_id: PROJECT.into(),
+        cache: leftover.clone(),
+        root: root.clone(),
+        sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
+        epoch: gate::advance(&root, |epoch| epoch),
+    };
+    assert_eq!(restored(&target), None, "never restored");
+    assert!(target.open().is_none(), "never synced");
+    assert!(leftover.exists(), "still stuck");
+    stick(false);
+    // Nothing here opens the cache again: only the retry the sign-out scheduled can remove it now.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while leftover.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!leftover.exists(), "the sign-out's retry deleted it, unread");
+    assert!(matches!(target.open_existing(), Some(Ok(None))));
+}
+
 /// Judge item 5: after a restart, a cache that finished a sync is ready at once, even when its cursor expired and
 /// the new snapshot was never read; a first sync, or a cache whose access was taken away, is not.
 #[test]

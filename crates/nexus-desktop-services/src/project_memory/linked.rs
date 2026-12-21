@@ -67,6 +67,8 @@ struct Syncs {
     running: BTreeMap<String, Running>,
     /// Projects that left the links, until their own state route settles whether they are gone.
     removing: BTreeMap<String, removal::Check>,
+    /// Whether a sign-out's cleanup left from before the app started was taken up ([`cleanup::resume`]).
+    resumed: bool,
 }
 
 impl Global for Syncs {}
@@ -102,6 +104,12 @@ fn plan(enabled: bool, account: Option<String>, sign_in: Option<&dyn SignIn>) ->
 /// so no edit goes out under a sign-in it was not made in.
 pub fn update(account: Option<String>, links: Vec<Link>, sign_in: Option<Arc<dyn SignIn>>, cx: &mut App) {
     let mut syncs = std::mem::take(cx.default_global::<Syncs>());
+    // The first account read after the app starts: an unfinished cleanup runs again, with or without links.
+    if !std::mem::replace(&mut syncs.resumed, true)
+        && let Some(root) = root()
+    {
+        cleanup::resume(root);
+    }
     if syncs.signed_in.as_ref().is_some_and(|(_, running)| !running.current()) {
         stop_all(&mut syncs);
     }
@@ -207,6 +215,7 @@ fn start(target: Target, link: Link, cx: &mut App) -> Running {
     ));
     let first = Some(ProjectMemoryLaunch::Pending {
         name: link.name.clone(),
+        paused: ProjectCache::sign_out_pending(&cache),
     });
     let state = Rc::new(RefCell::new(first.clone()));
     for local in locals.borrow().iter() {
@@ -217,13 +226,15 @@ fn start(target: Target, link: Link, cx: &mut App) -> Running {
     let engine = engine::start(
         target.clone(),
         move |status, instance, _| {
-            let next = after(status, instance, &cache, &name, held.borrow().clone());
+            let paused = ProjectCache::sign_out_pending(&cache);
+            let before = held.borrow().clone();
+            let next = after(status, instance, &cache, &name, before.clone(), paused);
             *held.borrow_mut() = next.clone();
             for local in heard.borrow().iter() {
                 launch::set_project(local, next.clone());
             }
-            // A synced pass may have changed the notes: an open Memory page reads them again.
-            if status == Status::Synced {
+            // A synced pass may have changed the notes, and a pause starts or ends: an open Memory page reads again.
+            if status == Status::Synced || before != next {
                 launch::touch();
             }
         },
@@ -239,14 +250,21 @@ fn start(target: Target, link: Link, cx: &mut App) -> Running {
 }
 
 /// What a session launched after a pass gets. A pass that failed keeps what the last one gave, or says the first
-/// sync has not finished.
+/// sync has not finished. While a sign-out's cleanup is unfinished (`paused`), no cache opens: it says so.
 fn after(
     status: Status,
     instance: Option<String>,
     cache: &Path,
     name: &str,
     before: Option<ProjectMemoryLaunch>,
+    paused: bool,
 ) -> Option<ProjectMemoryLaunch> {
+    if paused {
+        return Some(ProjectMemoryLaunch::Pending {
+            name: name.into(),
+            paused: true,
+        });
+    }
     match (status, instance) {
         (Status::Synced, Some(instance)) => Some(ProjectMemoryLaunch::Ready {
             cache: cache.to_owned(),
@@ -264,7 +282,14 @@ fn after(
         (Status::Off, None) => None,
         (Status::NoAccess | Status::NotOn, _) => None,
         (Status::Synced | Status::Retry, _) => {
-            before.or_else(|| Some(ProjectMemoryLaunch::Pending { name: name.into() }))
+            match before {
+                // The pause ended: the first sync since has not finished.
+                Some(ProjectMemoryLaunch::Pending { paused: true, .. }) | None => Some(ProjectMemoryLaunch::Pending {
+                    name: name.into(),
+                    paused: false,
+                }),
+                before => before,
+            }
         }
     }
 }
@@ -276,25 +301,35 @@ mod tests {
     #[test]
     fn a_session_gets_the_cache_only_after_a_synced_pass_and_nothing_once_memory_is_off() {
         let cache = Path::new("/c.db");
-        let pending = Some(ProjectMemoryLaunch::Pending { name: "Atlas".into() });
+        let pending = Some(ProjectMemoryLaunch::Pending {
+            name: "Atlas".into(),
+            paused: false,
+        });
+        let paused = Some(ProjectMemoryLaunch::Pending {
+            name: "Atlas".into(),
+            paused: true,
+        });
         let ready = Some(ProjectMemoryLaunch::Ready {
             cache: cache.into(),
             name: "Atlas".into(),
             instance: "i1".into(),
         });
-        assert_eq!(after(Status::Retry, None, cache, "Atlas", None), pending);
-        assert_eq!(
-            after(Status::Synced, Some("i1".into()), cache, "Atlas", pending.clone()),
-            ready
-        );
+        let after = |status, instance, before, on_pause| after(status, instance, cache, "Atlas", before, on_pause);
+        assert_eq!(after(Status::Retry, None, None, false), pending);
+        assert_eq!(after(Status::Synced, Some("i1".into()), pending.clone(), false), ready);
         // A failed pass after a synced one keeps the cache: its notes are still there.
-        assert_eq!(after(Status::Retry, None, cache, "Atlas", ready.clone()), ready);
+        assert_eq!(after(Status::Retry, None, ready.clone(), false), ready);
         // Off keeps the session's tools on the synced cache; they say memory is off. With no synced instance, even
         // after a Ready, there is none.
-        assert_eq!(after(Status::Off, Some("i1".into()), cache, "Atlas", None), ready);
-        assert_eq!(after(Status::Off, None, cache, "Atlas", ready.clone()), None);
-        assert_eq!(after(Status::Off, None, cache, "Atlas", pending.clone()), None);
-        assert_eq!(after(Status::NoAccess, None, cache, "Atlas", ready), None);
+        assert_eq!(after(Status::Off, Some("i1".into()), None, false), ready);
+        assert_eq!(after(Status::Off, None, ready.clone(), false), None);
+        assert_eq!(after(Status::Off, None, pending.clone(), false), None);
+        assert_eq!(after(Status::NoAccess, None, ready.clone(), false), None);
+        // D155: a sign-out's unfinished cleanup pauses it, whatever came before, Off included; once it ends, a first
+        // sync is due.
+        assert_eq!(after(Status::Retry, None, ready, true), paused);
+        assert_eq!(after(Status::Off, Some("i1".into()), None, true), paused);
+        assert_eq!(after(Status::Retry, None, paused.clone(), false), pending);
     }
 
     /// A sign-in in a known account, which the test ends by hand.

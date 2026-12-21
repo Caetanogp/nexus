@@ -219,6 +219,49 @@ fn a_session_started_before_the_first_sync_says_project_memory_was_not_ready() {
     assert_eq!(last["message"], not_ready.as_str());
 }
 
+/// D155: while a sign-out's cleanup is unfinished, project memory is paused, and each answer says why: a running
+/// session's, and one launched while paused.
+#[test]
+fn a_paused_project_memory_says_why_in_each_answer() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    assert!(
+        tools.call("recall", &json!({"id": "p1"})).is_ok(),
+        "on before the sign-out"
+    );
+    std::fs::write(ProjectCache::sign_out_mark(tmp.path()), b"").expect("mark");
+    let refused = tools
+        .call("remember", &json!({"text": "A fact", "scope": "project"}))
+        .expect_err("no project notes");
+    assert_eq!(refused, PAUSED);
+    let saved = tools.call("remember", &json!({"text": "A fact"})).expect("saved here");
+    assert_eq!(saved["projectMemory"], PAUSED);
+    let listed = tools.call("recall", &json!({})).expect("recall");
+    assert!(
+        !ids(&listed).contains(&"project:p1".to_string()),
+        "no project note shows"
+    );
+
+    // A session launched while paused says the same.
+    let env = |name: &str| match name {
+        ROOT_ENV => Some(store.root().display().to_string()),
+        AGENT_ENV => Some("codex".into()),
+        SESSION_ENV => Some("s2".into()),
+        SHARING_ENV => Some("shared".into()),
+        PROJECT_PENDING_ENV => Some("Atlas".into()),
+        PROJECT_PAUSED_ENV => Some("1".into()),
+        _ => None,
+    };
+    let launched = Session::from_mcp_env(tmp.path(), &env).expect("tools");
+    let saved = launched
+        .call("remember", &json!({"text": "Another"}))
+        .expect("saved here");
+    assert_eq!(saved["projectMemory"], PAUSED);
+}
+
 /// D140: a session keeps its tools while the project's memory is off. Each answer says it is off, nothing reaches
 /// the project's notes, and they come back when it is on again.
 #[test]

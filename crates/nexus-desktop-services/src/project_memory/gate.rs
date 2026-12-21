@@ -27,6 +27,12 @@ pub fn within<T>(root: &Path, epoch: u64, work: impl FnOnce() -> T) -> Option<T>
     (gates.get(root).copied().unwrap_or_default() == epoch).then(work)
 }
 
+/// Run `work` under the lock, whatever the epoch: a sign-out's cleanup that goes on past the next sign-in.
+pub fn locked<T>(work: impl FnOnce() -> T) -> T {
+    let _gates = lock();
+    work()
+}
+
 /// Move `root`'s epoch, then run `work` under the lock with the new one: nothing of an earlier epoch opens a cache
 /// there from now on.
 pub fn advance<T>(root: &Path, work: impl FnOnce(u64) -> T) -> T {

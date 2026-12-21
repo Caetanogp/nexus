@@ -353,7 +353,13 @@ impl SharedMemory {
     /// Each synced project's notes, with its edits in review first.
     pub(super) fn project_memory(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
         if self.snapshot.project_memory.is_empty() {
-            return None;
+            // D155: paused by a sign-out's unfinished cleanup, no project shows; the section says why.
+            return nexus_workbench::project_memory_launch::paused().then(|| {
+                v_flex()
+                    .gap_3()
+                    .child(ui::group_head("Project memory", palette))
+                    .child(ui::footnote(nexus_agent_memory::tools::PAUSED, palette))
+            });
         }
         let mut page = v_flex().gap_3();
         for (index, project) in self.snapshot.project_memory.iter().enumerate() {

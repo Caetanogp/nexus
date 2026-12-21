@@ -17,7 +17,7 @@ use nexus_task::SpawnBoxed;
 
 use tokio::task::AbortHandle;
 
-use super::{Call, Gateway, Reply, Status, events, gate, sync_once};
+use super::{Call, Gateway, Reply, Status, cleanup, events, gate, sync_once};
 
 /// The pass between wake signals while memory syncs, paced down while no window has the focus.
 const POLL: Duration = Duration::from_secs(60);
@@ -50,15 +50,22 @@ pub struct Target {
 
 impl Target {
     /// Open the cache, making it if need be, while the sync's epoch is current; None once a sign-out or another
-    /// sign-in moved it.
+    /// sign-in moved it, and while a sign-out's cleanup is unfinished ([`cleanup::cleared`]).
     pub(super) fn open(&self) -> Option<std::io::Result<ProjectCache>> {
-        gate::within(&self.root, self.epoch, || ProjectCache::open(&self.cache))
+        gate::within(&self.root, self.epoch, || {
+            cleanup::cleared(&self.root).then(|| ProjectCache::open(&self.cache))
+        })
+        .flatten()
     }
 
-    /// Open the cache only if it exists, while the sync's epoch is current. None once the epoch moved; `Ok(None)` when
-    /// there is no cache; an error when it exists but did not open (busy, for one), which a caller may try again.
+    /// Open the cache only if it exists, while the sync's epoch is current. None once the epoch moved, or while a
+    /// sign-out's cleanup is unfinished; `Ok(None)` when there is no cache; an error when it exists but did not open
+    /// (busy, for one), which a caller may try again.
     pub(super) fn open_existing(&self) -> Option<std::io::Result<Option<ProjectCache>>> {
-        gate::within(&self.root, self.epoch, || ProjectCache::open_existing(&self.cache))
+        gate::within(&self.root, self.epoch, || {
+            cleanup::cleared(&self.root).then(|| ProjectCache::open_existing(&self.cache))
+        })
+        .flatten()
     }
 }
 

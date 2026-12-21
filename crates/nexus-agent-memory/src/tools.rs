@@ -1,7 +1,8 @@
 //! Shared tool contracts for the local Desktop and CLI MCP servers.
 
 pub use crate::project_tools::{
-    PROJECT_CACHE_ENV, PROJECT_INSTANCE_ENV, PROJECT_NAME_ENV, PROJECT_PENDING_ENV, ProjectMemory,
+    PAUSED, PROJECT_CACHE_ENV, PROJECT_INSTANCE_ENV, PROJECT_NAME_ENV, PROJECT_PAUSED_ENV, PROJECT_PENDING_ENV,
+    ProjectMemory,
 };
 use crate::{Entry, Repository, Scope, Sharing, Source, Store, preview, scope_label};
 use serde_json::{Value, json};
