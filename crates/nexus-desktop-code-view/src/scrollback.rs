@@ -74,7 +74,8 @@ pub fn pinned_stop(stops: &[usize], top: ListOffset, height: impl FnOnce(usize) 
 /// A prompt on one line: its first line that is not a quote (stacked replies), its spaces collapsed. None for a block
 /// that is not the person's message (the lead's message in a sub-agent's view) or a message with no words.
 pub fn prompt_line(block: &Block) -> Option<String> {
-    let Block::User { text, .. } = block.inner() else {
+    // Only the person's own message pins: another session's would read as theirs in the person's bubble.
+    let Block::User { text, from: None, .. } = block.inner() else {
         return None;
     };
     let line = text

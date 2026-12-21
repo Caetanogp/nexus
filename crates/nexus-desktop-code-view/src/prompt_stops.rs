@@ -10,7 +10,8 @@ use nexus_desktop_ui::minimap::{PREVIEW, Row, first_line};
 use crate::nav::{CodeNav, NavView};
 use crate::view::CodeView;
 
-/// A Code session's minimap rows: one per message the person sent, and one per answer. An answer is the agent's turn,
+/// A Code session's minimap rows: one per message the person sent, one per linked session's message (not the
+/// person's), and one per answer. An answer is the agent's turn,
 /// from its first row (text, thinking, a tool, an approval) through its end line; its tick jumps to that first row.
 /// Tool blocks get no tick of their own, and what takes no row (plumbing tools, queued messages, the plan) none at
 /// all. The tail (the streamed answer, the working line, a start that failed) is not a block, so it gets none either.
@@ -19,8 +20,13 @@ pub fn minimap_rows(blocks: &[Block]) -> Vec<Row> {
     let mut answering = false;
     for (item, block) in blocks.iter().enumerate() {
         match block {
-            Block::User { .. } => {
+            Block::User { from: None, .. } => {
                 rows.push(Row { item, user: true });
+                answering = false;
+            }
+            // Another session's message (`from`): a tick of its own, never the person's dot nor a prompt stop.
+            Block::User { .. } => {
+                rows.push(Row { item, user: false });
                 answering = false;
             }
             Block::Tool { name, .. } if hidden_tool(name) => {}
@@ -114,14 +120,15 @@ pub fn minimap_preview(blocks: &[Block], rows: &[Row], row: usize) -> (&'static 
     let start = rows[row].item;
     let end = rows.get(row + 1).map_or(blocks.len(), |next| next.item);
     let preview = |text: &str| first_line(text, PREVIEW);
-    if let Some(Block::User { text, images, .. }) = blocks.get(start) {
+    if let Some(Block::User { text, images, from, .. }) = blocks.get(start) {
         let line = preview(text);
         let line = match line.is_empty() {
             false => line,
             true if *images > 0 => "Attachment".into(),
             true => "No text".into(),
         };
-        return ("You", line);
+        // A linked session wrote it: it never reads as the person's (`session_message.rs`).
+        return (if from.is_some() { "Session" } else { "You" }, line);
     }
     let answer = &blocks[start..end.min(blocks.len())];
     let text = answer.iter().find_map(|block| match block {

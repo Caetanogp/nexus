@@ -7,6 +7,7 @@ use nexus_desktop_ui::frost::Transparency;
 use nexus_desktop_ui::palette::Palette;
 
 use super::{Scrollback, new_blocks, new_label, pinned_stop, prompt_line, render_pinned};
+use crate::prompt_stops::{minimap_preview, minimap_rows};
 
 fn top(item_ix: usize, offset: f32) -> ListOffset {
     ListOffset {
@@ -63,6 +64,49 @@ fn a_pinned_prompt_is_its_first_words_on_one_line() {
     );
     assert_eq!(prompt_line(&user("  \n")), None);
     assert_eq!(prompt_line(&Block::Text("an answer".into())), None);
+}
+
+/// A message a linked session wrote into this one.
+fn from_session(text: &str) -> Block {
+    Block::User {
+        seq: 1,
+        at: 0,
+        text: text.into(),
+        from: Some(nexus_workbench::event::Sender::Session {
+            thread_id: "t_peer".into(),
+            title: "Fix CI".into(),
+        }),
+        rewound: false,
+        images: 0,
+        image_data: Vec::new(),
+    }
+}
+
+/// Another session's message never reads as the person's: it is no pinned prompt, no prompt stop, and the minimap
+/// labels it as a session's, not "You".
+#[test]
+fn another_sessions_message_never_reads_as_the_persons() {
+    assert_eq!(prompt_line(&from_session("Done: the PR merged")), None);
+
+    let blocks = [
+        user("Fix the build"),
+        Block::Text("Fixed".into()),
+        from_session("Done: the PR merged"),
+        Block::Text("Thanks, closing up".into()),
+    ];
+    let rows = minimap_rows(&blocks);
+    let ticks: Vec<(usize, bool)> = rows.iter().map(|row| (row.item, row.user)).collect();
+    // The peer's message has a tick of its own, and the answer after it starts another.
+    assert_eq!(ticks, [(0, true), (1, false), (2, false), (3, false)]);
+    assert_eq!(minimap_preview(&blocks, &rows, 0), ("You", "Fix the build".into()));
+    assert_eq!(
+        minimap_preview(&blocks, &rows, 2),
+        ("Session", "Done: the PR merged".into())
+    );
+    assert_eq!(
+        minimap_preview(&blocks, &rows, 3),
+        ("Answer", "Thanks, closing up".into())
+    );
 }
 
 #[test]
