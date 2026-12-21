@@ -69,7 +69,8 @@ pub enum Event {
     Close,
 }
 
-/// The highest backoff step. The wait is `first × 2^step`, at most `max`, so a higher step never waits longer.
+/// The highest backoff step. The wait is `first × 2^step`, at most `max`.
+/// In the range that `Backoff` supports, the wait reaches `max` by this step.
 pub const MAX_STEP: u8 = 16;
 
 /// A remote's state, as far as a change of phase needs it.

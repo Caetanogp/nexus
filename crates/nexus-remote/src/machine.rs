@@ -266,7 +266,9 @@ pub fn replaces(wanted: &str, running: &str) -> bool {
     !(plain && running.split_once("-internal.").is_some_and(|(line, _)| line == wanted))
 }
 
-/// The waits between tries.
+/// The waits between tries. The wait doubles from `first` after each failed try, up to `max`.
+/// The doubling stops at [`connection_state::MAX_STEP`], so `max` must be at most `first × 2^MAX_STEP`.
+/// Past that range, the longest wait is `first × 2^MAX_STEP`, and the wait never reaches `max`.
 #[derive(Debug, Clone, Copy)]
 pub struct Backoff {
     pub first: Duration,
@@ -1111,6 +1113,30 @@ mod tests {
             event: "wb:event".into(),
             payload: json!({ "threadId": thread, "seq": seq }),
         }
+    }
+
+    /// The step comes from `next`, as in `run`: a remote that fails again and again reaches the highest step.
+    /// At the edge of the range, its wait is `max`. Just past the edge, the wait stops short of `max`.
+    #[test]
+    fn a_backoff_reaches_max_at_the_edge_of_its_range_and_stops_short_past_it() {
+        let first = Duration::from_millis(1);
+        let edge = first * (1 << connection_state::MAX_STEP);
+        let mut state = State::start(Mode::Automatic);
+        for _ in 0..2 * connection_state::MAX_STEP {
+            state = next(next(state, Event::Failed { heals: true }), Event::WaitOver);
+        }
+        let at_edge = Backoff {
+            first,
+            max: edge,
+            ..Backoff::default()
+        };
+        let past_edge = Backoff {
+            first,
+            max: edge + first,
+            ..Backoff::default()
+        };
+        assert_eq!(at_edge.wait(state.step), edge);
+        assert_eq!(past_edge.wait(state.step), edge);
     }
 
     #[test]
