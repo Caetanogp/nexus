@@ -447,6 +447,7 @@ impl Workspace {
                 "view": view_state(&self.view),
                 "side_pane": self.workbench_visible(),
                 "sidebar": self.sidebar.open,
+                (app_actions::window::READ_SERVERS): self.servers.iter().map(server_state).collect::<Vec<_>>(),
             })),
             WindowCommand::FoldProjects { project_ids, folded } => {
                 // The sidebar folds a repository's group by its lead; the agent names store projects.
@@ -594,6 +595,11 @@ pub(super) fn view_state(view: &View) -> Value {
         View::Resources(_) => kind("resources"),
         View::Bot(_) => kind("bot"),
     }
+}
+
+/// One server, as `window.read` tells an agent. It has no `ssh` field: that is the person's `user@host`.
+fn server_state(server: &crate::machines::ServerView) -> Value {
+    json!({"id": server.id, "name": server.name, "status": server.status, "busy": server.busy})
 }
 
 /// A Settings section's address: its page's slug, then its anchor when it has one (`computer#servers`).

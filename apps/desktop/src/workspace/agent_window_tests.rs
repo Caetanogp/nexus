@@ -75,6 +75,39 @@ fn window_read_tells_the_open_session_the_side_pane_and_the_sidebar(cx: &mut Tes
     });
 }
 
+/// An agent reads each server's connection as the sidebar shows it, without the person's ssh address.
+#[gpui_kit::test]
+fn window_read_tells_each_server_and_its_status_but_not_its_address(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.servers = vec![crate::machines::ServerView {
+            id: "srv".into(),
+            name: "build-box".into(),
+            ssh: "me@build-box".into(),
+            status: nexus_remote::machine::Status::Unreachable {
+                error: "timed out".into(),
+                retry_in_secs: 5,
+            },
+            busy: 1,
+        }];
+        let read = workspace
+            .on_window_command(&WindowCommand::Read, window, cx)
+            .expect("read");
+        assert_eq!(
+            read["servers"],
+            json!([{
+                "id": "srv",
+                "name": "build-box",
+                "status": {"state": "unreachable", "error": "timed out", "retryInSecs": 5},
+                "busy": 1,
+            }])
+        );
+        assert!(!read.to_string().contains("me@build-box"), "{read}");
+    });
+}
+
 fn project(id: &str, machine: Option<&str>) -> crate::code::CodeProject {
     crate::code::CodeProject {
         id: id.into(),

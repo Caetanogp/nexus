@@ -29,11 +29,15 @@ pub const CREATE_WAIT: Duration = Duration::from_secs(180);
 /// The longest a project's name may be, as the Gateway takes it.
 const NAME_MAX: usize = 120;
 
+/// The key of [`WindowCommand::Read`]'s answer that lists the person's servers. A machine's agent does not get it.
+pub const READ_SERVERS: &str = "servers";
+
 /// What a window does for an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum WindowCommand {
-    /// Answer what the window shows. Changes nothing.
+    /// Answer what the window shows, and each of the person's servers with its connection (no address). A machine's
+    /// agent does not get the servers. Changes nothing.
     Read,
     /// Fold projects in the sidebar (`folded`), or unfold them, as a click on each project's head does. The window
     /// answers `{"changed": [ids], "folded"}`: the ids whose fold changed.

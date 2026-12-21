@@ -4,14 +4,14 @@
 //!
 //! - in: a session or project the command names must be one this build read of that machine, else it is refused;
 //! - out: a session the window shows goes back by the machine's id, and one of another machine or this computer goes
-//!   back without its id.
+//!   back without its id. The person's list of servers does not go back.
 //!
 //! A cloud session this build has not read yet (its machine sleeps) is known by the id Gateway keeps for it: that id
 //! maps to the machine's own thread id.
 
 use std::collections::{HashMap, HashSet};
 
-use nexus_workbench::app_actions::{WindowCall, WindowCommand};
+use nexus_workbench::app_actions::{WindowCall, WindowCommand, window};
 use nexus_workbench::linked::{OrchCode, OrchError};
 use serde_json::Value;
 
@@ -93,8 +93,11 @@ pub(super) fn to_app(ids: &MachineIds, call: WindowCall) -> Result<WindowCall, O
 }
 
 /// The window's answer as the machine's agent gets it: a session it shows goes by the machine's id, or without an id
-/// when it is not on the machine.
+/// when it is not on the machine. The person's servers are left out: a machine's agent does not learn of the others.
 pub(super) fn to_machine(ids: &MachineIds, mut answer: Value) -> Value {
+    if let Some(fields) = answer.as_object_mut() {
+        fields.remove(window::READ_SERVERS);
+    }
     if let Some(view) = answer.get_mut("view").and_then(Value::as_object_mut)
         && let Some(id) = view.get("id").and_then(Value::as_str).map(str::to_string)
     {
@@ -193,5 +196,14 @@ mod tests {
         );
         let settings = json!({"view": {"kind": "settings", "section": "computer"}});
         assert_eq!(to_machine(&ids(), settings.clone()), settings);
+    }
+
+    #[test]
+    fn a_machines_agent_does_not_get_the_persons_servers() {
+        let read = json!({
+            "view": {"kind": "chat"},
+            "servers": [{"id": "srv", "name": "build-box", "status": {"state": "closed"}, "busy": 0}],
+        });
+        assert_eq!(to_machine(&ids(), read), json!({"view": {"kind": "chat"}}));
     }
 }

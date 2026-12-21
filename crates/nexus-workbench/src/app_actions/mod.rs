@@ -239,7 +239,7 @@ pub const CATALOG: &[Action] = &[
     },
     Action {
         id: "window.read",
-        summary: "Read what the person's Nexus window shows: the open session or page, the side pane, the sidebar.",
+        summary: "Read the person's Nexus window: open session or page, side pane, sidebar, servers and their status.",
         args: window::read_args,
         tier: Tier::Read,
         runs: Runs::Window(window::read),
