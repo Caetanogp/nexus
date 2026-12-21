@@ -187,3 +187,18 @@ fn a_manual_remote_never_waits_and_an_automatic_one_never_asks() {
         }
     });
 }
+
+/// P7. A connection that ends before `Backoff::healthy` never leads straight to another try.
+/// The drop comes only from `Connected`: in another phase, the loop has no connection to drop.
+/// Without this rule, a host that drops at once makes the loop try again without a wait.
+#[test]
+fn an_early_drop_never_leads_straight_to_another_try() {
+    reachable().check_each_transition(
+        "P7: an early drop leads straight to another try.",
+        |before, event, after| {
+            !(before.phase == Phase::Connected
+                && event == Event::Dropped { lasted: false }
+                && after.phase == Phase::Connecting)
+        },
+    );
+}

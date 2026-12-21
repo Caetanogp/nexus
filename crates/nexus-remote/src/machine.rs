@@ -285,10 +285,19 @@ impl Default for Backoff {
     }
 }
 
+impl Backoff {
+    /// The wait at a backoff step: `first × 2^step`, at most `max`.
+    fn wait(&self, step: u8) -> Duration {
+        self.first.saturating_mul(1 << step).min(self.max)
+    }
+}
+
 use nexus_workbench::secret_files;
 mod active_secrets;
 pub mod connection_state;
 mod transcript;
+
+use connection_state::{Event, Mode, Phase, State, next};
 
 pub(crate) use active_secrets::ActiveSecrets;
 use active_secrets::refresh_secrets;
@@ -880,19 +889,26 @@ impl Inner {
 }
 
 async fn run(inner: Arc<Inner>) {
-    let mut delay = inner.backoff.first;
+    let mode = if inner.manual_retry {
+        Mode::Manual
+    } else {
+        Mode::Automatic
+    };
+    let mut state = State::start(mode);
     let mut attempt = 0u32;
     loop {
         if inner.closed.load(Ordering::SeqCst) {
             return;
         }
         if inner.held.load(Ordering::SeqCst) {
+            state = next(state, Event::Hold);
             inner.set_status(Status::Closed);
             inner.wake.notified().await;
-            delay = inner.backoff.first;
+            state = next(state, Event::Resume);
             attempt = 0;
             continue;
         }
+        debug_assert_eq!(state.phase, Phase::Connecting);
         attempt += 1;
         let busy = inner.busy.lock().await;
         if inner.held.load(Ordering::SeqCst) || inner.closed.load(Ordering::SeqCst) {
@@ -928,6 +944,7 @@ async fn run(inner: Arc<Inner>) {
                     }
                     continue;
                 }
+                state = next(state, Event::Connected);
                 inner.set_status(Status::Connected {
                     host: session.host.clone(),
                     update: session.update.clone(),
@@ -968,76 +985,94 @@ async fn run(inner: Arc<Inner>) {
                 {
                     *current = None;
                 }
-                // A session that ended quickly waits, and says Unreachable, like a failed connect, so a host that drops
-                // the stream at once does not cost a full ensure over ssh in a tight loop.
                 #[cfg(test)]
                 drop(inner.drop_gate.lock().await);
-                if inner.replacing.swap(false, Ordering::SeqCst) {
-                    attempt = 0;
-                } else if inner.manual_retry {
-                    inner.replace_connected(
-                        Status::Unreachable {
-                            error: "The connection to this computer closed. Click Retry to reconnect.".into(),
-                            retry_in_secs: 0,
-                        },
-                        true,
-                    );
-                    inner.wake.notified().await;
-                    attempt = 0;
-                } else if started.elapsed() >= inner.backoff.healthy {
-                    delay = inner.backoff.first;
-                    attempt = 0;
+                let ended = if inner.replacing.swap(false, Ordering::SeqCst) {
+                    Event::Replaced
                 } else {
-                    inner.replace_connected(
-                        Status::Unreachable {
-                            error: "The connection to this computer closed.".into(),
-                            retry_in_secs: delay.as_secs().max(1),
-                        },
-                        false,
-                    );
-                    tokio::select! {
-                        _ = tokio::time::sleep(delay) => {}
-                        _ = inner.wake.notified() => {}
+                    Event::Dropped {
+                        lasted: started.elapsed() >= inner.backoff.healthy,
                     }
-                    delay = (delay * 2).min(inner.backoff.max);
+                };
+                // An early drop waits, like a failed try.
+                // Otherwise a host that drops at once costs a full ensure over ssh in a tight loop.
+                state = next(state, ended);
+                if state.phase != Phase::Waiting {
+                    attempt = 0;
+                }
+                let error = match state.mode {
+                    Mode::Manual => "The connection to this computer closed. Click Retry to reconnect.",
+                    Mode::Automatic => "The connection to this computer closed.",
+                };
+                // Waiting replaces only Connected.
+                // Hold, update and close set their own status before they end the connection.
+                let connected = inner
+                    .status
+                    .lock()
+                    .is_ok_and(|s| matches!(s.0, Status::Connected { .. }));
+                if connected || state.phase != Phase::Waiting {
+                    show_unreachable(&inner, state, error.into());
                 }
             }
             Err(Failure::Again) => {}
             Err(Failure::NeedsUpdate { host, error }) => {
+                state = next(state, Event::OtherProtocol);
                 inner.set_status(Status::NeedsUpdate { host: *host, error });
-                inner.wake.notified().await;
             }
             // Held while the link was opening (it may have failed because of it): no error to show.
             Err(Failure::Other(_) | Failure::Stopped(_)) if inner.held.load(Ordering::SeqCst) => {}
             Err(Failure::Stopped(error)) => {
-                inner.set_status(Status::Unreachable {
-                    error,
-                    retry_in_secs: 0,
-                });
-                inner.wake.notified().await;
-                delay = inner.backoff.first;
-                attempt = 0;
-            }
-            Err(Failure::Other(error)) if inner.manual_retry => {
-                inner.set_view_wait(Status::Unreachable {
-                    error,
-                    retry_in_secs: 0,
-                });
-                inner.wake.notified().await;
+                state = next(state, Event::Failed { heals: false });
+                show_unreachable(&inner, state, error);
                 attempt = 0;
             }
             Err(Failure::Other(error)) => {
-                inner.set_status(Status::Unreachable {
-                    error,
-                    retry_in_secs: delay.as_secs().max(1),
-                });
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    _ = inner.wake.notified() => {}
+                state = next(state, Event::Failed { heals: true });
+                show_unreachable(&inner, state, error);
+                if state.phase != Phase::Waiting {
+                    attempt = 0;
                 }
-                delay = (delay * 2).min(inner.backoff.max);
             }
         }
+        state = wait_in_phase(&inner, state).await;
+    }
+}
+
+/// Writes the `Unreachable` status of a phase that waits after a failure or a drop. Other phases keep their status.
+fn show_unreachable(inner: &Inner, state: State, error: String) {
+    match state.phase {
+        Phase::Waiting => inner.set_status(Status::Unreachable {
+            error,
+            retry_in_secs: inner.backoff.wait(state.step).as_secs().max(1),
+        }),
+        Phase::AskRetry => inner.set_view_wait(Status::Unreachable {
+            error,
+            retry_in_secs: 0,
+        }),
+        Phase::GaveUp => inner.set_status(Status::Unreachable {
+            error,
+            retry_in_secs: 0,
+        }),
+        Phase::Connecting | Phase::Connected | Phase::NeedsUpdate | Phase::Updating | Phase::Held | Phase::Closed => {}
+    }
+}
+
+/// Waits as the phase says, and gives the state after the wait.
+/// `Waiting` waits for the backoff or a wake. A phase that waits for the person or the app waits for a wake.
+async fn wait_in_phase(inner: &Inner, state: State) -> State {
+    match state.phase {
+        Phase::Waiting => {
+            tokio::select! {
+                _ = tokio::time::sleep(inner.backoff.wait(state.step)) => {}
+                _ = inner.wake.notified() => {}
+            }
+            next(state, Event::WaitOver)
+        }
+        Phase::AskRetry | Phase::GaveUp | Phase::NeedsUpdate => {
+            inner.wake.notified().await;
+            next(state, Event::TryAgain)
+        }
+        Phase::Connecting | Phase::Connected | Phase::Updating | Phase::Held | Phase::Closed => state,
     }
 }
 

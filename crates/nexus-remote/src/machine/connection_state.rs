@@ -2,8 +2,8 @@
 //!
 //! The model keeps only what decides a change of phase: the phase, the backoff step and the mode.
 //! The error text, the host and the attempt count stay in the loop. So the state space is finite, and
-//! `tests/connection_state.rs` checks six properties in every reachable state.
-//! The reconnect loop does not call [`next`] yet.
+//! `tests/connection_state.rs` checks seven properties in every reachable state.
+//! The reconnect loop `run` in `machine.rs` calls [`next`] for each change of phase that it makes.
 
 /// How a remote tries again after a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,7 +37,8 @@ pub enum Phase {
     Closed,
 }
 
-/// What can happen to a remote. The loop sends the first six; the person and the app send the rest.
+/// What can happen to a remote. The loop sends the first six, `TryAgain` after a wake, and `Hold` and `Resume`.
+/// No code sends the other four yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Event {
     /// A try reaches a host that speaks this protocol.
