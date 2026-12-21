@@ -7,6 +7,8 @@ use nexus_client::bots::{Bot, BotPauseReason, BotRun, BotRunStatus};
 use nexus_desktop_services::model::epoch_ms;
 use nexus_desktop_ui::format::{duration_hours_minutes, duration_precise, usd_rounded_cents};
 
+use crate::bot_run_stops::not_started;
+
 /// The longest a start normally takes: Gateway looks for queued runs every 30 seconds.
 pub const SLOW_START_MS: i64 = 2 * 60_000;
 
@@ -172,7 +174,11 @@ fn waits_for(reason: &RunReason) -> Option<Note> {
         ),
         // The computer with the sign-in is off: it starts when that computer is back, with nothing to do here.
         RunReasonCode::WaitingForComputer => ("Waiting for your computer".into(), None, None),
-        RunReasonCode::BudgetLimit | RunReasonCode::Unknown => return None,
+        // A run that ended says these in its own note; a queued run never carries them.
+        RunReasonCode::BudgetLimit
+        | RunReasonCode::CloudUnavailable
+        | RunReasonCode::StartFailed
+        | RunReasonCode::Unknown => return None,
     };
     Some(Note {
         trouble: false,
@@ -206,22 +212,22 @@ fn clock(ms: i64) -> Option<String> {
 fn ended(card: &RunCard, outcome: Option<String>) -> Note {
     let run = &card.run;
     let started = ms(run.started_at.as_deref());
-    // A run Gateway gave up on never started, or an older Gateway took it only to end it.
-    let late = started.map_or(run.status == BotRunStatus::Expired, |at| {
-        waited_ms(run, at) > MAX_WAIT_MS
-    });
-    let (title, detail) = if late {
-        ("It did not start", Some("It waited more than 6 hours.".into()))
+    // An older Gateway took a run that had waited too long only to end it.
+    let late = started.is_some_and(|at| waited_ms(run, at) > MAX_WAIT_MS);
+    let (title, detail) = if let Some((title, detail)) = not_started(card) {
+        (title, Some(detail))
+    } else if late {
+        ("It did not start".into(), Some("It waited more than 6 hours.".into()))
     } else {
         let worked = started.zip(ms(run.ended_at.as_deref())).map(|(from, to)| to - from);
         let after = worked
             .and_then(|ms| u64::try_from(ms).ok())
             .map(|ms| format!("After {}.", duration_precise(ms)));
-        ("It stopped before it could answer", outcome.or(after))
+        ("It stopped before it could answer".into(), outcome.or(after))
     };
     Note {
         trouble: true,
-        title: title.into(),
+        title,
         detail,
         act: card.message.is_some().then_some(Act::SendAgain),
     }

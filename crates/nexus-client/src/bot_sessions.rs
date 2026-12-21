@@ -98,6 +98,9 @@ pub struct RunReason {
     /// With `BudgetLimit`: the person's own limit, in micro-dollars.
     #[serde(default)]
     pub limit_micros: Option<i64>,
+    /// With `StartFailed`: Gateway's code for why the session did not start, such as `cloud_capacity`.
+    #[serde(default)]
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -110,6 +113,10 @@ pub enum RunReasonCode {
     PlanUsedUp,
     /// A budget refused the run.
     BudgetLimit,
+    /// Nexus's cloud account refused the machine, so the run failed without a retry.
+    CloudUnavailable,
+    /// The last attempt's session did not start; the run expired after its attempts.
+    StartFailed,
     #[serde(other)]
     Unknown,
 }

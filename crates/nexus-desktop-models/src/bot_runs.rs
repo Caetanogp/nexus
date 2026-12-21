@@ -12,6 +12,8 @@
 use chrono::{DateTime, Local, TimeZone};
 use nexus_client::bot_sessions::{CardRole, CardSession, RunCard, RunReason, RunReasonCode, RunSource};
 use nexus_client::bots::{BotRunPage, BotRunStatus, RUNS_MAX};
+
+use crate::bot_run_stops::not_started;
 use nexus_desktop_services::model::epoch_ms;
 use nexus_desktop_ui::format::usd_flat;
 
@@ -444,6 +446,15 @@ pub fn outcome(card: &RunCard) -> Outcome {
         tone,
         why,
     };
+    let ended = matches!(run.status, BotRunStatus::Failed | BotRunStatus::Expired);
+    if let Some((title, detail)) = not_started(card).filter(|_| ended) {
+        let tone = if run.status == BotRunStatus::Failed {
+            Tone::Error
+        } else {
+            Tone::Faint
+        };
+        return say(&format!("{title}. {detail}"), tone, true);
+    }
     match run.status {
         BotRunStatus::Running => say("Working…", Tone::Faint, false),
         BotRunStatus::Queued => match reason {
@@ -455,11 +466,8 @@ pub fn outcome(card: &RunCard) -> Outcome {
             None => say("It stopped before it could answer", Tone::Error, true),
         },
         BotRunStatus::NeedsDecision => say(line.unwrap_or("Needs your decision"), Tone::Strong, false),
-        BotRunStatus::Expired => say(
-            line.unwrap_or("It waited more than 6 hours and did not start"),
-            Tone::Faint,
-            true,
-        ),
+        // It started, then stopped answering until its lease ran out.
+        BotRunStatus::Expired => say(line.unwrap_or("It stopped before it finished"), Tone::Faint, true),
         BotRunStatus::Cancelled => say(line.unwrap_or("Cancelled"), Tone::Faint, false),
         BotRunStatus::Done | BotRunStatus::Unknown => match line {
             Some(line) => say(line, Tone::Plain, false),
@@ -476,6 +484,8 @@ fn reason_words(reason: &RunReason) -> Option<String> {
             RunReasonCode::NoPlan => "Connect your Claude plan to start this",
             RunReasonCode::PlanUsedUp => "Your Claude plan is used up",
             RunReasonCode::BudgetLimit => "You've reached your monthly limit",
+            RunReasonCode::CloudUnavailable => "Cloud machines aren't available right now",
+            RunReasonCode::StartFailed => "It did not start",
             RunReasonCode::Unknown => return None,
         }
         .into(),

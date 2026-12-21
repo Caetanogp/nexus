@@ -204,6 +204,36 @@ fn woke_by_names_the_trigger_the_message_or_run_now() {
 }
 
 #[test]
+fn an_expired_row_says_why_it_did_not_start_not_only_that_it_waited() {
+    let text = |fields: Value| outcome(&card(fields)).text;
+    let reason = json!({ "code": "start_failed", "errorCode": "cloud_capacity" });
+    assert_eq!(
+        text(json!({ "status": "expired", "attempt": 3, "reason": reason })),
+        "It did not start. No cloud machine was free. It tried 3 times."
+    );
+    assert_eq!(
+        text(json!({ "status": "expired", "attempt": 3 })),
+        "It did not start. It tried 3 times."
+    );
+    assert_eq!(
+        text(json!({ "status": "expired" })),
+        "It did not start. It waited more than 6 hours."
+    );
+    let refused = outcome(&card(
+        json!({ "status": "failed", "attempt": 1, "reason": { "code": "cloud_unavailable" } }),
+    ));
+    assert_eq!(
+        (refused.text.as_str(), refused.tone),
+        (
+            "It couldn't start. Cloud machines aren't available right now.",
+            Tone::Error
+        )
+    );
+    let lapsed = json!({ "status": "expired", "attempt": 1, "startedAt": "2026-12-18T09:00:05Z" });
+    assert_eq!(text(lapsed), "It stopped before it finished");
+}
+
+#[test]
 fn the_outcome_is_the_line_or_why_it_failed_or_waits() {
     let done = outcome(&card(json!({ "outcomeLine": "Triaged 14 PRs" })));
     assert_eq!(

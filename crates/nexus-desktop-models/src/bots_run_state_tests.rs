@@ -141,6 +141,15 @@ fn a_run_gateway_gave_up_on_did_not_start() {
         title(json!({ "status": "failed", "startedAt": "2026-12-15T16:00:01Z" })),
         "It did not start"
     );
+    let tried = note(alone(
+        &Bot::default(),
+        &card(json!({ "status": "expired", "attempt": 3, "reason": { "code": "start_failed" } })),
+        after(999),
+    ));
+    assert_eq!(
+        (tried.title.as_str(), tried.detail.as_deref()),
+        ("It did not start", Some("The cloud provider failed. It tried 3 times."))
+    );
     for status in ["failed", "expired"] {
         let fields = json!({ "status": status, "startedAt": "2026-12-15T16:00:00Z" });
         assert_eq!(title(fields), "It stopped before it could answer");
