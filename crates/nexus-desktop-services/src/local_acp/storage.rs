@@ -5,8 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(target_os = "macos")]
+use nexus_workbench::acp_profile::registry_files::{AclPolicy, check_acl, check_directory_acl};
 use nexus_workbench::acp_profile::registry_files::{
-    check_directory_path, check_profile_database, directory_metadata, owned_by_user, owner_only,
+    check_directory_path, check_owner_permissions, check_private_directory, check_profile_database, directory_metadata,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -54,6 +56,10 @@ pub(super) fn profile_database_path(home: &Path, create: bool) -> Result<PathBuf
 pub(super) fn installation_directory(home: &Path, data: &Path, create: bool) -> Result<PathBuf, String> {
     let resolved_home = home.canonicalize().map_err(|_| IDENTITY_ERROR)?;
     let data = std::path::absolute(data).map_err(|_| IDENTITY_ERROR)?;
+    #[cfg(target_os = "macos")]
+    if data.starts_with("/System/Volumes/Data") {
+        return Err(IDENTITY_ERROR.into());
+    }
     let data = match data.strip_prefix(home) {
         Ok(relative) => resolved_home.join(relative),
         Err(_) => data,
@@ -61,6 +67,11 @@ pub(super) fn installation_directory(home: &Path, data: &Path, create: bool) -> 
     let data: PathBuf = data.components().collect();
     // Resolve only the home alias. The data folder cannot select another store through a link.
     check_directory_path(&data).map_err(|_| IDENTITY_ERROR)?;
+    // On macOS a different spelling can reach the same directory on a case-insensitive volume.
+    #[cfg(target_os = "macos")]
+    if data.starts_with("/System/Volumes/Data") || data.canonicalize().map_err(|_| IDENTITY_ERROR)? != data {
+        return Err(IDENTITY_ERROR.into());
+    }
     let hash = Sha256::digest(data.as_os_str().as_encoded_bytes());
     let name: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
 
@@ -73,12 +84,22 @@ pub(super) fn installation_directory(home: &Path, data: &Path, create: bool) -> 
 
 fn prepare_registry(home: &Path, path: &Path, create: bool) -> Result<(), String> {
     check_directory_path(home).map_err(|_| IDENTITY_ERROR)?;
+    #[cfg(target_os = "macos")]
+    {
+        super::install_registry_acl_check();
+        for ancestor in home.ancestors() {
+            check_directory_acl(ancestor, AclPolicy::NoExternalWrites).map_err(|_| IDENTITY_ERROR)?;
+        }
+    }
     let nexus = path.parent().ok_or(IDENTITY_ERROR)?;
     prepare_directory(nexus, create).map_err(|_| IDENTITY_ERROR)?;
     let metadata = directory_metadata(nexus).map_err(|_| IDENTITY_ERROR)?;
     // Existing CLI installations may have a .nexus directory that other accounts can traverse.
-    if !owned_by_user(&metadata) || metadata.mode() & 0o022 != 0 {
-        return Err(IDENTITY_ERROR.into());
+    check_owner_permissions(&metadata, 0o022).map_err(|_| IDENTITY_ERROR)?;
+    #[cfg(target_os = "macos")]
+    {
+        check_directory_acl(nexus, AclPolicy::NoExtendedAcl).map_err(|_| IDENTITY_ERROR)?;
+        crate::agent_sandbox::check_reopened_nexus_folders(nexus, false).map_err(|_| IDENTITY_ERROR)?;
     }
     prepare_private_directory(path, create)
 }
@@ -102,13 +123,14 @@ fn prepare_directory(path: &Path, create: bool) -> io::Result<()> {
 
 fn prepare_private_directory(path: &Path, create: bool) -> Result<(), String> {
     prepare_directory(path, create).map_err(|_| IDENTITY_ERROR)?;
-    let metadata = directory_metadata(path).map_err(|_| IDENTITY_ERROR)?;
-    if !owner_only(&metadata) {
+    if check_private_directory(path).is_err() {
         return Err(format!(
             "Use a directory owned by your account with no group or other access at {}.",
             path.display()
         ));
     }
+    #[cfg(target_os = "macos")]
+    check_directory_acl(path, AclPolicy::NoExtendedAcl).map_err(|_| IDENTITY_ERROR)?;
     Ok(())
 }
 
@@ -120,6 +142,8 @@ pub(super) fn installation_in(dir: &Path) -> Result<Uuid, String> {
         Err(_) => return Err(IDENTITY_ERROR.into()),
     }
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|_| IDENTITY_ERROR)?;
+    #[cfg(target_os = "macos")]
+    check_acl(file.as_file(), AclPolicy::NoExtendedAcl).map_err(|_| IDENTITY_ERROR)?;
     let id = Uuid::new_v4();
     write!(file, "{id}").map_err(|_| IDENTITY_ERROR)?;
     file.as_file().sync_all().map_err(|_| IDENTITY_ERROR)?;
@@ -131,14 +155,18 @@ pub(super) fn installation_in(dir: &Path) -> Result<Uuid, String> {
 }
 
 fn read_id(dir: &Path) -> io::Result<Uuid> {
+    let path = dir.join("installation");
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join("installation"))?;
+        .open(&path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || !owner_only(&metadata) || metadata.nlink() != 1 {
+    if !metadata.is_file() || metadata.nlink() != 1 {
         return Err(ErrorKind::InvalidData.into());
     }
+    check_owner_permissions(&metadata, 0o077)?;
+    #[cfg(target_os = "macos")]
+    check_acl(&file, AclPolicy::NoExtendedAcl)?;
     let mut value = String::new();
     file.take(64).read_to_string(&mut value)?;
     Uuid::parse_str(&value)

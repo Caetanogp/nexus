@@ -23,8 +23,8 @@ fn the_registry_stays_closed_on_every_sandbox_plan() {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod storage {
     use super::super::{current_installation, existing_profile_database, installation, profile_database, storage::*};
     use crate::paths::local_acp_dir;
     use std::{
@@ -41,6 +41,7 @@ mod linux {
     impl Store {
         fn new() -> Self {
             let home = tempfile::tempdir().expect("home");
+            prepare_test_nexus(home.path());
             let data = home.path().join("data");
             fs::create_dir(&data).expect("data directory");
             Self { home, data }
@@ -53,6 +54,15 @@ mod linux {
         fn open_installation(&self, create: bool) -> PathBuf {
             installation_directory(self.home(), &self.data, create).expect("open installation directory")
         }
+    }
+
+    fn prepare_test_nexus(home: &Path) {
+        use std::os::unix::fs::DirBuilderExt;
+
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(home.join(".nexus"))
+            .expect("create the sandbox parent");
     }
 
     #[test]
@@ -115,12 +125,20 @@ mod linux {
 
     #[test]
     fn registry_creation_makes_private_directories() {
+        use nexus_workbench::acp_profile::{LocalScope, Profiles};
+        use uuid::Uuid;
+
         let home = tempfile::tempdir().expect("home");
         let dir = local_acp_dir(home.path());
         assert!(profile_database_path(home.path(), false).is_err());
         assert!(!dir.parent().unwrap().exists());
 
         let path = profile_database_path(home.path(), true).expect("create registry");
+        let owner = LocalScope {
+            installation: Uuid::new_v4(),
+            user: Uuid::new_v4(),
+        };
+        Profiles::open(&path, "test", owner, |_, _| Default::default()).expect("open the registry with SQLite");
         assert_eq!(profile_database_path(home.path(), false).expect("read registry"), path);
         for folder in [&dir, dir.parent().unwrap()] {
             assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
@@ -152,6 +170,7 @@ mod linux {
     #[test]
     fn registry_open_refuses_symlinked_sqlite_files() {
         let home = tempfile::tempdir().expect("home");
+        prepare_test_nexus(home.path());
         let path = profile_database_path(home.path(), true).expect("private registry");
         let outside = home.path().join("outside");
         fs::remove_file(&path).expect("remove the fixture database");
@@ -166,9 +185,97 @@ mod linux {
     }
 
     #[test]
+    fn registry_open_refuses_a_public_registry_directory() {
+        let home = tempfile::tempdir().expect("home");
+        prepare_test_nexus(home.path());
+        let path = profile_database_path(home.path(), true).expect("private registry");
+        let registry = path.parent().expect("registry directory");
+        fs::set_permissions(registry, fs::Permissions::from_mode(0o755)).expect("make the registry public");
+        assert!(profile_database_path(home.path(), false).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    fn change_acl(path: &Path, action: &str, entry: &str) {
+        let output = nexus_workbench::process::command("/bin/chmod")
+            .args([action, entry])
+            .arg(path)
+            .output()
+            .expect("change an extended ACL");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_refuses_extended_acls_on_private_directories() {
+        for relative in [".nexus", ".nexus/local-acp"] {
+            let home = tempfile::tempdir().expect("home");
+            profile_database_path(home.path(), true).expect("private registry");
+            let directory = home.path().join(relative);
+            change_acl(&directory, "+a", "everyone allow list");
+            assert_eq!(fs::metadata(directory).unwrap().permissions().mode() & 0o777, 0o700);
+            assert!(profile_database_path(home.path(), false).is_err(), "{relative}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_refuses_a_write_acl_on_an_ancestor() {
+        let parent = tempfile::tempdir().expect("home parent");
+        let home = parent.path().join("home");
+        fs::create_dir(&home).expect("home");
+        change_acl(parent.path(), "+a", "everyone allow add_file");
+        assert!(profile_database_path(&home, true).is_err());
+        assert!(!home.join(".nexus").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_accepts_the_standard_deny_acl_on_the_home() {
+        let home = tempfile::tempdir().expect("home");
+        let entry = "group:everyone deny delete";
+        change_acl(home.path(), "+a", entry);
+        let result = profile_database_path(home.path(), true);
+        change_acl(home.path(), "-a", entry);
+        result.expect("open registry with a deny-only home ACL");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_refuses_an_extended_acl_on_a_database_file() {
+        let home = tempfile::tempdir().expect("home");
+        let path = profile_database_path(home.path(), true).expect("private registry");
+        change_acl(&path, "+a", "everyone allow read");
+        assert!(profile_database_path(home.path(), false).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installation_refuses_an_extended_acl_on_the_identity_file() {
+        let store = Store::new();
+        let dir = store.open_installation(true);
+        installation_in(&dir).expect("private installation");
+        change_acl(&dir.join("installation"), "+a", "everyone allow read");
+        assert!(installation_in(&dir).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn registry_open_refuses_symlinked_sandbox_exceptions() {
+        for name in ["pages", "bin", "lib"] {
+            let home = tempfile::tempdir().expect("home");
+            prepare_test_nexus(home.path());
+            profile_database_path(home.path(), true).expect("private registry");
+            let link = home.path().join(".nexus").join(name);
+            symlink("local-acp", &link).expect("link a sandbox exception to the registry");
+            assert!(profile_database_path(home.path(), false).is_err(), "{name}");
+        }
+    }
+
+    #[test]
     fn data_stores_keep_separate_identities_in_one_registry() {
         let home = crate::paths::test_root().join("home");
         fs::create_dir_all(&home).expect("test home");
+        prepare_test_nexus(&home);
         let stores = tempfile::tempdir_in(&home).expect("data store parent");
         let first = stores.path().join("first");
         let second = stores.path().join("second");
@@ -186,7 +293,7 @@ mod linux {
         assert_eq!(current_installation(&second).expect("second identity"), second_id);
         assert_eq!(existing_profile_database().expect("shared database"), db);
 
-        let ancestor = home.join("store-alias");
+        let ancestor = stores.path().join("store-alias");
         symlink(stores.path(), &ancestor).expect("alias for the parent of both stores");
         assert!(installation(&ancestor.join("first")).is_err());
         assert!(current_installation(&ancestor.join("second")).is_err());
@@ -197,6 +304,27 @@ mod linux {
             assert_eq!(installation.parent(), db.parent());
             assert!(!data.join("local-acp").exists());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installation_refuses_a_case_alias_for_the_data_folder() {
+        let store = Store::new();
+        store.open_installation(true);
+        let alias = store.home().join("DATA");
+        assert!(installation_directory(store.home(), &alias, true).is_err());
+        assert!(installation_directory(store.home(), &alias, false).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installation_refuses_a_data_volume_alias() {
+        let store = Store::new();
+        store.open_installation(true);
+        let canonical = store.data.canonicalize().expect("canonical data directory");
+        let alias = Path::new("/System/Volumes/Data").join(canonical.strip_prefix("/").unwrap());
+        assert!(alias.is_dir(), "fixture must exist under both spellings");
+        assert!(installation_directory(store.home(), &alias, true).is_err());
     }
 
     #[test]

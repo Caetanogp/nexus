@@ -6,6 +6,7 @@
 //!   this binary (the app and its background service), keeps this process's memory from agents ([`harden`]), and
 //!   runs the Windows launcher when this process is one.
 //! - macOS: the agent starts under `/usr/bin/sandbox-exec -p <profile>`.
+//!   A custom ACP agent that starts `sandbox-exec` itself cannot apply a second Seatbelt profile.
 //! - Linux: `bwrap` masks the bus and systemd paths in `$XDG_RUNTIME_DIR` and `/run/user/<uid>` that exist at launch.
 //!   It also masks configured filesystem bus sockets and `~/.dbus/session-bus`. Later sockets stay open. The launch
 //!   removes the D-Bus address and activation variables. Abstract and temporary addresses without a known socket path
@@ -36,6 +37,8 @@ use crate::paths::home;
 
 #[cfg(all(test, target_os = "linux"))]
 mod local_acp_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod seatbelt_tests;
 
 /// The Windows launcher's first argument: close the folders and start [`INNER`] on a restricted token.
 pub const OUTER: &str = "--nexus-agent-sandbox";
@@ -197,7 +200,11 @@ fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
 fn ensure_folders(home: &Path) -> io::Result<()> {
     let nexus = home.join(".nexus");
     ensure_directory(&nexus, true)?;
-    for (name, create) in [("pages", true), ("bin", false), ("lib", false)] {
+    check_reopened_nexus_folders(&nexus, true)
+}
+
+pub(crate) fn check_reopened_nexus_folders(nexus: &Path, create_pages: bool) -> io::Result<()> {
+    for (name, create) in [("pages", create_pages), ("bin", false), ("lib", false)] {
         ensure_directory(&nexus.join(name), create)?;
     }
     Ok(())
@@ -569,6 +576,8 @@ fn harden() {
 /// Install local launch setup. With sandboxing on, install the shared wrapper and harden this process.
 /// Return the Windows sandbox launcher's exit code when invoked as a launcher.
 pub fn serve() -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    crate::local_acp::install_registry_acl_check();
     #[cfg(target_os = "linux")]
     nexus_workbench::local_acp::install_launch_setup(
         crate::local_acp::check_launch_policy,

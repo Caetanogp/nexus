@@ -67,12 +67,12 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 /// The custom ACP registry, inside the home folder that the agent sandbox closes.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 pub(crate) fn local_acp_dir(home: &std::path::Path) -> PathBuf {
     home.join(".nexus").join("local-acp")
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn local_acp_home() -> Option<PathBuf> {
     person_dir("home", home).filter(|home| home.is_absolute())
 }
