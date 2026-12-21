@@ -41,6 +41,39 @@ pub fn mode_json(colours: &Colours) -> Value {
     )
 }
 
+/// `value`, a theme of `set` that [`parse`] accepts, as the server stores it. A colour of the hex syntax stays as it
+/// was written, lower-cased, `ff` alpha included, so a stored manifest (and its content hash) does not change; a colour
+/// of the account form's syntaxes becomes hex ([`mode_json`]). The layout is rebuilt from what came in.
+pub fn stored_json(value: &Value, set: &TokenSet) -> Result<Value, Refusal> {
+    let theme = parse(value, set)?;
+    let object = value.as_object().ok_or_else(|| Refusal::new("not_object", ""))?;
+    let mut out = Map::new();
+    for (name, colours) in [("light", &theme.light), ("dark", &theme.dark)] {
+        let Some(colours) = colours else { continue };
+        let mode = match set.syntax {
+            Syntax::Css => mode_json(colours),
+            Syntax::Hex => Value::Object(
+                object[name]
+                    .as_object()
+                    .map(|written| {
+                        written
+                            .iter()
+                            .filter_map(|(token, text)| {
+                                Some((token.clone(), Value::from(text.as_str()?.to_ascii_lowercase())))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ),
+        };
+        out.insert(name.into(), mode);
+    }
+    if let Some(layout) = &theme.layout {
+        out.insert("layout".into(), layout::to_json(layout));
+    }
+    Ok(Value::Object(out))
+}
+
 /// `value` as a theme of `set`, or the first reason it is not one. A mode or layout written as `null` is refused, as
 /// the server refuses it.
 pub fn parse(value: &Value, set: &TokenSet) -> Result<Theme, Refusal> {
@@ -144,7 +177,9 @@ pub(crate) fn contrast_refusals(colours: &Colours, dark: bool, set: &TokenSet) -
                 }
                 Measure::OverWhite => colour::contrast_over_white(value(text), value(surface)),
             };
-            (ratio < MIN_CONTRAST).then(|| Refusal::new("low_contrast", format!("{text} on {surface} ({ratio:.2}:1)")))
+            let places = set.ratio_decimals;
+            (ratio < MIN_CONTRAST)
+                .then(|| Refusal::new("low_contrast", format!("{text} on {surface} ({ratio:.places$}:1)")))
         })
         .collect()
 }

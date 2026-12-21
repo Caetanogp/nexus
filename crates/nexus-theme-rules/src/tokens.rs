@@ -37,6 +37,8 @@ pub struct TokenSet {
     /// The keys a theme may hold, when the set refuses any other; `None`: the account form checks its own keys
     /// ([`crate::account_theme`]).
     pub top_level: Option<&'static [&'static str]>,
+    /// How many decimals a contrast refusal gives the ratio, as the server writes it for this set.
+    pub ratio_decimals: usize,
 }
 
 impl TokenSet {
@@ -132,6 +134,7 @@ pub const ACCOUNT: TokenSet = TokenSet {
     measure: Measure::OverWhite,
     opaque_pairs: false,
     top_level: None,
+    ratio_decimals: 1,
 };
 
 /// A catalog item's manifest: the app token names. It holds `light`, `dark` and an optional `layout`, and nothing
@@ -195,4 +198,5 @@ pub const CATALOG: TokenSet = TokenSet {
     measure: Measure::WhenSet,
     opaque_pairs: true,
     top_level: Some(&["light", "dark", "layout"]),
+    ratio_decimals: 2,
 };

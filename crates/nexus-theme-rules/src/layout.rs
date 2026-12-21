@@ -76,23 +76,25 @@ fn object<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Valu
     }
 }
 
-/// A list of ids from `known`, each once, holding every id that may not be hidden.
+/// A list of ids from `known`, each once, holding every id that may not be hidden. Each element is checked in turn,
+/// as the server does (a string, then a known id, then once), so mixed bad input names the same first refusal.
 fn order(value: &Value, known: &[&str], hideable: &[&str]) -> Result<Vec<String>, Refusal> {
-    let ids: Vec<String> = value
-        .as_array()
-        .and_then(|list| list.iter().map(|id| id.as_str().map(str::to_string)).collect())
-        .ok_or_else(|| Refusal::new("bad_list", ""))?;
-    let mut seen: Vec<&str> = Vec::new();
-    for id in &ids {
-        if !known.contains(&id.as_str()) {
-            return Err(Refusal::new("unknown_id", id.clone()));
+    let list = value.as_array().ok_or_else(|| Refusal::new("bad_list", ""))?;
+    let mut ids: Vec<String> = Vec::new();
+    for id in list {
+        let id = id.as_str().ok_or_else(|| Refusal::new("bad_list", ""))?;
+        if !known.contains(&id) {
+            return Err(Refusal::new("unknown_id", id));
         }
-        if seen.contains(&id.as_str()) {
-            return Err(Refusal::new("duplicate_id", id.clone()));
+        if ids.iter().any(|seen| seen == id) {
+            return Err(Refusal::new("duplicate_id", id));
         }
-        seen.push(id);
+        ids.push(id.to_string());
     }
-    match known.iter().find(|id| !hideable.contains(id) && !seen.contains(id)) {
+    match known
+        .iter()
+        .find(|id| !hideable.contains(id) && !ids.iter().any(|seen| seen == *id))
+    {
         Some(essential) => Err(Refusal::new("essential_hidden", *essential)),
         None => Ok(ids),
     }

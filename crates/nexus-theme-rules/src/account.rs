@@ -59,16 +59,23 @@ pub struct Worn {
 }
 
 /// The record from the account's answer, or every reason it is not one the server would keep. The answer may carry
-/// its `version` (the record's ETag); a body for `PUT /v1/theme` holds `selected` and `imported` only.
+/// its `version` (the record's ETag); a body for `PUT /v1/theme` is checked by [`check_write`].
 pub fn check(answer: &Value) -> Result<Record, Vec<Refusal>> {
+    check_keys(answer, &["selected", "imported", "version"])
+}
+
+/// A body for `PUT /v1/theme`: `selected` and `imported` only. The version travels in `If-Match`, so a `version` key
+/// is refused, as the server refuses it.
+pub fn check_write(body: &Value) -> Result<Record, Vec<Refusal>> {
+    check_keys(body, &["selected", "imported"])
+}
+
+fn check_keys(answer: &Value, allowed: &[&str]) -> Result<Record, Vec<Refusal>> {
     let one = |code: &'static str, at: &str| Err(vec![Refusal::new(code, at)]);
     let Some(object) = answer.as_object() else {
         return one("bad_account", "");
     };
-    if let Some(extra) = object
-        .keys()
-        .find(|key| !["selected", "imported", "version"].contains(&key.as_str()))
-    {
+    if let Some(extra) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
         return one("unknown_field", extra);
     }
     let Some(selected) = object.get("selected").and_then(Value::as_str) else {

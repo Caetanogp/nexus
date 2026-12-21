@@ -1,7 +1,8 @@
 # The colour theme and layout rules every Nexus app follows: which tokens a theme may set, how a colour is written,
 # how readable text must be, which ids a layout may name and hide. Pure: no UI toolkit, no I/O, and it builds for
 # wasm32-unknown-unknown, so the web and phone apps can run the same rules later. `fixtures/` holds the cases every
-# implementation must agree on (README.md). Every dependency at the app's versions.
+# implementation must agree on (README.md). Dependencies take semver ranges, never an exact pin, so another workspace
+# that depends on this crate by git keeps its own versions.
 [package]
 name = "nexus-theme-rules"
 description = "Nexus's colour theme and layout rules, shared by every app."
@@ -12,7 +13,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
-serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
 # A theme's name takes letters and numbers of any script (`\p{L}`, `\p{N}`), as the server checks it. No pattern
 # engine and no URL parser: they made the WebAssembly build four times larger.
-unicode-properties = { version = "=0.1.5", default-features = false, features = ["general-category"] }
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }

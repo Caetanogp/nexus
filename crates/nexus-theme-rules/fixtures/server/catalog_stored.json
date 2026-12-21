@@ -1,0 +1,22 @@
+{
+  "suite": "catalog_stored",
+  "about": "A catalog manifest as the server stores it: each colour as written, lower-cased, so the stored manifest and its content hash never change on a round trip.",
+  "cases": [
+    {
+      "name": "upper-case hex is stored lower-cased",
+      "input": { "dark": { "main": "#0F1115", "text": "#E6E6E6" } },
+      "expect": { "ok": true, "stored": { "dark": { "main": "#0f1115", "text": "#e6e6e6" } } }
+    },
+    {
+      "name": "an ff alpha on a token outside every pair is kept, not dropped",
+      "input": { "light": { "hover": "#000000FF", "selected": "#0000000d" } },
+      "expect": { "ok": true, "stored": { "light": { "hover": "#000000ff", "selected": "#0000000d" } } }
+    },
+    {
+      "name": "a layout is stored as it came in",
+      "input": { "dark": { "main": "#0f1115", "text": "#e6e6e6" }, "layout": { "focus": { "tool": "browser", "width": 0.6 } } },
+      "expect": { "ok": true, "stored": { "dark": { "main": "#0f1115", "text": "#e6e6e6" }, "layout": { "focus": { "tool": "browser", "width": 0.6 } } } }
+    },
+    { "name": "a refused manifest stores nothing", "input": { "dark": { "main": "#777777", "text": "#808080" } }, "expect": { "ok": false, "code": "low_contrast" } }
+  ]
+}

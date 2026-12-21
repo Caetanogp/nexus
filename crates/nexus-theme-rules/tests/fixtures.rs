@@ -57,6 +57,14 @@ fn outcome(suite: &str, input: &Value) -> Result<Value, Vec<Refusal>> {
             out.insert("tools".into(), layout.tools.clone().map_or(Value::Null, Value::from));
             out.insert("json".into(), layout::to_json(&layout));
         }
+        "catalog_stored" => {
+            let stored = theme::stored_json(input, &tokens::CATALOG).map_err(|refusal| vec![refusal])?;
+            out.insert("stored".into(), stored);
+        }
+        "account_write" => {
+            let record = account::check_write(input)?;
+            out.insert("imported".into(), record.imported.len().into());
+        }
         "account" => {
             let record = account::check(input)?;
             out.insert("imported".into(), record.imported.len().into());
@@ -75,20 +83,28 @@ fn outcome(suite: &str, input: &Value) -> Result<Value, Vec<Refusal>> {
     Ok(Value::Object(out))
 }
 
+/// Every `*.json` in `dir`, sorted.
+fn json_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .expect("fixtures")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    files
+}
+
 #[test]
 fn every_fixture_case_holds() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let mut cases = 0;
-    let mut files: Vec<_> = fs::read_dir(&dir)
-        .expect("fixtures")
-        .flatten()
-        .map(|entry| entry.path())
+    // `server/`: the server's write and storage forms. Rust runs them; other runners follow as they gain those kinds.
+    let files: Vec<_> = json_files(&dir)
+        .into_iter()
+        .chain(json_files(&dir.join("server")))
         .collect();
-    files.sort();
-    for path in files
-        .iter()
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-    {
+    for path in &files {
         let file: Value = serde_json::from_str(&fs::read_to_string(path).expect("readable")).expect("JSON");
         let suite = file["suite"].as_str().expect("a suite");
         for case in file["cases"].as_array().expect("cases") {
@@ -114,6 +130,10 @@ fn every_fixture_case_holds() {
                     Err(refusals) => refusals,
                 };
                 assert_eq!(refusals[0].code, code, "{suite}: {name}: {refusals:?}");
+                // `at`: where the first refusal applies, as the server names it (a contrast ratio included).
+                if let Some(at) = expect.get("at").and_then(Value::as_str) {
+                    assert_eq!(refusals[0].at, at, "{suite}: {name}: at");
+                }
                 // `codes`: every refusal, in any order.
                 if let Some(codes) = expect.get("codes").and_then(Value::as_array) {
                     let mut want: Vec<&str> = codes.iter().filter_map(Value::as_str).collect();

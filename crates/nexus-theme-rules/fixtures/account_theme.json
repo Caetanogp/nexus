@@ -89,7 +89,7 @@
     { "name": "CSS smuggled in a colour", "input": { "version": 1, "name": "Smuggle", "dark": { "nx-bg": "#000000; background: red" } }, "expect": { "ok": false, "code": "bad_colour" } },
     { "name": "oklch() chroma out of range", "input": { "version": 1, "name": "Wide", "dark": { "nx-bg": "oklch(20% 0.9 90)" } }, "expect": { "ok": false, "code": "bad_colour" } },
     { "name": "var() is not a colour", "input": { "version": 1, "name": "Var", "dark": { "nx-bg": "var(--x)" } }, "expect": { "ok": false, "code": "bad_colour" } },
-    { "name": "grey text on grey", "input": { "version": 1, "name": "Mud", "light": { "nx-bg": "#777777", "nx-fg": "#888888" } }, "expect": { "ok": false, "code": "low_contrast" } },
+    { "name": "grey text on grey", "input": { "version": 1, "name": "Mud", "light": { "nx-bg": "#777777", "nx-fg": "#888888" } }, "expect": { "ok": false, "code": "low_contrast", "at": "light.nx-fg on nx-bg (1.3:1)" } },
     {
       "name": "one side of a pair checks against Nexus's own other side",
       "input": { "version": 1, "name": "Pale", "light": { "nx-fg": "#ffffff" } },

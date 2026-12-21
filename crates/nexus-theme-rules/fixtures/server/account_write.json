@@ -1,0 +1,14 @@
+{
+  "suite": "account_write",
+  "about": "A body for PUT /v1/theme: selected and imported only. The version travels in If-Match, never in the body.",
+  "cases": [
+    { "name": "a choice with no imported themes", "input": { "selected": "paper" }, "expect": { "ok": true, "imported": 0 } },
+    {
+      "name": "a choice of an imported theme",
+      "input": { "selected": "custom-ink", "imported": [{ "id": "custom-ink", "theme": { "version": 1, "name": "Ink", "dark": { "nx-bg": "#0f1115", "nx-fg": "#e6e6e6" } } }] },
+      "expect": { "ok": true, "imported": 1 }
+    },
+    { "name": "a version in the body is refused", "input": { "selected": "paper", "version": 3 }, "expect": { "ok": false, "code": "unknown_field", "at": "version" } },
+    { "name": "any other key is refused", "input": { "selected": "paper", "etag": "3" }, "expect": { "ok": false, "code": "unknown_field", "at": "etag" } }
+  ]
+}

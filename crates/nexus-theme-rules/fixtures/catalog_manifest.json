@@ -49,7 +49,7 @@
     { "name": "short hex is not a manifest colour", "input": { "dark": { "main": "#000" } }, "expect": { "ok": false, "code": "bad_colour" } },
     { "name": "rgb() is not a manifest colour", "input": { "dark": { "main": "rgb(0 0 0)" } }, "expect": { "ok": false, "code": "bad_colour" } },
     { "name": "just above the line: #767676 on white is 4.54:1", "input": { "light": { "raised": "#ffffff", "main": "#ffffff", "text": "#767676", "sidebar": "#ffffff", "window": "#ffffff", "input": "#ffffff" } }, "expect": { "ok": true, "modes": ["light"] } },
-    { "name": "just below the line: #777777 on white is 4.48:1", "input": { "light": { "main": "#ffffff", "text": "#777777" } }, "expect": { "ok": false, "code": "low_contrast" } },
+    { "name": "just below the line: #777777 on white is 4.48:1", "input": { "light": { "main": "#ffffff", "text": "#777777" } }, "expect": { "ok": false, "code": "low_contrast", "at": "light.text on main (4.48:1)" } },
     { "name": "a pair neither side of which the theme sets is not measured", "input": { "dark": { "hover": "#2a2a2c" } }, "expect": { "ok": true, "modes": ["dark"] } }
   ]
 }

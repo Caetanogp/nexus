@@ -38,6 +38,9 @@
       "name": "a focused tool the layout hides",
       "input": { "focus": { "tool": "browser" }, "sidePane": { "tabs": ["artifacts", "agents", "side-chat"] } },
       "expect": { "ok": false, "code": "focus_hidden" }
-    }
+    },
+    { "name": "each tab in turn: an unknown id before a non-string is the unknown id", "input": { "sidePane": { "tabs": ["radio", 5] } }, "expect": { "ok": false, "code": "unknown_id", "at": "sidePane.tabs.radio" } },
+    { "name": "each tab in turn: a non-string before an unknown id is the bad list", "input": { "sidePane": { "tabs": [5, "radio"] } }, "expect": { "ok": false, "code": "bad_list" } },
+    { "name": "each place in turn: a twice-named place before a number is the duplicate", "input": { "sidebar": ["inbox", "inbox", 7] }, "expect": { "ok": false, "code": "duplicate_id" } }
   ]
 }
