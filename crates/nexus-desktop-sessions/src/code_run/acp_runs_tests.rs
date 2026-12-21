@@ -45,6 +45,27 @@ impl SessionFixture {
         }
     }
 
+    fn outside(&self, enabled: bool, keep_running: bool) -> GpuiOutside {
+        let machine = Arc::new(GpuiMachine {
+            host: self.bound.host.clone(),
+            home: self.bound.dir.path().into(),
+        });
+        let api = Engine::here(Arc::new(Api::new(self.runner.wb.clone(), machine)));
+        GpuiOutside {
+            sessions: super::super::LocalSessions::new(
+                api.clone(),
+                enabled.then(|| self.runner.clone()),
+                Arc::new(move || keep_running),
+            ),
+            api,
+            runtime: self.runner.runtime.clone(),
+            org: Arc::new(String::new),
+            client: Arc::new(|| None),
+            local_plans: Default::default(),
+            changed: Arc::new(|| {}),
+        }
+    }
+
     pub(in crate::code_run) async fn approve(&self, peer: &'static str, needs_env: bool) -> ProfileId {
         self.change_profiles(move |owner, profiles| {
             let id = ProfileId::generate();
@@ -341,6 +362,42 @@ async fn lists_approved_profiles_with_environment_as_unlaunchable() {
 }
 
 #[tokio::test]
+async fn listing_a_changed_profile_preserves_its_stored_approval() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = SessionFixture::new().await;
+    let peers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nexus-workbench/tests/fixtures/acp");
+    let command = fixture.bound.dir.path().join("local-agent");
+    symlink(peers.join("fresh"), &command).unwrap();
+    let definition = serde_json::json!({"version": 1, "name": "Local", "protocol": "acp", "command": command});
+    let id = fixture
+        .change_profiles(move |owner, profiles| {
+            let id = ProfileId::generate();
+            profiles.insert(
+                id,
+                owner,
+                LocalProfile::new(Profile::parse(&definition.to_string())?, BTreeMap::new())?,
+            )?;
+            let review = profiles.review(id, owner)?;
+            profiles.approve(id, owner, review)?;
+            Ok(id)
+        })
+        .await;
+    let replacement = fixture.bound.dir.path().join("replacement");
+    symlink(peers.join("load"), &replacement).unwrap();
+    std::fs::rename(replacement, command).unwrap();
+
+    let entries = fixture.runner.profiles().await.unwrap();
+    assert!(!entries.iter().find(|entry| entry.id == id).unwrap().launchable());
+    fixture
+        .change_profiles(move |owner, profiles| {
+            assert!(profiles.approved_profiles(owner).any(|(profile, _)| profile == id));
+            Ok(())
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn the_custom_peer_receives_the_id_that_outside_access_refuses() {
     let fixture = SessionFixture::new().await;
     let profile = fixture.approve("fresh", false).await;
@@ -353,18 +410,7 @@ async fn the_custom_peer_receives_the_id_that_outside_access_refuses() {
         .await;
     assert_eq!(sent, id);
 
-    let machine = Arc::new(GpuiMachine {
-        host: fixture.bound.host.clone(),
-        home: fixture.bound.dir.path().into(),
-    });
-    let outside = GpuiOutside {
-        api: Engine::here(Arc::new(Api::new(fixture.runner.wb.clone(), machine))),
-        runtime: fixture.runner.runtime.clone(),
-        org: Arc::new(String::new),
-        client: Arc::new(|| None),
-        local_plans: Default::default(),
-        changed: Arc::new(|| {}),
-    };
+    let outside = fixture.outside(true, false);
     let outside = nexus_task::spawn_blocking(move || {
         assert!(outside.is_session(&sent));
         assert!(!outside.is_session(&Uuid::now_v7().to_string()));
@@ -380,3 +426,6 @@ async fn the_custom_peer_receives_the_id_that_outside_access_refuses() {
         .await
         .expect("the app still recognizes its session across account changes");
 }
+
+#[path = "outside_acp_tests.rs"]
+mod outside_acp;

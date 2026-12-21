@@ -56,6 +56,9 @@ pub trait Host: Send + Sync {
     fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, String>;
     /// A prompt was answered: Settings shows the grants again.
     fn changed(&self) {}
+    fn supports_custom_acp(&self) -> bool {
+        false
+    }
     /// Whether `id` names one of this app's sessions, archived ones included. A process that one of them started may
     /// not act as the person ([`caller`]). A host that cannot tell answers yes.
     fn is_session(&self, _id: &str) -> bool {
@@ -182,7 +185,7 @@ impl Outside {
                 "serverInfo": {"name": "nexus_sessions", "version": nexus_desktop_core::app::version()}
             }),
             "ping" => json!({}),
-            "tools/list" => json!({"tools": tools::definitions(grant.scope)}),
+            "tools/list" => json!({"tools": tools::definitions(grant.scope, host.supports_custom_acp())}),
             "tools/call" => {
                 let name = message["params"]["name"].as_str().unwrap_or_default();
                 let mut args = message["params"]["arguments"].as_object().cloned().unwrap_or_default();
@@ -412,6 +415,7 @@ mod tests {
             call_with(&token, tools::SEND, json!({"session_id": "t_b", "text": "hi"})),
             call(&token, tools::START),
             call(&token, tools::STOP),
+            call(&token, tools::ANSWER_APPROVAL),
         ] {
             for caller in [&from_session, &Caller::Unidentified] {
                 let reply = outside.handle_from(&fake, &request, caller);

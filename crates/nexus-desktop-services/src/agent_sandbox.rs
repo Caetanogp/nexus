@@ -579,10 +579,12 @@ pub fn serve() -> Option<i32> {
     #[cfg(target_os = "macos")]
     crate::local_acp::install_registry_acl_check();
     #[cfg(target_os = "linux")]
-    nexus_workbench::local_acp::install_launch_setup(
-        crate::local_acp::check_launch_policy,
-        crate::local_acp::prepare_cli_config,
-    );
+    if crate::config::local_acp_enabled() {
+        nexus_workbench::local_acp::install_launch_setup(
+            crate::local_acp::check_launch_policy,
+            crate::local_acp::prepare_cli_config,
+        );
+    }
     if !policy::enabled() {
         return None;
     }

@@ -1,8 +1,6 @@
 use super::{Declaration, Entry, LocalProfile, LocalScope, ProfileId, Profiles};
 use crate::acp_profile::Profile;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use rusqlite::OpenFlags;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
 use uuid::Uuid;
@@ -73,13 +71,34 @@ impl Profiles {
         path: &Path,
         scope: &str,
         owner: LocalScope,
+        values: impl FnMut(ProfileId, &Profile) -> BTreeMap<String, String>,
+    ) -> Result<Self, &'static str> {
+        Self::load(|| open_database(path), scope, owner, values)
+    }
+
+    /// Read an initialized registry without creating it or changing approvals.
+    pub fn open_read_only(path: &Path, scope: &str, owner: LocalScope) -> Result<Self, &'static str> {
+        let open = || {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            return checked_database(path, flags);
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            Connection::open_with_flags(path, flags).map_err(|_| STORAGE)
+        };
+        Self::load(open, scope, owner, |_, _| BTreeMap::new())
+    }
+
+    fn load(
+        open: impl FnOnce() -> Result<Connection, &'static str>,
+        scope: &str,
+        owner: LocalScope,
         mut values: impl FnMut(ProfileId, &Profile) -> BTreeMap<String, String>,
     ) -> Result<Self, &'static str> {
         if scope.trim().is_empty() {
             return Err(STORAGE);
         }
         let mut profiles = Self::new(owner)?;
-        let db = open_database(path)?;
+        let db = open()?;
         if scope_move::blocked(&db, scope, owner)? {
             return Err(scope_move::MOVING);
         }

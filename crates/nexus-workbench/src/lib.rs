@@ -504,6 +504,10 @@ pub trait Host: Send + Sync + 'static {
     fn acp_setup(&self) -> Option<Arc<dyn app_actions::acp_setup::Review>> {
         None
     }
+    fn local_acp_profiles(&self) -> Result<serde_json::Value> {
+        Err(local_acp::LOCAL_ONLY.into())
+    }
+
     fn mcp_setup(&self) -> Option<Arc<dyn app_actions::mcp::Store>> {
         None
     }

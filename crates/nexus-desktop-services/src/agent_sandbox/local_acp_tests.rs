@@ -115,6 +115,7 @@ fn fixture_child(scenario: &str, home: &Path) -> std::process::Command {
         .args(["--exact", TEST, "--nocapture"])
         .env_clear()
         .env(SCENARIO, scenario)
+        .env("NEXUS_DESKTOP_LOCAL_ACP", "1")
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home)
         .env("NEXUS_CONFIG", home.join("cli.json"))

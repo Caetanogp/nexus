@@ -331,6 +331,10 @@ def serve(load, stack):
         elif method == "session/prompt":
             turn += 1
             script = params["prompt"][-1].get("text")
+            if script == "process-id":
+                text(session, str(os.getpid()))
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
             if script == "session-id":
                 text(session, os.getenv("NEXUS_SESSION_ID", "missing session ID"))
                 send(id=request, result=dict(stopReason="end_turn"))

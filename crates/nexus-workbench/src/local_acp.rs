@@ -147,7 +147,7 @@ pub use runtime::install_launch_setup;
 #[cfg(all(feature = "local-acp-test-support", any(target_os = "linux", target_os = "macos")))]
 #[doc(hidden)]
 pub use runtime::runtime_tests;
-pub use runtime::{LocalEvent, LocalProcess, StartLocal, launch_configured};
+pub use runtime::{LocalEvent, LocalProcess, StartLocal, check_launch_policy, launch_configured};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod memory_tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

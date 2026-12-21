@@ -14,6 +14,30 @@ use crate::orchestra::{AppActions, Grant};
 use crate::store::ThreadRecord;
 use crate::{Inner, Live, LiveState, TurnPhase, Workbench};
 
+pub const LIST_PROFILES: &str = "acp.profiles.list";
+
+pub(super) fn list_profiles(
+    workbench: &crate::Workbench,
+    _: &dyn super::Targets,
+    args: &serde_json::Map<String, Value>,
+) -> Result<super::Outcome, crate::linked::OrchError> {
+    if !args.is_empty() {
+        return Err(crate::linked::OrchError::new(
+            crate::linked::OrchCode::BadInput,
+            "This action takes no arguments.",
+        ));
+    }
+    let result = workbench
+        .inner
+        .host
+        .local_acp_profiles()
+        .map_err(crate::linked::OrchError::from)?;
+    Ok(super::Outcome {
+        result,
+        undo: Vec::new(),
+    })
+}
+
 pub const HELP: &str = "acp.setup.help";
 pub const PROPOSE: &str = "acp.setup.propose";
 pub const STATUS: &str = "acp.setup.status";
@@ -367,14 +391,17 @@ pub(crate) async fn available(wb: &Workbench, caller: &str, grant: Option<&Grant
     let Some(grant) = grant.filter(|grant| grant.toolsets.app == AppActions::Full).cloned() else {
         return false;
     };
-    let Some(review) = wb.inner.host.acp_setup() else {
-        return false;
-    };
     let wb = wb.clone();
     let caller = caller.to_owned();
-    nexus_task::spawn_blocking(move || context(&wb, &caller, &grant, review.as_ref()).is_some())
+    nexus_task::spawn_blocking(move || available_now(&wb, &caller, Some(&grant)))
         .await
         .unwrap_or(false)
+}
+
+pub(crate) fn available_now(wb: &Workbench, caller: &str, grant: Option<&Grant>) -> bool {
+    grant
+        .zip(wb.inner.host.acp_setup())
+        .is_some_and(|(grant, review)| context(wb, caller, grant, review.as_ref()).is_some())
 }
 
 #[cfg(test)]

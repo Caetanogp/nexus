@@ -68,6 +68,29 @@ fn unchanged(store: &Store, row: &FixtureThread) -> Result<()> {
 }
 
 #[test]
+fn latest_custom_events_are_bounded_ordered_and_scoped() -> Result<()> {
+    let store = Store::in_memory()?;
+    let row = thread(history("org", 1, 1)?, "one", "current", ThreadStatus::Idle);
+    insert(&store, &row)?;
+    for seq in 2..=4 {
+        store.append_custom(&row.scope, &row.id, Uuid::nil(), seq, &text("reply"), row.status)?;
+    }
+    let recent = store.latest_custom_events(&row.scope, &row.id, 2)?;
+    assert_eq!(
+        recent.iter().map(|event| event.seq).collect::<Vec<_>>(),
+        [Some(3), Some(4)]
+    );
+    assert!(
+        recent
+            .iter()
+            .all(|event| matches!(event.body, CustomEventBody::Event(_)))
+    );
+    assert!(store.latest_custom_events(&history("org", 1, 2)?, &row.id, 2).is_err());
+    assert!(store.latest_custom_events(&row.scope, &row.id, 0)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn custom_thread_lookup_requires_the_current_claim() -> Result<()> {
     let store = Store::in_memory()?;
     let row = thread(history("org", 1, 1)?, "one", "current", ThreadStatus::Idle);

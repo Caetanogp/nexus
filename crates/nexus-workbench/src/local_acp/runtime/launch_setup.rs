@@ -29,6 +29,11 @@ pub fn launch_configured() -> bool {
     LAUNCH_SETUP.get().is_some()
 }
 
+#[cfg(target_os = "linux")]
+pub fn check_launch_policy() -> Result<()> {
+    (LAUNCH_SETUP.get().ok_or(crate::local_acp::UNAVAILABLE)?.check_policy)()
+}
+
 pub(super) async fn prepare_launch() -> Result<PreparedLaunch> {
     // Desktop installs the launch setup on Linux only. macOS stays unavailable until it has a policy.
     let setup = *LAUNCH_SETUP.get().ok_or(crate::local_acp::UNAVAILABLE)?;

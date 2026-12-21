@@ -440,6 +440,11 @@ fn outside_access(
 ) -> Arc<OutsideAccess> {
     let outside_host = Arc::new(crate::outside::GpuiOutside {
         local_plans: host.local_providers_opt_in.clone(),
+        sessions: LocalSessions::new(
+            api.clone(),
+            AcpRunner::for_host(host, &api, runtime),
+            loops.keep_running.clone(),
+        ),
         api,
         runtime: runtime.clone(),
         org: {
@@ -2592,6 +2597,10 @@ impl Host for GpuiHost {
 
     fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {
         self.acp_proposals.clone().map(|review| review as _)
+    }
+
+    fn local_acp_profiles(&self) -> Result<Value, String> {
+        self.approved_acp_profiles()
     }
 
     fn mcp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::mcp::Store>> {

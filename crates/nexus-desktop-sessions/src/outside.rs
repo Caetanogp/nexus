@@ -24,13 +24,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use nexus_desktop_mcp::outside::grants::{GrantView, Grants, Scope};
 use nexus_desktop_mcp::outside::{ConsentRequest, Host, Outside, tools};
-use nexus_workbench::api::{CreateArgs, WorktreeArgs};
 use nexus_workbench::event::{PermissionMode, SessionAgent, Via};
+use nexus_workbench::{
+    acp_profile::ProfileId,
+    api::{CreateArgs, WorktreeArgs},
+    local_acp::{LOCAL_ONLY, SessionIdentity},
+};
 #[cfg(test)]
 use serde_json::json;
 use serde_json::{Map, Value};
 
-use crate::code_run::AgentAccess;
+use crate::code_run::{AgentAccess, LocalSessions};
+
+mod session_tools;
 use nexus_remote::engine::Engine;
 
 /// The Nexus app's identifier, which names the socket's folder.
@@ -271,6 +277,7 @@ fn choose_for(
 pub struct GpuiOutside {
     /// The runner's commands: this build's workbench, or the background service.
     pub api: Engine,
+    pub(crate) sessions: LocalSessions,
     pub runtime: tokio::runtime::Handle,
     /// The organization the runner is scoped to.
     pub org: Arc<dyn Fn() -> String + Send + Sync>,
@@ -301,24 +308,87 @@ impl Host for GpuiOutside {
         }
     }
 
+    fn supports_custom_acp(&self) -> bool {
+        self.sessions.custom_enabled().is_some()
+    }
+
     fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, String> {
-        // Stopping spawns the escalation timer, which needs the runtime.
-        if let Some(done) = self.runtime.block_on(tools::run(&self.api, name, args)) {
+        if let Some(done) = self
+            .runtime
+            .block_on(tools::run(&self.api, name, args, self.supports_custom_acp()))
+        {
             return done;
         }
         match name {
+            tools::START if args.contains_key("profile_id") => self.runtime.block_on(self.start_custom(args)),
             tools::START => self.start(args),
+            tools::LIST | tools::SHOW | tools::SEND | tools::STOP | tools::NAME | tools::ANSWER_APPROVAL => {
+                self.runtime.block_on(session_tools::run(self, name, args))
+            }
             _ => Err(format!("Unknown tool {name}.")),
         }
     }
 }
 
 impl GpuiOutside {
+    async fn start_custom(&self, args: &Map<String, Value>) -> Result<Value, String> {
+        self.sessions.custom_enabled().ok_or(LOCAL_ONLY)?;
+        let profile = args["profile_id"]
+            .as_str()
+            .and_then(ProfileId::parse)
+            .ok_or("profile_id must be an approved custom ACP profile ID.")?;
+        if let Some(agent) = args.get("agent")
+            && parse_agent(agent)? != SessionAgent::Acp
+        {
+            return Err("profile_id requires the custom ACP agent.".into());
+        }
+        if let Some(key) = args
+            .keys()
+            .find(|key| !matches!(key.as_str(), "profile_id" | "agent" | "project" | "prompt"))
+        {
+            return Err(format!("Custom ACP starts do not support {key}."));
+        }
+        let prompt = tools::text_arg(args, "prompt")?;
+        let query = tools::text_arg(args, "project")?;
+        let (_, projects, facts) = self.api.sessions().await?;
+        let project = tools::in_sight(tools::find_project(&projects, &query)?)?;
+        let session = self
+            .sessions
+            .start(
+                SessionIdentity::Acp(profile),
+                CreateArgs {
+                    project_id: project.id.clone(),
+                    agent: SessionAgent::Acp.as_str().into(),
+                    via: Via::Subscription.as_str().into(),
+                    text: prompt,
+                    request_id: None,
+                    model: None,
+                    permission_mode: String::new(),
+                    effort: None,
+                    fast: None,
+                    provider: None,
+                    images: Vec::new(),
+                    files: Vec::new(),
+                    worktree: None,
+                    orchestration: None,
+                    name: None,
+                },
+                None,
+                None,
+                None,
+            )
+            .await?;
+        Ok(tools::summary(&session.summary, &projects, facts.as_ref()))
+    }
+
     /// Starts a session as New session does, with [`choose_for`]'s choices, and stops it if it came up above the mode
     /// asked for. The answer is the session's summary, with what its agent runs with by the store owner's `facts`.
     fn start(&self, args: &Map<String, Value>) -> Result<Value, String> {
         let remembered = crate::paths::new_session_defaults(&(self.org)());
         let agent = start_agent(args, &remembered)?;
+        if agent == SessionAgent::Acp && self.supports_custom_acp() {
+            return Err("A custom ACP start requires profile_id from acp.profiles.list.".into());
+        }
         let prompt = tools::text_arg(args, "prompt")?;
         let query = tools::text_arg(args, "project")?;
         let model = args

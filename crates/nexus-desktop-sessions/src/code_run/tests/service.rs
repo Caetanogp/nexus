@@ -539,6 +539,7 @@ pub fn outside_access_and_the_pull_request_watch_reach_the_services_sessions() {
     let outside = crate::outside::GpuiOutside {
         local_plans: nexus_workbench::provider::LocalProvidersOptIn::Disabled,
         api: runner.api.clone(),
+        sessions: runner.local_sessions(),
         runtime: runtime(),
         org: Arc::new(|| "acme".into()),
         client: Arc::new(|| None),

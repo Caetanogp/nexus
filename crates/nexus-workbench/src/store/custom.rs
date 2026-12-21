@@ -536,14 +536,42 @@ impl Store {
     }
 
     pub(crate) fn custom_events(&self, scope: &HistoryScope, id: &str) -> Result<Vec<CustomEvent>> {
+        self.read_custom_events(scope, id, None)
+    }
+
+    pub(crate) fn latest_custom_events(
+        &self,
+        scope: &HistoryScope,
+        id: &str,
+        limit: usize,
+    ) -> Result<Vec<CustomEvent>> {
+        self.read_custom_events(scope, id, Some(limit))
+    }
+
+    fn read_custom_events(&self, scope: &HistoryScope, id: &str, limit: Option<usize>) -> Result<Vec<CustomEvent>> {
         let mut stmt = self
             .db
-            .prepare(
+            .prepare(if limit.is_some() {
+                "select e.seq,e.at,e.body from custom_threads t
+             left join (select seq,at,body from custom_events where thread_id=?4 order by seq desc limit ?5) e on true
+             where t.scope=?1 and t.installation=?2 and t.owner=?3 and t.id=?4 order by e.seq"
+            } else {
                 "select e.seq,e.at,e.body from custom_threads t left join custom_events e on e.thread_id=t.id
-             where t.scope=?1 and t.installation=?2 and t.owner=?3 and t.id=?4 order by e.seq",
-            )
+             where t.scope=?1 and t.installation=?2 and t.owner=?3 and t.id=?4 order by e.seq"
+            })
             .map_err(sql)?;
-        let mut rows = stmt.query(scope.params(id)).map_err(sql)?;
+        let (workbench, installation, owner, thread) = scope.params(id);
+        let mut rows = match limit {
+            Some(limit) => stmt.query((
+                workbench,
+                installation,
+                owner,
+                thread,
+                limit.min(i64::MAX as usize) as i64,
+            )),
+            None => stmt.query((workbench, installation, owner, thread)),
+        }
+        .map_err(sql)?;
         let Some(first) = rows.next().map_err(sql)? else {
             return Err("Unknown custom session.".into());
         };
@@ -551,7 +579,8 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut events = Vec::new();
-        let mut previous = 0;
+        // A bounded read starts inside the history. Its first row does not imply a gap.
+        let mut previous = limit.is_none().then_some(0);
         push_custom_event(&mut events, &mut previous, first)?;
         while let Some(row) = rows.next().map_err(sql)? {
             push_custom_event(&mut events, &mut previous, row)?;
@@ -724,7 +753,7 @@ fn insert_custom_event(db: &Transaction<'_>, id: &str, at: i64, body: &WbEvent) 
     Ok(seq)
 }
 
-fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut i64, row: &Row<'_>) -> Result<()> {
+fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut Option<i64>, row: &Row<'_>) -> Result<()> {
     let at = row.get_ref(1).map_err(sql)?.as_i64().ok();
     let seq = row.get_ref(0).map_err(sql)?.as_i64().ok().filter(|seq| *seq > 0);
     let Some(seq) = seq else {
@@ -735,7 +764,7 @@ fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut i64, row: &Ro
         });
         return Ok(());
     };
-    let expected = previous.saturating_add(1);
+    let expected = previous.map_or(seq, |previous| previous.saturating_add(1));
     if seq > expected {
         events.push(CustomEvent {
             seq: Some(expected),
@@ -755,7 +784,7 @@ fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut i64, row: &Ro
         at,
         body,
     });
-    *previous = seq;
+    *previous = Some(seq);
     Ok(())
 }
 

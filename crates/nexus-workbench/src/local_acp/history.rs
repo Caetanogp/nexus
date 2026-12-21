@@ -419,6 +419,10 @@ impl History<'_> {
         self.with_owner(|store, _, scope| store.update_custom_details(&scope, id, archived, pinned, name, title))
     }
 
+    pub fn latest_events(&self, id: &str, limit: usize) -> Result<Vec<CustomEvent>> {
+        self.with_owner(|store, _, scope| store.latest_custom_events(&scope, id, limit))
+    }
+
     pub fn events(&self, id: &str) -> Result<Vec<CustomEvent>> {
         self.with_owner(|store, _, scope| store.custom_events(&scope, id))
     }

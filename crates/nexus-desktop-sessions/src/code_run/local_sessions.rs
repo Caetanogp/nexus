@@ -46,7 +46,7 @@ impl CodeRunner {
 }
 
 impl LocalSessions {
-    pub(super) fn new(
+    pub(crate) fn new(
         engine: Engine,
         acp: Option<AcpRunner>,
         keep_running: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -59,7 +59,7 @@ impl LocalSessions {
         }
     }
 
-    fn custom_enabled(&self) -> Option<&AcpRunner> {
+    pub(crate) fn custom_enabled(&self) -> Option<&AcpRunner> {
         self.acp.as_ref().filter(|_| !(self.keep_running)())
     }
 
@@ -77,16 +77,20 @@ impl LocalSessions {
             .into_iter()
             .map(LocalSession::builtin)
             .collect::<Result<Vec<_>, _>>()?;
+        self.append_custom(&mut sessions, |session| session).await;
+        Ok(sessions)
+    }
+
+    pub(crate) async fn append_custom<T>(&self, sessions: &mut Vec<T>, map: impl Fn(LocalSession) -> T) {
         if let Some(acp) = self.custom_enabled() {
             match acp.threads().await {
                 Ok(threads) if self.custom_enabled().is_some() => {
-                    sessions.extend(threads.into_iter().map(project::session));
+                    sessions.extend(threads.into_iter().map(project::session).map(map));
                 }
                 Err(error) if error != LOCAL_ONLY => log::warn!("Could not list local ACP sessions: {error}"),
                 _ => {}
             }
         }
-        Ok(sessions)
     }
 
     pub async fn resolve(&self, id: &str) -> Result<LocalSession, String> {
@@ -113,6 +117,18 @@ impl LocalSessions {
             return Ok(project::events(&id, after, events));
         }
         self.engine.thread_events(id, after).await
+    }
+
+    pub(crate) async fn latest_events(&self, id: String, limit: usize) -> Result<Vec<StoredEvent>, String> {
+        let Some(acp) = self.custom_for(&id)? else {
+            return self.engine.latest_events(id, limit).await;
+        };
+        let thread = id.clone();
+        let events = acp
+            .read_history(move |history| history.latest_events(&thread, limit))
+            .await?;
+        self.custom_enabled().ok_or(LOCAL_ONLY)?;
+        Ok(project::events(&id, 0, events))
     }
 
     pub async fn start(
@@ -207,6 +223,13 @@ impl LocalSessions {
                 .await;
         }
         self.engine.interrupt_guarded(&id, valid.as_ref()).await
+    }
+
+    pub(crate) async fn pending_custom_approvals(&self, id: String) -> Result<Vec<String>, String> {
+        let acp = self.custom_for(&id)?.ok_or(LOCAL_ONLY)?;
+        let pending = acp.pending_approvals(id).await?;
+        self.custom_enabled().ok_or(LOCAL_ONLY)?;
+        Ok(pending)
     }
 
     pub async fn approve(

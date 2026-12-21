@@ -65,7 +65,9 @@ Custom history returns `CustomThread` and `CustomEvent` from the separate store.
 Custom threads store creation and activity times, archive and pin flags, and an optional name.
 Desktop projects custom history for transcript reads through its local session layer.
 The layer also dispatches starts, messages, interrupts, stops, approval responses and session updates.
-The picker, sidebar and outside-access tools still use the built-in session paths.
+On Linux, start Desktop with `NEXUS_DESKTOP_LOCAL_ACP=1` to use approved profiles through outside access.
+Use `acp.profiles.list` to find profile IDs and `start_session` with `profile_id` to start one.
+Use the session ID from `list_sessions` to read, message, interrupt or answer an approval.
 
 ## Capability and boundary checks
 

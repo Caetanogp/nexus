@@ -174,6 +174,14 @@ pub trait Targets {
 /// Every action, in the order `find_app_action` lists them.
 pub const CATALOG: &[Action] = &[
     Action {
+        id: acp_setup::LIST_PROFILES,
+        summary: "List approved custom ACP profiles and show which can launch.",
+        args: store::no_args,
+        tier: Tier::Read,
+        runs: Runs::Store(acp_setup::list_profiles),
+        ui: None,
+    },
+    Action {
         id: acp_setup::HELP,
         summary: "Help set up a custom ACP agent in Desktop. Show configuration examples and review steps.",
         args: store::no_args,

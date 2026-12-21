@@ -235,19 +235,37 @@ impl Adapter {
         let epoch = self.ready_epoch()?;
         let adapter = self.clone();
         let result = runtime
-            .spawn_blocking_boxed(move || {
-                let installation = adapter.checked_installation()?;
-                let _profiles = adapter.runtime_owner.profile_work.read().map_err(|_| LOCAL_ONLY)?;
-                adapter.require_epoch(epoch, installation)?;
-                let result = operation(&adapter, epoch, installation);
-                adapter.require_epoch(epoch, adapter.checked_installation()?)?;
-                result
-            })
+            .spawn_blocking_boxed(move || adapter.with_operation(epoch, operation))
             .await
             .map_err(|_| UNAVAILABLE)?;
         if self.ready_epoch()? != epoch {
             return Err(LOCAL_ONLY.into());
         }
+        result
+    }
+
+    pub(in crate::code_run) fn with_profile_read<T>(
+        &self,
+        read: impl FnOnce(LocalScope, &Profiles) -> T,
+    ) -> Result<T, String> {
+        self.with_operation(self.ready_epoch()?, |adapter, epoch, installation| {
+            let ready = adapter.require_epoch(epoch, installation)?;
+            let path = local_acp::existing_profile_database()?;
+            let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
+            Ok(read(ready.owner, &profiles))
+        })
+    }
+
+    fn with_operation<T>(
+        &self,
+        epoch: Uuid,
+        operation: impl FnOnce(&Self, Uuid, Uuid) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let installation = self.checked_installation()?;
+        let _profiles = self.runtime_owner.profile_work.read().map_err(|_| LOCAL_ONLY)?;
+        self.require_epoch(epoch, installation)?;
+        let result = operation(self, epoch, installation);
+        self.require_epoch(epoch, self.checked_installation()?)?;
         result
     }
 

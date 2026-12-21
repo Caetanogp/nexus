@@ -64,6 +64,13 @@ impl Entry {
             pending_invalidation: false,
         }
     }
+
+    fn declaration_changed(&self, current: &Declaration) -> bool {
+        self.target.as_ref().is_some_and(|target| *target != current.resolved)
+            || self
+                .fingerprint
+                .is_some_and(|old| old != fingerprint(&self.local, current))
+    }
 }
 
 /// The declaration and its identity from the same current approval.
@@ -213,6 +220,23 @@ impl Profiles {
         self.resolve(id, scope).map(|profile| profile.declaration())
     }
 
+    /// Check the saved approval without changing its revision or revoking it.
+    pub fn check_approval(&self, id: ProfileId, scope: LocalScope) -> Result<(), &'static str> {
+        self.check_scope(scope)?;
+        let entry = self.entries.get(&id).ok_or(STALE_REVIEW)?;
+        if entry.fingerprint.is_none()
+            || entry.pending_invalidation
+            || self.storage.as_ref().is_some_and(|store| !store.current(id, entry))
+        {
+            return Err(STALE_REVIEW);
+        }
+        let current = entry.local.declaration()?;
+        if entry.declaration_changed(&current) {
+            return Err(STALE_REVIEW);
+        }
+        policy::executable(&current.resolved)
+    }
+
     pub fn resolve(&mut self, id: ProfileId, scope: LocalScope) -> Option<ApprovedProfile<'_>> {
         self.check_scope(scope).ok()?;
         let entry = self.entries.get_mut(&id)?;
@@ -263,10 +287,7 @@ impl Profiles {
             Self::save_approval(storage, id, entry, None)?;
         }
         let current = entry.local.declaration()?;
-        let changed = entry.target.as_ref().is_some_and(|target| *target != current.resolved)
-            || entry
-                .fingerprint
-                .is_some_and(|old| old != fingerprint(&entry.local, &current));
+        let changed = entry.declaration_changed(&current);
         entry.target = Some(current.resolved.clone());
         if changed {
             Self::save_approval(storage, id, entry, None)?;

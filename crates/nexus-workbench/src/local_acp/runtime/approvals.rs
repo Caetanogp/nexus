@@ -58,6 +58,17 @@ impl Approvals {
         }
     }
 
+    pub(super) fn available(&self) -> Vec<String> {
+        match &*self.admission() {
+            Admission::Open(live) => live
+                .iter()
+                .filter(|(_, state)| **state == Reservation::Available)
+                .map(|(id, _)| id.clone())
+                .collect(),
+            Admission::Paused | Admission::Closed => Vec::new(),
+        }
+    }
+
     pub(super) fn reserve(&self, queue: &mpsc::Sender<Decision>, request_id: String, allow: bool) -> Result<()> {
         let mut state = self.admission();
         let Admission::Open(live) = &mut *state else {

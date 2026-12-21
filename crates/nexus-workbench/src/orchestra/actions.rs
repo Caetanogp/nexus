@@ -116,6 +116,7 @@ fn find(args: &Map<String, Value>, full: bool, mcp_setup: bool, acp_setup: bool)
         .filter(|action| match action.runs {
             Runs::Mcp(_) => mcp_setup,
             Runs::AcpSetup(_) => acp_setup,
+            Runs::Store(_) if action.id == app_actions::acp_setup::LIST_PROFILES => full && acp_setup,
             Runs::Store(_) | Runs::Window(_) | Runs::Undo => full,
         })
         .map(|action| action.describe())
@@ -158,6 +159,11 @@ fn run(
             OrchCode::UnknownAction,
             "Only setup actions are available in this session.",
         ));
+    }
+    if action.id == app_actions::acp_setup::LIST_PROFILES
+        && !app_actions::acp_setup::available_now(workbench, caller, grant)
+    {
+        return Ok(app_actions::acp_setup::unavailable());
     }
     let title = gate(workbench, caller, action)?;
     if let Runs::Undo = action.runs {
