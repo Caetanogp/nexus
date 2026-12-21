@@ -93,6 +93,14 @@ impl Harness for Acp {
         id.to_string()
     }
 
+    fn reads_model_catalog(&self) -> bool {
+        false
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        false
+    }
+
     fn answers_asks(&self) -> bool {
         false
     }
@@ -200,6 +208,10 @@ impl Harness for Acp {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        false
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

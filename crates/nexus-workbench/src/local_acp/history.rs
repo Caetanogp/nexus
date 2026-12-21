@@ -408,6 +408,18 @@ impl History<'_> {
         self.with_owner(|store, _, scope| store.custom_events(&scope, id))
     }
 
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
+        self.with_owner(|store, _, scope| store.set_custom_archived(&scope, id, archived))
+    }
+
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<()> {
+        self.with_owner(|store, _, scope| store.set_custom_pinned(&scope, id, pinned))
+    }
+
+    pub fn set_name(&self, id: &str, name: Option<&str>) -> Result<()> {
+        self.with_owner(|store, _, scope| store.set_custom_name(&scope, id, name))
+    }
+
     pub fn delete(&self, id: &str) -> Result<()> {
         self.with_owner(|store, _, scope| store.delete_custom(&scope, id))
     }

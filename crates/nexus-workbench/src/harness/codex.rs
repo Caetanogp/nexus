@@ -150,6 +150,14 @@ impl Harness for Codex {
         self.provider_model_id(id)
     }
 
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
+    }
+
     fn answers_asks(&self) -> bool {
         false
     }
@@ -340,6 +348,10 @@ impl Harness for Codex {
             auto_rotate_by_default: false,
             moves_running_session: false,
         })
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

@@ -73,6 +73,26 @@ fn list(id: &str) -> Vec<Model> {
 }
 
 #[tokio::test]
+async fn custom_acp_model_discovery_is_refused() {
+    let cache = Arc::new(Cache::new(Arc::new(probe_answers([]))));
+    assert!(
+        cache
+            .get(SessionAgent::Acp)
+            .await
+            .is_err_and(|error| error.contains("Model discovery"))
+    );
+    assert_eq!(
+        cache
+            .get(SessionAgent::Nexus)
+            .await
+            .expect("Nexus machine information")
+            .info
+            .agent,
+        SessionAgent::Nexus
+    );
+}
+
+#[tokio::test]
 async fn a_cold_miss_retries_discovery_immediately() {
     let machine = Arc::new(probe_answers([None, Some(list("neon"))]));
     let cache = Arc::new(Cache::new(machine));

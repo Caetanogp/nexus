@@ -339,7 +339,9 @@ pub(crate) fn missing_login(agent: SessionAgent, dir: &Path) -> bool {
 /// A new account of `agent` in `root`, sharing what `home` (the agent's own folder) has. It is signed out until the
 /// agent's login runs with its folder.
 pub fn add(root: &Path, agent: SessionAgent, home: &Path) -> Result<String> {
-    crate::local_acp::require_builtin(agent)?;
+    if !harness(agent).creates_account_dirs() {
+        return Err("Account folders are unavailable for this agent.".into());
+    }
     let id = format!("a_{}", crate::now_ms());
     let parent = root.join(agent.as_str());
     let dir = parent.join(&id);
@@ -449,6 +451,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nexus-accounts-{name}-{}", crate::now_ms()));
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
         dir
+    }
+
+    #[test]
+    fn custom_acp_account_creation_is_refused_before_creating_a_directory() {
+        let dir = tempfile::tempdir().expect("test directory");
+        let root = dir.path().join("accounts");
+        let refusal = add(&root, SessionAgent::Acp, dir.path()).expect_err("custom ACP has no account folders");
+        assert!(refusal.contains("Account folders"));
+        assert!(!root.exists());
+
+        let id = add(&root, SessionAgent::Nexus, dir.path()).expect("built-in fallback account");
+        assert!(root.join("nexus").join(id).is_dir());
     }
 
     #[test]

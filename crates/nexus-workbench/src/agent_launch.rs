@@ -4,6 +4,7 @@ pub mod gateway;
 
 use crate::driver::label;
 use crate::event::{SessionAgent, SessionKind, Via};
+use crate::harness::harness;
 use crate::provider::{
     CliSubscriptionProvider, LaunchContext, LaunchRoute, LocalProviders, LocalProvidersOptIn, OfferContext, Prepared,
     Provider,
@@ -119,7 +120,9 @@ fn provider_model(agent: SessionAgent, model: &str) -> String {
 
 /// The model the agent should run, by Gateway's rules, as the desktop app and `nexus claude` decide it.
 pub async fn choose_model(client: &Client, agent: SessionAgent, asked: Option<&str>) -> Result<Option<String>, String> {
-    crate::local_acp::require_builtin(agent)?;
+    if !harness(agent).uses_gateway_model_policy() {
+        return Err("Gateway model selection is unavailable for this agent.".into());
+    }
     let name = agent.as_str();
     if agents::is_auto_name(asked) {
         let check = client
@@ -949,6 +952,19 @@ pub(crate) mod tests {
     use super::*;
     use nexus_agents::Agent;
     use nexus_client::agents::{LaunchOptions, Route};
+
+    #[tokio::test]
+    async fn gateway_model_choice_refuses_custom_acp() {
+        let (url, server) =
+            fake_gateway(|path, _| -> Option<(u16, Value)> { panic!("custom ACP reached Gateway at {path}") }).await;
+        let client = Client::new(nexus_client::ClientOptions::new(&url));
+        assert!(
+            choose_model(&client, SessionAgent::Acp, None)
+                .await
+                .is_err_and(|error| error.contains("Gateway model selection"))
+        );
+        server.abort();
+    }
 
     fn local_request(agent: SessionAgent) -> crate::LaunchRequest {
         crate::LaunchRequest {

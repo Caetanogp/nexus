@@ -641,6 +641,59 @@ mod unix {
         assert!(history.fail_start(&resumed).is_err());
         Ok(())
     }
+
+    #[tokio::test]
+    async fn session_details_require_the_trusted_history_owner() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(crate::store::sql)?;
+        let mut fixture = TestHarness::new(dir.path())?;
+        let host = Arc::new(TestHost(Mutex::new(fixture.owner)));
+        let wb = open(&dir.path().join("history.sqlite3"), &host)?;
+        let history = wb.custom_acp_history();
+        let profile = ProfileId::generate();
+        fixture.approve(profile, "Saved")?;
+        let run = history.record_start(&fixture.start(&wb, profile)?, "project", "Saved")?;
+
+        host.0.lock().expect("owner").user = Uuid::new_v4();
+        assert!(history.set_archived(run.id(), true).is_err());
+        assert!(history.set_pinned(run.id(), true).is_err());
+        assert!(history.set_name(run.id(), Some("wrong-owner")).is_err());
+        host.0.lock().expect("owner").user = fixture.owner.user;
+        let saved = &history.threads()?[0];
+        assert!(!saved.archived && !saved.pinned && saved.name.is_none());
+
+        history.set_archived(run.id(), true)?;
+        history.set_pinned(run.id(), true)?;
+        history.set_name(run.id(), Some("saved"))?;
+        let saved = &history.threads()?[0];
+        assert!(saved.archived && saved.pinned);
+        assert_eq!(saved.name.as_deref(), Some("saved"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn appending_startup_events_updates_activity_time() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(crate::store::sql)?;
+        let mut fixture = TestHarness::new(dir.path())?;
+        let host = Arc::new(TestHost(Mutex::new(fixture.owner)));
+        let wb = open(&dir.path().join("history.sqlite3"), &host)?;
+        let history = wb.custom_acp_history();
+        let profile = ProfileId::generate();
+        fixture.approve(profile, "Saved")?;
+        let run = history.record_start(&fixture.start(&wb, profile)?, "project", "Saved")?;
+        let initial = &history.threads()?[0];
+        assert!(initial.created_at > 0);
+        assert_eq!(initial.created_at, initial.updated_at);
+
+        let at = initial.updated_at + 10;
+        history.append(&run, at, &text("startup event"), ThreadStatus::Starting)?;
+        history.append(&run, at - 1, &text("older event"), ThreadStatus::Starting)?;
+
+        let saved = &history.threads()?[0];
+        assert_eq!(saved.created_at, initial.created_at);
+        assert_eq!(saved.updated_at, at);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn startup_and_exit_cleanup_follow_the_original_run_across_account_switches() -> Result<()> {
         let dir = tempfile::tempdir().map_err(crate::store::sql)?;

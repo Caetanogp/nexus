@@ -230,6 +230,14 @@ impl Harness for Grok {
         id.to_owned()
     }
 
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
+    }
+
     fn answers_asks(&self) -> bool {
         false
     }
@@ -375,6 +383,10 @@ impl Harness for Grok {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

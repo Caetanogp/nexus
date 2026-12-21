@@ -7,6 +7,7 @@ use futures::StreamExt;
 use crate::Result;
 use crate::api::{AgentInfo, Machine};
 use crate::event::SessionAgent;
+use crate::harness::harness;
 
 const TTL: Duration = Duration::from_secs(5 * 60);
 const UNKNOWN_MODEL_TTL: Duration = Duration::from_secs(30);
@@ -82,7 +83,9 @@ impl Cache {
     }
 
     async fn read(&self, agent: SessionAgent, max_age: Duration) -> Result<Entry> {
-        crate::local_acp::require_builtin(agent)?;
+        if !harness(agent).reads_model_catalog() {
+            return Err("Model discovery is unavailable for this agent.".into());
+        }
         let machine = self.machine.clone();
         let (mut info, path) = nexus_task::spawn_blocking(move || (machine.agent(agent), machine.tool_path()))
             .await
