@@ -357,11 +357,17 @@ def serve(load, stack):
                 try:
                     # Bound the child's lifetime even if the runner fails to stop it.
                     child = subprocess.Popen(
-                        ["/bin/sleep", "15"], start_new_session=True,
-                        stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL)
+                        [sys.executable, "-I", "-c",
+                         "import sys, time; print('ready', file=sys.stderr, flush=True); time.sleep(15)"],
+                        start_new_session=True, stdin=subprocess.DEVNULL,
+                        stdout=stdout, stderr=subprocess.PIPE)
                 finally:
                     if not holds_output:
                         signal.signal(signal.SIGTERM, previous)
+                # Popen can return before exec makes the child's environment readable.
+                with child.stderr as ready:
+                    if ready.readline() != b"ready\n":
+                        raise RuntimeError("detached descendant did not start")
                 trace(detached_pid=child.pid, run_mark=os.getenv("NEXUS_RUN"))
                 send(id=request, result=dict(stopReason="end_turn"))
                 if holds_output:
