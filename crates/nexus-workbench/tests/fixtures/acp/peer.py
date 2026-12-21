@@ -212,13 +212,36 @@ if __name__ == "__main__":
     sys.exit(0)
 
 
+def open_descriptors():
+    import errno
+    import fcntl
+    import resource
+
+    # Probe without opening a directory descriptor in the child.
+    _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    limit = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
+    opened = []
+    for fd in range(limit):
+        try:
+            fcntl.fcntl(fd, fcntl.F_GETFD)
+        except OSError as error:
+            if error.errno != errno.EBADF:
+                raise
+        else:
+            opened.append(fd)
+    return opened
+
+
 def run(load):
     if sys.argv[1:] != (["--stdio"] if load else []):
         sys.exit(2)
     keys = ("ACP_SAMPLE", "NEXUS_SESSION_ID", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
             "NEXUS_API_KEY", "NEXUS_APP_TOKEN", "NEXUS_MCP_ADDRESS",
             "SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS", "UNRELATED_ACP_PARENT")
-    trace(pid=os.getpid(), env={key: key in os.environ for key in keys})
+    startup = dict(pid=os.getpid(), env={key: key in os.environ for key in keys})
+    if os.getenv("ACP_REPORT_FDS"):
+        startup["open_fds"] = open_descriptors()
+    trace(**startup)
     if config := os.getenv("ACP_EXPECTED_CONFIG"):
         assert os.getenv("NEXUS_CONFIG") == config, "Unexpected CLI config path"
         assert not Path(config).exists(), "CLI config holds saved settings"

@@ -19,6 +19,8 @@ mod group;
 mod session;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use session::DispatchedApproval;
+#[cfg(all(feature = "local-acp-test-support", any(target_os = "linux", target_os = "macos")))]
+pub use session::tests as runtime_tests;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod launch_setup;
@@ -78,7 +80,10 @@ struct Control {
     group: group::Group,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     mark: crate::run_mark::RunMark,
-    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        any(test, feature = "local-acp-test-support"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
     spawned_pid: u32,
     stop: watch::Sender<bool>,
     interrupt: watch::Sender<()>,
@@ -245,7 +250,7 @@ impl Workbench {
         cwd: &Path,
     ) -> Result<LocalProcess> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        return session::launch(self, request, profiles, cwd).await;
+        return session::launch(self, request, profiles, cwd, launch_setup::prepare_launch()).await;
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (request, profiles, cwd);

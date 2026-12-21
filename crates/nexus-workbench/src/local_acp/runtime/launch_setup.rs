@@ -1,6 +1,7 @@
 use crate::Result;
 
 type CheckLaunchPolicy = fn() -> Result<()>;
+pub(super) type PreparedLaunch = (CheckLaunchPolicy, Option<crate::agent_cli_config::EmptyConfig>);
 
 #[derive(Clone, Copy)]
 struct LaunchSetup {
@@ -28,7 +29,7 @@ pub fn launch_configured() -> bool {
     LAUNCH_SETUP.get().is_some()
 }
 
-pub(super) async fn prepare_launch() -> Result<(CheckLaunchPolicy, Option<crate::agent_cli_config::EmptyConfig>)> {
+pub(super) async fn prepare_launch() -> Result<PreparedLaunch> {
     // Desktop installs the launch setup on Linux only. macOS stays unavailable until it has a policy.
     let setup = *LAUNCH_SETUP.get().ok_or(crate::local_acp::UNAVAILABLE)?;
     nexus_task::spawn_blocking(move || {
@@ -37,12 +38,4 @@ pub(super) async fn prepare_launch() -> Result<(CheckLaunchPolicy, Option<crate:
     })
     .await
     .map_err(|error| format!("Could not prepare the local ACP agent: {error}"))?
-}
-
-#[cfg(all(test, target_os = "macos"))]
-pub(super) fn install_fixture() {
-    LAUNCH_SETUP.get_or_init(|| LaunchSetup {
-        check_policy: || Ok(()),
-        prepare_config: || None,
-    });
 }

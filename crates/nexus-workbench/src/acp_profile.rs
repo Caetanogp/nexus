@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "local-acp-test-support")))]
 pub(crate) fn test_registry_directory() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
     tempfile::Builder::new()

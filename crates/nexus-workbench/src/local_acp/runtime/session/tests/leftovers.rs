@@ -18,8 +18,8 @@ async fn start_descendant(fixture: &Fixture, process: &mut LocalProcess, script:
     (pid, mark.into())
 }
 
-#[tokio::test]
-async fn runtime_ends_a_marked_descendant_in_a_separate_session() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_ends_a_marked_descendant_in_a_separate_session() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -39,8 +39,8 @@ async fn runtime_ends_a_marked_descendant_in_a_separate_session() {
     .expect("the detached process must end with the run");
 }
 
-#[tokio::test]
-async fn runtime_force_stop_ends_detached_descendants_before_the_actor_can_clean_up() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_force_stop_ends_detached_descendants_before_the_actor_can_clean_up() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -60,8 +60,8 @@ async fn runtime_force_stop_ends_detached_descendants_before_the_actor_can_clean
     process.wait().await.expect_err("forced shutdown killed the peer");
 }
 
-#[tokio::test]
-async fn runtime_reaps_detached_descendants_that_hold_stdout_open_on_peer_exit() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_reaps_detached_descendants_that_hold_stdout_open_on_peer_exit() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();

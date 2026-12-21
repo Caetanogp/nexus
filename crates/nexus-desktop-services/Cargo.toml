@@ -87,4 +87,5 @@ nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 rusqlite = "0.41.1"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+nexus-workbench = { path = "../nexus-workbench", features = ["local-acp-test-support"] }
 gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["font-kit"] }

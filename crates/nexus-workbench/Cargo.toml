@@ -44,6 +44,8 @@ opencode = ["nexus-client/mcp"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
 grok = ["nexus-agents/grok"]
 memory-mcp = ["nexus-client/mcp"]
+# Let Desktop CI run the Workbench ACP tests on macOS without making the launcher available.
+local-acp-test-support = ["dep:tempfile", "tokio/test-util"]
 
 [dependencies]
 nexus-task = { path = "../nexus-task" }
@@ -92,6 +94,9 @@ sha2 = "=0.11.1"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 # This computer's IANA time zone, for a schedule moved to a bot's `time` trigger (`schedules::to_bots`).
 iana-time-zone = "=0.1.65"
+
+# Used by ACP fixtures when Desktop runs the tests from another crate.
+tempfile = { version = "=3.27.0", optional = true }
 
 [build-dependencies]
 serde_json = "=1.0.157"

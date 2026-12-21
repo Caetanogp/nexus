@@ -10,8 +10,8 @@ async fn action(process: &mut LocalProcess, fixture: &Fixture, script: &str) -> 
     (is_error, value)
 }
 
-#[tokio::test]
-async fn action_discovery_lists_only_the_current_session_read() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn action_discovery_lists_only_the_current_session_read() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture.try_fresh_in(&wb, &project).await.expect("start the peer");
     ready(&mut process).await;
@@ -25,8 +25,8 @@ async fn action_discovery_lists_only_the_current_session_read() {
     process.stop().await.expect("stop the peer");
 }
 
-#[tokio::test]
-async fn each_authenticated_peer_reads_its_own_session() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn each_authenticated_peer_reads_its_own_session() {
     let mut fixture = Fixture::new();
     fixture.values.insert("ACP_UNIQUE_NATIVE".into(), "1".into());
     let (fixture, wb, _, project) = approved_memory_fixture(fixture);
@@ -36,7 +36,7 @@ async fn each_authenticated_peer_reads_its_own_session() {
             .custom_acp_history()
             .select(SessionIdentity::Acp(fixture.id), &mut profiles)
             .expect("select fixture approval");
-        wb.start_local_acp(
+        wb.start_local_acp_fixture(
             StartLocal::Fresh {
                 selection,
                 project_id: &project,
@@ -73,8 +73,8 @@ async fn each_authenticated_peer_reads_its_own_session() {
     second.stop().await.expect("stop the second peer");
 }
 
-#[tokio::test]
-async fn the_old_bearer_cannot_read_after_its_history_claim_is_replaced() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn the_old_bearer_cannot_read_after_its_history_claim_is_replaced() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture.try_fresh_in(&wb, &project).await.expect("start the peer");
     ready(&mut process).await;
@@ -117,8 +117,8 @@ async fn the_old_bearer_cannot_read_after_its_history_claim_is_replaced() {
     process.stop().await.expect("stop the peer");
 }
 
-#[tokio::test]
-async fn unrelated_queries_do_not_list_a_local_action() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn unrelated_queries_do_not_list_a_local_action() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture.try_fresh_in(&wb, &project).await.expect("start the peer");
     ready(&mut process).await;
@@ -129,8 +129,8 @@ async fn unrelated_queries_do_not_list_a_local_action() {
     process.stop().await.expect("stop the peer");
 }
 
-#[tokio::test]
-async fn null_query_lists_the_available_local_action() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn null_query_lists_the_available_local_action() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture.try_fresh_in(&wb, &project).await.expect("start the peer");
     ready(&mut process).await;
@@ -140,8 +140,8 @@ async fn null_query_lists_the_available_local_action() {
     process.stop().await.expect("stop the peer");
 }
 
-#[tokio::test]
-async fn non_text_query_returns_the_shared_input_error() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn non_text_query_returns_the_shared_input_error() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture.try_fresh_in(&wb, &project).await.expect("start the peer");
     ready(&mut process).await;
@@ -152,8 +152,8 @@ async fn non_text_query_returns_the_shared_input_error() {
     process.stop().await.expect("stop the peer");
 }
 
-#[tokio::test]
-async fn the_memory_grant_refuses_another_app_action() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn the_memory_grant_refuses_another_app_action() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture.try_fresh_in(&wb, &project).await.expect("start the peer");
     ready(&mut process).await;
@@ -164,8 +164,8 @@ async fn the_memory_grant_refuses_another_app_action() {
     process.stop().await.expect("stop the peer");
 }
 
-#[tokio::test]
-async fn current_session_refuses_a_caller_supplied_target() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn current_session_refuses_a_caller_supplied_target() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture.try_fresh_in(&wb, &project).await.expect("start the peer");
     ready(&mut process).await;

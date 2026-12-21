@@ -3,8 +3,8 @@ use tokio::sync::oneshot;
 
 use super::*;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn queued_allow_yields_to_the_buffered_tool_withdrawal() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn queued_allow_yields_to_the_buffered_tool_withdrawal() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -48,8 +48,8 @@ async fn queued_allow_yields_to_the_buffered_tool_withdrawal() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn cancellation_replies_share_one_write_budget() {
+#[runtime_test(flavor = "current_thread", start_paused = true)]
+pub async fn cancellation_replies_share_one_write_budget() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -93,8 +93,8 @@ async fn cancellation_replies_share_one_write_budget() {
     history.fail_start(&run).expect("release fixture claim");
 }
 
-#[tokio::test]
-async fn force_stop_kills_the_running_peer_and_its_descendant() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn force_stop_kills_the_running_peer_and_its_descendant() {
     let fixture = Fixture::new();
     fixture.approve(false);
     let wb = fixture.workbench();
@@ -128,8 +128,8 @@ async fn force_stop_kills_the_running_peer_and_its_descendant() {
     assert!(!fixture.trace().iter().any(|row| row["orphaned"] == true));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn force_stop_kills_a_peer_that_registers_after_the_deadline() {
+#[runtime_test(flavor = "multi_thread", worker_threads = 2)]
+pub async fn force_stop_kills_a_peer_that_registers_after_the_deadline() {
     let fixture = Arc::new(Fixture::new());
     fixture.approve(false);
     let wb = fixture.workbench();

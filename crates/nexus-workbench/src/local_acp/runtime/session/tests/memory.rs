@@ -1,6 +1,6 @@
 use super::*;
 
-mod current_session;
+pub mod current_session;
 
 use crate::local_acp::memory_tools::{MEMORY_UNAVAILABLE, TURN_OFF_TOOLS};
 
@@ -32,8 +32,8 @@ async fn call(process: &mut LocalProcess, fixture: &Fixture, script: &str) -> Va
         .expect("the fake peer recorded its MCP response")
 }
 
-#[tokio::test]
-async fn approved_memory_can_save_a_note() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn approved_memory_can_save_a_note() {
     let (fixture, wb, store, project) = approved_memory();
     let mut process = fixture
         .try_fresh_in(&wb, &project)
@@ -66,8 +66,8 @@ async fn approved_memory_can_save_a_note() {
     process.stop().await.expect("stop the fixture peer");
 }
 
-#[tokio::test]
-async fn enabled_tools_require_the_memory_group() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn enabled_tools_require_the_memory_group() {
     let fixture = Fixture::new();
     fixture.approve_profile(false, Some(&[]));
     let wb = fixture.workbench();
@@ -76,8 +76,8 @@ async fn enabled_tools_require_the_memory_group() {
     assert!(fixture.trace().is_empty());
 }
 
-#[tokio::test]
-async fn a_second_tool_group_refuses_the_entire_launch() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn a_second_tool_group_refuses_the_entire_launch() {
     let fixture = Fixture::new();
     fixture.approve_profile(false, Some(&["memory", "app"]));
     let wb = fixture.workbench();
@@ -86,8 +86,8 @@ async fn a_second_tool_group_refuses_the_entire_launch() {
     assert!(fixture.trace().is_empty());
 }
 
-#[tokio::test]
-async fn withdrawn_memory_approval_refuses_a_selected_launch() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn withdrawn_memory_approval_refuses_a_selected_launch() {
     let (fixture, wb, _, project) = approved_memory();
     let mut profiles = fixture.registry();
     let selection = wb
@@ -100,7 +100,7 @@ async fn withdrawn_memory_approval_refuses_a_selected_launch() {
         .expect("withdraw the approval");
 
     let result = wb
-        .start_local_acp(
+        .start_local_acp_fixture(
             StartLocal::Fresh {
                 selection,
                 project_id: &project,
@@ -117,8 +117,8 @@ async fn withdrawn_memory_approval_refuses_a_selected_launch() {
     assert!(fixture.trace().is_empty());
 }
 
-#[tokio::test]
-async fn dispatch_refuses_a_token_after_the_reviewed_approval_is_replaced() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn dispatch_refuses_a_token_after_the_reviewed_approval_is_replaced() {
     let (fixture, wb, store, project) = approved_memory();
     let mut process = fixture
         .try_fresh_in(&wb, &project)
@@ -150,8 +150,8 @@ async fn dispatch_refuses_a_token_after_the_reviewed_approval_is_replaced() {
     process.stop().await.expect("stop the fixture peer");
 }
 
-#[tokio::test]
-async fn parallel_memory_requests_succeed_during_a_registry_write_transaction() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn parallel_memory_requests_succeed_during_a_registry_write_transaction() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture
         .try_fresh_in(&wb, &project)
@@ -168,8 +168,8 @@ async fn parallel_memory_requests_succeed_during_a_registry_write_transaction() 
     process.stop().await.expect("stop the fixture peer");
 }
 
-#[tokio::test]
-async fn a_memory_token_cannot_start_a_subsession() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn a_memory_token_cannot_start_a_subsession() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture
         .try_fresh_in(&wb, &project)
@@ -186,8 +186,8 @@ async fn a_memory_token_cannot_start_a_subsession() {
     process.stop().await.expect("stop the fixture peer");
 }
 
-#[tokio::test]
-async fn a_stopped_peer_loses_its_memory_token() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn a_stopped_peer_loses_its_memory_token() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture
         .try_fresh_in(&wb, &project)
@@ -222,8 +222,8 @@ async fn call_with_grant(
         .expect("call with the fixture peer's token")
 }
 
-#[tokio::test]
-async fn enabling_memory_after_launch_does_not_grant_store_access() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn enabling_memory_after_launch_does_not_grant_store_access() {
     let (fixture, wb, store, project) = approved_memory();
     store.set_enabled(false).expect("disable memory before launch");
     let mut process = fixture
@@ -243,8 +243,8 @@ async fn enabling_memory_after_launch_does_not_grant_store_access() {
 
 /// D106: project memory doesn't follow the person's local switch. With local memory off, the run reaches the synced
 /// project's notes and no local note.
-#[tokio::test]
-async fn with_local_memory_off_the_tools_reach_only_the_project() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn with_local_memory_off_the_tools_reach_only_the_project() {
     use nexus_agent_memory::project::{Access, ProjectCache, ProjectNote};
     let (fixture, wb, store, project) = approved_memory();
     store.set_enabled(false).expect("local memory off");
@@ -301,8 +301,8 @@ async fn with_local_memory_off_the_tools_reach_only_the_project() {
     process.stop().await.expect("stop the fixture peer");
 }
 
-#[tokio::test]
-async fn a_project_cannot_supply_the_memory_policy_for_another_checkout() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn a_project_cannot_supply_the_memory_policy_for_another_checkout() {
     let (fixture, wb, _, project) = approved_memory();
     let outside = tempfile::tempdir().expect("unrelated checkout");
     let result = fixture.try_fresh_at(&wb, &project, outside.path()).await;
@@ -313,8 +313,8 @@ async fn a_project_cannot_supply_the_memory_policy_for_another_checkout() {
     assert!(fixture.trace().is_empty());
 }
 
-#[tokio::test]
-async fn a_review_worktree_saves_memory_to_its_repository() {
+#[runtime_test(flavor = "current_thread")]
+pub async fn a_review_worktree_saves_memory_to_its_repository() {
     let (fixture, wb, store, project) = approved_memory();
     let repo = fixture.dir.path();
     let review = repo.join("reviews/pr-42");
