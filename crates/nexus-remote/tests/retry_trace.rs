@@ -207,8 +207,8 @@ async fn a_connection_that_drops_soon_is_not_connected_while_it_waits() {
         "the connection is still in use: {call:?}"
     );
     assert!(
-        !matches!(waiting, Status::Connected { .. }),
-        "no connection, but the status says connected: {waiting:?}"
+        matches!(waiting, Status::Unreachable { retry_in_secs: 1, .. }),
+        "no connection: the status must say unreachable, retry in 1 s: {waiting:?}"
     );
 }
 
