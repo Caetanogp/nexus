@@ -112,7 +112,10 @@ pub(super) fn link(
         }
         workspace.link_project_folders(cx);
     }
-    let mut answer = json!({"project_id": local, "was": was, "changed": changed, "scope": scope});
+    // The revision the groups file gave the folder's pick or drop: the store applies the write only when it is newer
+    // than what it has (`project_links`). None for a folder never picked.
+    let rev = workspace.groups.groups.gateway_link_rev(local);
+    let mut answer = json!({"project_id": local, "was": was, "changed": changed, "scope": scope, "rev": rev});
     if let Some(gateway) = gateway {
         answer["gateway_project_id"] = json!(gateway);
         // The link's repository, as the window's links name it (`project_store::auto_links`), so the store writes it

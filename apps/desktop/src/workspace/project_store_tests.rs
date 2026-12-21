@@ -569,31 +569,49 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
     });
 }
 
-/// D145 blocker: a window that still holds a pick from before an agent's unlink sends it with the time it was made,
-/// so the unlink's drop marker keeps it out. A pick made after the unlink is newer, and goes in.
+/// D145 blocker: a window that still holds a pick from before an agent's unlink sends it with the pick's revision, so
+/// the unlink's newer drop keeps it out of the store. A pick saved after the unlink has a newer revision, and goes in.
 #[test]
-fn a_pick_keeps_its_time_so_a_stale_window_cannot_outrun_an_unlink() {
+fn a_pick_keeps_its_revision_so_a_stale_window_cannot_outrun_an_unlink() {
     use crate::models::project_store::AutoLink;
+    use crate::project_groups::{load_at, save_at};
     let link = |manual: bool| AutoLink {
         gateway_project_id: "web".into(),
         repo_key: "github.com/me/notes".into(),
         local_project_id: "l-mine".into(),
         manual,
     };
-    let mut stale = crate::project_groups::Groups::default();
-    stale.set_gateway_link("l-mine", "web");
-    std::thread::sleep(std::time::Duration::from_millis(2));
-    // The agent's unlink, in another window, drops the pick now.
-    let dropped_at = crate::code::now_ms();
-    std::thread::sleep(std::time::Duration::from_millis(2));
-    let later = dropped_at + 60_000;
-    let sent = super::link_rows(vec![link(true), link(false)], &stale, later);
-    assert!(sent[0].linked_at < dropped_at, "the old pick is older than the drop");
-    assert_eq!(sent[1].linked_at, later, "an automatic link is made now");
-    let mut fresh = crate::project_groups::Groups::default();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("project-groups.json");
+    let mut first = crate::project_groups::Groups::default();
+    first.set_gateway_link("l-mine", "web");
+    save_at(&file, "org", &first).unwrap();
+    let stale = load_at(&file, "org").unwrap();
+    // The agent's unlink, in another window, drops the pick at the next revision.
+    let mut other = load_at(&file, "org").unwrap();
+    other.remove_gateway_link("l-mine");
+    let dropped = save_at(&file, "org", &other)
+        .unwrap()
+        .gateway_link_rev("l-mine")
+        .unwrap();
+    let sent = super::link_rows(vec![link(true), link(false)], &stale, 99);
+    assert!(
+        sent[0].rev < i64::try_from(dropped).unwrap(),
+        "the old pick is older than the drop"
+    );
+    assert_eq!(
+        (sent[1].rev, sent[1].linked_at),
+        (0, 99),
+        "an automatic link has no revision, and is made now"
+    );
+    let mut fresh = load_at(&file, "org").unwrap();
     fresh.set_gateway_link("l-mine", "web");
-    let sent = super::link_rows(vec![link(true)], &fresh, later);
-    assert!(sent[0].linked_at > dropped_at, "a pick made after the drop goes in");
+    let fresh = save_at(&file, "org", &fresh).unwrap();
+    let sent = super::link_rows(vec![link(true)], &fresh, 99);
+    assert!(
+        sent[0].rev > i64::try_from(dropped).unwrap(),
+        "a pick saved after the drop goes in"
+    );
 }
 
 /// Import's links found while no runner holds the store (the window is read-only) are kept for the runner: the next

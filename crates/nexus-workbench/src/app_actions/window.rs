@@ -455,17 +455,27 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
 }
 
 /// What the store keeps of a window's change, written before the action answers. The window's own links reach the store
-/// later, through another queue, so each write carries its time and a drop wins over a link made before it
-/// ([`crate::project_links::drop_manual`]). An unlinked folder stops being its project's copy here
-/// ([`crate::project_links::own_copy`]): the window's next links leave out its pick, but the store keeps a pick until
-/// told to drop it.
+/// later, through another queue, so each write carries the revision the window's groups file gave the folder's pick or
+/// drop (`rev` in the answer), and the newer one wins in either order ([`crate::project_links`]). An unlinked folder
+/// stops being its project's copy here ([`crate::project_links::own_copy`]): the window's next links leave out its
+/// pick, but the store keeps a pick until told to drop it.
+///
+/// A write with a revision runs even when the window changed nothing: the same write again changes nothing, so a call
+/// sent again after a store write failed puts the store right. An answer with no revision (an app from before
+/// revisions) is written only when it changed something, at revision 0, by time.
 fn keep(workbench: &Workbench, command: &WindowCommand, result: &Value) -> Result<(), OrchError> {
-    let Some(scope) = result["scope"].as_str().filter(|_| result["changed"] == true) else {
+    let rev = result["rev"].as_i64().unwrap_or(0);
+    let Some(scope) = result["scope"]
+        .as_str()
+        .filter(|_| result["changed"] == true || rev > 0)
+    else {
         return Ok(());
     };
     match command {
         WindowCommand::UnlinkFolder { project_id } => {
-            workbench.store().drop_manual_link(scope, project_id, crate::now_ms())?;
+            workbench
+                .store()
+                .drop_manual_link(scope, project_id, rev, crate::now_ms())?;
         }
         WindowCommand::LinkFolder {
             project_id,
@@ -479,6 +489,7 @@ fn keep(workbench: &Workbench, command: &WindowCommand, result: &Value) -> Resul
                     local_project_id: project_id.clone(),
                     manual: true,
                     linked_at: crate::now_ms(),
+                    rev,
                 };
                 workbench.store().put_manual_link(scope, &link)?;
             }

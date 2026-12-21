@@ -19,6 +19,8 @@ struct Quiet {
     notices: std::sync::Mutex<Vec<crate::app_actions::Notice>>,
     window_open: std::sync::atomic::AtomicBool,
     windows: std::sync::Mutex<Vec<crate::app_actions::WindowCall>>,
+    /// The answer the next command gets instead, once.
+    next_answer: std::sync::Mutex<Option<Value>>,
 }
 
 impl Host for Quiet {
@@ -27,6 +29,9 @@ impl Host for Quiet {
             return Err(crate::app_actions::window::unavailable());
         }
         self.windows.lock().expect("windows").push(call.clone());
+        if let Some(answer) = self.next_answer.lock().expect("the next answer").take() {
+            return Ok(answer);
+        }
         // A fold changes every project it names; the side pane always moves.
         Ok(match &call.command {
             crate::app_actions::WindowCommand::FoldProjects { project_ids, folded } => {
@@ -543,6 +548,7 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
         local_project_id: project.clone(),
         manual: true,
         linked_at: 1,
+        rev: 0,
     };
     bench
         .workbench
@@ -595,6 +601,60 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
             ))
             .collect::<Vec<_>>(),
         [("prj_1", project.as_str(), true)]
+    );
+}
+
+/// The window's answer carries the revision its groups file gave the folder's pick or drop. An unlink sent again after
+/// the store write failed changes nothing in the window, but its revision still drops the store's older pick. An
+/// answer older than the store's pick changes nothing there.
+#[tokio::test]
+async fn a_link_write_carries_its_revision_so_a_retry_repairs_the_store_and_an_older_one_changes_nothing() {
+    let bench = bench();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    let links = || bench.workbench.store().project_links(SCOPE).expect("the links read");
+    let pick = crate::project_links::ProjectLink {
+        gateway_project_id: "prj_1".into(),
+        repo_key: "github.com/acme/web".into(),
+        local_project_id: project.clone(),
+        manual: true,
+        linked_at: 1,
+        rev: 2,
+    };
+    bench
+        .workbench
+        .store()
+        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .expect("linked");
+    let answer = |value: Value| *bench.host.next_answer.lock().expect("the next answer") = Some(value);
+    let unlink = json!({"id": "project.unlink_folder", "args": {"project": project}});
+    // The window took the folder out before, at revision 3, but the store didn't hear: the retry tells it.
+    answer(json!({"project_id": project, "was": null, "changed": false, "scope": SCOPE, "rev": 3}));
+    let (failed, out) = bench.call("lead", DO, unlink.clone()).await;
+    assert!(!failed, "{out}");
+    assert!(links().is_empty(), "{:?}", links());
+    // A link the window answered at revision 2, landing after the unlink, stays out.
+    answer(
+        json!({"project_id": project, "gateway_project_id": "prj_1", "was": null, "changed": true,
+        "scope": SCOPE, "repo_key": "github.com/acme/web", "rev": 2}),
+    );
+    let link = json!({"id": "project.link_folder", "args": {"project": project, "gateway_project": "prj_1"}});
+    let (failed, out) = bench.call("lead", DO, link.clone()).await;
+    assert!(!failed, "{out}");
+    assert!(links().is_empty(), "{:?}", links());
+    // A later link goes in; an answer from an app before revisions that changed nothing writes nothing.
+    answer(
+        json!({"project_id": project, "gateway_project_id": "prj_1", "was": null, "changed": true,
+        "scope": SCOPE, "repo_key": "github.com/acme/web", "rev": 4}),
+    );
+    let (failed, out) = bench.call("lead", DO, link).await;
+    assert!(!failed, "{out}");
+    answer(json!({"project_id": project, "was": "prj_1", "changed": false, "scope": SCOPE}));
+    let (failed, out) = bench.call("lead", DO, unlink).await;
+    assert!(!failed, "{out}");
+    assert_eq!(
+        links().iter().map(|link| (link.rev, link.manual)).collect::<Vec<_>>(),
+        [(4, true)]
     );
 }
 

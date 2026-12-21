@@ -5,8 +5,13 @@
 //! Links are kept per Gateway and organization (`gateway`), so a folder can belong to a project in each. The desktop
 //! makes the automatic ones, by git remote, and replaces them all at once; a link the person makes later (`manual`)
 //! is never replaced by that.
+//!
+//! A pick (a manual link) and a drop carry the revision the desktop's groups file gave them (`rev`), which grows with
+//! each pick or drop. The writers of the window, its links and an agent's action reach the store in any order, so each
+//! write applies only when it is newer than what the store has for that folder: by revision, then by time. A pick or
+//! drop from before revisions has revision 0, so any later one wins over it.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::store::sql;
@@ -19,12 +24,14 @@ create table if not exists project_links (
   local_project_id text not null,
   manual integer not null default 0,
   linked_at integer not null,
+  rev integer not null default 0,
   primary key (gateway, gateway_project_id, local_project_id)
 );
 create table if not exists project_link_drops (
   gateway text not null,
   local_project_id text not null,
   dropped_at integer not null,
+  rev integer not null default 0,
   primary key (gateway, local_project_id)
 );
 ";
@@ -42,13 +49,23 @@ pub struct ProjectLink {
     pub manual: bool,
     /// When it was made (ms since 1970).
     pub linked_at: i64,
+    /// A pick's revision in the desktop's groups file. 0 for an automatic link, or a pick from before revisions.
+    #[serde(default)]
+    pub rev: i64,
+}
+
+impl ProjectLink {
+    /// The order of a pick against another pick or a drop of its folder: by revision, then by time.
+    fn order(&self) -> (i64, i64) {
+        (self.rev, self.linked_at)
+    }
 }
 
 /// The links kept for `gateway`, in a stable order.
 pub(crate) fn read(db: &Connection, gateway: &str) -> crate::Result<Vec<ProjectLink>> {
     let mut statement = db
         .prepare(
-            "select gateway_project_id, repo_key, local_project_id, manual, linked_at from project_links
+            "select gateway_project_id, repo_key, local_project_id, manual, linked_at, rev from project_links
              where gateway = ?1 order by gateway_project_id, local_project_id",
         )
         .map_err(sql)?;
@@ -60,6 +77,7 @@ pub(crate) fn read(db: &Connection, gateway: &str) -> crate::Result<Vec<ProjectL
                 local_project_id: row.get(2)?,
                 manual: row.get::<_, i64>(3)? != 0,
                 linked_at: row.get(4)?,
+                rev: row.get(5)?,
             })
         })
         .map_err(sql)?;
@@ -78,24 +96,27 @@ pub(crate) fn own_copy(db: &Connection, local: &str) -> crate::Result<bool> {
 }
 
 /// Replace `gateway`'s automatic links with the automatic ones in `links`, in one transaction. Manual links stay. A
-/// manual link in `links` is saved: it moves its folder's earlier manual link, if any. A manual link made before its
-/// folder's pick was dropped ([`drop_manual`]) is late, from a write sent before the drop, and is left out. An automatic
+/// manual link in `links` is saved when it is newer than its folder's pick and drop in the store: it moves the folder's
+/// earlier pick, if any. One no newer is from a window that hasn't seen a later change, and is left out. The same pick
+/// again keeps when it was made. An automatic
 /// link that names the same pair as a manual one is dropped. A link that was there keeps when it was made.
 pub(crate) fn replace_automatic(db: &Connection, gateway: &str, links: &[ProjectLink]) -> crate::Result<()> {
     let tx = db.unchecked_transaction().map_err(sql)?;
     let kept = read(&tx, gateway)?;
     tx.execute("delete from project_links where gateway = ?1 and manual = 0", [gateway])
         .map_err(sql)?;
+    // Each link is checked against the store as it stands, earlier links of this batch included.
     for link in links.iter().filter(|link| link.manual) {
-        let same = kept.iter().find(|old| {
-            old.manual
-                && old.gateway_project_id == link.gateway_project_id
-                && old.local_project_id == link.local_project_id
-        });
-        if same.is_some() || dropped_after(&tx, gateway, link)? {
-            continue;
+        // The same pick again keeps when it was made, unless a later revision made it again.
+        let newer_pick = match pick_of(&tx, gateway, &link.local_project_id)? {
+            None => true,
+            Some((project, (rev, _))) if project == link.gateway_project_id => rev < link.rev,
+            Some((_, order)) => moves(order, link.order()),
+        };
+        let newer_drop = drop_order(&tx, gateway, &link.local_project_id)?.is_none_or(|drop| drop < link.order());
+        if newer_pick && newer_drop {
+            put(&tx, gateway, link)?;
         }
-        put(&tx, gateway, link)?;
     }
     for link in links.iter().filter(|link| !link.manual) {
         let linked_at = kept
@@ -130,191 +151,116 @@ fn put(db: &Connection, gateway: &str, link: &ProjectLink) -> crate::Result<()> 
     .map_err(sql)?;
     db.execute(
         "insert or replace into project_links
-           (gateway, gateway_project_id, repo_key, local_project_id, manual, linked_at)
-         values (?1, ?2, ?3, ?4, 1, ?5)",
+           (gateway, gateway_project_id, repo_key, local_project_id, manual, linked_at, rev)
+         values (?1, ?2, ?3, ?4, 1, ?5, ?6)",
         params![
             gateway,
             link.gateway_project_id,
             link.repo_key,
             link.local_project_id,
-            link.linked_at
+            link.linked_at,
+            link.rev
         ],
     )
     .map(drop)
     .map_err(sql)
 }
 
-/// Whether `link`'s folder had its pick dropped at or after `link` was made.
-fn dropped_after(db: &Connection, gateway: &str, link: &ProjectLink) -> crate::Result<bool> {
+/// The order of `local`'s last drop in `gateway`, if any: by revision, then by time.
+fn drop_order(db: &Connection, gateway: &str, local: &str) -> crate::Result<Option<(i64, i64)>> {
     db.query_row(
-        "select exists(select 1 from project_link_drops
-           where gateway = ?1 and local_project_id = ?2 and dropped_at >= ?3)",
-        params![gateway, link.local_project_id, link.linked_at],
-        |row| row.get(0),
+        "select rev, dropped_at from project_link_drops where gateway = ?1 and local_project_id = ?2",
+        params![gateway, local],
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )
+    .optional()
     .map_err(sql)
 }
 
-/// The person put local project `link`'s folder in `link`'s project just now: saved at once, not when the window's
-/// next links arrive. It is newer than any drop the store has, so it is saved even in the drop's millisecond.
-pub(crate) fn put_manual(db: &Connection, gateway: &str, link: &ProjectLink) -> crate::Result<()> {
-    put(
-        db,
-        gateway,
-        &ProjectLink {
-            manual: true,
-            ..link.clone()
-        },
+/// `local`'s pick in `gateway`, if any: its project and its order.
+fn pick_of(db: &Connection, gateway: &str, local: &str) -> crate::Result<Option<(String, (i64, i64))>> {
+    db.query_row(
+        "select gateway_project_id, rev, linked_at from project_links
+         where gateway = ?1 and local_project_id = ?2 and manual = 1",
+        params![gateway, local],
+        |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))),
     )
+    .optional()
+    .map_err(sql)
 }
 
-/// The person took local project `local` out of `gateway`'s project at `at` (ms since 1970): its pick goes, and it is
-/// no longer that project's own copy. A manual link made before `at` that arrives later is left out. Automatic links
-/// stay: the next refresh decides those.
-pub(crate) fn drop_manual(db: &Connection, gateway: &str, local: &str, at: i64) -> crate::Result<()> {
+/// Whether a pick of another project at `order` moves the folder from its pick at `kept`. A tie moves it: two different
+/// picks share an order only from before revisions, in one millisecond, and the later write was the later pick.
+fn moves(kept: (i64, i64), order: (i64, i64)) -> bool {
+    kept <= order
+}
+
+/// The person put local project `link`'s folder in `link`'s project: an agent's action writes it at once, not when the
+/// window's next links arrive. It applies unless the store has a newer pick or drop for the folder; it wins a tie, so a
+/// pick from before revisions is saved even in its drop's millisecond. The same pick at the same revision is already
+/// there: it keeps when it was made, and takes the repository given. Answers whether the store holds it now.
+pub(crate) fn put_manual(db: &Connection, gateway: &str, link: &ProjectLink) -> crate::Result<bool> {
     let tx = db.unchecked_transaction().map_err(sql)?;
+    let order = link.order();
+    let pick = pick_of(&tx, gateway, &link.local_project_id)?;
+    if let Some((project, (rev, _))) = &pick
+        && *project == link.gateway_project_id
+        && *rev == link.rev
+        && link.rev > 0
+    {
+        // The folder's remote may have changed since: its repository follows.
+        tx.execute(
+            "update project_links set repo_key = ?3 where gateway = ?1 and local_project_id = ?2 and manual = 1",
+            params![gateway, link.local_project_id, link.repo_key],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        return Ok(true);
+    }
+    let newest = pick.is_none_or(|(_, kept)| moves(kept, order))
+        && drop_order(&tx, gateway, &link.local_project_id)?.is_none_or(|drop| drop <= order);
+    if newest {
+        put(
+            &tx,
+            gateway,
+            &ProjectLink {
+                manual: true,
+                ..link.clone()
+            },
+        )?;
+    }
+    tx.commit().map_err(sql)?;
+    Ok(newest)
+}
+
+/// The person took local project `local` out of `gateway`'s project, at revision `rev` and time `at` (ms since 1970):
+/// its pick goes unless the store has a newer one, and the drop is kept, so a pick no newer that arrives later is left
+/// out. A drop older than the folder's pick changes nothing. Automatic links stay: the next refresh decides those.
+/// Answers whether the pick went (or none was there).
+pub(crate) fn drop_manual(db: &Connection, gateway: &str, local: &str, rev: i64, at: i64) -> crate::Result<bool> {
+    let tx = db.unchecked_transaction().map_err(sql)?;
+    let order = (rev, at);
+    let newest = pick_of(&tx, gateway, local)?.is_none_or(|(_, pick)| pick <= order);
+    if !newest {
+        return Ok(false);
+    }
     tx.execute(
         "delete from project_links where gateway = ?1 and local_project_id = ?2 and manual = 1",
         params![gateway, local],
     )
     .map_err(sql)?;
-    tx.execute(
-        "insert into project_link_drops (gateway, local_project_id, dropped_at) values (?1, ?2, ?3)
-         on conflict (gateway, local_project_id) do update set dropped_at = max(dropped_at, excluded.dropped_at)",
-        params![gateway, local, at],
-    )
-    .map_err(sql)?;
-    tx.commit().map_err(sql)
+    if drop_order(&tx, gateway, local)?.is_none_or(|drop| drop < order) {
+        tx.execute(
+            "insert into project_link_drops (gateway, local_project_id, dropped_at, rev) values (?1, ?2, ?3, ?4)
+             on conflict (gateway, local_project_id) do update set dropped_at = excluded.dropped_at, rev = excluded.rev",
+            params![gateway, local, at, rev],
+        )
+        .map_err(sql)?;
+    }
+    tx.commit().map_err(sql)?;
+    Ok(newest)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn db() -> Connection {
-        let db = Connection::open_in_memory().expect("an in-memory database");
-        db.execute_batch(SCHEMA).expect("the links schema");
-        db
-    }
-
-    fn replace(db: &Connection, gateway: &str, links: &[ProjectLink]) {
-        replace_automatic(db, gateway, links).expect("the links are replaced");
-    }
-
-    fn links(db: &Connection, gateway: &str) -> Vec<ProjectLink> {
-        read(db, gateway).expect("the links read")
-    }
-
-    fn link(project: &str, local: &str, at: i64) -> ProjectLink {
-        ProjectLink {
-            gateway_project_id: project.into(),
-            repo_key: "github.com/acme/web".into(),
-            local_project_id: local.into(),
-            manual: false,
-            linked_at: at,
-        }
-    }
-
-    #[test]
-    fn automatic_links_are_replaced_per_gateway_and_keep_when_they_were_made() {
-        let db = db();
-        replace(&db, "g1", &[link("p1", "l1", 10), link("p2", "l2", 10)]);
-        replace(&db, "g2", &[link("p9", "l1", 10)]);
-        replace(&db, "g1", &[link("p1", "l1", 99)]);
-        assert_eq!(links(&db, "g1"), vec![link("p1", "l1", 10)]);
-        assert_eq!(links(&db, "g2"), vec![link("p9", "l1", 10)]);
-    }
-
-    #[test]
-    fn only_a_folder_the_person_put_in_a_project_is_its_own_copy() {
-        let db = db();
-        replace(
-            &db,
-            "g1",
-            &[
-                link("p1", "shares-a-repo", 10),
-                ProjectLink {
-                    manual: true,
-                    ..link("p1", "own", 10)
-                },
-            ],
-        );
-        let own = |local: &str| own_copy(&db, local).expect("the links read");
-        assert!(own("own"));
-        assert!(!own("shares-a-repo"));
-        assert!(!own("plain"));
-    }
-
-    #[test]
-    fn a_manual_link_survives_an_automatic_refresh() {
-        let db = db();
-        db.execute(
-            "insert into project_links values ('g1', 'p1', 'github.com/acme/web', 'l1', 1, 5)",
-            [],
-        )
-        .expect("a manual link");
-        replace(&db, "g1", &[link("p1", "l1", 10), link("p2", "l2", 10)]);
-        let found = links(&db, "g1");
-        assert_eq!(found.len(), 2);
-        assert!(found[0].manual && found[0].linked_at == 5);
-        replace(&db, "g1", &[]);
-        assert_eq!(links(&db, "g1").len(), 1);
-    }
-
-    #[test]
-    fn dropping_a_pick_ends_the_own_copy_in_that_gateway_only() {
-        let db = db();
-        let manual = |local: &str| ProjectLink {
-            manual: true,
-            ..link("p1", local, 5)
-        };
-        replace(&db, "g1", &[manual("l1"), link("p1", "l2", 10)]);
-        replace(&db, "g2", &[manual("l1")]);
-        drop_manual(&db, "g1", "l1", 20).expect("dropped");
-        assert_eq!(links(&db, "g1"), vec![link("p1", "l2", 10)], "the automatic link stays");
-        assert_eq!(links(&db, "g2"), vec![manual("l1")], "another Gateway keeps its pick");
-        drop_manual(&db, "g2", "l1", 20).expect("dropped");
-        assert!(!own_copy(&db, "l1").expect("the links read"));
-    }
-
-    #[test]
-    fn a_link_sent_before_the_drop_that_lands_after_it_stays_out() {
-        let db = db();
-        let manual = |at: i64| ProjectLink {
-            manual: true,
-            ..link("p1", "l1", at)
-        };
-        put_manual(&db, "g1", &manual(5)).expect("linked");
-        drop_manual(&db, "g1", "l1", 20).expect("dropped");
-        // The window's links of the first link, sent at 6 and at 20, arrive late.
-        replace(&db, "g1", &[manual(6)]);
-        replace(&db, "g1", &[manual(20)]);
-        assert!(links(&db, "g1").is_empty(), "the drop wins");
-        // A link made after the drop is saved, by either path; the store's own write even in the drop's millisecond.
-        replace(&db, "g1", &[manual(30)]);
-        assert_eq!(links(&db, "g1"), vec![manual(30)]);
-        drop_manual(&db, "g1", "l1", 40).expect("dropped");
-        put_manual(&db, "g1", &manual(40)).expect("linked");
-        assert_eq!(links(&db, "g1"), vec![manual(40)]);
-    }
-
-    #[test]
-    fn a_manual_link_given_is_saved_and_moves_its_folder_s_earlier_one() {
-        let db = db();
-        let manual = |project: &str, at: i64| ProjectLink {
-            manual: true,
-            ..link(project, "l1", at)
-        };
-        replace(&db, "g1", &[manual("p1", 5), link("p2", "l2", 10)]);
-        assert_eq!(links(&db, "g1"), vec![manual("p1", 5), link("p2", "l2", 10)]);
-        // The same pick again keeps when it was made; the next refresh without it keeps it too.
-        replace(&db, "g1", &[manual("p1", 99)]);
-        assert_eq!(links(&db, "g1"), vec![manual("p1", 5)]);
-        // Another pick for the folder moves it.
-        replace(&db, "g1", &[manual("p3", 20)]);
-        assert_eq!(links(&db, "g1"), vec![manual("p3", 20)]);
-        // An automatic link for the folder's picked pair is dropped in its favour.
-        replace(&db, "g1", &[link("p3", "l1", 30)]);
-        assert_eq!(links(&db, "g1"), vec![manual("p3", 20)]);
-    }
-}
+#[path = "project_links_tests.rs"]
+mod tests;

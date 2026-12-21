@@ -966,6 +966,9 @@ impl Store {
             // kind: what an inbox row holds (`store::inbox::InboxKind`); detail: what its kind keeps beside the body.
             ("inbox", "kind", "text not null default 'message'"),
             ("inbox", "detail", "text"),
+            // rev: a pick or drop from before revisions, which any later one wins over (`project_links.rs`).
+            ("project_links", "rev", "integer not null default 0"),
+            ("project_link_drops", "rev", "integer not null default 0"),
         ] {
             let has: bool = db
                 .query_row(
@@ -1121,13 +1124,15 @@ impl Store {
         crate::project_links::replace_automatic(&self.db, gateway, links)
     }
 
-    /// Drop the person's pick of `gateway`'s project for local project `local` at `at` (`project_links::drop_manual`).
-    pub fn drop_manual_link(&self, gateway: &str, local: &str, at: i64) -> Result<()> {
-        crate::project_links::drop_manual(&self.db, gateway, local, at)
+    /// Drop the person's pick of `gateway`'s project for local project `local`, at revision `rev` and time `at`, unless
+    /// the store has a newer pick (`project_links::drop_manual`). Answers whether it applied.
+    pub fn drop_manual_link(&self, gateway: &str, local: &str, rev: i64, at: i64) -> Result<bool> {
+        crate::project_links::drop_manual(&self.db, gateway, local, rev, at)
     }
 
-    /// Save the person's pick `link` in `gateway` now (`project_links::put_manual`).
-    pub fn put_manual_link(&self, gateway: &str, link: &crate::project_links::ProjectLink) -> Result<()> {
+    /// Save the person's pick `link` in `gateway`, unless the store has a newer pick or drop for its folder
+    /// (`project_links::put_manual`). Answers whether it applied.
+    pub fn put_manual_link(&self, gateway: &str, link: &crate::project_links::ProjectLink) -> Result<bool> {
         crate::project_links::put_manual(&self.db, gateway, link)
     }
 

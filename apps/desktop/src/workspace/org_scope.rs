@@ -882,24 +882,27 @@ impl Workspace {
     }
 }
 
-/// The rows the store gets for the window's `links`. A pick keeps the time it was made, from `groups`: a window that
-/// still holds a pick from before an unlink sends it older than the unlink, and the store leaves it out
-/// (`project_links::replace_automatic`). A pick from an older file counts as made before any unlink. An automatic link
-/// is made `now`.
+/// The rows the store gets for the window's `links`. A pick keeps its revision and the time it was made, from `groups`:
+/// a window that still holds a pick from before an unlink sends it older than the unlink, and the store leaves it out
+/// (`project_links::replace_automatic`). A pick from an older file has revision 0 and counts as made before any unlink.
+/// An automatic link is made `now`.
 fn link_rows(
     links: Vec<crate::models::project_store::AutoLink>,
     groups: &crate::project_groups::Groups,
     now: i64,
 ) -> Vec<nexus_workbench::project_links::ProjectLink> {
+    let signed = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
     links
         .into_iter()
         .map(|link| nexus_workbench::project_links::ProjectLink {
             linked_at: if link.manual {
-                groups
-                    .gateway_linked_at(&link.local_project_id)
-                    .map_or(0, |at| i64::try_from(at).unwrap_or(i64::MAX))
+                groups.gateway_linked_at(&link.local_project_id).map_or(0, signed)
             } else {
                 now
+            },
+            rev: match link.manual {
+                true => groups.gateway_link_rev(&link.local_project_id).map_or(0, signed),
+                false => 0,
             },
             gateway_project_id: link.gateway_project_id,
             repo_key: link.repo_key,
