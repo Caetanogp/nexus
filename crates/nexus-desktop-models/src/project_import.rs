@@ -12,8 +12,13 @@ use crate::project_store::{ProjectSummary, remotes_key};
 /// What importing one local project does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    /// Its repository is in several projects: it joins the one picked (the first, until the person picks).
-    Link { choices: Vec<(String, String)> },
+    /// Its repository is in one project or several: it joins the one picked. A repository in one project is picked
+    /// already. One in `several`, counting those hidden here, has nothing picked until the person picks, even when
+    /// only one shows as a choice.
+    Link {
+        choices: Vec<(String, String)>,
+        several: bool,
+    },
     /// No project lists its repository, which the organization linked: a new project with it.
     New { repo: LinkedRepo },
     /// It stays on this computer, and why.
@@ -23,6 +28,18 @@ pub enum Outcome {
 impl Outcome {
     pub fn moves(&self) -> bool {
         !matches!(self, Outcome::Stay(_))
+    }
+
+    /// The project a Link joins before the person picks: its only choice. A repository in several projects has
+    /// none, so no folder joins a project nobody chose.
+    pub fn default_pick(&self) -> Option<&str> {
+        match self {
+            Outcome::Link {
+                choices,
+                several: false,
+            } => choices.first().map(|(id, _)| id.as_str()),
+            _ => None,
+        }
     }
 }
 
@@ -37,11 +54,19 @@ pub struct Row {
     pub outcome: Outcome,
 }
 
-/// The sheet: a row per local project that is not in a Gateway project yet, and the names of those that are.
+/// A local project already in a Gateway project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Joined {
+    pub name: String,
+    /// The project lists the folder's repository. Otherwise the person linked a folder whose remote it does not list.
+    pub by_remote: bool,
+}
+
+/// The sheet: a row per local project that is not in a Gateway project yet, and those that are.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub rows: Vec<Row>,
-    pub joined: Vec<String>,
+    pub joined: Vec<Joined>,
 }
 
 impl Plan {
@@ -49,26 +74,66 @@ impl Plan {
     pub fn movable(&self) -> usize {
         self.rows.iter().filter(|row| row.outcome.moves()).count()
     }
+
+    /// The sheet's one line for the folders already in a project, saying only what is so: whether each one's project
+    /// lists its repository. None for no folder.
+    pub fn joined_text(&self) -> Option<String> {
+        let names = |by_remote: bool| -> Vec<&str> {
+            self.joined
+                .iter()
+                .filter(|joined| joined.by_remote == by_remote)
+                .map(|joined| joined.name.as_str())
+                .collect()
+        };
+        let listed = match names(true).as_slice() {
+            [] => None,
+            [one] => Some(format!("{one} already joined its project, which lists its repo.")),
+            many => Some(format!(
+                "{} already joined their projects, which list their repos.",
+                many.join(" and ")
+            )),
+        };
+        let unlisted = match names(false).as_slice() {
+            [] => None,
+            [one] => Some(format!("{one} already joined a project that doesn't list its repo.")),
+            many => Some(format!(
+                "{} already joined projects that don't list their repos.",
+                many.join(" and ")
+            )),
+        };
+        match (listed, unlisted) {
+            (Some(listed), Some(unlisted)) => Some(format!("{listed} {unlisted}")),
+            (one, other) => one.or(other),
+        }
+    }
 }
 
-/// The sheet for this computer's `folders` (each with its path, if read) and `plain` projects. `placed` says whether a
-/// folder already shows in a Gateway project's group; `hidden` whether a project is hidden here.
+/// The sheet for this computer's `folders` (each with its path, if read) and `plain` projects. `placed` gives the
+/// Gateway project whose group a folder already shows in; `hidden` says whether a project is hidden here.
 pub fn plan(
     folders: &[(&CodeProject, Option<String>)],
     plain: &[PlainProject],
     projects: &[ProjectSummary],
     linked: &[LinkedRepo],
-    placed: &dyn Fn(&CodeProject) -> bool,
+    placed: &dyn Fn(&CodeProject) -> Option<String>,
     hidden: &dyn Fn(&str) -> bool,
     org: &str,
 ) -> Plan {
     let mut plan = Plan::default();
     for (folder, path) in folders.iter().filter(|(folder, _)| folder.machine.is_none()) {
-        if placed(folder) {
-            plan.joined.push(folder.name.clone());
+        let key = remotes_key(&folder.remotes);
+        if let Some(owner) = placed(folder) {
+            let by_remote = key.as_ref().is_some_and(|key| {
+                projects
+                    .iter()
+                    .any(|project| project.id == owner && project.repos.iter().any(|repo| &repo.key == key))
+            });
+            plan.joined.push(Joined {
+                name: folder.name.clone(),
+                by_remote,
+            });
             continue;
         }
-        let key = remotes_key(&folder.remotes);
         let full_name = key
             .as_deref()
             .map(|key| key.split_once('/').map_or(key, |(_, name)| name).to_string());
@@ -97,6 +162,7 @@ pub fn plan(
                             .filter(|owner| !hidden(&owner.id))
                             .map(|owner| (owner.id.clone(), owner.name.clone()))
                             .collect(),
+                        several: owners.len() > 1,
                     },
                 }
             }
@@ -104,7 +170,7 @@ pub fn plan(
         };
         // A repository in several projects, all hidden here: nothing to pick.
         let outcome = match outcome {
-            Outcome::Link { choices } if choices.is_empty() => {
+            Outcome::Link { choices, .. } if choices.is_empty() => {
                 Outcome::Stay("its projects are hidden on this computer".into())
             }
             outcome => outcome,
@@ -137,8 +203,8 @@ pub struct Inputs {
     pub folders: Vec<(CodeProject, Option<String>)>,
     pub plain: Vec<PlainProject>,
     pub projects: Vec<ProjectSummary>,
-    /// The folders that already show in a Gateway project's group, by id.
-    pub placed: std::collections::HashSet<String>,
+    /// The folders that already show in a Gateway project's group: local id to Gateway project id.
+    pub placed: std::collections::HashMap<String, String>,
     /// The Gateway projects hidden on this computer, by id.
     pub hidden: std::collections::HashSet<String>,
     /// The organization's name as the person reads it.
@@ -185,7 +251,7 @@ impl Inputs {
             &self.plain,
             &self.projects,
             linked,
-            &|folder| self.placed.contains(&folder.id),
+            &|folder| self.placed.get(&folder.id).cloned(),
             &|id| self.hidden.contains(id),
             &self.org,
         )

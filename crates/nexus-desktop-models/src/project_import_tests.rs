@@ -55,9 +55,15 @@ fn each_local_project_gets_what_will_happen_to_it() {
         name: "Q4 hiring".into(),
         created_ms: 1,
     }];
-    let placed = |folder: &CodeProject| folder.id == "web";
+    let placed = |folder: &CodeProject| (folder.id == "web").then(|| "web".to_string());
     let plan = plan(&folders, &plain, &projects(), &linked(), &placed, &|_| false, "Acme");
-    assert_eq!(plan.joined, ["web"]);
+    assert_eq!(
+        plan.joined,
+        [Joined {
+            name: "web".into(),
+            by_remote: true
+        }]
+    );
     let rows: Vec<(&str, &Outcome)> = plan.rows.iter().map(|row| (row.local.as_str(), &row.outcome)).collect();
     assert_eq!(
         rows,
@@ -65,7 +71,8 @@ fn each_local_project_gets_what_will_happen_to_it() {
             (
                 "shared-ui",
                 &Outcome::Link {
-                    choices: vec![("web".into(), "Web App".into()), ("pay".into(), "Payments API".into())]
+                    choices: vec![("web".into(), "Web App".into()), ("pay".into(), "Payments API".into())],
+                    several: true,
                 }
             ),
             (
@@ -84,6 +91,51 @@ fn each_local_project_gets_what_will_happen_to_it() {
     assert_eq!(plan.movable(), 2);
 }
 
+/// D142: a folder the person linked to a project that does not list its repository reads as their link, not the
+/// remote's; and a repository in several projects joins none until the person picks.
+#[test]
+fn a_manual_link_is_told_from_a_remote_one_and_several_projects_have_no_default() {
+    let web = folder("web", Some("https://github.com/acme/web"));
+    let tools = folder("tools", Some("https://github.com/acme/tools"));
+    let shared = folder("shared-ui", Some("https://github.com/acme/shared-ui"));
+    let placed = |folder: &CodeProject| match folder.id.as_str() {
+        "web" => Some("web".to_string()),
+        "tools" => Some("ops".to_string()),
+        _ => None,
+    };
+    let plan = plan(
+        &[(&web, None), (&tools, None), (&shared, None)],
+        &[],
+        &projects(),
+        &[],
+        &placed,
+        &|_| false,
+        "Acme",
+    );
+    let joined: Vec<(&str, bool)> = plan
+        .joined
+        .iter()
+        .map(|joined| (joined.name.as_str(), joined.by_remote))
+        .collect();
+    assert_eq!(joined, [("web", true), ("tools", false)]);
+    // Judge items 3 and 4: one line, with facts only.
+    assert_eq!(
+        plan.joined_text().as_deref(),
+        Some(
+            "web already joined its project, which lists its repo. \
+             tools already joined a project that doesn't list its repo."
+        )
+    );
+    assert_eq!(plan.rows[0].outcome.default_pick(), None, "in Web App and Payments API");
+    let one = Outcome::Link {
+        choices: vec![("pay".into(), "Payments API".into())],
+        several: false,
+    };
+    assert_eq!(one.default_pick(), Some("pay"));
+}
+
+/// Judge item 1: a repository in a hidden project and one shown is still in several. The one shown is offered, and
+/// not picked: the person never chose it over the hidden one.
 #[test]
 fn a_hidden_project_is_never_offered() {
     let ops = folder("ops", Some("https://github.com/acme/ops"));
@@ -94,15 +146,21 @@ fn a_hidden_project_is_never_offered() {
         &[],
         &projects(),
         &[],
-        &|_| false,
+        &|_| None,
         &hidden,
         "Acme",
     );
     assert_eq!(
         plan.rows[0].outcome,
         Outcome::Link {
-            choices: vec![("pay".into(), "Payments API".into())]
+            choices: vec![("pay".into(), "Payments API".into())],
+            several: true,
         }
+    );
+    assert_eq!(
+        plan.rows[0].outcome.default_pick(),
+        None,
+        "Web App holds it too, hidden"
     );
     assert_eq!(
         plan.rows[1].outcome,
@@ -118,7 +176,7 @@ fn nothing_to_import_is_an_empty_plan_with_only_what_stays() {
         &[],
         &projects(),
         &linked(),
-        &|_| false,
+        &|_| None,
         &|_| false,
         "Acme",
     );

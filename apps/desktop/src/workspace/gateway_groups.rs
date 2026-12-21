@@ -279,8 +279,7 @@ impl<'a> GatewayGroups<'a> {
             plain: self.groups.projects.clone(),
             projects: self.listed.projects.clone(),
             placed: here
-                .filter(|project| self.owner(project).is_some())
-                .map(|project| project.id.clone())
+                .filter_map(|project| self.owner(project).map(|owner| (project.id.clone(), owner)))
                 .collect(),
             hidden: self
                 .listed

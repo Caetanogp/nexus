@@ -160,18 +160,25 @@ impl ImportSheet {
         !self.mode.read(cx).mode().gateway()
     }
 
-    /// A Link row's project: the pick, else its first choice.
+    /// A Link row's project: the pick, else its only choice. A repository in several projects has none until picked.
     pub fn pick(&self, local: &str) -> Option<String> {
         self.picks.get(local).cloned().or_else(|| {
             self.plan
                 .rows
                 .iter()
                 .find(|row| row.local == local)
-                .and_then(|row| match &row.outcome {
-                    Outcome::Link { choices } => choices.first().map(|(id, _)| id.clone()),
-                    _ => None,
-                })
+                .and_then(|row| row.outcome.default_pick().map(str::to_owned))
         })
+    }
+
+    /// How many checked Link rows wait for the person to pick a project: Import waits for them.
+    pub fn unpicked(&self) -> usize {
+        self.plan
+            .rows
+            .iter()
+            .filter(|row| matches!(row.outcome, Outcome::Link { .. }) && self.checked.contains(&row.local))
+            .filter(|row| self.pick(&row.local).is_none())
+            .count()
     }
 
     pub fn failed(&self) -> usize {
@@ -249,7 +256,7 @@ impl ImportSheet {
         if self.phase != Phase::Review {
             return;
         }
-        let Some(Outcome::Link { choices }) = self
+        let Some(Outcome::Link { choices, .. }) = self
             .plan
             .rows
             .iter()
@@ -258,9 +265,13 @@ impl ImportSheet {
         else {
             return;
         };
+        // Nothing picked yet: the first choice.
         let now = self.pick(local);
-        let at = choices.iter().position(|(id, _)| Some(id) == now.as_ref()).unwrap_or(0);
-        if let Some((next, _)) = choices.get((at + 1) % choices.len().max(1)) {
+        let next = match choices.iter().position(|(id, _)| Some(id) == now.as_ref()) {
+            Some(at) => (at + 1) % choices.len(),
+            None => 0,
+        };
+        if let Some((next, _)) = choices.get(next) {
             self.picks.insert(local.to_string(), next.clone());
         }
         cx.notify();
@@ -272,6 +283,9 @@ impl ImportSheet {
             return;
         }
         if self.phase == Phase::Running || self.checked.is_empty() {
+            return;
+        }
+        if self.phase == Phase::Review && self.unpicked() > 0 {
             return;
         }
         if self.phase == Phase::Review {
@@ -312,7 +326,7 @@ impl ImportSheet {
             return;
         };
         match &row.outcome {
-            Outcome::Link { choices } => {
+            Outcome::Link { choices, .. } => {
                 let pick = self.pick(&row.local);
                 let name = choices
                     .iter()

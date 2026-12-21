@@ -83,8 +83,18 @@ fn import_links_makes_keeps_and_retries_only_the_failed_row(cx: &mut TestAppCont
         assert_eq!(rows, ["shared-ui", "checkout", "notes", "dotfiles"]);
         assert_eq!(sheet.checked.len(), 3, "what moves starts checked; dotfiles stays");
     });
-    // shared-ui is in two projects: the person picks Payments API. notes is only theirs.
+    // D142: shared-ui is in two projects, so nothing is picked for it, and Import waits for the person.
+    run(&workspace, cx);
+    assert!(!writes(&backend, PROBE_PATH));
+    sheet(&workspace, cx).read_with(cx, |sheet, _| {
+        assert_eq!(
+            (sheet.phase, sheet.pick("shared-ui"), sheet.unpicked()),
+            (Phase::Review, None, 1)
+        );
+    });
+    // The person picks Payments API, the second of the two. notes is only theirs.
     sheet(&workspace, cx).update_in(cx, |sheet, _, cx| {
+        sheet.cycle_pick("shared-ui", cx);
         sheet.cycle_pick("shared-ui", cx);
         sheet.set_owner("notes", Owner::Personal, cx);
     });
