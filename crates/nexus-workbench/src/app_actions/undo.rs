@@ -15,7 +15,7 @@ use crate::linked::{OrchCode, OrchError};
 /// How long an undo stays: longer than the notice shows, so an agent can still undo after it.
 pub const KEEP: Duration = Duration::from_secs(30 * 60);
 /// The most undos kept: the oldest goes first.
-const MAX_KEPT: usize = 100;
+pub(super) const MAX_KEPT: usize = 100;
 
 /// What a window shows when an agent changed the app (`wb:app_action`): one line that names the session, and the
 /// token its Undo sends back (`wb_app_action_undo`), when the change has one.

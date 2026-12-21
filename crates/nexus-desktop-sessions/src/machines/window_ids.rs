@@ -173,6 +173,7 @@ mod tests {
             project_id: "p_1".into(),
             gateway_project_id: "prj_1".into(),
             restore: false,
+            if_rev: None,
         };
         assert_eq!(
             to_app(&ids(), call("t_1", link)).map_err(|error| error.code),

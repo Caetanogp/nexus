@@ -52,7 +52,7 @@ impl Host for Quiet {
                 json!({"key": key, "value": value, "was": "system", "changed": true})
             }
             // Every folder was in prj_1 before.
-            crate::app_actions::WindowCommand::UnlinkFolder { project_id } => {
+            crate::app_actions::WindowCommand::UnlinkFolder { project_id, .. } => {
                 json!({"project_id": project_id, "was": "prj_1", "changed": true, "scope": SCOPE})
             }
             // Every folder was in no project before; the window lists each one's repository.
@@ -588,6 +588,7 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
             project_id: project.clone(),
             gateway_project_id: "prj_1".into(),
             restore: true,
+            if_rev: None,
         }
     );
     // The undo's link is in the store before it answers.

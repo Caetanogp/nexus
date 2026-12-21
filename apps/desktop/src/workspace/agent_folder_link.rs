@@ -62,12 +62,14 @@ pub(super) fn refusal(
 }
 
 /// Link `local` to `gateway`, or unlink it with None. `restore` is an undo's: it puts back a pick whose project is no
-/// longer listed. Answers what changed and the project it was in before.
+/// longer listed. `if_rev` is an undo's too: the call changes nothing unless the folder's pick or drop is still at that
+/// revision. Answers what changed and the project it was in before.
 pub(super) fn link(
     workspace: &mut Workspace,
     local: &str,
     gateway: Option<&String>,
     restore: bool,
+    if_rev: Option<u64>,
     cx: &mut Context<Workspace>,
 ) -> Result<Value, OrchError> {
     let mode = workspace.org_scope.projects_mode.read(cx);
@@ -86,12 +88,36 @@ pub(super) fn link(
     ) {
         return Err(refused);
     }
-    // Another window may have changed the picks since this one read them: start from the file.
-    if let Some(notice) = workspace.groups.reread(project_groups::load) {
+    // Another window may have changed the picks since this one read them: start from the file. The folder's project as
+    // the file has it is what the call answers as `was`, which its undo goes back to: a pick here whose save failed is
+    // on no disk yet.
+    let mut on_disk = None;
+    let read = |org: &str| {
+        let read = project_groups::load(org);
+        on_disk = read
+            .as_ref()
+            .ok()
+            .map(|groups| groups.gateway_link(local).map(str::to_string));
+        read
+    };
+    if let Some(notice) = workspace.groups.reread(read) {
         return Err(OrchError::new(OrchCode::Failed, notice));
     }
-    let was = workspace.groups.groups.gateway_link(local).map(str::to_string);
-    let differs = was.as_deref() != gateway;
+    // An undo puts the folder back only as the change it undoes left it: a newer pick or drop, from any window, stays.
+    if let Some(expected) = if_rev
+        && workspace.groups.groups.gateway_link_rev(local) != Some(expected)
+    {
+        return Err(OrchError::new(
+            OrchCode::Failed,
+            "The folder's project changed since that step, so this undo would put back an old pick. Nothing changed.",
+        ));
+    }
+    let shown = workspace.groups.groups.gateway_link(local).map(str::to_string);
+    let was = on_disk.unwrap_or_else(|| shown.clone());
+    let differs = shown.as_deref() != gateway;
+    // An undo whose save fails leaves nothing behind: a pick kept unsaved would save with a later change, over a newer
+    // pick another window made meanwhile, with no revision check then.
+    let before_undo = if_rev.map(|_| (workspace.groups.groups.clone(), workspace.groups.unsaved));
     // A pick whose save failed, or one made before a failed first read, is still here unsaved (`GroupsState::reread`):
     // this call saves it, a retry of it included. A retry that writes this folder's pick changed it on disk.
     let changed = differs || workspace.groups.groups.pick_unsaved(local);
@@ -107,6 +133,10 @@ pub(super) fn link(
             .save_with(project_groups::load, super::sidebar_groups::save_file);
         cx.notify();
         if let Some(notice) = saved {
+            if let Some((groups, unsaved)) = before_undo {
+                workspace.groups.groups = groups;
+                workspace.groups.unsaved = unsaved;
+            }
             workspace.notice = Some(notice.clone().into());
             return Err(OrchError::new(OrchCode::Failed, notice));
         }
