@@ -36,8 +36,8 @@ pub const READ_SERVERS: &str = "servers";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum WindowCommand {
-    /// Answer what the window shows, and each of the person's servers with its connection (no address). A machine's
-    /// agent does not get the servers. Changes nothing.
+    /// Answer what the window shows, and each of the person's servers as `{"id", "state", "retryInSecs", "busy"}`:
+    /// no name, error or host, which can name the host. A machine's agent does not get the servers. Changes nothing.
     Read,
     /// Fold projects in the sidebar (`folded`), or unfold them, as a click on each project's head does. The window
     /// answers `{"changed": [ids], "folded"}`: the ids whose fold changed.

@@ -75,36 +75,62 @@ fn window_read_tells_the_open_session_the_side_pane_and_the_sidebar(cx: &mut Tes
     });
 }
 
-/// An agent reads each server's connection as the sidebar shows it, without the person's ssh address.
+/// An agent reads each server's connection, and nothing that names the host. A blank label makes the name the ssh
+/// destination, a failed try's error names it, and a connected host has its own name.
 #[gpui_kit::test]
-fn window_read_tells_each_server_and_its_status_but_not_its_address(cx: &mut TestAppContext) {
+fn window_read_gives_each_server_without_its_address(cx: &mut TestAppContext) {
+    use nexus_remote::machine::Status;
+    use nexus_workbench::api::HostInfo;
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let (workspace, cx) = fixture(cx, &probe);
+    let mut settings = nexus_desktop_core::settings::Settings::default();
+    let blank = settings.add_ssh_machine("", "me@build-box").expect("an ssh host");
+    let gpu = settings.add_ssh_machine("GPU", "me@gpu-box").expect("an ssh host");
+    let view = |setting: &nexus_desktop_core::settings::MachineSetting, status, busy| crate::machines::ServerView {
+        id: setting.id.clone(),
+        name: setting.name.clone(),
+        ssh: setting.ssh.clone(),
+        status,
+        busy,
+    };
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.servers = vec![crate::machines::ServerView {
-            id: "srv".into(),
-            name: "build-box".into(),
-            ssh: "me@build-box".into(),
-            status: nexus_remote::machine::Status::Unreachable {
-                error: "timed out".into(),
-                retry_in_secs: 5,
-            },
-            busy: 1,
-        }];
+        workspace.servers = vec![
+            view(
+                &blank,
+                Status::Unreachable {
+                    error: "Could not connect to me@build-box: timed out".into(),
+                    retry_in_secs: 5,
+                },
+                1,
+            ),
+            view(
+                &gpu,
+                Status::Connected {
+                    host: HostInfo {
+                        version: "1.0.0".into(),
+                        protocol: 1,
+                        machine: "gpu-box".into(),
+                        org: None,
+                        features: Vec::new(),
+                    },
+                    update: None,
+                },
+                0,
+            ),
+        ];
         let read = workspace
             .on_window_command(&WindowCommand::Read, window, cx)
             .expect("read");
         assert_eq!(
             read["servers"],
-            json!([{
-                "id": "srv",
-                "name": "build-box",
-                "status": {"state": "unreachable", "error": "timed out", "retryInSecs": 5},
-                "busy": 1,
-            }])
+            json!([
+                {"id": blank.id, "state": "unreachable", "retryInSecs": 5, "busy": 1},
+                {"id": gpu.id, "state": "connected", "retryInSecs": null, "busy": 0},
+            ])
         );
-        assert!(!read.to_string().contains("me@build-box"), "{read}");
+        let text = read.to_string();
+        assert!(!text.contains("build-box") && !text.contains("gpu-box"), "{read}");
     });
 }
 
